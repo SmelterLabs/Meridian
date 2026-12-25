@@ -121,6 +121,14 @@ const TASK_AUTO_PAUSED = "task-size-guide";
 const TASK_AUTO_STOPPED = "task-delivery-slots";
 const TASK_AUTO_HELD = "task-wishlist-badge";
 
+// Tasks for the phone's next-step bar: one per state the bar has words and a button for.
+const TASK_STEP_UNREVIEWED = "task-search-suggestions";
+const TASK_STEP_FINDINGS = "task-promo-banner";
+const TASK_STEP_APPROVED = "task-order-tracking";
+const TASK_STEP_CONFLICT = "task-tax-by-region";
+const TASK_STEP_WAITING = "task-shipping-estimates";
+const TASK_STEP_REVIEWING = "task-barcode-scanner";
+
 const AUTOMATION_OFF = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" };
 const AUTOMATION_ALL = { ...AUTOMATION_OFF, autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "on", autoMerge: "on" };
 /** What a write in a capture run changed: the install's values, the project's overrides, and each task's
@@ -309,6 +317,44 @@ const AUTO_APPROVED_SUMMARY = {
 };
 const AUTO_APPROVED_TASKS = [TASK_AUTO_CHECKS, TASK_AUTO_STOPPED, TASK_AUTO_HELD];
 
+// The phone states: a first review that asked for a fix and was not sent back yet, a clean approval, and a
+// review that is still running.
+const STEP_FINDINGS_RUN = {
+  id: "review-promo-1", revision: 1, round: 1, commitSha: REVIEW_RUN.commitSha,
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "changes_requested",
+  summary: "The banner shows, but it also shows after the promotion has ended.",
+  riskLevel: "medium", lane: "standard", effort: "standard",
+  findings: [
+    { severity: "blocker", file: "src/promo/Banner.tsx", line: 31, title: "The banner ignores the end date", detail: "Compare the end date with the shop's clock before showing it." },
+    { severity: "blocker", file: "src/promo/Banner.tsx", line: 54, title: "Dismissing it is not remembered", detail: "Save the dismissal, or it comes back on every page." },
+  ],
+  screenshots: [], messages: [], startedAt: ago(9), finishedAt: ago(7), error: null,
+};
+const STEP_FINDINGS_SUMMARY = {
+  id: STEP_FINDINGS_RUN.id, revision: 1, commitSha: STEP_FINDINGS_RUN.commitSha, model: STEP_FINDINGS_RUN.model, status: "completed",
+  verdict: "changes_requested", findingCount: 2, blockerCount: 2, warningCount: 0, nitCount: 0, round: 1,
+  stale: false, finishedAt: STEP_FINDINGS_RUN.finishedAt,
+};
+const STEP_APPROVED_RUN = {
+  id: "review-tracking-1", revision: 1, round: 1, commitSha: REVIEW_RUN.commitSha,
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "The tracking link opens the carrier's page for the right parcel, and an order without one says so.",
+  riskLevel: "low", lane: "standard", effort: "standard", findings: [],
+  screenshots: [], messages: [], startedAt: ago(8), finishedAt: ago(6), error: null,
+};
+const stepSummary = (run) => ({
+  id: run.id, revision: 1, commitSha: run.commitSha, model: run.model, status: run.status,
+  verdict: run.verdict, findingCount: 0, blockerCount: 0, warningCount: 0, nitCount: 0, round: 1,
+  stale: false, finishedAt: run.finishedAt,
+});
+const STEP_CONFLICT_RUN = { ...STEP_APPROVED_RUN, id: "review-tax-1", summary: "Tax is worked out per region and shown on its own line." };
+const STEP_REVIEWING_RUN = { ...STEP_APPROVED_RUN, id: "review-barcode-1", status: "running", verdict: null, summary: "", finishedAt: null };
+const STEP_RUNS = {
+  [TASK_STEP_FINDINGS]: STEP_FINDINGS_RUN, [TASK_STEP_APPROVED]: STEP_APPROVED_RUN,
+  [TASK_STEP_CONFLICT]: STEP_CONFLICT_RUN, [TASK_STEP_REVIEWING]: STEP_REVIEWING_RUN,
+};
+const STEP_TASKS = [TASK_STEP_UNREVIEWED, TASK_STEP_FINDINGS, TASK_STEP_APPROVED, TASK_STEP_CONFLICT, TASK_STEP_WAITING, TASK_STEP_REVIEWING];
+
 const REVIEW_SUMMARY = {
   id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
   verdict: "changes_requested", findingCount: 1, blockerCount: 1, warningCount: 0, nitCount: 0, round: 3,
@@ -402,6 +448,16 @@ const SESSIONS = [
     commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(28), autoBase: AUTOMATION_ALL, latestReview: AUTO_APPROVED_SUMMARY,
     automationStatus: { state: "held", detail: "UI files changed" },
   }),
+  session(TASK_STEP_UNREVIEWED, "Search suggestions", { commits: 2, lastCommitModel: MODELS[0].id, lastTurnAt: ago(5) }),
+  session(TASK_STEP_FINDINGS, "Promo banner", { commits: 2, lastCommitModel: MODELS[0].id, latestReview: STEP_FINDINGS_SUMMARY, lastTurnAt: ago(11) }),
+  session(TASK_STEP_APPROVED, "Order tracking link", { commits: 2, lastCommitModel: MODELS[0].id, latestReview: stepSummary(STEP_APPROVED_RUN), lastTurnAt: ago(10) }),
+  session(TASK_STEP_CONFLICT, "Tax by region", {
+    commits: 3, lastCommitModel: MODELS[0].id, latestReview: stepSummary(STEP_CONFLICT_RUN), lastTurnAt: ago(13),
+    pr: { number: 240, url: "https://example.com/orchard/pull/240", state: "open", base: "main", conflicted: true },
+  }),
+  // The task's last reply ended by asking the person something.
+  session(TASK_STEP_WAITING, "Shipping estimates", { commits: 0, lastTurnAt: ago(4), waitingFor: "Which carrier's rates should the estimate use?" }),
+  session(TASK_STEP_REVIEWING, "Barcode scanner", { commits: 2, lastCommitModel: MODELS[0].id, latestReview: stepSummary(STEP_REVIEWING_RUN), lastTurnAt: ago(3) }),
   session(TASK_OUTSIDE_MERGE, "Low-stock badges", { commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(14), outsideMerge: OUTSIDE_MERGE }),
   session(TASK_PLAN_DONE, "Order history page with reorder", {
     commits: 4, landed: true, done: true, branch: null, folder: null, completedAt: ago(2_900), lastTurnAt: ago(2_900),
@@ -455,7 +511,17 @@ const CONTEXT = {
   main: { used: 131_000, window: 200_000, basis: "gauge", model: MODELS[0].id, at: ago(30) },
 };
 
+const stepTalk = (key, asked, answered) => [
+  { id: `${key}-1`, role: "user", text: asked },
+  { id: `${key}-2`, role: "assistant", model: MODELS[0].id, text: answered },
+];
 const TRANSCRIPTS = {
+  [TASK_STEP_UNREVIEWED]: [...stepTalk("ss", "Suggest products as the shopper types in the search box.", "Suggestions appear after two letters, from the product names and categories, and the arrow keys move through them.\n\nThe list is capped at eight and closes on Escape."), { id: "ss-3", role: "notice", text: "Committed 4 files." }],
+  [TASK_STEP_FINDINGS]: [...stepTalk("pb", "Show a banner for the spring promotion at the top of the shop.", "The banner is in, with the promotion's dates read from the shop settings and a button to dismiss it."), { id: "pb-3", role: "notice", text: "Committed 3 files." }],
+  [TASK_STEP_APPROVED]: [...stepTalk("ot", "Add a tracking link to the order page.", "The order page links to the carrier's tracking page. An order that has not shipped says so in place of the link."), { id: "ot-3", role: "notice", text: "Committed 2 files." }],
+  [TASK_STEP_CONFLICT]: [...stepTalk("tr", "Work out tax by the shopper's region.", "Tax is looked up by region and shown on its own line in the order summary."), { id: "tr-3", role: "notice", text: "Committed 5 files." }],
+  [TASK_STEP_WAITING]: stepTalk("se", "Show a shipping estimate on the product page.", "I can show an estimate from the parcel's weight and the shopper's postcode, but the shop has two carriers set up and their rates differ.\n\nWhich carrier's rates should the estimate use?"),
+  [TASK_STEP_REVIEWING]: [...stepTalk("bs", "Let staff scan a barcode to find a product.", "Staff can scan with the device's camera from the stock page; an unknown code offers to create the product."), { id: "bs-3", role: "notice", text: "Committed 6 files." }],
   [TASK_REVIEW_MOVED_ON]: [
     { id: "rl-1", role: "user", text: "Add a printable return label to the order page." },
     { id: "rl-2", role: "assistant", model: MODELS[0].id, text: "The label prints from the order page and carries the shop's return address." },
@@ -534,7 +600,7 @@ const TRANSCRIPTS = {
 const UI_HEAD = "9d2f4a6c8e0b1d3f5a7c9e1b3d5f7a9c1e3b5d7f";
 
 function taskStatus(id) {
-  const row = SESSIONS.find((entry) => entry.id === id);
+  const row = listedSessions().find((entry) => entry.id === id);
   const project = { key: PROJECT, folder: "/work/orchard", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] };
   if (!row || row.kind === "project-chat" || row.draft) return { project, task: null };
   const ui = id === TASK_UI;
@@ -582,11 +648,15 @@ function taskStatus(id) {
 
 /** Unreviewed tasks whose review read agrees with their status read about the commit they are on. */
 const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TASK_CONFLICT_CHECK, TASK_REVIEW_MOVED_ON, TASK_REVIEW_LOOSE,
-  TASK_AUTO_REVIEWING, TASK_AUTO_CHECKS, TASK_AUTO_PAUSED, TASK_AUTO_STOPPED, TASK_AUTO_HELD];
+  TASK_AUTO_REVIEWING, TASK_AUTO_CHECKS, TASK_AUTO_PAUSED, TASK_AUTO_STOPPED, TASK_AUTO_HELD, ...STEP_TASKS];
 
 /** The task list as the Bridge sends it: each task with its resolved automation and its pause. */
 function listedSessions() {
-  return SESSIONS.map(({ autoBase, autoPaused, ...row }) => {
+  return SESSIONS.map(({ autoBase, autoPaused, ...listed }) => {
+    const row = listed.id === TASK_STEP_REVIEWING && stepScene.reviewFinished ? { ...listed, latestReview: stepSummary(finishedStepReview) }
+      : listed.id === TASK_STEP_APPROVED && stepScene.conflicted
+        ? { ...listed, pr: { number: 244, url: "https://example.com/orchard/pull/244", state: "open", base: "main", conflicted: true } }
+        : listed;
     if (row.kind !== "task" || row.draft || row.landed) return row;
     const paused = row.id in automationState.paused ? automationState.paused[row.id] : autoPaused;
     return { ...row, automation: resolvedAutomation(row.id, autoBase), ...(paused ? { automationPaused: paused } : {}) };
@@ -601,11 +671,11 @@ function reviewSnapshot(id) {
   const reviewed = id === TASK_REVIEWED;
   const ui = id === TASK_UI;
   return {
-    latest: reviewed ? REVIEW_RUN : id === TASK_CONFLICT_CHECK ? CONFLICT_CHECK_RUN
+    latest: reviewed ? REVIEW_RUN : id === TASK_STEP_REVIEWING && stepScene.reviewFinished ? finishedStepReview : STEP_RUNS[id] ? STEP_RUNS[id] : id === TASK_CONFLICT_CHECK ? CONFLICT_CHECK_RUN
       : id === TASK_REVIEW_MOVED_ON ? MOVED_ON_RUN : id === TASK_REVIEW_LOOSE ? LOOSE_RUN
       : AUTO_APPROVED_TASKS.includes(id) ? AUTO_APPROVED_RUN
       : id === TASK_AUTO_REVIEWING ? { ...AUTO_APPROVED_RUN, id: "review-notes-1", status: "running", verdict: null, summary: "", finishedAt: null } : null,
-    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1, REVIEW_ROUND_0] : id === TASK_CONFLICT_CHECK ? [CONFLICT_CHECK_RUN, CONFLICT_CHECK_ROUND_1]
+    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1, REVIEW_ROUND_0] : id === TASK_STEP_REVIEWING && stepScene.reviewFinished ? [finishedStepReview] : STEP_RUNS[id] ? [STEP_RUNS[id]] : id === TASK_CONFLICT_CHECK ? [CONFLICT_CHECK_RUN, CONFLICT_CHECK_ROUND_1]
       : id === TASK_REVIEW_MOVED_ON ? [MOVED_ON_RUN] : id === TASK_REVIEW_LOOSE ? [LOOSE_RUN]
       : AUTO_APPROVED_TASKS.includes(id) ? [AUTO_APPROVED_RUN]
       : id === TASK_AUTO_REVIEWING ? [{ ...AUTO_APPROVED_RUN, id: "review-notes-1", status: "running", verdict: null, summary: "", finishedAt: null }] : [],
@@ -761,8 +831,20 @@ function cliUpdates() {
 const ndjson = (events) => ({ body: events.map((event) => JSON.stringify(event)).join("\n") + "\n", contentType: "application/x-ndjson" });
 
 /** The Bridge's answer to one request, or null when the fixtures have none. */
+/** Every write the page asked for since the last reset, as `path` and the body sent: what a tap really did. */
+const posted = [];
+/** The review of the "Barcode scanner" task: running until a state says it has finished. */
+const stepScene = { reviewFinished: false, conflicted: false };
+export function resetStepScene() {
+  posted.length = 0;
+  stepScene.reviewFinished = false;
+  stepScene.conflicted = false;
+}
+const finishedStepReview = { ...STEP_REVIEWING_RUN, status: "completed", verdict: "approve", summary: "A scan finds the product, and an unknown code offers to create it.", finishedAt: ago(0) };
+
 export function answerRequest(method, url, postData) {
   const path = url.pathname.replace(/^\/chat(?=\/)/, "");
+  if (method === "POST") posted.push({ path, body: postData ?? "" });
   const query = url.searchParams;
   const id = query.get("session") ?? "main";
   const known = query.get("project") === PROJECT;
@@ -918,13 +1000,124 @@ const PHONE = { width: 384, height: 832, phone: true };
 async function phoneTab(page, label) {
   await page.waitFor(".phone-pane-bar");
   const pressed = await page.evaluate(`(() => {
-    const tab = [...document.querySelectorAll(".phone-pane-tab")].find((el) => el.textContent.trim() === ${JSON.stringify(label)});
+    const tab = ${PHONE_TAB}(${JSON.stringify(label)});
     if (!tab || tab.disabled) return false;
     tab.click();
     return true;
   })()`);
   if (!pressed) throw new Error(`The phone bar has no "${label}" to press.`);
 }
+
+/** A finger on whatever the expression finds. */
+async function tapFound(page, find, what) {
+  const found = await page.evaluate(`(() => {
+    document.querySelectorAll("[data-review-tap]").forEach((el) => el.removeAttribute("data-review-tap"));
+    const el = ${find};
+    if (!el || el.disabled) return false;
+    el.setAttribute("data-review-tap", "");
+    return true;
+  })()`);
+  if (!found) throw new Error(`Nothing to tap: ${what}.`);
+  await page.tap("[data-review-tap]");
+}
+const tapPhoneTab = (page, label) => tapFound(page, `${PHONE_TAB}(${JSON.stringify(label)})`, `the bar's ${label}`);
+
+/** Opens a task from the list with a finger, the way it is opened on a phone. */
+async function tapTask(page, title) {
+  await tapPhoneTab(page, "Tasks");
+  await page.waitFor(".project-chat-session");
+  await tapFound(page, `[...document.querySelectorAll(".project-chat-session")]
+    .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)})`, `the task "${title}"`);
+  await page.settle();
+}
+
+/** What the next-step bar above the message box shows, and whether it sits where it should. */
+async function stepBar(page) {
+  await page.settle();
+  return page.evaluate(`(() => {
+    const bar = document.querySelector("[data-testid='phone-next-step']");
+    if (!bar || !bar.getClientRects().length) return null;
+    const box = bar.getBoundingClientRect();
+    const composer = document.querySelector(".project-chat-shell .project-chat-composer").getBoundingClientRect();
+    const transcript = document.querySelector(".project-chat-shell .project-chat-transcript").getBoundingClientRect();
+    const buttons = [...bar.querySelectorAll("button")].map((el) => el.getBoundingClientRect());
+    const faults = [];
+    if (box.bottom > composer.top + 1) faults.push("it overlaps the message box");
+    if (box.top < transcript.bottom - 1) faults.push("it covers the conversation");
+    if (box.left < 0 || box.right > innerWidth + 1) faults.push("it is wider than the screen");
+    if (buttons.some((b) => b.height < 44 || b.width < 44)) faults.push("a button is smaller than 44 px");
+    if (document.documentElement.scrollWidth > innerWidth + 1) faults.push("the page scrolls sideways");
+    return {
+      kind: bar.dataset.kind, tone: bar.dataset.tone, compact: bar.dataset.compact === "true", height: Math.round(box.height),
+      words: bar.querySelector(".phone-next-step-state").textContent.trim(),
+      detail: bar.querySelector(".phone-next-step-detail")?.textContent.trim() ?? "",
+      label: bar.querySelector("[data-testid='phone-next-step-action']")?.textContent.trim() ?? "",
+      details: Boolean(bar.querySelector("[data-testid='phone-next-step-details']")),
+      faults,
+    };
+  })()`);
+}
+
+/** The bar says these words, offers this button and sits clear of the message box and the conversation. */
+async function expectStepBar(page, want) {
+  const bar = await stepBar(page);
+  if (!bar) throw new Error("There is no next-step bar above the message box.");
+  for (const [key, value] of Object.entries(want)) {
+    if (bar[key] !== value) throw new Error(`The next-step bar's ${key} is ${JSON.stringify(bar[key])}, not ${JSON.stringify(value)}.`);
+  }
+  if (bar.faults.length) throw new Error(`The next-step bar: ${bar.faults.join("; ")}.`);
+  return bar;
+}
+
+/** The bar's badges: the number on Tasks, which is the list's own Needs you count, and the dot on Details. */
+async function expectBadges(page, { details }) {
+  const seen = await page.evaluate(`(() => ({
+    tasks: document.querySelector("[data-testid='phone-badge-tasks']")?.textContent.trim() ?? "",
+    details: Boolean(document.querySelector("[data-testid='phone-badge-details']")),
+    list: [...document.querySelectorAll(".project-chat-filter-pill")].find((el) => el.textContent.includes("Needs you"))
+      ?.querySelector(".project-chat-filter-count")?.textContent.trim() ?? "",
+    said: [...document.querySelectorAll(".phone-pane-tab")].map((el) => el.textContent.trim()).join(" | "),
+  }))()`);
+  if (!seen.tasks || seen.tasks !== seen.list) throw new Error(`The Tasks badge reads "${seen.tasks}" and the list's Needs you count "${seen.list}".`);
+  // The whole number is inside the badge, on one line.
+  const cut = await page.evaluate(`(() => {
+    const badge = document.querySelector("[data-testid='phone-badge-tasks']");
+    const range = document.createRange();
+    range.selectNodeContents(badge);
+    const text = range.getBoundingClientRect();
+    const box = badge.getBoundingClientRect();
+    return text.height > box.height + 1 || text.right > box.right + 1 || text.left < box.left - 1;
+  })()`);
+  if (cut) throw new Error(`The Tasks badge does not show all of "${seen.tasks}".`);
+  if (seen.details !== details) throw new Error(`The Details badge is ${seen.details ? "shown" : "not shown"}.`);
+  if (!/tasks? needs? you/.test(seen.said)) throw new Error(`The Tasks badge has no words for a screen reader: ${seen.said}.`);
+}
+
+/** Arrived in Details: it is the pane on screen, and this button can be pressed without scrolling or opening anything. */
+async function expectArrival(page, buttonSelector, section) {
+  await page.waitFor(buttonSelector);
+  await onePhonePane(page, ".project-chat-details");
+  const fault = await page.evaluate(`(() => {
+    const button = document.querySelector(${JSON.stringify(buttonSelector)});
+    const box = button.getBoundingClientRect();
+    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    if (box.height < 1 || box.top < 0 || box.bottom > bar.top) return "the button is not on screen (top " + Math.round(box.top) + ", bottom " + Math.round(box.bottom) + ", bar at " + Math.round(bar.top) + ")";
+    if (box.height < 44) return "the button is " + Math.round(box.height) + " px high";
+    const sections = [...document.querySelectorAll(".right-rail-section")];
+    const at = sections.find((el) => el.dataset.recommendedSection === "true");
+    if (!at || at.dataset.sectionId !== ${JSON.stringify(section)}) return "the open section is " + (at?.dataset.sectionId ?? "none");
+    if (at.dataset.collapsed === "true") return "the section is folded";
+    if (sections[0] !== at) return "the section is not first";
+    return "";
+  })()`);
+  if (fault) throw new Error(`Arriving in Details: ${fault}.`);
+}
+
+/** The writes the page asked for that match, since the page was opened. */
+const postedTo = (path, includes = "") => posted.filter((entry) => entry.path === path && entry.body.includes(includes)).length;
+
+const PHONE_TAB = `((label) => [...document.querySelectorAll(".phone-pane-tab")].find((el) => el.querySelector(":scope > span:not(.phone-pane-tab-icon):not(.phone-visually-hidden)")?.textContent.trim() === label))`;
+const STEP_STORAGE = { "meridian.taskDetailsOpen": "0" };
 
 /** On a phone exactly one pane is on screen, between the title bar and the bar, and nothing scrolls sideways. */
 async function onePhonePane(page, shown) {
@@ -982,6 +1175,15 @@ async function openTask(page, title) {
     return true;
   })()`);
   if (!clicked) throw new Error(`No task row reads "${title}".`);
+}
+
+/** Types into the task's message box the way a keyboard does, without sending. */
+async function typeMessage(page, text) {
+  await page.evaluate(`(() => {
+    const input = document.querySelector(".project-chat-shell textarea[aria-label='Message']");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(text)});
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
 }
 
 /**
@@ -1190,8 +1392,9 @@ export const SHOTS = [
       await phoneTab(page, "Tasks");
       await page.waitFor(".project-chat-session");
       await onePhonePane(page, ".project-chat-sessions");
-      // Opening a task from the list goes to its conversation, and the list can be come back to.
-      await openTask(page, "Checkout: Cart API");
+      // Opening a task from the list goes to its conversation when nothing is waiting in Details, and the
+      // list can be come back to.
+      await openTask(page, "Shipping estimates");
       await page.waitFor(".project-chat-transcript");
       await onePhonePane(page, ".project-chat-shell");
       await phoneTab(page, "Tasks");
@@ -1224,6 +1427,316 @@ export const SHOTS = [
           ? Math.round(box.left) + "," + Math.round(box.right) + "," + Math.round(box.bottom) : "";
       })()`);
       if (off) throw new Error(`The Quick Task sheet is at left,right,bottom ${off} on a ${PHONE.width}×${PHONE.height} screen.`);
+    },
+  },
+  {
+    // The next step of a task, on a phone. Picked from the list, a task whose step is a button in Details
+    // opens there, on that button; its conversation says the same in a bar above the message box.
+    file: "50-phone-step-needs-review.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Search suggestions");
+      await expectArrival(page, "[data-testid='review-run-btn']", "review");
+      await tapPhoneTab(page, "Chat");
+      await onePhonePane(page, ".project-chat-shell");
+      await expectStepBar(page, { kind: "action", words: "Not reviewed · 2 commits", label: "Run Review", tone: "attention", details: true });
+      await tapPhoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await expectBadges(page, { details: true });
+      // The task's row says the same words as the bar.
+      const row = await page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
+        .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Search suggestions")?.textContent ?? ""`);
+      if (!row.includes("Not reviewed · 2 commits")) throw new Error(`The task's row reads "${row}".`);
+      await tapPhoneTab(page, "Chat");
+      // One tap on the bar starts the review: the same request the button in Details makes.
+      await page.tap("[data-testid='phone-next-step-action']");
+      await page.settle();
+      if (postedTo("/project-chat/review/start", "task-search-suggestions") !== 1) throw new Error("A tap on Run Review in the bar did not start one review.");
+      await expectStepBar(page, { words: "Not reviewed · 2 commits" });
+    },
+  },
+  {
+    // Findings to send: the bar's button drafts them in the message box, which is right under it.
+    file: "51-phone-step-findings.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Promo banner");
+      await expectArrival(page, "[data-testid='review-lifecycle-send-back-btn']", "review");
+      await tapPhoneTab(page, "Chat");
+      // Red: the review left blockers open.
+      await expectStepBar(page, { kind: "action", words: "Changes requested", label: "Send findings to task", tone: "failed" });
+      await page.tap("[data-testid='phone-next-step-action']");
+      await page.settle();
+      const draft = await page.evaluate(`document.querySelector(".project-chat-shell textarea[aria-label='Message']").value`);
+      if (!draft.includes("The banner ignores the end date")) throw new Error(`The message box holds "${draft.slice(0, 120)}".`);
+      await onePhonePane(page, ".project-chat-shell");
+    },
+  },
+  {
+    // An approval, with the Pull Request section folded by the person on some earlier task. Arriving in
+    // Details shows Ship & Merge at once: the section is open and first, and the saved fold is untouched.
+    file: "52-phone-step-approved-details.png",
+    ...PHONE,
+    storage: { ...STEP_STORAGE, "meridian.rightPanelSections": JSON.stringify({ collapsed: { pr: true }, weights: {} }) },
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Order tracking link");
+      await expectArrival(page, "[data-testid='pr-ship-btn']", "pr");
+      const saved = await page.evaluate(`localStorage.getItem("meridian.rightPanelSections")`);
+      if (!JSON.parse(saved).collapsed.pr) throw new Error("Opening the section for the recommendation changed the saved fold.");
+      // Folded again by hand, it stays folded, and the bar still leads back to it in one tap.
+      await page.tap("[data-testid='right-rail-toggle-pr']");
+      await page.settle();
+      if (await page.evaluate(`document.querySelector("[data-testid='right-rail-section-pr']").dataset.collapsed`) !== "true") throw new Error("The section did not fold by hand.");
+      await tapPhoneTab(page, "Chat");
+      await tapPhoneTab(page, "Details");
+      await expectArrival(page, "[data-testid='pr-ship-btn']", "pr");
+    },
+  },
+  {
+    file: "53-phone-step-approved.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Order tracking link");
+      await expectArrival(page, "[data-testid='pr-ship-btn']", "pr");
+      await tapPhoneTab(page, "Chat");
+      await expectStepBar(page, { kind: "action", words: "Approved · ready to merge", label: "Ship & Merge", tone: "ready", details: true });
+      // The Details control beside the button lands on the same section, and Chat is one tap back.
+      await page.tap("[data-testid='phone-next-step-details']");
+      await expectArrival(page, "[data-testid='pr-ship-btn']", "pr");
+      await tapPhoneTab(page, "Chat");
+      await page.tap("[data-testid='phone-next-step-action']");
+      await page.settle();
+      if (postedTo("/project-chat/pr", "\"merge\":true") !== 1) throw new Error("A tap on Ship & Merge in the bar did not ask for one merge.");
+      await expectStepBar(page, { words: "Approved · ready to merge", label: "Ship & Merge" });
+    },
+  },
+  {
+    file: "54-phone-step-conflict.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Tax by region");
+      await expectArrival(page, "[data-testid='pr-resolve-btn']", "pr");
+      await tapPhoneTab(page, "Chat");
+      await expectStepBar(page, { kind: "action", words: "PR #240 · conflict", label: "Resolve conflicts", tone: "failed" });
+    },
+  },
+  {
+    // A decision has several choices, so the bar's button opens Details at the decision card.
+    file: "55-phone-step-decision.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Checkout: Cart API");
+      await page.waitFor("[data-testid='review-decision-actions']");
+      await onePhonePane(page, ".project-chat-details");
+      await tapPhoneTab(page, "Chat");
+      await expectStepBar(page, { kind: "details", label: "Decide", tone: "failed", details: false });
+      await page.tap("[data-testid='phone-next-step-action']");
+      await page.waitFor("[data-testid='review-decision-actions']");
+      await onePhonePane(page, ".project-chat-details");
+      const fault = await page.evaluate(`(() => {
+        const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect().top;
+        const first = document.querySelector("[data-testid='decision-targeted-fix']").getBoundingClientRect();
+        if (first.top < 0 || first.bottom > bar) return "its first choice is not on screen on arrival";
+        // Every choice is reached by scrolling the page, never cut off inside a box of its own.
+        const card = document.querySelector(".project-chat-recommendation-rail-top");
+        if (card.scrollHeight > card.clientHeight + 1) return "the card scrolls inside itself";
+        const last = document.querySelector("[data-testid='decision-stop-rethink']");
+        last.scrollIntoView({ block: "nearest" });
+        const box = last.getBoundingClientRect();
+        const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        if (box.bottom > bar + 1 || !last.contains(top)) return "its last choice cannot be brought on screen";
+        return "";
+      })()`);
+      if (fault) throw new Error(`The decision card on a phone: ${fault}.`);
+      await page.evaluate(`document.querySelector(".project-chat-details-body").scrollTo(0, 0)`);
+      await page.settle();
+    },
+  },
+  {
+    // The task asked something: it opens on its conversation, and the bar's button puts the cursor in the message box.
+    file: "56-phone-step-waiting.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Shipping estimates");
+      await onePhonePane(page, ".project-chat-shell");
+      await expectStepBar(page, { kind: "chat", words: "Waiting for your answer", detail: "Which carrier's rates should the estimate use?", label: "Reply", details: true });
+      // Its row in the list says the same.
+      await tapPhoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      const row = await page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
+        .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Shipping estimates")?.querySelector(".project-chat-task-stand .phone-only")?.getClientRects().length ?? 0`);
+      if (!row) throw new Error("The waiting task's row does not say it is waiting for an answer.");
+      await tapPhoneTab(page, "Chat");
+      if (await page.evaluate(`Boolean(document.querySelector("[data-testid='phone-badge-details']"))`)) throw new Error("Details has a badge for a step that is in the conversation.");
+      await page.tap("[data-testid='phone-next-step-action']");
+      if (!(await page.evaluate(`document.activeElement?.matches(".project-chat-shell textarea")`))) throw new Error("Reply did not put the cursor in the message box.");
+      await page.evaluate(`document.activeElement.blur()`);
+    },
+  },
+  {
+    // A review is running: said quietly, with nothing to press.
+    file: "57-phone-step-reviewing.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Barcode scanner");
+      await onePhonePane(page, ".project-chat-shell");
+      await expectStepBar(page, { kind: "quiet", words: "Reviewing…", label: "", details: false, tone: "active" });
+    },
+  },
+  {
+    // The keyboard is up, so the screen is shorter: the bar is one line and the message box keeps its room.
+    file: "58-phone-step-keyboard.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Order tracking link");
+      await tapPhoneTab(page, "Chat");
+      const tall = await expectStepBar(page, { compact: false });
+      await page.tap(".project-chat-shell textarea[aria-label='Message']");
+      const size = await page.evaluate(`({ width: innerWidth, height: innerHeight })`);
+      await page.viewport(size.width, size.height - 330);
+      const short = await expectStepBar(page, { compact: true, words: "Approved · ready to merge", label: "Ship & Merge" });
+      if (short.height > 56 || short.height >= tall.height) throw new Error(`With the keyboard up the bar is ${short.height} px high (${tall.height} px without).`);
+    },
+  },
+  {
+    // A review finishes while the person is typing: nothing moves under them. The bar and the badge say it.
+    file: "59-phone-step-review-done-typing.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Barcode scanner");
+      await expectStepBar(page, { kind: "quiet", words: "Reviewing…" });
+      await typeMessage(page, "Also read the code from a photo");
+      stepScene.reviewFinished = true;
+      await page.waitFor("[data-testid='phone-next-step-action']");
+      await onePhonePane(page, ".project-chat-shell");
+      await expectStepBar(page, { kind: "action", words: "Approved · ready to merge", label: "Ship & Merge" });
+      if (!(await page.evaluate(`Boolean(document.querySelector("[data-testid='phone-badge-details']"))`))) throw new Error("Details has no badge for the finished review.");
+      // Once per event: with the message box emptied the pane still does not change for that review.
+      await typeMessage(page, "");
+      await new Promise((done) => setTimeout(done, 5000));
+      await onePhonePane(page, ".project-chat-shell");
+      await typeMessage(page, "Also read the code from a photo");
+    },
+  },
+  {
+    // A review finishes while its conversation is only being looked at: Details is shown, at the result.
+    file: "60-phone-step-review-done.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Barcode scanner");
+      await expectStepBar(page, { kind: "quiet", words: "Reviewing…" });
+      // The finger is off the screen for a moment before the review ends.
+      await new Promise((done) => setTimeout(done, 1200));
+      stepScene.reviewFinished = true;
+      await page.waitFor(".project-chat-workspace[data-phone-pane='details']");
+      await expectArrival(page, "[data-testid='pr-ship-btn']", "pr");
+      const told = await page.evaluate(`document.querySelector("[data-testid='phone-announcement']").textContent`);
+      if (!told.includes("Review finished")) throw new Error(`The switch was announced as "${told}".`);
+      // Gone back to the conversation, the person is left there: the same review does not switch again.
+      await tapPhoneTab(page, "Chat");
+      await new Promise((done) => setTimeout(done, 5000));
+      await onePhonePane(page, ".project-chat-shell");
+      await expectStepBar(page, { kind: "action", label: "Ship & Merge" });
+    },
+  },
+  {
+    // A pull request that becomes conflicted while its conversation is on screen switches to Details too.
+    file: "61-phone-step-conflict-arrives.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Order tracking link");
+      await tapPhoneTab(page, "Chat");
+      await expectStepBar(page, { label: "Ship & Merge" });
+      await new Promise((done) => setTimeout(done, 1200));
+      stepScene.conflicted = true;
+      await page.waitFor(".project-chat-workspace[data-phone-pane='details']");
+      await page.waitFor("[data-testid='pr-resolve-btn']");
+      await onePhonePane(page, ".project-chat-details");
+    },
+  },
+  {
+    // Several tasks one after another on one page, as a person goes through a list: each opens where its
+    // step is, and the bar's own Details button still leads to Details after the tasks before it.
+    file: "63-phone-step-several-tasks.png",
+    ...PHONE,
+    storage: {},
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Search suggestions");
+      await expectArrival(page, "[data-testid='review-run-btn']", "review");
+      await tapPhoneTab(page, "Chat");
+      await expectStepBar(page, { label: "Run Review" });
+      await tapTask(page, "Promo banner");
+      await expectArrival(page, "[data-testid='review-lifecycle-send-back-btn']", "review");
+      await tapPhoneTab(page, "Chat");
+      await page.tap("[data-testid='phone-next-step-action']");
+      await page.settle();
+      await tapTask(page, "Order tracking link");
+      await expectArrival(page, "[data-testid='pr-ship-btn']", "pr");
+      await tapPhoneTab(page, "Chat");
+      await expectStepBar(page, { label: "Ship & Merge" });
+      await page.tap("[data-testid='phone-next-step-details']");
+      await expectArrival(page, "[data-testid='pr-ship-btn']", "pr");
+    },
+  },
+  {
+    // Above phone width too: the recommended button is never inside a folded section. Pull Request was
+    // folded on some earlier task; an approved task shows it open, and the saved fold is left as it was.
+    file: "62-details-recommended-section-open.png",
+    storage: { "meridian.rightPanelSections": JSON.stringify({ collapsed: { pr: true, review: true }, weights: {} }) },
+    async prepare(page) {
+      await openTask(page, "Order tracking link");
+      await page.waitFor("[data-testid='pr-ship-btn']");
+      await page.settle();
+      const seen = await page.evaluate(`(() => {
+        const box = document.querySelector("[data-testid='pr-ship-btn']").getBoundingClientRect();
+        return {
+          shown: box.height > 0 && box.top >= 0 && box.bottom <= innerHeight,
+          pr: document.querySelector("[data-testid='right-rail-section-pr']").dataset.collapsed,
+          review: document.querySelector("[data-testid='right-rail-section-review']").dataset.collapsed,
+          saved: localStorage.getItem("meridian.rightPanelSections"),
+          bar: document.querySelector("[data-testid='phone-next-step']")?.getClientRects().length ?? 0,
+        };
+      })()`);
+      if (!seen.shown || seen.pr !== "false") throw new Error("Ship & Merge is inside a folded Pull Request section.");
+      if (seen.review !== "true") throw new Error("A section with nothing recommended in it was opened.");
+      if (!JSON.parse(seen.saved).collapsed.pr) throw new Error("The saved fold was changed.");
+      if (seen.bar) throw new Error("The phone's next-step bar shows above phone width.");
     },
   },
   {

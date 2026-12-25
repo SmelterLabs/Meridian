@@ -803,6 +803,10 @@ export function ProjectSidebar({
               const standText = isMain
                 ? [status.label, projectChatTabCount > 1 ? `${projectChatTabCount} tabs` : ""].filter(Boolean).join(" · ")
                 : taskStatusText(status, row.commits);
+              // A phone's bar above the message box says a task is waiting for an answer; its row there says
+              // the same. Wider screens keep the row's words as they are.
+              const phoneStand = !isMain && !row.running && row.waitingFor?.trim() && (status.kind === "idle" || status.kind === "replied")
+                ? "Waiting for your answer" : null;
               const entry = seriesIndex.get(row);
               const displayTitle = entry ? `${entry.step.name}: ${entry.step.description}` : opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);
@@ -921,7 +925,9 @@ export function ProjectSidebar({
                         {standText && (
                           <>
                             {(showProjectBadge || row.model) && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
-                            <span className="project-chat-task-stand" title={status.detail ?? standText} data-kind={status.kind} data-review={isMain ? undefined : status.review}>{!isMain && !checked && automationActive(row) && <span className="project-chat-auto-mark" data-testid="task-auto-mark" role="img" aria-label="Automation is on for this task" title="Automation is on for this task" />}{standText}</span>
+                            <span className="project-chat-task-stand" title={status.detail ?? standText} data-kind={status.kind} data-review={isMain ? undefined : status.review}>{!isMain && !checked && automationActive(row) && <span className="project-chat-auto-mark" data-testid="task-auto-mark" role="img" aria-label="Automation is on for this task" title="Automation is on for this task" />}{phoneStand
+                              ? <><span className="phone-hidden">{standText}</span><span className="phone-only" title={row.waitingFor}>{phoneStand}</span></>
+                              : standText}</span>
                           </>
                         )}
                       </span>

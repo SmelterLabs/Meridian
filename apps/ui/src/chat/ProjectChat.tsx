@@ -40,7 +40,12 @@ import { getDingEnabled, playDing } from "../sound/ding";
 import { extractSubagents, type LiveSubagent } from "./subagents";
 import { AddProjectDialog } from "./AddProjectDialog";
 import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
-import { TaskDetailsDrawer, type LiveRowChecks } from "./DetailsRail";
+import { TaskDetailsDrawer, type DetailsArrival, type LiveRowChecks } from "./DetailsRail";
+import { PhoneNextStepBar, useKeyboardOpen, usePhoneScreen } from "./PhoneNextStepBar";
+import {
+  createPhoneArrivalTracker, phoneNextStep, phoneOpenDestination, phoneSwitchBlocked, probePhoneBusy, stepInDetails,
+  type ChatTarget, type DetailsSection, type DetailsStepFacts,
+} from "./phoneNextStep";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
 import { QuickTaskPopover, clearQuickTask, isQuickTaskShortcut, quickTaskTarget } from "./QuickTaskPopover";
 import { PhonePaneBar, type PhonePane } from "./PhonePaneBar";
@@ -213,6 +218,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const [detailsOpen, setDetailsOpen] = useState(() => localStorage.getItem(TASK_DETAILS_OPEN_KEY) === "1");
   // A phone shows one pane at a time (`PhonePaneBar`). It opens on the conversation, as a reload does.
   const [phonePane, setPhonePane] = useState<PhonePane>("chat");
+  const phone = usePhoneScreen();
+  const keyboardOpen = useKeyboardOpen(phone);
+  // What Details recommends for the open task, for the bar above the message box on a phone.
+  const [detailsStep, setDetailsStep] = useState<DetailsStepFacts | null>(null);
+  const runRecommendedRef = useRef<(() => boolean) | null>(null);
+  const [detailsArrival, setDetailsArrival] = useState<DetailsArrival>({ nonce: 0 });
+  const [phoneAnnouncement, setPhoneAnnouncement] = useState("");
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const stored = Number(localStorage.getItem(TASK_SIDEBAR_WIDTH_KEY));
     return stored >= 210 && stored <= 460 ? stored : 272;
@@ -430,6 +443,81 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       getDingEnabled(),
     );
   }, [projects, sessionsByProject, taskReadMap, draftProjectKey, activeProjectKey, activeSessionId]);
+  // A phone shows one pane, so the next step of the open task is said above the message box, and the pane
+  // changes by itself only where that cannot interrupt (`phoneNextStep.ts` has the rules).
+  const openTaskRow = draftProjectKey === null && activeProject && currentTask && !isProjectChatSession(currentTask) && !currentTask.draft
+    ? currentTask : undefined;
+  const nextStep = phone && openTaskRow
+    ? phoneNextStep({ row: openTaskRow, details: detailsStep?.sessionKey === activeConversationKey ? detailsStep : null })
+    : null;
+  const needsYouCount = useMemo(() => {
+    if (!phone || !projects) return 0;
+    const activeRow = draftProjectKey === null && activeProjectKey ? { projectKey: activeProjectKey, sessionId: activeSessionId } : null;
+    let count = 0;
+    for (const waiting of needsYouStates(projects.map((proj) => proj.key), sessionsByProject, taskReadMap, activeRow).values()) {
+      if (waiting) count++;
+    }
+    return count;
+  }, [phone, projects, sessionsByProject, taskReadMap, draftProjectKey, activeProjectKey, activeSessionId]);
+  const goToDetails = useCallback((section: DetailsSection | null = null) => {
+    setPhonePane("details");
+    setDetailsArrival((prev) => ({ nonce: prev.nonce + 1, section }));
+  }, []);
+  // A finger on the page: the pane is not changed under it.
+  const touchRef = useRef({ touching: false, lastMovedAt: 0 });
+  useEffect(() => {
+    if (!phone || typeof window === "undefined") return;
+    const down = () => { touchRef.current = { touching: true, lastMovedAt: Date.now() }; };
+    const up = () => { touchRef.current = { touching: false, lastMovedAt: Date.now() }; };
+    const moved = () => { touchRef.current.lastMovedAt = Date.now(); };
+    const options = { capture: true, passive: true } as const;
+    window.addEventListener("touchstart", down, options);
+    window.addEventListener("touchmove", moved, options);
+    window.addEventListener("touchend", up, options);
+    window.addEventListener("touchcancel", up, options);
+    window.addEventListener("wheel", moved, options);
+    return () => {
+      window.removeEventListener("touchstart", down, options);
+      window.removeEventListener("touchmove", moved, options);
+      window.removeEventListener("touchend", up, options);
+      window.removeEventListener("touchcancel", up, options);
+      window.removeEventListener("wheel", moved, options);
+    };
+  }, [phone]);
+  const phoneArrivalRef = useRef<ReturnType<typeof createPhoneArrivalTracker> | null>(null);
+  const phoneViewRef = useRef({ phone, pane: phonePane, keyboardOpen });
+  phoneViewRef.current = { phone, pane: phonePane, keyboardOpen };
+  useEffect(() => {
+    const tracker = phoneArrivalRef.current ??= createPhoneArrivalTracker();
+    // Read on every width, so a window narrowed to a phone's does not take old news for new.
+    const arrived = tracker.update(openTaskRow ? activeConversationKey : null, openTaskRow);
+    const view = phoneViewRef.current;
+    // Only while that task's conversation is what the person is looking at.
+    if (!arrived || !view.phone || view.pane !== "chat") return;
+    const busy = phoneSwitchBlocked(probePhoneBusy(workspaceRef.current, { keyboardOpen: view.keyboardOpen, ...touchRef.current }));
+    if (busy) return;
+    goToDetails(arrived.section);
+    setPhoneAnnouncement(arrived.announcement);
+  }, [openTaskRow, activeConversationKey, goToDetails]);
+  const focusChatTarget = (target: ChatTarget) => {
+    const root = workspaceRef.current;
+    if (!root) return;
+    const smooth = { behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" } as const;
+    if (target === "composer") {
+      root.querySelector<HTMLTextAreaElement>(".project-chat-shell textarea")?.focus();
+      return;
+    }
+    const region = root.querySelector<HTMLElement>(target === "approval" ? ".project-chat-approval" : '[data-testid="plan-progress-track"]');
+    region?.scrollIntoView?.(smooth);
+    region?.querySelector<HTMLElement>("button:not([disabled])")?.focus({ preventScroll: true });
+  };
+  const actOnNextStep = () => {
+    if (!nextStep || nextStep.kind === "quiet") return;
+    if (nextStep.kind === "chat") focusChatTarget(nextStep.target);
+    // The button in Details is pressed, so its confirmations and refusals are its own. If it has gone in
+    // the meantime, Details is opened where it was.
+    else if (nextStep.kind === "details" || !runRecommendedRef.current?.()) goToDetails(nextStep.section);
+  };
   const activeActivityRef = useRef<{ sessionId: string; messageCount: number; running: boolean }>({
     sessionId: "", messageCount: 0, running: false,
   });
@@ -1179,10 +1267,23 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
 
   const detailsAvailable = draftProjectKey === null && Boolean(activeProject);
   // Details that is closed, or has nothing to describe, is not a screen to be on.
-  const shownPhonePane: PhonePane = phonePane === "details" && !(detailsAvailable && detailsOpen) ? "chat" : phonePane;
+  // A phone keeps Details mounted behind the conversation: it is where the next step is read from, and one
+  // tap away. Wider screens mount it only while it is open, as before.
+  const detailsMounted = detailsAvailable && (detailsOpen || phone);
+  const shownPhonePane: PhonePane = phonePane === "details" && !detailsMounted ? "chat" : phonePane;
+  // On a phone the header's Details button goes to Details; elsewhere it shows and hides the panel.
+  const pressDetailsButton = phone ? () => { showDetails(true); goToDetails(); } : toggleDetails;
+  /** A task picked from the list opens where its next step is. */
+  const openTaskPane = (projectKey: string, sessionId: string) => {
+    const destination = phone
+      ? phoneOpenDestination(sessionsByProject[projectKey]?.find((row) => row.id === sessionId))
+      : { pane: "chat" as const };
+    if (destination.pane === "details") goToDetails(destination.section);
+    else setPhonePane("chat");
+  };
 
   return (
-    <div className="project-chat-workspace" data-phone-pane={shownPhonePane} onContextMenu={sessionMenu.onContextMenu}>
+    <div ref={workspaceRef} className="project-chat-workspace" data-phone-pane={shownPhonePane} onContextMenu={sessionMenu.onContextMenu}>
       <ProjectSidebar
         quickDockRef={setQuickDock}
         projects={projects}
@@ -1199,7 +1300,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         chatAttention={chatAttention}
         taskReadMap={taskReadMap}
         onResizeWidth={setSidebarWidth}
-        onSelectTask={(...task) => { selectTask(...task); setPhonePane("chat"); }}
+        onSelectTask={(...task) => { selectTask(...task); openTaskPane(task[0], task[1]); }}
         onOpenNewTask={(...target) => { openNewTask(...target); setPhonePane("chat"); }}
         onOpenQuickTask={(projectKey) => openQuickTask({ kind: "row", projectKey })}
         onRenameTask={(proj, row) => void renameTask(proj, row)}
@@ -1254,7 +1355,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
               aria-pressed={detailsOpen}
               aria-label={detailsOpen ? "Hide task details" : "Show task details"}
               title={detailsOpen ? "Hide task details" : "Show task details & project status"}
-              onClick={toggleDetails}
+              onClick={pressDetailsButton}
             >
               <IconPanelRight />
             </button>
@@ -1281,6 +1382,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           composerInsert={composerInsert?.key === activeConversationKey ? composerInsert : undefined}
           onComposerInsertConsumed={handleComposerInsertConsumed}
           onSessionContextMenu={sessionMenu.onContextMenu}
+          composerNotice={nextStep ? (
+            <PhoneNextStepBar
+              step={nextStep}
+              compact={keyboardOpen}
+              onAct={actOnNextStep}
+              onDetails={() => goToDetails(nextStep.kind === "action" ? nextStep.section : null)}
+            />
+          ) : undefined}
           headerTabs={isViewingProjectChat ? (
             <ProjectChatTabs
               tabs={projectChatTabs}
@@ -1299,14 +1408,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
               aria-pressed={detailsOpen}
               aria-label={detailsOpen ? "Hide task details" : "Show task details"}
               title={detailsOpen ? "Hide task details" : "Show task details & project status"}
-              onClick={toggleDetails}
+              onClick={pressDetailsButton}
             >
               <IconPanelRight />
             </button>
           )}
         />
       )}
-      {detailsAvailable && detailsOpen && activeProject && (
+      {detailsMounted && activeProject && (
         <TaskDetailsDrawer
           project={activeProject}
           sessionId={activeSessionId}
@@ -1316,11 +1425,15 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           otherProjectTaskMerging={Boolean(activeSessions?.some((row) => row.id !== activeSessionId && row.merging))}
           signalKey={`${currentTask?.commits ?? 0}:${currentTask?.pr?.state ?? ""}:${currentTask?.pr?.conflicted ? 1 : 0}:${currentTask?.pr?.revertedAt ?? ""}:${currentTask?.running ? 1 : 0}:${currentTask?.merging ? 1 : 0}:${currentTask?.landed ? 1 : 0}`}
           sidebarWidth={sidebarWidth}
+          phone={phone}
+          arrival={phone ? detailsArrival : null}
+          onNextStep={phone ? setDetailsStep : undefined}
+          runRecommendedRef={runRecommendedRef}
           onInsertComposerText={handleInsertComposerText}
           onReviewSummaryChange={handleTaskReviewSummaryChange}
           onRevertCompleted={handleRevertCompleted}
           onAutomationChanged={() => { if (projects) void refreshAll(projects); }}
-          onClose={toggleDetails}
+          onClose={phone ? () => showDetails(false) : toggleDetails}
         />
       )}
       {quickProject && quickDock && (
@@ -1349,9 +1462,18 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       <PhonePaneBar
         pane={shownPhonePane}
         detailsAvailable={detailsAvailable}
-        onSelect={(pane) => (pane === "details" ? showDetails(true) : setPhonePane(pane))}
+        needsYou={needsYouCount}
+        detailsStep={stepInDetails(nextStep)}
+        onSelect={(pane) => {
+          if (pane !== "details") return setPhonePane(pane);
+          showDetails(true);
+          // Arriving in Details lands on the section with the recommended button.
+          goToDetails();
+        }}
         onQuickTask={activeProjectKey && !quickShortcutBlocked ? () => openQuickTask({ kind: "shortcut" }) : undefined}
       />
+      {/* Said when the pane changes by itself, so a screen reader user knows where they are. */}
+      <div className="phone-visually-hidden" role="status" aria-live="polite" data-testid="phone-announcement">{phoneAnnouncement}</div>
       {confirmDialog}
       {addProjectDialog}
       {sessionMenu.element}
@@ -1726,7 +1848,7 @@ function isScrollbarPointerDown(area: HTMLDivElement, event: PointerEvent<HTMLDi
   return event.clientX >= rect.left + area.clientWidth || event.clientX < rect.left;
 }
 
-function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, composerInsert, onComposerInsertConsumed, onSessionContextMenu, headerTabs, headerActions }: {
+function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, composerInsert, onComposerInsertConsumed, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
   project: { key: string; name: string };
   session?: string;
   taskTitle?: string | undefined;
@@ -1752,6 +1874,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   onComposerInsertConsumed?: ((seq: number) => void) | undefined;
   /** Answers a right-click in this conversation; it is given the lookup for this conversation's messages. */
   onSessionContextMenu?: SessionContextMenuHandler | undefined;
+  /** Drawn directly above the message box: on a phone, the task's next step. */
+  composerNotice?: ReactNode;
   headerTabs?: ReactNode;
   headerActions?: ReactNode;
 }) {
@@ -2425,6 +2549,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           </section>
         )}
 
+        {!readOnly && composerNotice}
         <ChatComposer
           projectName={project.name}
           activeProvider={activeProvider}

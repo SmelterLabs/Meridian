@@ -1836,7 +1836,7 @@ export function TaskReviewPanel({
                 </ul>
                 <div className="task-review-advisory-actions">
                   {advisoryShip && (
-                    <button type="button" className="project-chat-pill-btn" data-testid="review-advisory-ship" onClick={advisoryShip.onClick}>
+                    <button type="button" className="project-chat-pill-btn" data-testid="review-advisory-ship" data-next-step="true" onClick={advisoryShip.onClick}>
                       {advisoryShip.label}
                     </button>
                   )}

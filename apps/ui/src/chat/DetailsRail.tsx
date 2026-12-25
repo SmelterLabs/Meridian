@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import type { ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
@@ -6,6 +6,7 @@ import { PlanGapCallout, planGap, planGapConfirm, stalledPlanGap } from "./planG
 import { CommitBlockedCallout, isCommitFailure, nothingCommitted } from "./commitBlocked";
 import { OFF_BRANCH_DISABLED, OffBranchCallout, OutsideMergeCallout } from "./taskBranch";
 import { taskWorkingReason } from "../../../../shared/review-coverage.js";
+import type { DetailsSection, DetailsStepFacts } from "./phoneNextStep";
 import { providerDisplayName } from "../../../../shared/model-display.js";
 import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
@@ -24,6 +25,7 @@ import {
   readRightPanelSectionsState,
   RightRailSectionStack,
   type RightRailFocusRequest,
+  type RightRailOpenFor,
   type RightRailSectionConfig,
 } from "./RightRailSections";
 import type { LiveSubagent } from "./subagents";
@@ -150,9 +152,29 @@ function persistDetailsWidth(width: number): void {
   }
 }
 
+/** The recommended button wherever Details draws it. The approval-with-warnings ship button is the task's next
+ *  step without the highlight, so it carries its own mark. */
+/** Where an arrival lands for a decision: the card above the sections, not a section. */
+const DECISION_CARD = "decision-card";
+
+const RECOMMENDED_BUTTON = '[data-recommended="true"], [data-next-step="true"]';
+
+interface RecommendedButtonState { present: boolean; disabled: boolean; reason?: string | undefined }
+
+function recommendedButtons(root: HTMLElement | null): HTMLButtonElement[] {
+  return root?.querySelectorAll ? Array.from(root.querySelectorAll<HTMLButtonElement>(RECOMMENDED_BUTTON)) : [];
+}
+
+/** An arrival in Details from elsewhere (the phone's bar, a task opened from the list, a finished review). */
+export interface DetailsArrival {
+  readonly nonce: number;
+  /** Where to land when Details has no recommendation of its own to land on. */
+  readonly section?: DetailsSection | null | undefined;
+}
+
 export type LiveRowChecks = Pick<ChatSessionSummary, "pr" | "suggestedLane" | "reviewLaneOverride" | "hasUncommitted" | "hasLocalConflicts" | "offBranch">;
 
-export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onClose }: {
+export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, phone = false, arrival = null, onNextStep, runRecommendedRef, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onClose }: {
   project: RegisteredProject;
   sessionId: string;
   /** The task's row from the list: what it offers to do with its pull request. None for the project chat. */
@@ -165,6 +187,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   otherProjectTaskMerging?: boolean;
   signalKey: string;
   sidebarWidth?: number;
+  /** A phone shows Details as a page of its own: the section with the recommended button comes first. */
+  phone?: boolean;
+  /** Scroll to and highlight the section with the recommended button. A new `nonce` is a new arrival. */
+  arrival?: DetailsArrival | null;
+  /** Told what Details recommends and how its button stands, for the phone's bar above the message box. */
+  onNextStep?: ((facts: DetailsStepFacts) => void) | undefined;
+  /** Filled with a function that presses the recommended button: the same click as a finger on it. */
+  runRecommendedRef?: MutableRefObject<(() => boolean) | null> | undefined;
   onInsertComposerText?: ((text: string, reviewId?: string) => void) | undefined;
   onReviewSummaryChange?: ((projectKey: string, sessionId: string, summary: TaskReviewSummary | null, checks?: LiveRowChecks) => void) | undefined;
   onRevertCompleted?: ((result: ProjectChatPrRevertResponse) => void) | undefined;
@@ -487,6 +517,106 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const showRecommendationInPr = Boolean(!advisory && recommendation && recSection === "pr" && !prCollapsed && prActionsVisible);
   const showRecommendationInReview = Boolean(recommendation && recommendation.action !== "decide" && recSection === "review" && !reviewCollapsed && isWorktreeTask && task);
   const showRecommendationAtRailTop = Boolean(!advisory && recommendation && !showRecommendationInPr && !showRecommendationInReview);
+
+  // The section that holds what the person is asked to press. It is shown open whatever the saved fold says
+  // (`RightRailSectionStack`), so a recommended button is never inside a folded section.
+  const mergeRefused = Boolean(pr?.state === "open" && pr.mergeError && !pr.conflicted);
+  const actionSection: DetailsSection | null = !task || isMerged ? null
+    // A commit that waits for the person's OK, or was refused, and a refused merge are answered in Pull Request.
+    : commitFailure || mergeRefused ? "pr"
+    // An approval with warnings offers its ship button in the Review section, beside the warnings.
+    : recommendation ? (advisory ? "review" : recSection)
+    : null;
+  const openForKey = actionSection
+    ? [sessionKey, recommendation?.action ?? (commitFailure ? `commit:${commitFailure.at}` : "merge-refused"), recommendation?.blocked ? 1 : 0, effectiveReviewSummary?.id ?? "", taskStatusData?.headSha ?? ""].join("|")
+    : null;
+  // A recommendation is briefly absent while the task is read again. The section stays open through that,
+  // or it would fold and open again with every commit.
+  const openForHeld = useRef<{ sessionKey: string; value: RightRailOpenFor } | null>(null);
+  if (actionSection && openForKey) {
+    if (openForHeld.current?.sessionKey !== sessionKey || openForHeld.current.value.id !== actionSection || openForHeld.current.value.key !== openForKey) {
+      openForHeld.current = { sessionKey, value: { id: actionSection, key: openForKey } };
+    }
+  } else if (openForHeld.current && (openForHeld.current.sessionKey !== sessionKey || isMerged || !task)) {
+    openForHeld.current = null;
+  }
+  const openFor = openForHeld.current?.value ?? null;
+
+  // An arrival lands on the recommended section. When the recommendation is read a moment after the arrival
+  // (a task just opened), the landing follows it once.
+  const arrivalSeen = useRef<{ nonce: number; at: number; id: string | null }>({ nonce: arrival?.nonce ?? 0, at: 0, id: null });
+  const arrivalNonce = arrival?.nonce ?? 0;
+  // A decision is made on its card, which is drawn above the sections: that is where an arrival lands.
+  const decisionCardShown = recommendation?.action === "decide" && showRecommendationAtRailTop;
+  const arrivalTarget = decisionCardShown ? DECISION_CARD : openFor?.id ?? arrival?.section ?? null;
+  const [cardArrived, setCardArrived] = useState(false);
+  useEffect(() => {
+    const seen = arrivalSeen.current;
+    if (seen.nonce !== arrivalNonce) arrivalSeen.current = { nonce: arrivalNonce, at: Date.now(), id: null };
+    else if (Date.now() - seen.at > 4000) return;
+    if (!arrivalNonce || !arrivalTarget || arrivalSeen.current.id === arrivalTarget) return;
+    arrivalSeen.current.id = arrivalTarget;
+    if (arrivalTarget !== DECISION_CARD) {
+      setFocusRequest((prev) => ({ id: arrivalTarget, nonce: (prev?.nonce ?? 0) + 1, arrival: true }));
+      return;
+    }
+    const card = railRef.current?.querySelector?.(".project-chat-recommendation-rail-top") as HTMLElement | null | undefined;
+    card?.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+    setCardArrived(true);
+    const timer = setTimeout(() => setCardArrived(false), 900);
+    return () => clearTimeout(timer);
+  }, [arrivalNonce, arrivalTarget, reducedMotion]);
+
+  // The recommended button as it is drawn: the phone's bar repeats it, and pressing the bar presses this.
+  const railRef = useRef<HTMLElement | null>(null);
+  const [recommendedButton, setRecommendedButton] = useState<RecommendedButtonState>({ present: false, disabled: false });
+  const readRecommendedButton = useCallback(() => {
+    const buttons = recommendedButtons(railRef.current);
+    const usable = buttons.find((button) => !button.disabled);
+    const shown = usable ?? buttons[0];
+    const next: RecommendedButtonState = {
+      present: Boolean(shown),
+      disabled: Boolean(shown) && !usable,
+      reason: shown && !usable ? shown.getAttribute("title") || undefined : undefined,
+    };
+    setRecommendedButton((prev) => prev.present === next.present && prev.disabled === next.disabled && prev.reason === next.reason ? prev : next);
+  }, []);
+  const wantsNextStep = Boolean(onNextStep);
+  useLayoutEffect(() => {
+    if (wantsNextStep) readRecommendedButton();
+  });
+  // The Review section keeps state of its own (a review being started), which does not draw this component again.
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!wantsNextStep || !rail || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(readRecommendedButton);
+    observer.observe(rail as unknown as Node, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "data-recommended", "data-next-step", "title"] });
+    return () => observer.disconnect();
+  }, [wantsNextStep, readRecommendedButton]);
+  useEffect(() => {
+    if (!runRecommendedRef) return;
+    runRecommendedRef.current = () => {
+      const button = recommendedButtons(railRef.current).find((candidate) => !candidate.disabled);
+      if (!button) return false;
+      if (typeof button.click === "function") button.click();
+      else button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+      return true;
+    };
+    return () => { runRecommendedRef.current = null; };
+  }, [runRecommendedRef]);
+  const actingLabel = currentActing ? PR_ACTIONS[currentActing.action].busy : null;
+  const stepFacts: DetailsStepFacts = {
+    sessionKey,
+    recommendation: recommendation ? { action: recommendation.action, label: recommendation.label, blocked: Boolean(recommendation.blocked) } : null,
+    section: actionSection,
+    button: recommendedButton,
+    busy: actingLabel,
+    resolving: Boolean(resolving),
+  };
+  const stepFactsKey = JSON.stringify(stepFacts);
+  useEffect(() => {
+    onNextStep?.(JSON.parse(stepFactsKey) as DetailsStepFacts);
+  }, [stepFactsKey, onNextStep]);
 
   async function act(action: PrAction, stamp = "") {
     // Resolving conflicts neither opens nor merges a pull request, so it is not asked about.
@@ -1182,8 +1312,15 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     });
   }
 
+  // On a phone Details is one page, so the section to act in comes first and its button needs no scrolling.
+  if (phone && openFor) {
+    const at = sections.findIndex((section) => section.id === openFor.id);
+    if (at > 0) sections.unshift(...sections.splice(at, 1));
+  }
+
   return (
     <aside
+      ref={railRef}
       className="project-chat-details"
       aria-label="Task details and project status"
       data-resizing={resizing ? "true" : undefined}
@@ -1294,13 +1431,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
             recommendation={recommendation}
             evidence={currentLive?.evidence}
             decisionActions={decisionActions}
-            className="project-chat-recommendation-rail-top"
+            className={cardArrived ? "project-chat-recommendation-rail-top project-chat-recommendation-arrived" : "project-chat-recommendation-rail-top"}
           />
         )}
         {sections.length > 0 && (
           <RightRailSectionStack
             sections={sections}
             focusRequest={focusRequest}
+            openFor={openFor}
             reducedMotion={reducedMotion}
             onCollapsedChange={setSectionCollapsed}
           />

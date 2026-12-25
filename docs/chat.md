@@ -942,7 +942,10 @@ flight holds a restart whoever started it.
 (the person's Stop) or `failed`. `waiting` is the reason from a closing `MERIDIAN-TASK-WAITING:` line
 (`parseTaskWaiting`; the line is removed from the reply; never read from a pull request or
 conflict-resolution turn). `usageLimit` is the account notice of a turn that hit a usage limit. A turn
-that never reached its commit overwrites an earlier `finished` with `failed`. The task briefing carries
+that never reached its commit overwrites an earlier `finished` with `failed`. The session list carries
+the waiting reason as `waitingFor` on a task's row while no turn is running, so a screen can ask the
+person for the answer (the phone's next-step bar does); a running turn is the answer being worked on,
+and the next turn's outcome replaces it. The task briefing carries
 the instruction for the line (`TASK_WAITING_INSTRUCTION`), and its wording version was raised so
 sessions already at work are told once.
 

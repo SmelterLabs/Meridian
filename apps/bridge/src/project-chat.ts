@@ -4342,6 +4342,8 @@ export class ProjectChat {
       running: Boolean(live?.turn) || this.hasParallelPlanWorkers(key),
       ...(merging ? { merging: true } : {}),
       ...(needsAttention ? { needsAttention: true } : {}),
+      // What the last reply said it is waiting for. A running turn is the answer being worked on.
+      ...(kind === "task" && row?.lastTurn?.waiting && !live?.turn ? { waitingFor: row.lastTurn.waiting } : {}),
       commits: row?.commits ?? 0,
       pr: row?.pr ?? null,
       landed: Boolean(row?.landed),

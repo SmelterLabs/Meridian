@@ -14,6 +14,7 @@ const savedStarterAnswers: boolean[] = [];
 const PROJECTS_FOLDER = "D:\\Work\\Projects";
 import { setAppearance } from "../theme/appearance";
 import { ProjectChat } from "./ProjectChat";
+import { PHONE_QUERY } from "../smallScreen";
 import type { ChatSession } from "./chatClient";
 import { drafts, SESSION_KEY_PREFIX as SAVED_SESSION_KEY_PREFIX } from "./chatShared";
 
@@ -1092,6 +1093,8 @@ async function mountMainWorkspace(opts: {
   onPrRequest?: (body: unknown) => Promise<Response> | Response;
   onDoneRequest?: (body: unknown) => Promise<Response> | Response;
   reviewSnapshot?: Record<string, unknown>;
+  /** A phone-width window: the query that asks for one matches. */
+  phone?: boolean;
 } = {}) {
   fixture.mounted = true;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
@@ -1104,7 +1107,11 @@ async function mountMainWorkspace(opts: {
   });
   document.body = new TestNode(document, "BODY");
   const motion = Object.assign(new EventTarget(), { matches: false });
-  const window = Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {}, matchMedia: () => motion });
+  const phoneWidth = Object.assign(new EventTarget(), { matches: true });
+  const window = Object.assign(new EventTarget(), {
+    document, HTMLIFrameElement: class {}, ...(opts.phone ? { innerWidth: 384, innerHeight: 832 } : {}),
+    matchMedia: (query: string) => (opts.phone && query === PHONE_QUERY ? phoneWidth : motion),
+  });
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
   vi.stubGlobal("HTMLElement", TestNode);
@@ -5187,5 +5194,169 @@ describe("the Tasks list shows projects as the server describes them", () => {
       sessionsByProject: { alpha: [mkMain()], kept: [mkMain()], gone: [mkMain()], old: [mkMain()] },
     });
     expect(groupsOf(chat)).toEqual(["Alpha", "Kept"]);
+  });
+});
+
+describe("a phone opens the pane the next step is in", () => {
+  const HEAD = "aabbccd";
+  const approved = {
+    id: "review-1", round: 1, commitSha: HEAD, verdict: "approve", status: "completed",
+    model: "claude:review", finishedAt: "2026-01-02T10:00:00Z", findingCount: 0, warningCount: 0, blockerCount: 0,
+  };
+  const running = { ...approved, verdict: null, status: "running", finishedAt: null };
+  const asRun = (summary: typeof approved | typeof running) => ({
+    ...summary, findings: [], summary: summary.status === "completed" ? "Clean." : "", authorModel: null,
+    messages: [], screenshots: [], startedAt: "2026-01-02T09:58:00Z", lane: "standard",
+  });
+  const snapshotOf = (summary: typeof approved | typeof running) => ({
+    latest: asRun(summary), history: [asRun(summary)], stale: false, headSha: HEAD, lane: "standard",
+    suggestedModel: summary.model, authorModel: null, uiFilesTouched: false,
+  });
+  const row = (id: string, title: string, fields: object = {}) => ({
+    id, title, model: "codex:task", provider: "codex", kind: "task", branch: `task/${id}`, folder: `copy/${id}`,
+    running: false, commits: 1, pr: null, landed: false, createdAt: null, updatedAt: null, ...fields,
+  });
+  const statusFor = (task: object) => ({
+    project: { key: "project-a", folder: "project", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] },
+    task: { ...task, headSha: HEAD, behindCount: 0, commits: [{ sha: HEAD, subject: "Change" }], changedFiles: [], uncommitted: [] },
+  });
+  const NO_REVIEW = { ...snapshotOf(running), latest: null, history: [] };
+  const reviewing = row("reviewing", "Being reviewed", { latestReview: { ...running, stale: false, headSha: HEAD } });
+  const idle = row("idle", "Nothing to do", { commits: 0 });
+  const asked = row("asked", "Asked a question", { commits: 0, waitingFor: "Which carrier?" });
+  const unreviewed = row("unreviewed", "Needs a review");
+
+  async function workspace(opts: { phone: boolean; tasks?: object[]; selected?: string; snapshot?: Record<string, unknown> }) {
+    const tasks = opts.tasks ?? [reviewing, idle, asked, unreviewed];
+    const chat = await mountMainWorkspace({
+      phone: opts.phone,
+      tasks,
+      reviewSnapshot: opts.snapshot ?? NO_REVIEW,
+      status: (_project, session) => statusFor(tasks.find((task) => (task as { id: string }).id === session) ?? {}),
+      initialStorage: {
+        "meridian.selectedTask": JSON.stringify({ projectKey: "project-a", sessionId: opts.selected ?? "idle" }),
+        "meridian.taskDetailsOpen": "0",
+      },
+    });
+    const root = () => chat.find(byClass("project-chat-workspace"))!;
+    return {
+      ...chat,
+      pane: () => root().attributes.get("data-phone-pane"),
+      bar: () => chat.find((node) => node.attributes.get("data-testid") === "phone-next-step"),
+      barWords: () => chat.find((node) => node.attributes.get("data-testid") === "phone-next-step-words")?.textContent,
+      barButton: () => chat.find((node) => node.attributes.get("data-testid") === "phone-next-step-action"),
+      detailsMounted: () => Boolean(chat.find(byClass("project-chat-details"))),
+      open: (title: string) => chat.click(chat.find((node) => node.attributes.get("class") === "project-chat-session" && node.textContent.includes(title))!),
+      tab: (label: string) => chat.click(chat.findAll(byClass("phone-pane-tab")).find((node) => node.textContent.includes(label))!),
+      announced: () => chat.find((node) => node.attributes.get("data-testid") === "phone-announcement")?.textContent,
+    };
+  }
+
+  it("goes to Details for a task whose next step is there, and to the conversation otherwise", async () => {
+    const chat = await workspace({ phone: true });
+    expect(chat.pane()).toBe("chat");
+    await chat.open("Needs a review");
+    expect(chat.pane()).toBe("details");
+    await chat.open("Nothing to do");
+    expect(chat.pane()).toBe("chat");
+    expect(chat.bar()).toBeUndefined();
+    // A task waiting for an answer is answered in its conversation, and the bar says so.
+    await chat.open("Asked a question");
+    expect(chat.pane()).toBe("chat");
+    expect(chat.barWords()).toBe("Waiting for your answerWhich carrier?");
+    expect(chat.barButton()?.textContent).toBe("Reply");
+    // A review that is running has nothing to press: the conversation, with a quiet bar.
+    await chat.open("Being reviewed");
+    expect(chat.pane()).toBe("chat");
+    expect(chat.barWords()).toBe("Reviewing…");
+    expect(chat.barButton()).toBeUndefined();
+  });
+
+  it("counts Needs you on the Tasks tab and marks Details when the open task's step is there", async () => {
+    const chat = await workspace({ phone: true, selected: "unreviewed" });
+    const badge = (id: string) => chat.find((node) => node.attributes.get("data-testid") === `phone-badge-${id}`);
+    // The unreviewed task needs the person; the reviewing, idle and (read) waiting ones are not in Needs you.
+    expect(badge("tasks")?.textContent).toBe("1");
+    expect(badge("details")).toBeDefined();
+    await chat.open("Nothing to do");
+    expect(badge("details")).toBeUndefined();
+    expect(badge("tasks")?.textContent).toBe("1");
+  });
+
+  it("switches to Details when a review finishes on the conversation in view, once", async () => {
+    const chat = await workspace({ phone: true, selected: "reviewing", snapshot: snapshotOf(running) });
+    expect(chat.pane()).toBe("chat");
+    expect(chat.barWords()).toBe("Reviewing…");
+    const done = { ...reviewing, latestReview: { ...approved, stale: false, headSha: HEAD } };
+    chat.setSessions([{ id: "main", title: "Project chat", model: "codex:gpt", provider: "codex", kind: "project-chat",
+      branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, messageCount: 0, createdAt: null, updatedAt: null },
+      done, idle, asked, unreviewed]);
+    await chat.emitReview({ type: "snapshot", snapshot: snapshotOf(approved) });
+    await chat.tickPoll();
+    expect(chat.pane()).toBe("details");
+    expect(chat.announced()).toBe("Review finished. Showing Details.");
+    // Gone back to the conversation, the person stays there: later polls of the same review do not switch.
+    await chat.tab("Chat");
+    expect(chat.pane()).toBe("chat");
+    await chat.tickPoll();
+    await chat.tickPoll();
+    expect(chat.pane()).toBe("chat");
+    expect(chat.bar()).toBeDefined();
+  });
+
+  for (const [name, hold] of [
+    ["typing in the message box", (chat: Awaited<ReturnType<typeof workspace>>) => { chat.find(mainTextarea)!.focus(); }],
+    ["on the task list", async (chat: Awaited<ReturnType<typeof workspace>>) => { await chat.tab("Tasks"); }],
+  ] as const) {
+    it(`does not switch while the person is ${name}`, async () => {
+      const chat = await workspace({ phone: true, selected: "reviewing", snapshot: snapshotOf(running) });
+      await hold(chat);
+      const before = chat.pane();
+      chat.setSessions([{ id: "main", title: "Project chat", model: "codex:gpt", provider: "codex", kind: "project-chat",
+        branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, messageCount: 0, createdAt: null, updatedAt: null },
+        { ...reviewing, latestReview: { ...approved, stale: false, headSha: HEAD } }, idle, asked, unreviewed]);
+      await chat.emitReview({ type: "snapshot", snapshot: snapshotOf(approved) });
+      await chat.tickPoll();
+      expect(chat.pane()).toBe(before);
+      // Nor afterwards: the event was shown by the bar and the badge, and is not kept for later.
+      (document as unknown as { activeElement: unknown }).activeElement = null;
+      await chat.tickPoll();
+      expect(chat.pane()).toBe(before);
+      expect(chat.find((node) => node.attributes.get("data-testid") === "phone-badge-details")).toBeDefined();
+    });
+  }
+
+  it("does not switch for a review that had finished before the task was opened, or when a reply ends", async () => {
+    const done = { ...reviewing, latestReview: { ...approved, stale: false, headSha: HEAD } };
+    const working = row("working", "Still working", { running: true, commits: 0 });
+    const chat = await workspace({ phone: true, selected: "working", tasks: [done, working], snapshot: snapshotOf(approved) });
+    expect(chat.pane()).toBe("chat");
+    chat.setSessions([{ id: "main", title: "Project chat", model: "codex:gpt", provider: "codex", kind: "project-chat",
+      branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, messageCount: 0, createdAt: null, updatedAt: null },
+      done, { ...working, running: false, commits: 2 }]);
+    await chat.tickPoll();
+    // The reply is what the person is waiting to read: the conversation stays, and the bar appears under it.
+    expect(chat.pane()).toBe("chat");
+    expect(chat.bar()).toBeDefined();
+  });
+
+  it("changes nothing above phone width", async () => {
+    const chat = await workspace({ phone: false, selected: "reviewing", snapshot: snapshotOf(running) });
+    expect(chat.detailsMounted()).toBe(false);
+    expect(chat.bar()).toBeUndefined();
+    await chat.open("Needs a review");
+    expect(chat.pane()).toBe("chat");
+    expect(chat.detailsMounted()).toBe(false);
+    expect(chat.bar()).toBeUndefined();
+    expect(chat.find((node) => node.attributes.get("data-testid") === "phone-badge-tasks")).toBeUndefined();
+    // Nothing is read for a closed Details panel, as before.
+    expect(chat.requests.filter((request) => request.url.includes("/project-chat/status"))).toHaveLength(0);
+    await chat.open("Being reviewed");
+    chat.setSessions([{ id: "main", title: "Project chat", model: "codex:gpt", provider: "codex", kind: "project-chat",
+      branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, messageCount: 0, createdAt: null, updatedAt: null },
+      { ...reviewing, latestReview: { ...approved, stale: false, headSha: HEAD } }, idle, asked, unreviewed]);
+    await chat.tickPoll();
+    expect(chat.pane()).toBe("chat");
+    expect(chat.detailsMounted()).toBe(false);
   });
 });

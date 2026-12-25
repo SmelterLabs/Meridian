@@ -14,6 +14,7 @@
 //   MERIDIAN_REVIEW_BROWSER         path of a Chromium-family browser, when not in a usual place
 //   MERIDIAN_REVIEW_DEVICE          the screen to capture as: "desktop" (default), "tablet",
 //                                   "tablet-portrait" or "phone". The last three are touch screens.
+//   MERIDIAN_REVIEW_PHONE_WIDTH     the width of the phone, 320 to 600 (384)
 //
 // The page never reaches a real Bridge. Every data request the UI makes is answered here from
 // `review-ui-fixtures.mjs`, and terminal sockets are replaced by inert ones, so the screenshots show
@@ -29,7 +30,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Cdp, httpJson } from "../apps/ui/tools/rendererCpu/cdp.mjs";
-import { answerRequest, FIXTURE_STORAGE, setCliUpdatesScene, SHOTS } from "./review-ui-fixtures.mjs";
+import { answerRequest, FIXTURE_STORAGE, resetStepScene, setCliUpdatesScene, SHOTS } from "./review-ui-fixtures.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -44,8 +45,14 @@ const DEVICES = {
   desktop: { width: 1440, height: 900, touch: false },
   tablet: { width: 1690, height: 1056, touch: true },
   "tablet-portrait": { width: 1056, height: 1690, touch: true },
-  phone: { width: 384, height: 832, touch: true },
+  phone: { width: phoneWidth(), height: 832, touch: true },
 };
+/** A phone sweep can be run at another phone's width: 360, 384 and 412 are the common ones. */
+function phoneWidth() {
+  const asked = Number(process.env.MERIDIAN_REVIEW_PHONE_WIDTH || 384);
+  if (!Number.isInteger(asked) || asked < 320 || asked > 600) throw new Error("MERIDIAN_REVIEW_PHONE_WIDTH is a whole number from 320 to 600.");
+  return asked;
+}
 const DEVICE_NAME = process.env.MERIDIAN_REVIEW_DEVICE || "desktop";
 const VIEWPORT = DEVICES[DEVICE_NAME];
 if (!VIEWPORT) throw new Error(`MERIDIAN_REVIEW_DEVICE is "${DEVICE_NAME}"; use one of ${Object.keys(DEVICES).join(", ")}.`);
@@ -308,6 +315,27 @@ async function openPage(port, appOrigin) {
       await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...mouse });
       await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...mouse, buttons: 0 });
     },
+    /** A finger on the middle of the element: the touch events a real tap sends, and the click the browser
+     *  makes of them. On a desktop sweep, where nothing is a touch screen, it is a click of the mouse itself. */
+    async tap(selector) {
+      await page.waitFor(selector);
+      const at = await evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        el.scrollIntoView({ block: "nearest" });
+        const rect = el.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      if (VIEWPORT.touch) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } else {
+        const mouse = { x: at.x, y: at.y, button: "left", clickCount: 1 };
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+        await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...mouse, buttons: 1 });
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...mouse, buttons: 0 });
+      }
+      await sleep(80);
+    },
     /** Moves the mouse itself, so the page's own hover rules apply at that point. */
     async mouseTo(x, y) {
       await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
@@ -366,6 +394,8 @@ async function main() {
         await page.viewport(sized.width, sized.height);
         // Every state opens with no CLI update on offer; the ones that are about updates say which they want.
         setCliUpdatesScene("none");
+        // And with no review finished or pull request conflicted by an earlier state.
+        resetStepScene();
         await page.goto(new URL(shot.path ?? "", appUrl).toString(), { ...FIXTURE_STORAGE, ...shot.storage });
         if (VIEWPORT.touch && !(await page.evaluate(`matchMedia("(pointer: coarse) and (hover: none)").matches`))) {
           throw new Error("The browser did not become a touch screen.");
