@@ -261,17 +261,20 @@ export async function stageUpdate(
   }
 
   // A program file that replaces a signed one must be signed by the same publisher.
-  const pairs = entries.filter((entry) => entry.aside !== null && entry.staged !== null && /\.(?:exe|dll)$/i.test(entry.target));
-  if (pairs.length > 0) {
-    const read = await (deps.readSignatures ?? readSignatures)(pairs.flatMap((entry) => [entry.target, entry.staged!]), deps);
+  // A program the old version did not have has no installed one to compare with: its signature must
+  // still not be a broken one.
+  const programs = entries.filter((entry) => entry.staged !== null && /\.(?:exe|dll)$/i.test(entry.target));
+  if (programs.length > 0) {
+    const read = await (deps.readSignatures ?? readSignatures)(
+      programs.flatMap((entry) => (entry.aside !== null ? [entry.target, entry.staged!] : [entry.staged!])), deps);
     if (!read) return stop("The publisher's signature on the downloaded program could not be checked.");
-    for (const entry of pairs) {
-      const installed = read.get(entry.target);
+    for (const entry of programs) {
+      const installed = entry.aside !== null ? read.get(entry.target) : null;
       const fresh = read.get(entry.staged!);
       const name = entry.target.replace(/\\/g, "/").split("/").pop();
-      if (!installed || !fresh) return stop("The publisher's signature on the downloaded program could not be checked.");
+      if (!fresh || installed === undefined) return stop("The publisher's signature on the downloaded program could not be checked.");
       if (fresh.status === "invalid") return stop(`The downloaded ${name} has a signature that is not valid.`);
-      if (installed.status !== "valid") continue;
+      if (installed === null || installed.status !== "valid") continue;
       if (fresh.status !== "valid") return stop(`The installed ${name} is signed by its publisher and the downloaded one is not.`);
       if (fresh.signer !== installed.signer) return stop(`The downloaded ${name} is signed by a different publisher than the installed one.`);
     }

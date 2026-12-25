@@ -428,9 +428,11 @@ describe("CliUpdatesManager", () => {
     expect(runClaim.status).toBe(409);
     expect(runClaim.code).toBe("refresh_in_progress");
 
-    // Release refresh
+    // Release refresh (discovery begins a tick after the request: it waits for the start-up repair)
+    await new Promise((resolve) => setTimeout(resolve, 0));
     resolveRefresh!();
     await refreshPromise;
+
 
     // Now startUpdate succeeds
     const admitted = manager.startUpdate(["codex"]);

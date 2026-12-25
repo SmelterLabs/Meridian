@@ -98,7 +98,7 @@ interface Standin {
   readonly spec: StagedUpdateSpec;
   readonly deps: StagedUpdateDeps;
   /** What the stand-in npm delivers for the next install, when not simply the version asked for. */
-  delivers: { version?: string; program?: string; manifestVersion?: string } | null;
+  delivers: { version?: string; program?: string; manifestVersion?: string; extra?: Record<string, string> } | null;
   /** Makes the next start of the tool from its real place fail. */
   failNextLiveStart: boolean;
   signatures: (file: string) => FileSignature;
@@ -139,7 +139,10 @@ function standin(): Standin {
     if (args[0] === "install") {
       const asked = args.find((arg) => arg.startsWith("standin@"))!.slice("standin@".length);
       const version = self.delivers?.version ?? asked;
-      deliver(at, version, self.delivers?.program ? { program: self.delivers.program } : {});
+      deliver(at, version, {
+        ...(self.delivers?.program ? { program: self.delivers.program } : {}),
+        ...(self.delivers?.extra ? { extra: self.delivers.extra } : {}),
+      });
       if (self.delivers?.manifestVersion) {
         writeFileSync(join(at, "node_modules", "standin", "package.json"),
           JSON.stringify({ name: "standin", version: self.delivers.manifestVersion, scripts: { postinstall: "node install.js" } }));
@@ -285,7 +288,31 @@ describe.skipIf(!canRun)("updating a tool whose program file is running", () => 
     await expectUntouched(s);
   });
 
+  it("checks a program the old version did not have: a broken signature stops the swap, none does not", async () => {
+    const broken = standin();
+    broken.delivers = { extra: { "bin/helper.dll": "a new library", "bin/extra.exe": "a new program" } };
+    const asked: string[] = [];
+    broken.signatures = (file) => {
+      asked.push(file);
+      return file.endsWith("helper.dll") ? { status: "invalid", signer: "CN=Publisher" } : { status: "valid", signer: "CN=Publisher" };
+    };
+    const result = await update(broken);
+    expect(result).toEqual({ ok: false, reason: "The downloaded helper.dll has a signature that is not valid. Nothing was changed." });
+    // Both new files were read, from the staging folder only: there is no installed copy of them.
+    expect(asked.filter((file) => /helper\.dll$|extra\.exe$/.test(file)).every((file) => file.includes(UPDATE_FOLDER))).toBe(true);
+    expect(asked.some((file) => file.endsWith("extra.exe"))).toBe(true);
+    await expectUntouched(broken);
+
+    // A new program with no signature at all is not held against a publisher it never had.
+    const unsigned = standin();
+    unsigned.delivers = { extra: { "bin/helper.dll": "a new library" } };
+    unsigned.signatures = (file) => file.endsWith("helper.dll") ? { status: "unsigned", signer: null } : { status: "valid", signer: "CN=Publisher" };
+    expect(await update(unsigned)).toEqual({ ok: true, version: "2.0.0" });
+    expect(listTree(unsigned.pkg)).toContain("bin/helper.dll");
+  });
+
   it("stops when the signature cannot be checked, and goes ahead when both are signed by the same publisher", async () => {
+
     const unchecked = standin();
     (unchecked.deps as { readSignatures: SignatureReader }).readSignatures = async () => null;
     expect(await update(unchecked)).toEqual({

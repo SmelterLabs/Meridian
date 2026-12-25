@@ -754,8 +754,14 @@ export class CliUpdatesManager {
         ...(armed.blocker ? { blocker: armed.blocker } : {}),
       };
     }
-    if (!row.canUpdate) return row;
     const note = this.startNotes.get(row.id);
+    if (!row.canUpdate) {
+      // What the last stop of the Bridge did to this CLI is said on a row that offers no update too: an
+      // installation that could not be put back reads as missing or unsupported, which is exactly when
+      // the person needs to be told what to do.
+      if (!note || row.state === "running" || row.state === "queued") return row;
+      return note === UNREPAIRED_AT_START ? { ...row, state: "failed", detail: note } : { ...row, detail: note };
+    }
     // A tool that is swapped needs nothing of what runs on it: its row never changes with that.
     if (row.whileInUse) return note ? { ...row, detail: note } : row;
     const usage = this.cliUse.usage(row.id);
@@ -992,6 +998,9 @@ export class CliUpdatesManager {
     let refreshPromise: Promise<CliUpdatesSnapshot>;
     refreshPromise = (async () => {
       try {
+        // A swap a stopped Bridge left half done is put back first: the installation is read as it
+        // will be used, and what the repair did is on the row from the first reading.
+        await this.startupRepair;
         const detectFn = this.deps.detectInstalledClis ?? defaultDetectInstalledClis;
         const rawRows = await detectFn({
           ...this.deps,

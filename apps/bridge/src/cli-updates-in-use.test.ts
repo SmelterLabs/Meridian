@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ProcessRunner } from "./bounded-spawn.js";
 import {
-  CliUpdatesManager, DROPPED_BY_RESTART, KEEPS_OLD_VERSION, RESTORED_AT_START, type CliUpdatesManagerDeps,
+  CliUpdatesManager, DROPPED_BY_RESTART, KEEPS_OLD_VERSION, RESTORED_AT_START, UNREPAIRED_AT_START, type CliUpdatesManagerDeps,
 } from "./cli-updates.js";
 import { defaultFileSystem, type CliId, type CliUpdateRow, type ExternalProcessInfo, type FileSystemDeps } from "./cli-update-providers.js";
 import { CliUseRegistry, type CliUse } from "./cli-use.js";
@@ -670,6 +670,56 @@ describe("a CLI that needs a free moment (Codex)", () => {
 });
 
 describe("what a Bridge does at start", () => {
+  it("says what the last stop did on a row that offers no update: one it could not put back reads as failed", async () => {
+    const h = host();
+    // OpenCode is not installed here (as an installation that could not be put back reads), and Claude's
+    // latest version could not be looked up: neither row offers an update.
+    const notes = (h.manager as unknown as { startNotes: Map<CliId, string> }).startNotes;
+    const quiet = host({ deps: { fetchLatestVersion: async () => null } });
+    const quietNotes = (quiet.manager as unknown as { startNotes: Map<CliId, string> }).startNotes;
+    notes.set("opencode", UNREPAIRED_AT_START);
+    quietNotes.set("claude", RESTORED_AT_START);
+
+    expect(await h.row("opencode")).toMatchObject({ state: "failed", canUpdate: false, detail: UNREPAIRED_AT_START });
+    const restored = await quiet.row("claude");
+    expect(restored.updateAvailable).toBeUndefined();
+    expect(restored).toMatchObject({ state: "ready", canUpdate: false, detail: RESTORED_AT_START });
+    // Said until the person has looked: a recheck clears it.
+    expect((await h.manager.refresh()).rows.find((r) => r.id === "opencode")).toMatchObject({ state: "missing" });
+  });
+
+  it("puts a half-done swap back before the first reading of the installation", async () => {
+    const appData = mkdtempSync(join(tmpdir(), "meridian-cli-start-"));
+    dirs.push(appData);
+    const prefix = join(appData, "npm");
+    const pkg = join(prefix, "node_modules", "@anthropic-ai", "claude-code");
+    mkdirSync(join(pkg, "bin"), { recursive: true });
+    mkdirSync(join(prefix, "node_modules", "npm", "bin"), { recursive: true });
+    writeFileSync(join(prefix, "node_modules", "npm", "bin", "npm-cli.js"), "");
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@anthropic-ai/claude-code", version: "2.1.356" }));
+    const exe = join(pkg, "bin", "claude.exe");
+    writeFileSync(`${exe}.old.1700000000000`, "the old program");
+    const journal = join(prefix, ".meridian-cli-update", "claude", "swap.json");
+    mkdirSync(join(prefix, ".meridian-cli-update", "claude"), { recursive: true });
+    writeFileSync(journal, JSON.stringify({
+      schema: "meridian-cli-swap/v1", cli: "claude", fromVersion: "2.1.356", toVersion: "2.1.358", time: 1700000000000,
+      state: "swapping", entries: [{ target: exe, aside: `${exe}.old.1700000000000`, staged: join(prefix, "gone") }],
+    }));
+    const manager = new CliUpdatesManager({
+      platform: "win32", env: { APPDATA: appData }, fs: defaultFileSystem,
+      runner: async () => ({ exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false, aborted: false }),
+      termhostOrigin: "http://127.0.0.1:8750", token: "test-token",
+      listSessions: async () => new Map(), externalProcessScanner: async () => [],
+      fetchLatestVersion: async (name) => name === "@anthropic-ai/claude-code" ? "2.1.358" : null,
+      repairAtStart: true,
+    });
+    managers.push(manager);
+    // The very first reading, asked for before the repair has had its turn: it is not of a
+    // half-swapped installation (its program missing), and it already carries the note.
+    const row = (await manager.getSnapshot()).rows.find((r) => r.id === "claude")!;
+    expect(row).toMatchObject({ state: "ready", version: "2.1.356", canUpdate: true, detail: RESTORED_AT_START });
+    expect(readFileSync(exe, "utf8")).toBe("the old program");
+  });
   it("puts back a swap a stopped Bridge left half done, removes free leftovers, and says so on the row", async () => {
     const appData = mkdtempSync(join(tmpdir(), "meridian-cli-start-"));
     dirs.push(appData);

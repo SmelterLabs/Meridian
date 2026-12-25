@@ -220,6 +220,34 @@ describe("the journal", () => {
     expect(request.entries.length).toBeGreaterThan(0);
   });
 
+  it("ignores a journal whose set-aside name leads out of the folder, and touches nothing there", async () => {
+    const { journalPath, liveDir, base } = await setUp();
+    const prefix = join(base, "prefix");
+    // A file outside the prefix that has the set-aside form, and a set-aside name that climbs to it.
+    const outside = join(base, "outside.old.1");
+    writeFileSync(outside, "not the tool's");
+    const target = join(liveDir, "bin", "tool.exe");
+    const climbing = [
+      `${target}.old./../../../../../outside.old.1`,
+      `${target}.old.5/../../../../../outside.old.1`,
+      `${target}.old.5\\..\\..\\..\\..\\..\\outside.old.1`,
+    ];
+    for (const state of ["swapping", "committed"] as const) {
+      for (const aside of climbing) {
+        mkdirSync(dirname(journalPath), { recursive: true });
+        writeFileSync(journalPath, JSON.stringify({
+          schema: "meridian-cli-swap/v1", cli: "tool", fromVersion: "1", toVersion: "2", time: 1, state,
+          entries: [{ target, aside, staged: null }],
+        }));
+        expect(readJournal(journalPath, realSwapFs, prefix), aside).toBeNull();
+        expect(readJournal(journalPath), aside).toBeNull();
+        expect(repairInterruptedSwap(journalPath, realSwapFs, prefix), aside).toBeNull();
+        expect(readFileSync(outside, "utf8")).toBe("not the tool's");
+        expect(read(liveDir)).toEqual(OLD);
+      }
+    }
+  });
+
   it("ignores a journal that names a file outside the folder it is repaired for", async () => {
     const { journalPath, liveDir, request, base } = await setUp();
     expect(() => applySwap(request, faulty({ dieAt: 6 }))).toThrow();

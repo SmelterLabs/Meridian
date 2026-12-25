@@ -162,8 +162,14 @@ export function readJournal(path: string, fs: SwapFs = realSwapFs, within?: stri
       if (typeof entry?.target !== "string" || !(entry.aside === null || typeof entry.aside === "string") ||
           !(entry.staged === null || typeof entry.staged === "string")) return null;
       // Only names this module makes are ever renamed back or removed.
-      if (entry.aside !== null && (!entry.aside.startsWith(`${entry.target}.old.`) || !LEFTOVER_RE.test(entry.aside))) return null;
-      if (within !== undefined && (!inside(entry.target, within) || (entry.staged !== null && !inside(entry.staged, within)))) return null;
+      // The set-aside name is the target's own name with `.old.<digits>` and nothing else after it: no
+      // further path, so it cannot name a file in another folder.
+      if (entry.aside !== null && (!entry.aside.startsWith(entry.target) || !/^\.old\.\d+$/.test(entry.aside.slice(entry.target.length)))) return null;
+      if (within !== undefined) {
+        for (const path of [entry.target, entry.aside, entry.staged]) {
+          if (path !== null && !inside(path, within)) return null;
+        }
+      }
     }
     return parsed;
   } catch {

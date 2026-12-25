@@ -659,7 +659,9 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 - **A program that replaces a signed one must be signed by the same publisher.** Every `.exe` and `.dll`
   that would replace an installed file is read with Windows' own check (`Get-AuthenticodeSignature`): a
   signature that is not valid stops the update; where the installed file has a valid signature, the new
-  one must have one with the same certificate subject. A check that cannot be made stops it too. File
+  one must have one with the same certificate subject. A program the old version did not have is read
+  too, and stops the update when its signature is not valid: it has no installed copy to compare a
+  publisher with, but a broken signature is never acceptable. A check that cannot be made stops it too. File
   names reach PowerShell on standard input, never as part of a command.
 - **Any stop removes the staged copy and says why in one sentence ending "Nothing was changed."**
 
@@ -684,8 +686,13 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
   put back the same way. Only after that is the swap committed.
 - **A Bridge that stops in the middle is repaired at the next start** (`repairAtStart`). A journal that
   was not committed is undone, so the old version works; one that was committed only has its set-aside
-  files removed, so the new one stays. The row says once that the previous version was put back. A journal
-  is acted on only when every set-aside name in it has the form this code writes and every file it names
+  files removed, so the new one stays. The row says once that the previous version was put back, and the
+  first reading of the installations waits for the repair, so it never reads one half swapped. When a
+  file could not be put back the row reads `failed` with what to do, even though an installation in that
+  state offers no update: that is when the person most needs the line. A journal
+
+  is acted on only when every set-aside name in it is its file's own name followed by `.old.<digits>` and
+  nothing more (so it cannot lead into another folder), and every file it names
   is inside the npm prefix it was found in.
 - **Set-aside files are removed when nothing uses them**: after a swap, before the next update, and at
   Bridge start. Only files named `<name>.old.<digits>` inside the CLI's own package folder are removed,
