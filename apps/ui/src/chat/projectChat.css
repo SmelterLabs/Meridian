@@ -1545,6 +1545,39 @@ a.project-chat-pill-btn { text-decoration: none; }
   overflow-wrap: anywhere;
 }
 
+/* A commit that waits for the person's OK: a question, so amber and not the refusal's red. */
+.project-chat-pr-conflict.project-chat-pr-ask {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--panel-border));
+  background: color-mix(in srgb, var(--warn-soft) 72%, var(--panel));
+  color: var(--warn-text);
+}
+
+.project-chat-pr-ask .project-chat-conflict-badge { background: var(--warn); }
+
+.project-chat-commit-hold-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-chat-commit-hold-file > code {
+  display: block;
+  padding: 5px 7px;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--panel-subtle);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.project-chat-commit-hold-file > details { margin-top: 3px; }
+
 .project-chat-pr-conflict > .project-chat-pr-actions {
   margin: 0;
 }
@@ -3908,6 +3941,10 @@ a.project-chat-pill-btn { text-decoration: none; }
 /* Something has begun, not finished: no tick, and not the colour of a finished step. */
 .project-chat-record[data-status="started"] { color: var(--text-dim); }
 .project-chat-record[data-status="started"]::before { content: "\25B8\00a0"; }
+
+/* Waiting for the person's OK to commit: said quietly, with no tick and no warning sign. */
+.project-chat-record[data-status="commit-wait"] { color: var(--text-dim); }
+.project-chat-record[data-status="commit-wait"]::before { content: "\2026\00a0"; }
 
 .project-chat-record[data-status="failed"] { color: var(--err); }
 

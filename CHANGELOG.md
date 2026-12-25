@@ -10,12 +10,20 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Changed
 
+- **A changed commit script is a question, not an error.** When a task changes a script that runs on your computer at a commit, Meridian still asks first, but it no longer looks like a failure. The Pull Request card asks **OK to commit?** in amber, the task's row reads **Needs your OK**, the line under the reply and Review say they are waiting for your OK, and nothing says refused or blocked. Red and **Commits blocked** are kept for a check that really refused a commit.
+- **You can see what changed before you allow it.** Each listed file opens to show the change the task made in it.
+- **Meridian only asks when asking protects something.** A tool on automatic approval can already run any command as you, so its commits go through without the question. It is asked when the tool was set to **Ask me** or runs its commands in a sandbox, and a task that ran that way keeps being asked about if you switch the tool to automatic later.
+- **The task is no longer told about the question.** It could do nothing about it.
 - **Idle chats no longer block a tool's update.** Meridian closes their tool for the update, and they resume with your next message. A terminal tile or the tool running outside Meridian still blocks, and the row now says which one to close.
 - **While a tool is being updated, new turns on it wait.** A message, a plan step or a review that started during an update used to start the tool while its files were being replaced. It now waits for the update and then starts.
 - **Failed updates say why in plain words** (the exit code, the time limit, or that the installed version could not be read), and keep **Retry**.
 
 ### Fixed
 
+- **A task that edits an ordinary script is no longer held.** A task's commits used to stop whenever it changed any file named by any script in `package.json`, even one you only run by hand. Meridian now follows only the scripts your hooks really run (`pnpm gate`, `npm run x`, `yarn x`, `bun run x`, their pre and post scripts and what those run), in the package they run in. Where it cannot read which script a hook runs, it still counts them all.
+- **The question says why each file is listed.** Every changed file comes after the check that leads to it, for example `pre-push -> pnpm gate -> scripts/gate.mjs`.
+- **A push that waits can always be answered.** After a conflict was resolved, a push to an open pull request could be held with a red "Could not push the task's branch" and no **Allow** button anywhere. The question now appears with its button, at the end of the reply and on **Merge PR**. And when GitHub already has the same commit, nothing needs pushing, so the merge simply goes ahead.
+- **Allow and commit is the main button.** The second button was **Send to task**, which only got the answer "press Allow and commit". It is now **Ask the task to undo it**, for changes you did not ask for.
 - **The updates pop-up lists only what needs updating, and its number matches.** It kept every tool you had clicked, so a tool that had just been updated, or was already up to date, showed again with an Update button that could not be pressed. A tool is now listed only when an update is available, waiting, running or failed; one you just updated shows "Updated to" its version with no button until you recheck or close the pop-up.
 - **Meridian's own chats are no longer reported as an "external process".** A tool that a Meridian chat, task or review was using was blocked from updating with a message that sent you looking for a program that did not exist. Meridian now tells its own processes from others.
 - **A tool that is up to date says "Up to date"**, in the pop-up and in Settings, instead of "in use" when something happens to be running on it.

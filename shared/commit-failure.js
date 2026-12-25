@@ -1,5 +1,11 @@
-/** The words for a refused end-of-reply commit. The cockpit's callout, the message it drafts for the task
- *  and the note the Bridge puts before the task's next prompt all say the same thing, so they are written once. */
+/** The words for an end-of-reply commit that was not made. The cockpit's callout, the message it drafts for the
+ *  task and the note the Bridge puts before the task's next prompt all say the same thing, so they are written
+ *  once.
+ *
+ *  Two different things are kept in the same record. A refusal: a check of the project said no, or git did.
+ *  That is an error, and it is worded and coloured as one. A hold (`checks-changed`, `isCommitHold`): the task
+ *  changed a script that runs with the person's rights at a commit, so Meridian asks first. Nothing failed
+ *  there, so nothing about it says refused, blocked or failed, and the task is told nothing: it cannot answer. */
 
 /** Longest hook output kept on a task's record. */
 export const COMMIT_OUTPUT_MAX = 16000;
@@ -8,6 +14,25 @@ export const COMMIT_OUTPUT_MESSAGE_MAX = 6000;
 
 /** What the empty commit and review states say while a task's commits are refused. */
 export const NOTHING_COMMITTED = "Nothing committed: the last commit was refused (see Pull Request).";
+
+/** Whether a commit that was not made is waiting for the person's OK, as against refused. */
+export function isCommitHold(failure) {
+  return failure?.step === "checks-changed";
+}
+
+/** The line under the reply while a commit waits for the person's OK. */
+export const COMMIT_WAITING = "Waiting for your OK to commit (see Pull Request).";
+/** What the empty commit and review states say meanwhile. */
+export const COMMIT_WAITING_SHORT = "Waiting for your OK to commit.";
+/** The task's row meanwhile. */
+export const COMMIT_HOLD_LABEL = "Needs your OK";
+/** The heading and the words of the question itself. */
+export const COMMIT_HOLD_HEADING = "OK to commit?";
+
+/** What is said where a commit was not made and there is nothing else to show: refused, or waiting. */
+export function nothingCommitted(failure) {
+  return isCommitHold(failure) ? COMMIT_WAITING_SHORT : NOTHING_COMMITTED;
+}
 
 /** Cuts long output in the middle: a hook names what it is at the start and gives its verdict at the end. */
 export function clipCommitOutput(text, max = COMMIT_OUTPUT_MAX) {
@@ -33,7 +58,8 @@ export function commitFailureSentence(failure) {
     return `The last commit went through, but files were still changed after it (a commit hook may have rewritten them), so ${left}.`;
   }
   if (failure.step === "checks-changed") {
-    return `This task changed the project's own commit checks, so ${left} until you allow it.`;
+    const many = (failure.checks?.files.length ?? 1) > 1;
+    return `This task changed ${many ? "scripts that run" : "a script that runs"} on your computer when you commit. Check ${many ? "them" : "it"}, then allow ${many ? "them" : "it"}.`;
   }
   return `The last commit was refused, so ${left}.`;
 }
@@ -51,7 +77,7 @@ function instruction(step) {
     return "Find what changes the files after a commit and fix the cause; do not edit or bypass the project's checks (no --no-verify).";
   }
   if (step === "checks-changed") {
-    return "Only the person can allow this, with the button in the task's Pull Request card. If nobody asked for the checks to be changed, put them back; otherwise carry on.";
+    return "This waits for the person's OK in the task's Pull Request card. There is nothing for you to do about it.";
   }
   return "Fix the cause; do not bypass the project's checks (no --no-verify).";
 }
@@ -66,5 +92,19 @@ export function commitFailureMessage(failure) {
     ...output.split("\n").map((line) => `    ${line}`),
     "",
     `${instruction(failure.step)} Meridian commits again when your reply ends.`,
+  ].join("\n");
+}
+
+/** The message that asks the task to undo its changes to the project's commit checks: for when the person
+ *  did not want them. Allowing them is the person's own button and needs no message. */
+export function commitChecksUndoMessage(failure) {
+  const output = clipCommitOutput(commitFailureOutput(failure), COMMIT_OUTPUT_MESSAGE_MAX);
+  return [
+    "Undo your changes to the scripts that run when this project commits. I did not ask for them.",
+    "",
+    "Each line ends with a file you changed, after the check that runs it:",
+    ...output.split("\n").map((line) => `    ${line}`),
+    "",
+    "Put each of those files back exactly as it was at the commit this task started from (a file you added is removed, one you removed comes back), and leave the rest of your work as it is. Meridian commits again when your reply ends.",
   ].join("\n");
 }

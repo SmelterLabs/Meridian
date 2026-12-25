@@ -339,7 +339,16 @@ searched by Quick Task's project knowledge, cannot be resumed, and go when the c
   next message.
 * Everything is staged (`stageAll`: `git add -A`, and in a copy that holds other repositories the steps that
   keep git out of them); commit only when `diff --cached --quiet` exits 1; message `<title> (work in progress)`;
-  hooks run, unless the task changed them (`changedChecks`): then nothing is staged until the person allows it. A local
+  hooks run, unless the task changed them (`changedChecks`) and its tool was held back (it asks first, or runs in
+  a sandbox; `toolHeldBack` on the task's row, see `checksToAllow`): then nothing is staged until the person
+  allows it. A check is a hook file, a script it names, or a package script it runs (`commandsIn` in
+  [`sessions/check-commands.ts`](../apps/bridge/src/sessions/check-commands.ts) reads which; a command it cannot
+  read stands for every script of that `package.json`). This is a question and not a refusal: the record's step is
+  `checks-changed`, `checks.lines` has for each of `checks.files` the check that leads to it
+  (`pre-push -> pnpm gate -> scripts/gate.mjs`), the transcript gets one `commit-wait` notice in place of a
+  failed one, and the task's next prompt carries no note about it. `checks.stamp` is what **Allow and commit**
+  sends back; `POST /project-chat/checks/diff` answers what changed in one listed file. The rules are in the
+  [technical guide](../TECHNICAL-GUIDE.md#task-setup-and-preview). A local
   file Meridian brought in that Git no longer ignores also stops the commit. Remaining changes afterwards are
   reported as a failure.
 * The file count covers commits made during the turn: when the copy stayed on the same ref and only

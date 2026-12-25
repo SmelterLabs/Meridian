@@ -107,6 +107,7 @@ const TASK_PLAN_DONE = "task-order-history";
 const TASK_PLAN_PARALLEL = "task-wishlist";
 const TASK_PLAN_FAILED = "task-coupons";
 const TASK_COMMIT_BLOCKED = "task-loyalty-points";
+const TASK_CHECKS_CHANGED = "task-faster-gate";
 const TASK_OFF_BRANCH = "task-gift-wrap";
 const TASK_BLOCKED_STEP = "task-newsletter";
 const TASK_OUTSIDE_MERGE = "task-stock-badges";
@@ -157,6 +158,26 @@ const OUTSIDE_MERGE = {
 const COMMIT_REFUSED = {
   at: ago(7), step: "pre-commit", reason: "2 matches in 2 files. Commit refused.", files: 4,
 };
+/** A commit that waits for the person's OK: the task changed scripts that run when the project commits. It is a
+ *  question, and nothing about it is worded or coloured as a refusal. */
+const CHECKS_CHANGED_FILES = [".githooks/pre-push", "package.json", "scripts/gate.mjs"];
+const CHECKS_CHANGED_LINES = [
+  ".githooks/pre-push (in the folder Git runs its checks from)",
+  'pre-push -> pnpm gate -> package.json (the "gate" script was changed)',
+  "pre-push -> pnpm gate -> scripts/gate.mjs",
+];
+const CHECKS_CHANGED = {
+  at: ago(9), step: "checks-changed", files: 5,
+  reason: `Waiting for your OK: this task changed a script that runs on your computer when you commit (${CHECKS_CHANGED_FILES.join(", ")}). Allow it in the task's Pull Request card.`,
+  output: CHECKS_CHANGED_LINES.join("\n"),
+  checks: { files: CHECKS_CHANGED_FILES, lines: CHECKS_CHANGED_LINES, stamp: "c".repeat(64) },
+};
+const CHECKS_CHANGED_DIFF = [
+  "diff --git a/scripts/gate.mjs b/scripts/gate.mjs", "--- a/scripts/gate.mjs", "+++ b/scripts/gate.mjs", "@@ -12,6 +12,9 @@",
+  " export function selectSteps({ quick = false } = {}) {", "   const steps = [{ name: 'typecheck', command: 'pnpm', args: ['typecheck'] }];",
+  "+  // Only the suites whose files changed in the pushed range.", "+  const changed = changedSuites(process.env.GATE_RANGE);",
+  "-  if (!quick) {", "+  if (!quick && changed.has('ui')) {", "     steps.push({ name: 'ui', command: 'pnpm', args: ['--filter', '@orchard/ui', 'test'] });",
+].join("\n");
 const COMMIT_REFUSED_OUTPUT = "private-terms check\nUSER-GUIDE.md:41: matches a private term\ndocs/loyalty.md:12: matches a private term\n2 matches in 2 files. Commit refused.";
 
 function session(id, title, extra = {}) {
@@ -308,6 +329,7 @@ const SESSIONS = [
     },
   }),
   session(TASK_COMMIT_BLOCKED, "Loyalty points at checkout", { commits: 0, lastTurnAt: ago(7), commitFailure: COMMIT_REFUSED }),
+  session(TASK_CHECKS_CHANGED, "Faster gate before a push", { commits: 0, lastTurnAt: ago(9), commitFailure: CHECKS_CHANGED }),
   // Someone checked out main inside the task's copy: its commits are on its branch, the copy is not.
   session(TASK_OFF_BRANCH, "Gift wrap option", { commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(12), offBranch: { on: "main" } }),
   session(TASK_BLOCKED_STEP, "Newsletter signup", {
@@ -451,6 +473,13 @@ const TRANSCRIPTS = {
     { id: "l-2", role: "assistant", model: MODELS[0].id, text: "Points are earned on each order and shown in the order summary. The guide has a new section on how they are worked out." },
     { id: "l-3", role: "notice", status: "failed", text: "This reply's changes could not be committed: 2 matches in 2 files. Commit refused." },
   ],
+  [TASK_CHECKS_CHANGED]: [
+    { id: "g-1", role: "user", text: "Make the gate before a push skip the suites that did not change." },
+    { id: "g-2", role: "assistant", model: MODELS[0].id, text: "The gate now runs only the suites whose files changed, and the push hook passes it the pushed range." },
+    // An earlier one, from a commit since made: the cockpit shows only the last, and only while it waits.
+    { id: "g-0", role: "notice", status: "commit-wait", text: "Waiting for your OK to commit (see Pull Request)." },
+    { id: "g-3", role: "notice", status: "commit-wait", text: "Waiting for your OK to commit (see Pull Request)." },
+  ],
   [TASK_PLAN_PARALLEL]: [
     { id: "w-1", role: "user", text: "Add a wishlist shoppers can share." },
     { id: "w-2", role: "notice", status: "started", text: "Starting parallel wave (3 steps): 1. Wishlist model · 2. Share link · 3. Heart button." },
@@ -468,6 +497,18 @@ function taskStatus(id) {
   const project = { key: PROJECT, folder: "/work/orchard", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] };
   if (!row || row.kind === "project-chat" || row.draft) return { project, task: null };
   const ui = id === TASK_UI;
+  if (id === TASK_CHECKS_CHANGED) {
+    return {
+      project,
+      task: {
+        id, title: row.title, branch: row.branch, folder: row.folder, landed: false, pr: null,
+        headSha: "7d9f1b3d5f7a9c1e3b5d7f9d2f4a6c8e0b1d3f5a", commits: [], changedFiles: [],
+        uncommitted: [" M .githooks/pre-push", " M package.json", " M scripts/gate.mjs", " M scripts/gate.test.mjs", "?? scripts/changed-suites.mjs"],
+        behindCount: 0, conflictingFiles: [], resolvingConflicts: null, cleanupError: null,
+        commitFailure: CHECKS_CHANGED,
+      },
+    };
+  }
   if (id === TASK_COMMIT_BLOCKED) {
     return {
       project,
@@ -695,6 +736,7 @@ export function answerRequest(method, url, postData) {
     if ("automation" in patch) automationState.project = patch.automation === null ? {} : patched(automationState.project, patch.automation);
     return { body: { ...PROJECT_SETTINGS, ...(Object.keys(automationState.project).length ? { automation: automationState.project } : {}) } };
   }
+  if (method === "POST" && path === "/project-chat/checks/diff") return { body: { ok: true, diff: CHECKS_CHANGED_DIFF } };
   if (method === "POST" && path === "/project-chat/automation") {
     const { session: task, automation } = sent();
     automationState.tasks[task] = patched(automationState.tasks[task] ?? {}, automation);
@@ -1487,6 +1529,84 @@ export const SHOTS = [
       if (!draft.includes("do not edit or bypass the check (no --no-verify)")) throw new Error("The drafted message does not say to leave the check alone.");
       const sent = await page.evaluate(`[...document.querySelectorAll(".project-chat-message, [data-role='user']")].filter((el) => el.textContent.includes("pre-commit check refused")).length`);
       if (sent) throw new Error("Send to task sent the message.");
+    },
+  },
+  {
+    // A commit that waits for the person's OK, because the task changed a script that runs at a commit. A
+    // question in four places (the Pull Request card, the task's row, the line under the reply and Review),
+    // amber, and none of them says refused, blocked or failed.
+    file: "26-commit-needs-ok.png",
+    width: 1440,
+    height: 1100,
+    async prepare(page) {
+      await openTask(page, "Faster gate before a push");
+      await page.waitFor("[data-testid='pr-commit-hold-allow']");
+      await page.waitFor("[data-testid='review-disabled-reason']");
+      const read = (code) => page.evaluate(code);
+      const card = await read(`document.querySelector("[data-testid='pr-commit-hold']").textContent`);
+      for (const part of ["OK to commit?", "This task changed scripts that run on your computer when you commit. Check them, then allow them.", "pre-push -> pnpm gate -> scripts/gate.mjs", "Allow and commit", "Ask the task to undo it"]) {
+        if (!card.includes(part)) throw new Error(`The question does not say "${part}": "${card}".`);
+      }
+      if (await read(`Boolean(document.querySelector("[data-testid='pr-commit-blocked']"))`)) throw new Error("The red refusal is shown for a commit that only waits.");
+      if (await read(`document.querySelector("[data-testid='pr-commit-hold-allow']").getAttribute("data-recommended")`) !== "true") throw new Error("Allow and commit is not the main button.");
+      const row = await read(`(() => {
+        const row = [...document.querySelectorAll(".project-chat-session")]
+          .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Faster gate before a push");
+        return row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "";
+      })()`);
+      if (row !== "Needs your OK") throw new Error(`The task's row reads "${row}".`);
+      const review = await read(`document.querySelector("[data-testid='review-disabled-reason']").textContent`);
+      if (review !== "Waiting for your OK to commit.") throw new Error(`Review says "${review}".`);
+      const lines = await read(`JSON.stringify([...document.querySelectorAll(".project-chat-record[data-status='commit-wait']")].map((el) => el.textContent))`);
+      if (lines !== JSON.stringify(["Waiting for your OK to commit (see Pull Request)."])) throw new Error(`Under the reply: ${lines}.`);
+      const all = [card, row, review, await read(`document.querySelector(".project-chat-transcript, [data-testid='transcript']")?.textContent ?? ""`)].join(" ");
+      const wrong = all.match(/refused|blocked|failed|could not/i);
+      if (wrong) throw new Error(`A commit that only waits is worded as "${wrong[0]}".`);
+      // Amber, not the refusal's red: the card is drawn in the warning colours, not the error ones.
+      const colours = await read(`(() => {
+        const card = getComputedStyle(document.querySelector("[data-testid='pr-commit-hold']"));
+        const shown = (property, value) => {
+          const probe = document.createElement("i"); probe.style[property] = value; document.body.append(probe);
+          const colour = getComputedStyle(probe)[property]; probe.remove();
+          return colour;
+        };
+        return JSON.stringify({
+          background: card.backgroundColor, text: card.color,
+          amber: shown("backgroundColor", "var(--warn-soft)"), red: shown("backgroundColor", "var(--err-soft)"),
+          amberText: shown("color", "var(--warn-text)"),
+        });
+      })()`);
+      const { background, text, amber, amberText } = JSON.parse(colours);
+      if (background !== amber || text !== amberText) throw new Error(`The question is not drawn in amber (${colours}).`);
+      // What changed in a file opens in place.
+      await page.click("[data-testid='pr-commit-hold'] li:last-child summary");
+      await page.waitFor("[data-testid='pr-commit-hold'] li:last-child details[open]");
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const shown = await read(`[...document.querySelectorAll("[data-testid='pr-commit-hold-diff']")].at(-1).textContent`);
+        if (shown.includes("changedSuites")) {
+          // Folded again for the picture, so the buttons are in it.
+          await page.click("[data-testid='pr-commit-hold'] li:last-child summary");
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error("What changed in the file was not shown.");
+    },
+  },
+  {
+    // The second button drafts a request to undo the changes, and sends nothing.
+    file: "27-commit-needs-ok-undo.png",
+    width: 1440,
+    height: 1100,
+    async prepare(page) {
+      await openTask(page, "Faster gate before a push");
+      await page.waitFor("[data-testid='pr-commit-hold-undo']");
+      await page.waitFor("textarea[aria-label='Message']");
+      await page.click("[data-testid='pr-commit-hold-undo']");
+      const draft = await page.evaluate(`document.querySelector("textarea[aria-label='Message']").value`);
+      if (!draft.startsWith("Undo your changes to the scripts that run when this project commits.") || !draft.includes("pre-push -> pnpm gate -> scripts/gate.mjs")) {
+        throw new Error(`The composer holds "${draft.slice(0, 160)}".`);
+      }
     },
   },
   {

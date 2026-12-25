@@ -13,7 +13,7 @@ import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
 import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
-import { COMMIT_BLOCKED_LABEL, isCommitFailure } from "./commitBlocked";
+import { COMMIT_BLOCKED_LABEL, COMMIT_HOLD_LABEL, isCommitFailure, isCommitHold } from "./commitBlocked";
 import { OFF_BRANCH_LABEL, blockedStepLabel } from "../../../../shared/task-branch.js";
 import { requestBridge } from "../transport/http";
 import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
@@ -900,6 +900,8 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   if (row.hasLocalConflicts) return { kind: "failed", label: "Merge conflict" };
   if (open?.mergeError) return { kind: "pr", label: `PR #${open.number} · merge failed` };
   // Before the plan and review states: none of them can move while the work cannot reach the branch.
+  // A commit that waits for the person's OK is a question (amber), not a refusal (red).
+  if (isCommitHold(row.commitFailure)) return { kind: "waiting", label: COMMIT_HOLD_LABEL };
   if (row.commitFailure) return { kind: "failed", label: COMMIT_BLOCKED_LABEL };
   // The copy is somewhere else: no review, pull request or plan step can act on the branch from there.
   if (row.offBranch) return { kind: "waiting", label: OFF_BRANCH_LABEL };
@@ -1185,6 +1187,12 @@ export async function returnChatTaskBranch(project: string, session: string): Pr
 /** Allows the commit checks a task changed, exactly as `stamp` has them, and commits what waited for it. */
 export async function allowChatChecks(project: string, session: string, stamp: string): Promise<void> {
   await postSession("checks/allow", { project, session, stamp }, "Couldn’t allow the changed checks.");
+}
+
+/** What a task changed in one of the scripts its commit waits with. */
+export async function fetchChecksDiff(project: string, session: string, file: string, stamp: string): Promise<string> {
+  const reply = await postSession("checks/diff", { project, session, file, stamp }, "Couldn’t read the changes.");
+  return object(reply) && typeof reply.diff === "string" ? reply.diff : "";
 }
 
 /** Starts a turn in which the task's CLI merges its base into its branch and resolves the conflicts. */

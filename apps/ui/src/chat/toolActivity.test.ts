@@ -1,12 +1,24 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectChatMessage } from "../../../../shared/contracts/project-chat";
-import { groupTranscript } from "./TranscriptView";
+import { groupTranscript, withoutSettledCommitWaits } from "./TranscriptView";
 import {
   ACTIVITY_RENDER_LIMIT, canScrollBy, formatToolDuration, hiddenErrorsLabel, hiddenLines, isAtActivityEnd,
   moreLinesLabel, nextFollowing, parseToolTitle, scrollEdges, shownTools, toolState, wheelDeltaPx,
 } from "./toolActivity";
 
 const tool = (id: string, status = "completed"): ProjectChatMessage => ({ id, role: "tool", text: "", title: "Read: a.ts", status });
+
+describe("the line that says a commit waits for an OK", () => {
+  const wait = (id: string): ProjectChatMessage => ({ id, role: "notice", status: "commit-wait", text: "Waiting for your OK to commit (see Pull Request)." });
+  const messages: ProjectChatMessage[] = [{ id: "u", role: "user", text: "go" }, wait("w1"), { id: "a", role: "assistant", text: "More." }, wait("w2"), { id: "n", role: "notice", text: "Committed 2 files." }];
+
+  it("is shown once while the commit waits, and not at all once it is made", () => {
+    expect(withoutSettledCommitWaits(messages, true).map((message) => message.id)).toEqual(["u", "a", "w2", "n"]);
+    expect(withoutSettledCommitWaits(messages, false).map((message) => message.id)).toEqual(["u", "a", "n"]);
+    const plain = messages.filter((message) => message.status !== "commit-wait");
+    expect(withoutSettledCommitWaits(plain, true)).toBe(plain);
+  });
+});
 
 describe("groupTranscript", () => {
   it("keeps the calls between two messages together, in order, and starts a new run after narration", () => {

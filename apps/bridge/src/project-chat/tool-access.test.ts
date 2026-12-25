@@ -2,7 +2,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { accessOf, antigravityLookHome, acpAccessMode, acpAccessStart, claudeAccessArgs, codexAccess, isLookOnlyRequest, opencodeAccessEnv, opencodeTerminalAskEnv } from "./tool-access.js";
+import { accessOf, antigravityLookHome, acpAccessMode, acpAccessStart, claudeAccessArgs, codexAccess, isLookOnlyRequest, opencodeAccessEnv, opencodeTerminalAskEnv, sandboxedWhenAutomatic } from "./tool-access.js";
 
 let home: string;
 let project: string;
@@ -23,6 +23,44 @@ it("a review looks, whatever the approval setting; the setting decides the rest"
   expect(accessOf({ autoApprove: false })).toBe("ask");
   expect(accessOf({ autoApprove: true })).toBe("auto");
   expect(accessOf({})).toBe("auto");
+});
+
+describe("a tool on automatic approval that is still kept in a sandbox", () => {
+  it("is none of the tools Meridian starts without one, and every tool it cannot tell about", () => {
+    expect(sandboxedWhenAutomatic("codex", project, env())).toBe(false);
+    expect(sandboxedWhenAutomatic("opencode", project, env())).toBe(false);
+    expect(sandboxedWhenAutomatic("antigravity", project, env())).toBe(true);
+    expect(sandboxedWhenAutomatic("muse", project, env())).toBe(true);
+    expect(sandboxedWhenAutomatic("something-new", project, env())).toBe(true);
+  });
+
+  it("is Grok when the person's own settings name a sandbox", () => {
+    expect(sandboxedWhenAutomatic("grok", project, env())).toBe(false);
+    expect(sandboxedWhenAutomatic("grok", project, { ...env(), GROK_SANDBOX: "enabled" })).toBe(true);
+    expect(sandboxedWhenAutomatic("grok", project, { ...env(), GROK_SANDBOX: "disabled" })).toBe(false);
+    put(join(home, ".grok", "config.toml"), '[ui]\npermission_mode = "auto"\n# sandbox = "strict"\nsandbox = "disabled"\n');
+    expect(sandboxedWhenAutomatic("grok", project, env())).toBe(false);
+    put(join(home, ".grok", "config.toml"), '[ui]\nsandbox = "workspace"\n');
+    expect(sandboxedWhenAutomatic("grok", project, env())).toBe(true);
+    put(join(home, ".grok", "config.toml"), "[sandbox]\nnetwork = false\n");
+    expect(sandboxedWhenAutomatic("grok", project, env())).toBe(true);
+  });
+
+  // Claude Code has no sandbox on Windows itself, whatever its settings say.
+  it.skipIf(process.platform === "win32")("is Claude Code when a settings file switches its sandbox on, or cannot be read", () => {
+    expect(sandboxedWhenAutomatic("claude", project, env())).toBe(false);
+    put(join(home, ".claude", "settings.json"), '{"sandbox":{"enabled":false}}');
+    expect(sandboxedWhenAutomatic("claude", project, env())).toBe(false);
+    put(join(project, ".claude", "settings.local.json"), '{"sandbox":{"enabled":true}}');
+    expect(sandboxedWhenAutomatic("claude", project, env())).toBe(true);
+    put(join(project, ".claude", "settings.local.json"), "{not json");
+    expect(sandboxedWhenAutomatic("claude", project, env())).toBe(true);
+  });
+
+  it.runIf(process.platform === "win32")("is never Claude Code on Windows, where it has no sandbox", () => {
+    put(join(home, ".claude", "settings.json"), '{"sandbox":{"enabled":true}}');
+    expect(sandboxedWhenAutomatic("claude", project, env())).toBe(false);
+  });
 });
 
 describe("Claude Code", () => {

@@ -24,9 +24,54 @@ import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, readableOrAbsent } from "../look-onl
 export type ToolAccess = "auto" | "ask" | "look";
 type Env = NodeJS.ProcessEnv;
 
+const userHome = (env: Env) => (env.USERPROFILE || env.HOME || "").trim();
+
 /** A caller that says nothing about approval is one from before the setting, and gets what it always did. */
 export function accessOf(req: { readOnly?: boolean | undefined; autoApprove?: boolean | undefined }): ToolAccess {
   return req.readOnly ? "look" : req.autoApprove === false ? "ask" : "auto";
+}
+
+/** Where an operating system keeps the Claude Code settings an administrator sets for everybody. */
+const CLAUDE_MANAGED = process.platform === "win32" ? "C:\\Program Files\\ClaudeCode" : process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
+
+/**
+ * Whether a tool on automatic approval is still kept in a sandbox: its commands cannot reach past the project,
+ * and a script Git runs at a commit would. Such a tool is held back as much as one that asks, so what it
+ * changes in the project's commit checks waits for the person (`changedChecks`). Per tool, as Meridian starts it:
+ *
+ * - Claude Code: `--permission-mode acceptEdits` with the person's own settings, and those can switch its Bash
+ *   sandbox on (`sandbox.enabled`, in any settings file). It has none on Windows itself. A settings file that
+ *   cannot be read counts as switched on.
+ * - Codex: started with `sandbox: "danger-full-access"` (`codexAccess`). None.
+ * - OpenCode: has no sandbox.
+ * - Grok: the person's own settings again: `GROK_SANDBOX`, or a sandbox named in its `config.toml`.
+ * - Antigravity: its `auto` mode, the one automatic approval puts it in, runs commands in its terminal sandbox.
+ * - Muse: not known, so it counts as kept in one.
+ */
+export function sandboxedWhenAutomatic(cli: string, cwd: string, env: Env = process.env): boolean {
+  if (cli === "codex" || cli === "opencode") return false;
+  if (cli === "claude") {
+    if (process.platform === "win32") return false;
+    const home = (env.CLAUDE_CONFIG_DIR || join(userHome(env), ".claude")).trim();
+    return [join(home, "settings.json"), join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json"), join(CLAUDE_MANAGED, "managed-settings.json")]
+      .some((path) => {
+        const settings = readJson(path);
+        const sandbox = settings?.sandbox;
+        return settings === null || Boolean(sandbox && typeof sandbox === "object" && (sandbox as Record<string, unknown>).enabled !== false);
+      });
+  }
+  if (cli === "grok") {
+    const off = (value: string) => /^(?:|0|false|off|none|disabled)$/i.test(value.trim().replace(/^["']|["']$/g, ""));
+    if (env.GROK_SANDBOX !== undefined && !off(env.GROK_SANDBOX)) return true;
+    let config = "";
+    try { config = readFileSync(join((env.GROK_HOME || join(userHome(env), ".grok")).trim(), "config.toml"), "utf8"); } catch { return false; }
+    return config.split(/\r?\n/).some((line) => {
+      const said = line.replace(/#.*$/, "");
+      const set = /sandbox\w*\s*=\s*(.*)$/i.exec(said);
+      return set ? !off(set[1]!) : /^\s*\[[^\]]*sandbox/i.test(said);
+    });
+  }
+  return true;
 }
 
 const lookOnlyNames = new Set(LOOK_ONLY_TOOLS.map(({ name }) => name));
@@ -204,8 +249,6 @@ export interface AcpStart {
   /** Called when the process has ended. */
   ended?: () => void;
 }
-
-const userHome = (env: Env) => (env.USERPROFILE || env.HOME || "").trim();
 
 /** Where a home of Meridian's for one CLI is. */
 function ownHomePath(env: Env, cli: string, access: ToolAccess, source: string): string {

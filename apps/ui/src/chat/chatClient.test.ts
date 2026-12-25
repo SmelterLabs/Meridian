@@ -900,6 +900,9 @@ describe("a task's pull request", () => {
       ["Commit blocked", { commits: 0, commitFailure: refused }, "failed", null],
       ["Commit blocked", { commitFailure: refused, plan: plan("failed") }, "failed", null],
       ["Commit blocked", { commitFailure: refused, latestReview: approved }, "failed", "approved"],
+      // A commit that waits for the person's OK is a question: amber, and never worded as blocked.
+      ["Needs your OK", { commits: 0, commitFailure: { ...refused, step: "checks-changed" } }, "attention", null],
+      ["Needs your OK", { commitFailure: { ...refused, step: "checks-changed" }, plan: plan("failed") }, "attention", null],
       ["Merge conflict", { commitFailure: refused, hasLocalConflicts: true }, "failed", null],
       ["Working", { commitFailure: refused, running: true }, "active", null],
       ["Merged", { commitFailure: refused, landed: true }, "rest", null],

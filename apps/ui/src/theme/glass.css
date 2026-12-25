@@ -912,6 +912,12 @@
   backdrop-filter: var(--g-blur-pill);
 }
 
+/* A commit that waits for the person's OK is a question: amber, never the refusal's red. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-conflict.project-chat-pr-ask {
+  border-color: color-mix(in srgb, var(--warn) 44%, var(--glass-hairline));
+  background: var(--warn-soft);
+}
+
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-composer-card {
   border-color: transparent;
   box-shadow: var(--g-pane);
