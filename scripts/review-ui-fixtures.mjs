@@ -706,6 +706,102 @@ const cliUpdatesScene = { on: false, claude: "available", codex: "in-use" };
 export function setCliUpdatesScene(scene) {
   Object.assign(cliUpdatesScene, { on: scene !== "none", claude: "available", codex: "in-use" });
 }
+/**
+ * What the Settings sections read from the Bridge when a state is about them: several accounts with
+ * long names in every state, a GitHub sign-in, the app's own update standing against both channels,
+ * and a diagnostics report with something to say in each card. Off, those requests go unanswered, as
+ * they do for every other state.
+ */
+let settingsScene = false;
+export function setSettingsScene(on) { settingsScene = on; }
+export function settingsSceneOn() { return settingsScene; }
+function settingsAnswer(path, url) {
+  const build = (sha) => ({ version: "0.4.1", sha, date: "2026-12-24", dirty: false, source: "stamped" });
+  const health = (state, detail = null) => ({ state, checkedAt: ago(0), detail });
+  const counts = (turns, input, output, cached) => ({ turns, input, output, cached, total: input + output });
+  switch (path) {
+    case "/github/status": return { body: { installed: true, authenticated: true, username: "orchard-maintainers-bot", host: "github.com" } };
+    case "/app-update/status": return { body: {
+      channel: "main", currentVersion: "0.4.1", currentSha: "b29590a8", currentTag: null,
+      lastStableTag: "v0.4.1", commitsAheadOfStable: 5, latestStableTag: "v0.4.1", behindLatestStable: false,
+      mainSha: "32b257d8", commitsBehindMain: 3, commitsAheadOfMain: 0, commitsAwaitingRebuild: 0,
+      targetVersion: null, targetRef: "origin/main", targetSha: "32b257d8", releaseUrl: null, releaseNotes: null,
+      updateAvailable: true, commitsLostByUpdate: 0, switchBack: { tag: "v0.4.1", commitsRemoved: 5 },
+      checking: false, updating: false, checkedAt: ago(4), lastError: null, dirtyWorkingTree: false,
+      willRestart: { ui: true, bridge: true, runtime: false }, activeWork: 2, activeChatTurns: 1, activeReviews: 1,
+    } };
+    case "/diagnostics": return { body: {
+      schema: "meridian-diagnostics/v1",
+      operations: {
+        terminals: [{ id: "term-7f3a91c2", harness: "claude" }, { id: "term-02bd44e0", harness: "codex" }],
+        previews: [{ project: PROJECT, session: TASK_UI, port: 51734, pid: 20412 }],
+        recentErrors: [
+          { at: ago(12), kind: "cli_spawn", message: "Antigravity could not be started: the program was not found on PATH." },
+          { at: ago(95), kind: "runtime_check", message: "The Runtime did not answer its health check within 3 seconds." },
+        ],
+        bridgeSource: { ui: "32b257d8", bridge: "32b257d8" },
+      },
+      build: { ui: build("32b257d8"), bridge: build("32b257d8"), runtime: build("c0f62083") },
+      health: {
+        bridgeHttp: health("ok"), runtimeHttp: health("mismatch", "The Runtime was built from an older commit than the Bridge."),
+        runtimeWs: health("ok"),
+      },
+      freshness: { lastActivityRefreshAt: ago(1), state: "ok" },
+      lifecycle: { replayResyncCount: 2, lastResyncAt: ago(40), lastError: null },
+      unsupported: [{ source: "runtime-build", reason: "Runtime build c0f62083 differs from Bridge build 32b257d8." }],
+      generatedAt: ago(0),
+    } };
+    case "/diagnostics/token-usage": return { body: {
+      period: url.searchParams.get("period") ?? "today", since: ago(600), asOf: ago(0), incomplete: false,
+      totals: counts(148, 18_420_000, 412_300, 16_900_000),
+      byModel: [
+        { provider: "claude", model: "claude-opus-5-6[1m]", ...counts(71, 11_900_000, 268_000, 11_100_000) },
+        { provider: "codex", model: "gpt-6.1-codex-max-900k", ...counts(52, 5_340_000, 121_000, 4_900_000) },
+        { provider: "antigravity", model: "gemini-4-hydrogen-high", ...counts(25, 1_180_000, 23_300, 900_000) },
+      ],
+      byProject: [
+        { project: PROJECT, ...counts(109, 14_100_000, 330_100, 13_000_000) },
+        { project: "lighthouse-customer-portal", ...counts(39, 4_320_000, 82_200, 3_900_000) },
+      ],
+    } };
+    case "/diagnostics/task-disk": return { body: {
+      taskHome: "D:\\Users\\dev\\AppData\\Roaming\\com.smelterlabs.meridian\\tasks",
+      projects: [
+        { projectKey: PROJECT, copyCount: 14, bytes: 38_400_000_000 },
+        { projectKey: "lighthouse-customer-portal", copyCount: 6, bytes: 9_750_000_000 },
+      ],
+      totalTaskBytes: 48_150_000_000, totalCopies: 20,
+      drive: { path: "D:\\", totalBytes: 512_000_000_000, freeBytes: 41_000_000_000, usedBytes: 471_000_000_000, usedPercent: 92 },
+      warning: true, warningThresholdBytes: 51_200_000_000, measuredAt: ago(0), projectsMeasuredAt: ago(3), refreshing: false,
+    } };
+    case "/accounts": {
+      const accounts = [
+        ["claude_personal", "claude", "Personal", "ready"],
+        ["claude_work_team_seat", "claude", "Work: shared team seat (billing owner)", "exhausted"],
+        ["claude_spare", "claude", "Spare", "login_required"],
+        ["codex_personal", "codex", "Personal", "ready"],
+        ["codex_contract_client", "codex", "Contract client, long-running migrations", "temporary_failure"],
+      ];
+      return { body: {
+        policy: { schemaVersion: 1, revision: 7, enabled: true, policies: [
+          { provider: "claude", primary: "claude_personal", automaticFallback: true, fallbackOrder: ["claude_work_team_seat", "claude_spare"] },
+          { provider: "codex", primary: "codex_personal", automaticFallback: false, fallbackOrder: ["codex_contract_client"] },
+        ] },
+        accounts: accounts.map(([id, provider, label, state]) => ({
+          id, provider, label, state, checkedAt: ago(2), resetAt: state === "exhausted" ? ago(-180) : null, identityVerified: state === "ready" || state === "exhausted",
+        })),
+        singleLoginProviders: [
+          { provider: "grok", installed: true, authentication: "configured" },
+          { provider: "antigravity", installed: true, authentication: "missing" },
+          { provider: "opencode", installed: true, authentication: "unknown" },
+          { provider: "muse", installed: false, authentication: "unknown" },
+        ],
+      } };
+    }
+  }
+  return null;
+}
+
 /** The models a CLI started to offer that nobody has marked seen. None, unless a state asks for some. */
 const newModelsScene = { models: [] };
 export function setNewModelsScene(count) {
@@ -821,6 +917,10 @@ export function answerRequest(method, url, postData) {
   if (method === "POST") {
     // Nothing else is changed by a capture run: every other write is accepted and forgotten.
     return { body: { ok: true } };
+  }
+  if (settingsScene) {
+    const answer = settingsAnswer(path, url);
+    if (answer) return answer;
   }
   switch (path) {
     case "/token-bootstrap": return { body: { token: "review-ui" } };
@@ -1010,6 +1110,169 @@ async function openPhoneUpdates(page) {
   await press(page, ".project-chat-updates-btn");
   await page.waitFor(".project-chat-updates-popover .project-chat-updates-item");
   await phoneUpdatesSheet(page);
+}
+
+/**
+ * What is wrong with the Settings page a phone is showing, as a list of sentences (none: nothing). The
+ * page fills the screen, nothing in it is wider than the screen or cut off at its side, no two controls
+ * share a spot, and every control is at least 44px under the finger. A switch, tick box or radio is
+ * measured by the label that is pressed for it.
+ */
+const PHONE_SETTINGS_FAULTS = `(() => {
+  const faults = [];
+  const win = document.querySelector(".settings-window");
+  if (!win) return ["Settings is not open"];
+  const box = win.getBoundingClientRect();
+  if (Math.abs(box.left) > 1 || Math.abs(box.top) > 1 || Math.abs(box.right - innerWidth) > 1 || Math.abs(box.bottom - innerHeight) > 1) {
+    faults.push("the page is at " + [box.left, box.top, box.right, box.bottom].map(Math.round).join(",") + ", not the whole screen");
+  }
+  const bar = win.querySelector(".settings-phone-bar");
+  const close = win.querySelector(".settings-close");
+  if (!bar || !close || !bar.contains(close) || Math.abs(bar.getBoundingClientRect().top) > 1) faults.push("Close is not in a bar at the top");
+  // Only the section scrolls. Anything else that has moved has taken the bar off the screen with it.
+  for (const el of [win, win.parentElement, win.querySelector(".settings-content"), document.scrollingElement]) {
+    if (el && (el.scrollTop > 0 || el.scrollHeight > el.clientHeight + 1)) faults.push((el.className || el.tagName) + " can scroll: " + el.scrollTop + " of " + (el.scrollHeight - el.clientHeight));
+  }
+  if (document.documentElement.scrollWidth > innerWidth + 1) faults.push("the page scrolls sideways");
+  const name = (el) => (el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent || el.getAttribute("placeholder") || el.className || el.tagName).trim().replace(/\\s+/g, " ").slice(0, 40) + " <" + el.tagName.toLowerCase() + ">";
+  const shown = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && Number(s.opacity) > 0.05; };
+  for (const el of win.querySelectorAll("*")) {
+    if (!shown(el)) continue;
+    const r = el.getBoundingClientRect();
+    // Something that reaches past the side of the screen, unless a scroller of its own holds it.
+    if (r.right > innerWidth + 1 || r.left < -1) {
+      let held = false;
+      for (let up = el.parentElement; up && up !== win; up = up.parentElement) {
+        const o = getComputedStyle(up).overflowX;
+        if ((o === "auto" || o === "scroll") && up.getBoundingClientRect().right <= innerWidth + 1) { held = true; break; }
+      }
+      if (!held && !el.closest("svg")) faults.push("off the side: " + name(el));
+    }
+    // One line of text that is cut off with nothing to show the rest.
+    const style = getComputedStyle(el);
+    if (el.children.length === 0 && r.width > 2 && el.scrollWidth > el.clientWidth + 1 && style.overflowX === "hidden" && style.textOverflow !== "ellipsis" && el.textContent.trim()) {
+      faults.push("text cut off: " + name(el));
+    }
+    // A column squeezed to about a word wide.
+    if (el.children.length === 0 && el.textContent.trim().length > 30 && r.width < 90 && r.height > 60 && !el.closest("svg")) faults.push("crushed to " + Math.round(r.width) + "px: " + name(el));
+  }
+  // A control that has scrolled out of its pane is not on screen: it is measured when it scrolls in.
+  const pane = win.querySelector(".settings-section, .settings-phone-list")?.getBoundingClientRect();
+  const onScreen = (el) => {
+    if (!pane || !el.closest(".settings-section, .settings-phone-list")) return true;
+    const r = el.getBoundingClientRect();
+    return r.top + r.height / 2 >= pane.top && r.top + r.height / 2 <= pane.bottom;
+  };
+  const controls = [...win.querySelectorAll("button, select, input, textarea, a[href], [role='button'], [role='switch'], [role='radio'], summary")].filter(shown).filter(onScreen);
+  for (const el of controls) {
+    if (el.disabled && el.tagName === "INPUT") continue;
+    const kind = el.getAttribute("type");
+    const pressed = (kind === "checkbox" || kind === "radio") ? (el.closest("label") || el) : el;
+    const r = pressed.getBoundingClientRect();
+    if (r.height < 43.5 || r.width < 43.5) faults.push("too small (" + Math.round(r.width) + "x" + Math.round(r.height) + "): " + name(el));
+  }
+  for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) {
+    const a = controls[i], b = controls[j];
+    if (a.contains(b) || b.contains(a) || a.closest("label")?.contains(b) || b.closest("label")?.contains(a)) continue;
+    // What shows of each: a control partly scrolled under the bar is only as tall as its pane lets it be.
+    const seen = (el) => {
+      const r = el.getBoundingClientRect();
+      const within = pane && el.closest(".settings-section, .settings-phone-list");
+      return { left: r.left, right: r.right, top: within ? Math.max(r.top, pane.top) : r.top, bottom: within ? Math.min(r.bottom, pane.bottom) : r.bottom };
+    };
+    const x = seen(a), y = seen(b);
+    if (Math.min(x.right, y.right) - Math.max(x.left, y.left) > 2 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 2) faults.push("overlap: " + name(a) + " and " + name(b));
+  }
+  return [...new Set(faults)];
+})()`;
+
+/** Opens Settings from the title bar, as a phone shows it: the full-screen list of sections. */
+async function openPhoneSettings(page) {
+  await page.waitFor(".project-chat-transcript");
+  const found = await page.evaluate(`(() => {
+    const gear = [...document.querySelectorAll(".meridian-titlebar button")].find((el) => el.textContent.trim() === "Settings");
+    gear?.setAttribute("data-review-press", "");
+    return Boolean(gear);
+  })()`);
+  if (!found) throw new Error("The title bar has no Settings button.");
+  await press(page, "[data-review-press]");
+  await page.waitFor(".settings-window-phone .settings-phone-list");
+}
+
+/** Scrolls the open section from top to bottom and collects what is wrong at each screenful. */
+async function phoneSettingsFaults(page) {
+  await page.settle();
+  const all = new Set();
+  for (let step = 0; step < 30; step++) {
+    for (const fault of await page.evaluate(PHONE_SETTINGS_FAULTS)) all.add(fault);
+    const more = await page.evaluate(`(() => {
+      const pane = document.querySelector(".settings-window-phone .settings-section, .settings-window-phone .settings-phone-list");
+      if (!pane || pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2) return false;
+      pane.scrollTop += Math.round(pane.clientHeight * 0.8);
+      return true;
+    })()`);
+    if (!more) break;
+    await new Promise((done) => setTimeout(done, 60));
+  }
+  await page.evaluate(`document.querySelector(".settings-window-phone .settings-section, .settings-window-phone .settings-phone-list")?.scrollTo(0, 0)`);
+  await page.settle();
+  return [...all];
+}
+
+/** Presses the control of the open Settings section with this accessible name or text. */
+async function pressInSettings(page, name) {
+  const found = await page.evaluate(`(() => {
+    document.querySelector("[data-review-press]")?.removeAttribute("data-review-press");
+    const control = [...document.querySelectorAll(".settings-window button, .app-update-dialog button")]
+      .find((el) => !el.disabled && el.getClientRects().length && (el.getAttribute("aria-label") === ${JSON.stringify(name)} || el.textContent.trim() === ${JSON.stringify(name)}));
+    control?.setAttribute("data-review-press", "");
+    control?.scrollIntoView({ block: "center" });
+    return Boolean(control);
+  })()`);
+  if (!found) throw new Error(`Settings has no "${name}" to press.`);
+  await press(page, "[data-review-press]");
+}
+
+/**
+ * What a section holds beyond its first view: a project's five categories, and the forms that open
+ * inside a section. Each is opened with a finger and held to the same rules as the section itself.
+ */
+const PHONE_SETTINGS_MORE = {
+  projects: ["Automation", "Models", "Accounts", "Workspace", "Review"],
+  accounts: ["+ Add account"],
+  "local-models": ["Add endpoint", "Start/stop commands for osprey-9b"],
+};
+
+/** Opens one section of Settings on a phone from the list, waits for it, and fails on anything wrong with it. */
+async function phoneSettingsSection(page, id, ready) {
+  await openPhoneSettings(page);
+  await press(page, `.settings-phone-list [data-settings-section='${id}']`);
+  await page.waitFor(`.settings-window-phone[data-phone-view='section'] ${ready}`);
+  const faults = (await phoneSettingsFaults(page)).map((fault) => `${fault}`);
+  for (const name of PHONE_SETTINGS_MORE[id] ?? []) {
+    await pressInSettings(page, name);
+    faults.push(...(await phoneSettingsFaults(page)).map((fault) => `after "${name}": ${fault}`));
+  }
+  if (id === "updates") {
+    // The question before the app updates itself is a dialog over the page: it fits the screen too.
+    await pressInSettings(page, "Update Meridian");
+    await page.waitFor(".app-update-dialog");
+    await page.settle();
+    faults.push(...(await page.evaluate(`(() => {
+      const out = [];
+      const box = document.querySelector(".app-update-dialog").getBoundingClientRect();
+      if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1) out.push("the update dialog is at " + [box.left, box.top, box.right, box.bottom].map(Math.round).join(","));
+      for (const el of document.querySelectorAll(".app-update-dialog :is(button, a[href])")) {
+        const r = el.getBoundingClientRect();
+        if (r.width && (r.height < 43.5 || r.width < 43.5)) out.push("in the update dialog, too small (" + Math.round(r.width) + "x" + Math.round(r.height) + "): " + el.textContent.trim());
+        if (r.right > innerWidth + 1) out.push("in the update dialog, off the side: " + el.textContent.trim());
+      }
+      return out;
+    })()`)));
+    await pressInSettings(page, "Cancel");
+  }
+  faults.push(...(await phoneSettingsFaults(page)).map((fault) => `at the end: ${fault}`));
+  if (faults.length) throw new Error(`Settings on a phone, ${id}:\n    ${[...new Set(faults)].join("\n    ")}`);
 }
 
 /** Presses a button of the bar along the bottom of a phone. */
@@ -1375,6 +1638,59 @@ export const SHOTS = [
       await phoneUpdatesSheet(page);
     },
   },
+  {
+    // Settings on a phone is a page of its own: the list of sections fills the screen, with Close at the
+    // top and the build stamp after the last row. A row opens its section, Back returns, Close closes.
+    file: "05f-phone-settings-list.png",
+    ...PHONE,
+    async prepare(page) {
+      setCliUpdatesScene("available");
+      await openPhoneSettings(page);
+      const faults = await phoneSettingsFaults(page);
+      if (faults.length) throw new Error(`Settings on a phone, the list:\n    ${faults.join("\n    ")}`);
+      const list = await page.evaluate(`JSON.stringify({
+        rows: [...document.querySelectorAll(".settings-phone-list .settings-nav-item")].map((el) => el.querySelector("span").textContent),
+        oneColumn: new Set([...document.querySelectorAll(".settings-phone-list .settings-nav-item")].map((el) => Math.round(el.getBoundingClientRect().left))).size === 1,
+        stampLast: document.querySelector(".settings-phone-list").lastElementChild.className === "settings-build",
+        title: document.querySelector(".settings-phone-title").textContent,
+        back: Boolean(document.querySelector(".settings-phone-back")),
+      })`);
+      const want = JSON.stringify({
+        rows: ["Projects", "Accounts", "Permissions", "Local models", "Review", "Automation", "Appearance", "Updates", "Diagnostics"],
+        oneColumn: true, stampLast: true, title: "Settings", back: false,
+      });
+      if (list !== want) throw new Error(`The Settings list on a phone reads ${list}.`);
+      // Into a section and back, then closed from the list.
+      await press(page, ".settings-phone-list [data-settings-section='appearance']");
+      await page.waitFor(".settings-window-phone[data-phone-view='section'] .settings-appearance");
+      if ((await page.evaluate(`document.querySelector(".settings-phone-title").textContent`)) !== "Appearance") throw new Error("The bar does not name the open section.");
+      await press(page, ".settings-phone-back");
+      await page.waitFor(".settings-window-phone[data-phone-view='list'] .settings-phone-list");
+      await press(page, ".settings-close");
+      await gone(page, ".settings-window", "Settings stayed open after Close.");
+      await openPhoneSettings(page);
+    },
+  },
+  ...[
+    ["projects", ".settings-projects"],
+    ["accounts", ".account-settings-body"],
+    ["permissions", ".settings-permissions"],
+    ["local-models", ".settings-local-server"],
+    ["review", ".settings-review"],
+    ["automation", "[data-testid='settings-automation'] [data-testid='automation-autoReview']"],
+    ["appearance", ".settings-appearance"],
+    ["updates", ".cli-updates-row"],
+    ["diagnostics", ".diagnostics"],
+  ].map(([id, ready], index) => ({
+    // Every section of Settings as a phone shows it, opened from the list with a finger.
+    file: `05${"ghijklmno"[index]}-phone-settings-${id}.png`,
+    ...PHONE,
+    async prepare(page) {
+      setCliUpdatesScene("available");
+      setSettingsScene(true);
+      await phoneSettingsSection(page, id, ready);
+    },
+  })),
   {
     file: "06-task-night-circuit.png",
     storage: { "meridian.theme": "night-circuit" },

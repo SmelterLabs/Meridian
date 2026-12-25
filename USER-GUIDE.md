@@ -443,4 +443,6 @@ Use your private HTTPS address while the host and its services are available. In
 
 A phone shows one screen at a time. The bar along the bottom moves between **Tasks** (the project and task list), **Chat** (the open conversation) and **Details** (pull request, review and Ship & Merge). Tapping a task opens its conversation. **Quick Task** in the bar slides the Quick Task composer up from the bottom; it is not docked above the list on a phone.
 
+**Settings** on a phone is a page of its own that fills the screen. It opens on the list of sections; tap one to open it, **Back** (the arrow at the top left) to return to the list and the **X** at the top right to close. Every setting the desktop has is there, laid out in one column. The version you are running is under the list. The phone's own Back button is not part of this: it leaves Meridian, as it does on every other screen.
+
 When you return from another app, give the connection time to catch up. The browser can restore your selection and locally saved draft text after a reload. Unsent attachments outside saved task drafts must be selected again, and clearing site data can remove unsent text. Check the transcript before resending. If an older home-screen installation still opens at the wrong location or orientation, preserve unsent work and reinstall the shortcut from the correct address.

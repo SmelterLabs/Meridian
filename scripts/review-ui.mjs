@@ -29,7 +29,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Cdp, httpJson } from "../apps/ui/tools/rendererCpu/cdp.mjs";
-import { answerRequest, FIXTURE_STORAGE, setCliUpdatesScene, setNewModelsScene, SHOTS } from "./review-ui-fixtures.mjs";
+import { answerRequest, FIXTURE_STORAGE, setCliUpdatesScene, setNewModelsScene, setSettingsScene, settingsSceneOn, SHOTS } from "./review-ui-fixtures.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -204,7 +204,9 @@ async function openPage(port, appOrigin) {
     // A page on this computer asks the Bridge at its own address for CLI updates and new models, not the
     // page's. Those requests are answered from the fixtures too, as the Bridge would answer another origin;
     // no other request to that address is, and none of them leaves the browser.
-    const bridgeData = BRIDGE_ORIGINS.has(url.origin) && /^\/(?:cli-updates|models\/new)(?:\/|$)/.test(url.pathname);
+    const bridgeData = BRIDGE_ORIGINS.has(url.origin) && (/^\/(?:cli-updates|models\/new)(?:\/|$)/.test(url.pathname) ||
+      // The Settings sections ask the Bridge the same way; they get an answer only in a state about them.
+      (settingsSceneOn() && /^\/(?:accounts|github\/status|diagnostics|app-update\/status|models\/inventory)(?:\/|$)/.test(url.pathname)));
     const cors = bridgeData ? [
       { name: "Access-Control-Allow-Origin", value: appOrigin },
       { name: "Access-Control-Allow-Credentials", value: "true" },
@@ -383,6 +385,7 @@ async function main() {
         // Every state opens with no CLI update on offer; the ones that are about updates say which they want.
         setCliUpdatesScene("none");
         setNewModelsScene(0);
+        setSettingsScene(false);
         await page.goto(new URL(shot.path ?? "", appUrl).toString(), { ...FIXTURE_STORAGE, ...shot.storage });
         if (VIEWPORT.touch && !(await page.evaluate(`matchMedia("(pointer: coarse) and (hover: none)").matches`))) {
           throw new Error("The browser did not become a touch screen.");
