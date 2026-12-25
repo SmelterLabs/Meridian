@@ -3946,6 +3946,10 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-record[data-status="commit-wait"] { color: var(--text-dim); }
 .project-chat-record[data-status="commit-wait"]::before { content: "\2026\00a0"; }
 
+/* Something worth knowing that asks for nothing: no tick, no warning sign. */
+.project-chat-record[data-status="info"] { color: var(--text-dim); }
+.project-chat-record[data-status="info"]::before { content: none; }
+
 .project-chat-record[data-status="failed"] { color: var(--err); }
 
 .project-chat-record[data-status="failed"]::before { content: "\26A0\00a0"; }

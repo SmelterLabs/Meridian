@@ -327,6 +327,16 @@ export function recommendNextAction(state) {
     return null;
   }
 
+  // A finished review of an older state of the copy: kept to be read, never acted on.
+  if (review.changedDuring) {
+    return reviewRec(
+      "re_review",
+      review.changedDuring === "task"
+        ? "The task changed while the last review ran, so its latest work has not been checked."
+        : "The files changed while the last review ran, so it may not match what the copy holds now.",
+    );
+  }
+
   if (review.comparedElsewhere) {
     return reviewRec("re_review", "The last review was compared with something other than what this task merges into, so it does not cover the task.");
   }
@@ -372,10 +382,11 @@ export function recommendNextAction(state) {
  * Whether a review is out of date although the task is still on the commit it covered: it was compared
  * with something other than what the task merges into (the pull request was pointed at another branch, or
  * the local copy of the base was wrong).
- * @param {{ stale?: boolean, headSha?: string | null, commitSha?: string }} summary
+ * A review whose copy changed while it ran is out of date for that reason, not this one.
+ * @param {{ stale?: boolean, headSha?: string | null, commitSha?: string, changedDuring?: string }} summary
  */
 export function reviewComparedElsewhere(summary) {
-  return Boolean(summary.stale && summary.headSha && summary.headSha === summary.commitSha);
+  return Boolean(summary.stale && !summary.changedDuring && summary.headSha && summary.headSha === summary.commitSha);
 }
 
 /**
@@ -432,6 +443,7 @@ export function recommendationStateForTask(input) {
         warningCount: counts.warningCount,
         nitCount: review.nitCount ?? 0,
         stale: review.stale,
+        ...(review.changedDuring ? { changedDuring: review.changedDuring } : {}),
         ...(reviewComparedElsewhere(review) ? { comparedElsewhere: true } : {}),
         sentBack: Boolean(review.sentBackAt),
         repeatedFindings: Boolean(review.repeatedFindings || input.evidence?.repeated),

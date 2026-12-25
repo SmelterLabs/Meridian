@@ -112,7 +112,13 @@ export interface TaskReviewRun {
   startedAt: string;
   finishedAt: string | null;
   error?: string | null;
+  /** A quiet note about the copy: files that were uncommitted before the review started. */
   dirtyWarning?: string | null;
+  /** The copy changed while this review ran, so the review is of `commitSha` and out of date whatever the
+   *  copy is on now: it is never an approval of anything, and nothing carries it over to a newer commit.
+   *  `task`: Meridian was at work in the copy meanwhile (a turn, a plan step, its own commit, sync or
+   *  merge). `files`: something Meridian did not start changed it. */
+  changedDuring?: "task" | "files";
   /** Set when this round re-checked a prior review instead of reviewing the whole task again: the
    *  commit that prior review covered. The reviewer saw the prior findings and the changes since. A
    *  conflict check saw only how the merges since that commit were resolved. */
@@ -160,6 +166,8 @@ export interface TaskReviewSummary {
   round?: number;
   /** Absent for an ordinary round. */
   kind?: TaskReviewKind;
+  /** See `TaskReviewRun.changedDuring`. Such a review is always `stale`. */
+  changedDuring?: "task" | "files";
   stale: boolean;
   /** True when HEAD advanced past `commitSha` only via a clean base-branch merge that preserved `diffHash`. */
   syncedWithBase?: boolean;

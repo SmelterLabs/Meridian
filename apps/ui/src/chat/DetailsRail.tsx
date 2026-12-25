@@ -5,6 +5,8 @@ import { useConfirmDialog } from "../components/ConfirmDialog";
 import { PlanGapCallout, planGap, planGapConfirm, stalledPlanGap } from "./planGap";
 import { CommitBlockedCallout, isCommitFailure, nothingCommitted } from "./commitBlocked";
 import { OFF_BRANCH_DISABLED, OffBranchCallout, OutsideMergeCallout } from "./taskBranch";
+import { taskWorkingReason } from "../../../../shared/review-coverage.js";
+import { providerDisplayName } from "../../../../shared/model-display.js";
 import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
 import {
@@ -914,6 +916,12 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                     <a className="project-chat-pill-btn" href={pr.url} target="_blank" rel="noreferrer">View PR</a>
                   )}
                 </div>
+              )}
+              {/* Why the buttons above are off, in view and not only as a tooltip. It goes when the turn ends. */}
+              {task?.running && !resolving && progress?.action && progress.action !== "view" && (
+                <p className="project-chat-details-muted" data-testid="pr-working-reason" role="status">
+                  {taskWorkingReason(providerDisplayName(task.model, "The task"))}
+                </p>
               )}
               {pr?.state === "merged" && (
                 <div className="project-chat-pr-actions">

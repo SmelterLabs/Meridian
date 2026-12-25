@@ -11,6 +11,8 @@ import type {
   TaskReviewSummary,
 } from "../../../../shared/contracts/review";
 import { reviewSendBackHeader, verdictLabel } from "../../../../shared/review-recommendation.js";
+import { reviewChangedDuringSentence, taskWorkingReason } from "../../../../shared/review-coverage.js";
+import { providerDisplayName } from "../../../../shared/model-display.js";
 import {
   actionableFindings, countActionableFindings, detectNoNewCommits, excerpt, findingLines, findingLocation,
   findingsOverlap, formatFindingsForTask, previousCompletedRound, reviewDecisionEvidence, reviewedSameWork, runRoundNumber,
@@ -183,7 +185,25 @@ export function describeReviewLifecycle(
   // Post-send-back outcomes: (a) working, (b) fixes ready (new commit, or uncommitted changes after a finished task turn), (c) replied with no changes, (d) waiting
   const approved = latest.verdict === "approve" && !counts.blockerCount;
   // Out of date at the commit it covered: what changed is what the review has to be compared with.
-  const elsewhere = Boolean(snapshot?.stale && snapshot.headSha === latest.commitSha);
+  const elsewhere = Boolean(snapshot?.stale && !latest.changedDuring && snapshot.headSha === latest.commitSha);
+
+  // The copy changed while this review ran. The result is kept to be read, and said once, here: it is a
+  // review of an older state, so the next step is another review whatever this one found.
+  if (!ctx.merged && latest.status === "completed" && latest.changedDuring) {
+    return {
+      stage: "ready_to_rereview",
+      tone: "warn",
+      round,
+      title: `Review out of date · ${roundName}`,
+      detail: reviewChangedDuringSentence(latest.changedDuring, latest.commitSha),
+      commitSha: shortCommit,
+      nextCommitSha: shortHead && shortHead !== shortCommit ? shortHead : null,
+      showRerun: true,
+      rerunLabel: "Re-review",
+      showSendBack: false,
+      superseded: true,
+    };
+  }
   if (!ctx.merged && latest.sentBackAt && (!approved || ctx.taskRunning || snapshot?.stale || ctx.hasUncommitted)) {
     if (ctx.taskRunning) {
       return {
@@ -1151,7 +1171,7 @@ export function TaskReviewPanel({
     : isMerged
       ? "Pull request merged — review is read-only."
       : task.running
-        ? "Wait for the active task turn to finish."
+        ? taskWorkingReason(providerDisplayName(task.model, "The task"))
         : offBranchText
           ? `${offBranchText} ${OFF_BRANCH_FIX}`
         : task.commits === 0
@@ -1353,6 +1373,10 @@ export function TaskReviewPanel({
     }),
     [snapshot, task.running, hasUncommitted, repliedAfterSendBack, isMerged],
   );
+  // Each thing is said once. Why a button is off: beside the round card's own button when it has one,
+  // otherwise under the run button. Why a review failed: in the round card.
+  const reasonInBanner = Boolean(disabledReason && !offBranchText && isViewingLatest && lifecycle?.showRerun);
+  const errorInBanner = Boolean(isViewingLatest && lifecycle?.stage === "failed" && selectedRun?.error && lifecycle.detail === selectedRun.error);
   const openPr = task.pr?.state === "open" ? task.pr : null;
   const canPostToPr = Boolean(
     selectedRun &&
@@ -1682,7 +1706,7 @@ export function TaskReviewPanel({
             </button>
           )}
         </div>
-        {!isRunning && disabledReason && !offBranchText && (
+        {!isRunning && disabledReason && !offBranchText && !reasonInBanner && (
           <p className="task-review-guard" data-testid="review-disabled-reason" role="status">
             {disabledReason}
           </p>
@@ -1783,6 +1807,11 @@ export function TaskReviewPanel({
               <p className="task-review-lifecycle-detail" data-testid="review-lifecycle-detail">
                 {lifecycle.detail}{advisory && advisoryShip?.baseUpdate ? ` · ${advisoryShip.baseUpdate}` : ""}
               </p>
+              {reasonInBanner && (
+                <p className="task-review-guard" data-testid="review-disabled-reason" role="status">
+                  {disabledReason}
+                </p>
+              )}
             </div>
             {lifecycle.showRerun && (
               <button
@@ -1893,11 +1922,11 @@ export function TaskReviewPanel({
         </div>
       )}
 
-      {/* Dirty warning */}
-      {selectedRun?.dirtyWarning && (
-        <div className="task-review-banner task-review-banner-warn" data-testid="review-dirty-warning" role="alert">
-          <span>{selectedRun.dirtyWarning}</span>
-        </div>
+      {/* Files that were uncommitted before the review started: the task's own, so a quiet note. */}
+      {selectedRun?.dirtyWarning && !selectedRun.changedDuring && selectedRun.status === "completed" && (
+        <p className="task-review-guard" data-testid="review-loose-files-note" role="note">
+          {selectedRun.dirtyWarning}
+        </p>
       )}
 
       {isRunning && controls}
@@ -2019,9 +2048,9 @@ export function TaskReviewPanel({
               </span>
             </div>
 
-            {(selectedRun.error || fallbackModel) && (
+            {((selectedRun.error && !errorInBanner) || fallbackModel) && (
               <div className="task-review-run-error-box" data-testid="review-run-error-box" role="alert">
-                {selectedRun.error && (
+                {selectedRun.error && !errorInBanner && (
                   <p className="task-review-run-error">{selectedRun.error}</p>
                 )}
                 {fallbackModel && (
@@ -2231,7 +2260,7 @@ export function TaskReviewPanel({
         return isSupersededRun ? (
           <details className="task-review-superseded" data-testid="review-superseded-details">
             <summary className="task-review-superseded-summary">
-              Previous round (Round {selectedRound} — superseded)
+              {selectedRun.changedDuring ? `What Round ${selectedRound} found (out of date)` : `Previous round (Round ${selectedRound} — superseded)`}
             </summary>
             {verdictCard}
           </details>

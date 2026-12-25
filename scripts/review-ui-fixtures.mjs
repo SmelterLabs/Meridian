@@ -112,6 +112,8 @@ const TASK_OFF_BRANCH = "task-gift-wrap";
 const TASK_BLOCKED_STEP = "task-newsletter";
 const TASK_OUTSIDE_MERGE = "task-stock-badges";
 const TASK_CONFLICT_CHECK = "task-stock-alerts";
+const TASK_REVIEW_MOVED_ON = "task-return-labels";
+const TASK_REVIEW_LOOSE = "task-order-notes";
 // One task per state the automation line can be in. A task with nothing set reads "Automation off".
 const TASK_AUTO_REVIEWING = "task-gift-notes";
 const TASK_AUTO_CHECKS = "task-loyalty-tiers";
@@ -264,6 +266,34 @@ const CONFLICT_CHECK_SUMMARY = {
   stale: false, finishedAt: CONFLICT_CHECK_RUN.finishedAt,
 };
 
+// A review that finished while the task was working again: a kept result of the older commit, out of date.
+const MOVED_ON_RUN = {
+  id: "review-labels-1", revision: 1, round: 1, commitSha: "4e6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a", changedDuring: "task",
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "The label prints from the order page and carries the right return address.",
+  riskLevel: "low", lane: "standard", effort: "standard", findings: [],
+  screenshots: [], messages: [], startedAt: ago(6), finishedAt: ago(4), error: null,
+};
+const MOVED_ON_SUMMARY = {
+  id: MOVED_ON_RUN.id, revision: 1, commitSha: MOVED_ON_RUN.commitSha, model: MOVED_ON_RUN.model, status: "completed",
+  verdict: "approve", findingCount: 0, blockerCount: 0, warningCount: 0, nitCount: 0, round: 1, changedDuring: "task",
+  stale: true, finishedAt: MOVED_ON_RUN.finishedAt,
+};
+// An approval of a commit while the task had a file it had not committed: said quietly, as the task's own.
+const LOOSE_RUN = {
+  id: "review-order-notes-1", revision: 1, round: 1, commitSha: REVIEW_RUN.commitSha,
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "Staff can add a note to an order and it shows on the packing slip.",
+  riskLevel: "low", lane: "standard", effort: "standard", findings: [],
+  dirtyWarning: `The task has uncommitted changes (CHANGELOG.md). This review covers only ${REVIEW_RUN.commitSha.slice(0, 7)}.`,
+  screenshots: [], messages: [], startedAt: ago(14), finishedAt: ago(12), error: null,
+};
+const LOOSE_SUMMARY = {
+  id: LOOSE_RUN.id, revision: 1, commitSha: LOOSE_RUN.commitSha, model: LOOSE_RUN.model, status: "completed",
+  verdict: "approve", findingCount: 0, blockerCount: 0, warningCount: 0, nitCount: 0, round: 1,
+  stale: false, finishedAt: LOOSE_RUN.finishedAt,
+};
+
 // An approval of the commit a task is on: what an automatic merge needs.
 const AUTO_APPROVED_RUN = {
   id: "review-auto-1", revision: 1, round: 1, commitSha: REVIEW_RUN.commitSha,
@@ -345,6 +375,9 @@ const SESSIONS = [
       ],
     },
   }),
+  // A message was sent while the review ran, and the task is still working on it.
+  session(TASK_REVIEW_MOVED_ON, "Printable return labels", { running: true, commits: 2, lastCommitModel: MODELS[0].id, latestReview: MOVED_ON_SUMMARY, lastTurnAt: ago(1) }),
+  session(TASK_REVIEW_LOOSE, "Notes on an order", { commits: 2, lastCommitModel: MODELS[0].id, latestReview: LOOSE_SUMMARY, lastTurnAt: ago(15) }),
   session(TASK_CONFLICT_CHECK, "Back-in-stock alerts", { commits: 3, lastCommitModel: MODELS[0].id, latestReview: CONFLICT_CHECK_SUMMARY, lastTurnAt: ago(18) }),
   session(TASK_AUTO_REVIEWING, "Gift notes at checkout", {
     commits: 2, lastCommitModel: MODELS[0].id, lastTurnAt: ago(3), autoBase: { autoReview: "on", autoSendFindings: "blockers" },
@@ -423,6 +456,14 @@ const CONTEXT = {
 };
 
 const TRANSCRIPTS = {
+  [TASK_REVIEW_MOVED_ON]: [
+    { id: "rl-1", role: "user", text: "Add a printable return label to the order page." },
+    { id: "rl-2", role: "assistant", model: MODELS[0].id, text: "The label prints from the order page and carries the shop's return address." },
+    { id: "rl-3", role: "notice", text: "Committed 3 files." },
+    { id: "rl-4", role: "user", text: "Also add it to the changelog." },
+    { id: "rl-5", role: "notice", status: "info", text: "A review is running. It will cover the work before this message." },
+    { id: "rl-6", role: "assistant", model: MODELS[0].id, text: "Adding the entry under Unreleased." },
+  ],
   main: [
     { id: "m-1", role: "user", text: "Plan the checkout work. Keep each step small enough to review on its own." },
     { id: "m-2", role: "assistant", model: MODELS[0].id, text: "Four steps, each its own task:\n\n1. **Cart API**: totals and the shipping rule on the server.\n2. **Order summary panel**: the panel shoppers see before paying.\n3. **Receipt email**: sent when an order is placed.\n4. **Payment errors**: what the shopper is told when a card is declined.\n\nStep 1 is running. Steps 2 and 3 are saved as drafts, each waiting on the one before it." },
@@ -532,7 +573,7 @@ function taskStatus(id) {
       changedFiles: ui
         ? [{ status: "A", path: "src/checkout/OrderSummary.tsx" }, { status: "A", path: "src/checkout/orderSummary.css" }, { status: "M", path: "src/checkout/Checkout.tsx" }, { status: "A", path: "src/checkout/OrderSummary.test.tsx" }]
         : row.landed ? [] : [{ status: "A", path: "api/cart/totals.ts" }, { status: "A", path: "api/cart/shipping.ts" }, { status: "M", path: "api/routes.ts" }],
-      uncommitted: [], behindCount: 0, conflictingFiles: [], resolvingConflicts: null, cleanupError: null,
+      uncommitted: id === TASK_REVIEW_LOOSE ? [" M CHANGELOG.md"] : [], behindCount: 0, conflictingFiles: [], resolvingConflicts: null, cleanupError: null,
       ...(row.offBranch ? { offBranch: row.offBranch } : {}),
       ...(row.outsideMerge ? { outsideMerge: row.outsideMerge } : {}),
     },
@@ -540,7 +581,7 @@ function taskStatus(id) {
 }
 
 /** Unreviewed tasks whose review read agrees with their status read about the commit they are on. */
-const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TASK_CONFLICT_CHECK,
+const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TASK_CONFLICT_CHECK, TASK_REVIEW_MOVED_ON, TASK_REVIEW_LOOSE,
   TASK_AUTO_REVIEWING, TASK_AUTO_CHECKS, TASK_AUTO_PAUSED, TASK_AUTO_STOPPED, TASK_AUTO_HELD];
 
 /** The task list as the Bridge sends it: each task with its resolved automation and its pause. */
@@ -561,16 +602,18 @@ function reviewSnapshot(id) {
   const ui = id === TASK_UI;
   return {
     latest: reviewed ? REVIEW_RUN : id === TASK_CONFLICT_CHECK ? CONFLICT_CHECK_RUN
+      : id === TASK_REVIEW_MOVED_ON ? MOVED_ON_RUN : id === TASK_REVIEW_LOOSE ? LOOSE_RUN
       : AUTO_APPROVED_TASKS.includes(id) ? AUTO_APPROVED_RUN
       : id === TASK_AUTO_REVIEWING ? { ...AUTO_APPROVED_RUN, id: "review-notes-1", status: "running", verdict: null, summary: "", finishedAt: null } : null,
     history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1, REVIEW_ROUND_0] : id === TASK_CONFLICT_CHECK ? [CONFLICT_CHECK_RUN, CONFLICT_CHECK_ROUND_1]
+      : id === TASK_REVIEW_MOVED_ON ? [MOVED_ON_RUN] : id === TASK_REVIEW_LOOSE ? [LOOSE_RUN]
       : AUTO_APPROVED_TASKS.includes(id) ? [AUTO_APPROVED_RUN]
       : id === TASK_AUTO_REVIEWING ? [{ ...AUTO_APPROVED_RUN, id: "review-notes-1", status: "running", verdict: null, summary: "", finishedAt: null }] : [],
     suggestedModel: MODELS[1].id,
     authorModel: MODELS[0].id,
     headSha: ui ? UI_HEAD : reviewed || PLAIN_TASKS.includes(id) ? REVIEW_RUN.commitSha : null,
     uiFilesTouched: ui,
-    stale: false,
+    stale: id === TASK_REVIEW_MOVED_ON,
     suggestedEffort: "standard",
     suggestedEffortReason: null,
     suggestedLane: ui ? "fast" : "standard",
@@ -1481,6 +1524,74 @@ export const SHOTS = [
       for (let i = 0; i < 40 && (await status()) !== "Saved"; i++) await new Promise((done) => setTimeout(done, 50));
       if ((await status()) !== "Saved") throw new Error(`After saving, the project settings say "${await status()}".`);
       if (automationState.project.autoMerge !== "off") throw new Error("The project's override did not reach the Bridge.");
+    },
+  },
+  {
+    // A review that ended while the task was working again: its result is kept and out of date, said once;
+    // the chat said beforehand what the review would cover; and every button that is off says why beside it.
+    file: "44-review-task-moved-on.png",
+    width: 1440,
+    height: 1100,
+    async prepare(page) {
+      await openTask(page, "Printable return labels");
+      await page.waitFor("[data-testid='review-lifecycle-banner']");
+      const text = (selector) => page.evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent.trim() ?? ""`);
+      const title = await text("[data-testid='review-lifecycle-title']");
+      if (title !== "Review out of date · Round 1") throw new Error(`The review status reads "${title}".`);
+      const said = "The task changed while this review ran, so it covers 4e6a8c0, not the latest work.";
+      const detail = await text("[data-testid='review-lifecycle-detail']");
+      if (detail !== said) throw new Error(`The round card reads "${detail}".`);
+      const page_ = await page.evaluate(`document.body.textContent`);
+      if (page_.split(said).length - 1 !== 1) throw new Error(`The sentence is on the screen ${page_.split(said).length - 1} times.`);
+      for (const word of ["violated", "Review failed"]) if (page_.includes(word)) throw new Error(`The screen says "${word}".`);
+      if (await page.evaluate(`Boolean(document.querySelector("[data-testid='review-run-error-box'], [data-testid='review-dirty-warning'], .task-review-banner-error")?.getClientRects().length)`)) {
+        throw new Error("An error or warning box is shown for a review that did not fail.");
+      }
+      // The result is still there to read.
+      if (!page_.includes("The label prints from the order page and carries the right return address.")) throw new Error("The review's summary is not shown.");
+      // Each disabled button has its reason in view beside it, by the tool's own name.
+      const why = "Claude is working. You can review or ship when it finishes.";
+      await page.waitFor("[data-testid='pr-working-reason']");
+      for (const id of ["pr-working-reason", "review-disabled-reason"]) {
+        const reason = await text(`[data-testid='${id}']`);
+        if (reason !== why) throw new Error(`${id} reads "${reason}".`);
+        if (!(await page.evaluate(`Boolean(document.querySelector("[data-testid='${id}']").getClientRects().length)`))) throw new Error(`${id} is not in view.`);
+      }
+      const enabled = await page.evaluate(`["pr-ship-btn", "pr-open-btn", "review-stale-rerun-btn"].filter((id) => !document.querySelector("[data-testid='" + id + "']")?.disabled).join(", ")`);
+      if (enabled) throw new Error(`Enabled while the task is working: ${enabled}.`);
+      // The quiet line in the chat, under the message it is about.
+      const line = await page.evaluate(`(() => {
+        const el = [...document.querySelectorAll(".project-chat-record")].find((item) => item.textContent.includes("A review is running"));
+        return el ? { text: el.textContent.trim(), status: el.getAttribute("data-status"), mark: getComputedStyle(el, "::before").content } : null;
+      })()`);
+      if (line?.text !== "A review is running. It will cover the work before this message.") throw new Error(`The chat line reads ${JSON.stringify(line)}.`);
+      if (line.status !== "info" || line.mark !== "none") throw new Error(`The chat line is drawn as ${JSON.stringify(line)}.`);
+      const row = await page.evaluate(`(() => {
+        const row = [...document.querySelectorAll(".project-chat-session")]
+          .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Printable return labels");
+        return row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "";
+      })()`);
+      if (row !== "Working") throw new Error(`The task's row reads "${row}".`);
+    },
+  },
+  {
+    // Files that were uncommitted before the review started: a quiet note that they are the task's and were
+    // not reviewed, with no warning about the reviewer.
+    file: "45-review-loose-files.png",
+    width: 1440,
+    height: 1100,
+    async prepare(page) {
+      await openTask(page, "Notes on an order");
+      await page.waitFor("[data-testid='review-loose-files-note']");
+      const note = await page.evaluate(`(() => {
+        const el = document.querySelector("[data-testid='review-loose-files-note']");
+        return { text: el.textContent.trim(), role: el.getAttribute("role"), box: getComputedStyle(el).borderTopWidth, back: getComputedStyle(el).backgroundColor };
+      })()`);
+      if (note.text !== `The task has uncommitted changes (CHANGELOG.md). This review covers only ${REVIEW_RUN.commitSha.slice(0, 7)}.`) throw new Error(`The note reads "${note.text}".`);
+      if (note.role !== "note" || note.box !== "0px") throw new Error(`The note is drawn as ${JSON.stringify(note)}.`);
+      const page_ = await page.evaluate(`document.body.textContent`);
+      if (page_.split(note.text).length - 1 !== 1) throw new Error("The note is on the screen more than once.");
+      if (page_.includes("Reviewer left") || page_.includes("violated")) throw new Error("The screen still speaks of the reviewer.");
     },
   },
   {

@@ -538,9 +538,54 @@ describe("recommended next action in the task rail", () => {
     expect(recommended()).toHaveLength(0);
   });
 
+  it("says beside the pull request buttons why they are off while the task works, and stops saying it when the turn ends", async () => {
+    const reason = "Codex is working. You can review or ship when it finishes.";
+    const count = () => (container.textContent ?? "").split(reason).length - 1;
+    const working = makeTask({ model: "codex:gpt-6.2-sol", running: true });
+    const rail = await mountRail({ task: working });
+    expect(byTestId(container, "pr-ship-btn").disabled).toBe(true);
+    expect(button("Open PR")?.disabled).toBe(true);
+    // In view, in the Pull Request card and beside the review button: once each, by the tool's own name.
+    const inPr = byTestId(byTestId(container, "right-rail-section-pr"), "pr-working-reason");
+    expect(inPr.textContent).toBe(reason);
+    expect(inPr.getAttribute("role")).toBe("status");
+    expect(byTestId(byTestId(container, "right-rail-section-review"), "review-disabled-reason").textContent).toBe(reason);
+    expect(byTestId(container, "review-run-btn").disabled).toBe(true);
+    expect(count()).toBe(2);
+
+    // The turn ends: the buttons come back by themselves and nothing is left saying why they were off.
+    await rail.show({ task: { ...working, running: false } });
+    expect(count()).toBe(0);
+    expect(byTestId(container, "pr-ship-btn").disabled).toBe(false);
+    expect(button("Open PR")?.disabled).toBe(false);
+    expect(byTestId(container, "review-run-btn").disabled).toBe(false);
+  });
+
+  it("keeps a review whose task moved on as out of date: one sentence, Re-review, and no merge or send on it", async () => {
+    const sentence = "The task changed while this review ran, so it covers abcdef1, not the latest work.";
+    const approved = makeRun({ changedDuring: "task" });
+    const headSha = "bbbb222";
+    await mountRail({
+      task: makeTask({ commits: 3 }), status: makeStatus({ headSha }),
+      snapshot: makeSnapshot(approved, { headSha, stale: true }),
+    });
+    expect(lines()[0]?.getAttribute("data-action")).toBe("re_review");
+    expect(lines()[0]?.textContent).toContain("The task changed while the last review ran");
+    expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["review-stale-rerun-btn"]);
+    expect(byTestId(container, "review-stale-rerun-btn").textContent).toBe("Re-review");
+    // Said once on the whole screen, and nothing on it reads as a failure or names the reviewer.
+    expect((container.textContent ?? "").split(sentence).length - 1).toBe(1);
+    expect(byTestId(container, "review-lifecycle-detail").textContent).toBe(sentence);
+    expect(container.textContent).not.toContain("violated");
+    expect(container.textContent).not.toContain("Review failed");
+    expect(findAll(container, (node) => node.getAttribute?.("data-testid") === "review-run-error-box")).toHaveLength(0);
+    // An approval of an older state is not what the merge button is recommended for.
+    expect(byTestId(container, "pr-ship-btn").getAttribute("data-recommended")).toBeNull();
+  });
+
   it("uses live edits and HEAD after a completed review recorded leftover files", async () => {
     const task = makeTask();
-    const reviewed = makeRun({ dirtyWarning: "Reviewer left uncommitted changes in the worktree (?? notes.txt)." });
+    const reviewed = makeRun({ dirtyWarning: "The task has uncommitted changes (notes.txt). This review covers only abcdef1." });
     const snapshot = makeSnapshot(reviewed);
     const dirty = makeStatus({ headSha: HEAD, uncommitted: ["?? notes.txt"] });
     const rail = await mountRail({ task, snapshot, status: dirty });
@@ -550,7 +595,11 @@ describe("recommended next action in the task rail", () => {
 
     await rail.show({ task, status: makeStatus({ headSha: HEAD }) });
     expect(advice()).toContain("Ship & Merge. The review approved");
-    expect(byTestId(container, "review-dirty-warning").textContent).toContain("notes.txt");
+    // The task's own loose files: a quiet note, not a warning about the reviewer.
+    const note = byTestId(container, "review-loose-files-note");
+    expect(note.textContent).toBe("The task has uncommitted changes (notes.txt). This review covers only abcdef1.");
+    expect(note.getAttribute("role")).toBe("note");
+    expect(note.getAttribute("class")).toBe("task-review-guard");
     await rail.show({ task, status: dirty });
     const headSha = "bbbb222";
     await rail.show({

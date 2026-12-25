@@ -88,6 +88,40 @@ describe("chooseAutomaticAction: every setting off", () => {
   });
 });
 
+describe("chooseAutomaticAction: a review whose copy changed while it ran", () => {
+  const EVERYTHING = on({ autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off" });
+  const outOfDate = { stale: true, comparisonConfirmed: false };
+
+  it("never merges on its approval, on the commit it covered or on a newer one", () => {
+    for (const by of ["task", "files"] as const) {
+      // Still on the reviewed commit: nothing is committed to review, so nothing at all is done.
+      expect(choose({ settings: EVERYTHING, history: [run({ changedDuring: by })], snapshot: outOfDate }))
+        .toEqual({ recommendation: "re_review", choice: null });
+      // The task has moved on: its new commit is reviewed like any unreviewed work, and nothing is merged.
+      expect(choose({ settings: EVERYTHING, history: [run({ commitSha: OLD, changedDuring: by })], snapshot: outOfDate }))
+        .toEqual({ recommendation: "re_review", choice: { kind: "review", key: `review:${HEAD}`, retry: false } });
+    }
+    // The same approval without the mark is what merges.
+    expect(choose({ settings: EVERYTHING, history: [run()] }).choice).toEqual({ kind: "merge", key: `merge:${HEAD}` });
+  });
+
+  it("never sends its findings back", () => {
+    const found = { verdict: "changes_requested" as const, findings: [blocker, warning] };
+    expect(choose({ settings: EVERYTHING, history: [run({ ...found, changedDuring: "task" })], snapshot: outOfDate }))
+      .toEqual({ recommendation: "re_review", choice: null });
+    expect(choose({ settings: EVERYTHING, history: [run({ ...found, commitSha: OLD, changedDuring: "task" })], snapshot: outOfDate }).choice)
+      .toMatchObject({ kind: "review" });
+    // The same findings without the mark are what gets sent.
+    expect(choose({ settings: EVERYTHING, history: [run(found)] }).choice).toMatchObject({ kind: "send" });
+  });
+
+  it("waits for the task's turn to end before reviewing the newer commit", () => {
+    const history = [run({ commitSha: OLD, changedDuring: "task" })];
+    expect(choose({ settings: EVERYTHING, history, snapshot: outOfDate, lastTurn: { ...finished, outcome: "stopped" } }).choice).toBeNull();
+    expect(choose({ settings: EVERYTHING, history, snapshot: outOfDate, lastTurn: { ...finished, waiting: "Which currency?" } }).choice).toBeNull();
+  });
+});
+
 describe("chooseAutomaticAction: automatic review", () => {
   const settings = on({ autoReview: "on" });
 

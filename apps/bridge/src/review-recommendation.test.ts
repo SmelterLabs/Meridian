@@ -3,6 +3,7 @@ import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   REVIEW_NEXT_ACTIONS,
   recommendNextAction,
+  recommendationStateForTask,
   type RecommendationReviewState,
   type RecommendationState,
 } from "../../../shared/review-recommendation.js";
@@ -210,6 +211,25 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
     expect(recommendNextAction(state({ review: review(), hasUncommitted: true }))?.action).toBe("check_work");
     expect(recommendNextAction(state({ review: review(), workUnknown: true }))?.action).toBe("check_work");
     expect(recommendNextAction(state({ commits: 0, pr: openPr }))).toBeNull();
+  });
+
+  it("the copy changed while the review ran: Re-review, whatever it found and wherever the copy is now", () => {
+    const task = recommendNextAction(state({ review: review({ stale: true, changedDuring: "task" }) }));
+    expect(task).toMatchObject({ action: "re_review", reason: "The task changed while the last review ran, so its latest work has not been checked." });
+    const files = recommendNextAction(state({ review: review({ stale: true, changedDuring: "files" }) }));
+    expect(files).toMatchObject({ action: "re_review", reason: "The files changed while the last review ran, so it may not match what the copy holds now." });
+    // Findings of an older state are not sent, and an approval of one is not a reason to merge.
+    for (const found of [
+      review({ stale: true, changedDuring: "task", verdict: "changes_requested", blockerCount: 2 }),
+      review({ stale: true, changedDuring: "task", warningCount: 1 }),
+    ]) expect(recommendNextAction(state({ review: found, pr: openPr }))?.action).toBe("re_review");
+    // Still on the commit it covered: it is not "compared with something else".
+    const same = recommendationStateForTask({
+      commits: 2,
+      review: { id: "r", commitSha: "abc", headSha: "abc", model: "m", status: "completed", verdict: "approve", findingCount: 0, stale: true, changedDuring: "task", finishedAt: null },
+    });
+    expect(same.review).toMatchObject({ stale: true, changedDuring: "task" });
+    expect(same.review?.comparedElsewhere).toBeUndefined();
   });
 
   it("review stale because the code changed: Re-review", () => {

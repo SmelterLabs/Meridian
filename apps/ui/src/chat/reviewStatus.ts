@@ -77,6 +77,10 @@ export function describeReviewStatus(
     if (reviewComparedElsewhere(summary)) {
       return { kind: "stale", pillLabel: "The review no longer covers this task", shortLabel: "Review again" };
     }
+    // The copy changed while the review ran: out of date whether or not a commit followed.
+    if (summary.changedDuring) {
+      return { kind: "stale", pillLabel: `Review out of date · ${roundName}`, shortLabel: "Re-review" };
+    }
     if (summary.stale) {
       return {
         kind: "stale",

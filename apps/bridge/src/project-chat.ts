@@ -15,6 +15,7 @@ import type {
 import { clipCommitOutput, commitFailureMessage, commitFailureSentence, COMMIT_WAITING, isCommitHold } from "../../../shared/commit-failure.js";
 import { sandboxedWhenAutomatic } from "./project-chat/tool-access.js";
 import { copyPlace, OFF_BRANCH_FIX, offBranchSentence, outsideMergeSentence } from "../../../shared/task-branch.js";
+import { REVIEW_RUNNING_NOTICE } from "../../../shared/review-coverage.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 import { MAX_AUTOMATION_ACTED, type TaskLastTurn } from "./project-chat/store.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
@@ -994,6 +995,15 @@ function openCodeEnvironment(cwd: string): NodeJS.ProcessEnv {
   };
 }
 
+/** A set of task keys in which every key added is reported: the work it stands for has begun. */
+class CountedKeys extends Set<string> {
+  constructor(private readonly began: (key: string) => void) { super(); }
+  override add(key: string): this {
+    this.began(key);
+    return super.add(key);
+  }
+}
+
 export class ProjectChat {
   private readonly projects = new Map<string, ProjectState>();
   private readonly operations = new Set<Promise<void>>();
@@ -1007,10 +1017,20 @@ export class ProjectChat {
   /** The one folder every new task's copy is made under. */
   readonly taskHome: string;
   private readonly chatStore: ProjectChatStore;
+  /** How many times work of Meridian's own has begun in each task's copy since this Bridge started: a turn
+   *  (a plan step and a pull request turn are turns), a parallel plan step, and its own commits, syncs, merges,
+   *  checkouts and closes. A review reads it before and after (`workInCopy`), which is how a change to the copy
+   *  during a review is known to be the task's, also when the work began and ended inside the review. */
+  private readonly copyWorkStarted = new Map<string, number>();
+  private readonly beginCopyWork = (key: string): void => {
+    this.copyWorkStarted.set(key, (this.copyWorkStarted.get(key) ?? 0) + 1);
+  };
+  /** The review a task's chat was last told is running, so several messages during one review say it once. */
+  private readonly reviewNoticeSaid = new Map<string, string>();
   /** Tasks being closed: no stream, send or reopen may start on them meanwhile. */
-  private readonly closing = new Set<string>();
+  private readonly closing = new CountedKeys(this.beginCopyWork);
   /** Tasks actively shipping/merging (`openPr` with `merge: true` or `landMergedTask`). */
-  private readonly merging = new Set<string>();
+  private readonly merging = new CountedKeys(this.beginCopyWork);
   /** Tasks being created: their rows are in the store, marked, and hidden until the create finishes. */
   private readonly creating = new Set<string>();
   /** Marked rows a read is settling right now, so a second read arriving meanwhile leaves them alone. */
@@ -1436,6 +1456,8 @@ export class ProjectChat {
 
   private taskClosedCleanup(projectKey: string, sessionId: string): void {
     this.onTaskClosedCleanup?.(projectKey, sessionId);
+    this.copyWorkStarted.delete(storeKey(projectKey, sessionId));
+    this.reviewNoticeSaid.delete(storeKey(projectKey, sessionId));
     try { this.onTaskClosedProofCleanup?.(projectKey, sessionId); } catch { /* Never break a close. */ }
   }
 
@@ -1467,6 +1489,7 @@ export class ProjectChat {
     pr: TaskPullRequest | null;
     landed: boolean;
     running: boolean;
+    lastTurnAt?: string | null | undefined;
     reviewLane?: TaskReviewLane | undefined;
     requests: string[];
     latestAssistantReply?: string | undefined;
@@ -1501,8 +1524,32 @@ export class ProjectChat {
       pr: row.pr ?? null,
       landed: Boolean(row.landed),
       running: Boolean(live?.turn) || this.hasParallelPlanWorkers(key),
+      lastTurnAt: row.lastTurnAt ?? null,
       ...(row.reviewLane ? { reviewLane: row.reviewLane } : {}),
     };
+  }
+
+  /** What a review asks before and after it looks at a task's copy: how much work Meridian has started
+   *  there, and whether any is going on. Null when there is no such task. */
+  workInCopy(projectKey: string, sessionId: string): { started: number; active: boolean } | null {
+    const key = storeKey(projectKey, sessionId);
+    if (!this.isTask(key, this.loadStore().get(key), projectKey)) return null;
+    const live = this.projects.get(key);
+    return {
+      started: this.copyWorkStarted.get(key) ?? 0,
+      active: Boolean(live?.turn || live?.editing) || this.merging.has(key) || this.closing.has(key) || this.hasParallelPlanWorkers(key),
+    };
+  }
+
+  /** The line a person's message to a task gets while its review runs: the review reads the commit it
+   *  started on, so the message's work is not in it. Said once per review. */
+  private reviewRunningNotice(project: Project): ProjectChatMessage | null {
+    if (!project.session || project.session === MAIN_SESSION) return null;
+    const review = this.latestReviewProvider?.(project.key, project.session);
+    const key = storeKey(project.key, project.session);
+    if (review?.status !== "running" || this.reviewNoticeSaid.get(key) === review.id) return null;
+    this.reviewNoticeSaid.set(key, review.id);
+    return { id: randomUUID(), role: "notice", status: "info", text: REVIEW_RUNNING_NOTICE };
   }
 
   /** The copy a task's preview runs in. Refuses a task that has no copy to run, or is on its way out. */
@@ -2856,7 +2903,9 @@ export class ProjectChat {
       const message: ProjectChatMessage = { id: randomUUID(), role: "user", text };
       conversation.messages.push(message);
       const key = storeKey(project.key, project.session);
-      publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
+      const reviewing = this.reviewRunningNotice(project);
+      if (reviewing) conversation.messages.push(reviewing);
+      publish(state, trimHistory(conversation) || reviewing ? snapshot(state) : { type: "message", message, mode: "replace" });
       this.mirrorPlanStepRow(key, running, message, "replace");
       this.persistConversation(key, conversation);
       const steer: Promise<void> = running.driver.steer(text)
@@ -2882,6 +2931,9 @@ export class ProjectChat {
     if (turn.waiting) turn.waiting.id = turn.id;
     state.turn = turn;
     const turnKey = storeKey(project.key, project.session);
+    this.beginCopyWork(turnKey);
+    // Only a message the person typed: findings sent back, plan steps and Meridian's own turns are not one.
+    const fromPerson = !opts.notice && !opts.handoff && !opts.pr && !opts.instruction && opts.planStepIndex === undefined;
     // Saved with the stamp below, so a Bridge that is killed mid-turn finds the mark when it starts again.
     if (resumableTurn(turn)) this.markRestartResume(turnKey, turn.planStepIndex === undefined ? "task" : "plan");
     this.stampTurn(turnKey, turn.startedAt);
@@ -3003,7 +3055,9 @@ export class ProjectChat {
       const shownWaiting = conversation.messages.findIndex(({ id }) => id === message.id);
       if (shownWaiting >= 0) conversation.messages[shownWaiting] = message;
       else conversation.messages.push(message);
-      publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
+      const reviewing = fromPerson ? this.reviewRunningNotice(project) : null;
+      if (reviewing) conversation.messages.push(reviewing);
+      publish(state, trimHistory(conversation) || reviewing ? snapshot(state) : { type: "message", message, mode: "replace" });
       this.persistConversation(storeKey(project.key, project.session), conversation);
       commitHandoff?.(message.id);
       handoff?.resolve();
@@ -5244,6 +5298,7 @@ export class ProjectChat {
     }
     const state = this.state(project);
     state.editing = true;
+    this.beginCopyWork(key);
     try {
       const held = await this.checksToAllow(key, task);
       if (held && held.stamp !== stamp) {
@@ -5316,6 +5371,7 @@ export class ProjectChat {
     // none of them can start in the copy between the checks below and the checkout.
     const state = this.state(project);
     state.editing = true;
+    this.beginCopyWork(key);
     try {
       await this.checkOutTaskBranch(key, task, git);
     } finally {
@@ -6493,6 +6549,7 @@ export class ProjectChat {
       this.parallelPlanWorkers.set(key, workerMap);
     }
     workerMap.set(stepIndex, worker);
+    this.beginCopyWork(key);
 
     let worktreeCreated = false;
     let resolvedProvider: ChatProvider | undefined;
