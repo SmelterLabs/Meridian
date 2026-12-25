@@ -3,9 +3,9 @@ import { HttpTransportError } from "./types";
 import { resolveBridgeUrl, type BridgeLocation } from "../settings/bridgeClient";
 
 export type CliId = "claude" | "codex" | "opencode" | "grok" | "antigravity" | "muse";
-/** `waiting`: the update is armed and runs when Meridian's own replies and reviews on the CLI have finished. */
+/** `waiting`: the update is armed and runs at the first moment nothing is using the CLI. */
 export type CliUpdateState = "ready" | "missing" | "unsupported" | "busy" | "waiting" | "queued" | "running" | "updated" | "current" | "failed";
-/** What stops an update that Meridian will not close itself. */
+/** What an update that needs the CLI free is waiting for, when Meridian will not close it itself. */
 export interface CliUpdateBlocker {
   readonly kind: "tile" | "outside" | "unknown";
   readonly program?: string;
@@ -24,8 +24,10 @@ export interface CliUpdateRow {
   readonly canUpdate: boolean;
   readonly activeSessions: number | null;
   readonly blocker?: CliUpdateBlocker;
-  /** Meridian's own replies or reviews are running on this CLI: an update waits for them, then runs. */
+  /** Something is using this CLI and its update needs it free: pressing Update waits, then runs. */
   readonly whenFree?: boolean;
+  /** This CLI is updated without closing anything: running sessions keep the old version. */
+  readonly whileInUse?: boolean;
 }
 export interface CliUpdatesSnapshot {
   readonly schema: "meridian-cli-updates/v1";
@@ -60,7 +62,8 @@ export function parseCliUpdatesSnapshot(value: unknown): CliUpdatesSnapshot {
         !["version", "previousVersion", "installation"].every((key) => nullableString(row[key])) ||
         (row.latestVersion !== undefined && !nullableString(row.latestVersion)) ||
         (row.updateAvailable !== undefined && typeof row.updateAvailable !== "boolean") ||
-        (row.whenFree !== undefined && typeof row.whenFree !== "boolean") || !validBlocker(row.blocker) ||
+        (row.whenFree !== undefined && typeof row.whenFree !== "boolean") ||
+        (row.whileInUse !== undefined && typeof row.whileInUse !== "boolean") || !validBlocker(row.blocker) ||
         !(row.activeSessions === null || (typeof row.activeSessions === "number" && Number.isSafeInteger(row.activeSessions) && row.activeSessions >= 0))) throw invalid();
     seen.add(row.id as string);
   }

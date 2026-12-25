@@ -48,7 +48,7 @@ beforeEach(async () => {
     localModelTiming: { pollMs: 15, budgetMs: 3000 },
     cliUpdatesManager: new Proxy({} as CliUpdatesManager, {
       get: (_target, property) =>
-        property === "isUpdateRunning" ? () => updateRunning : property === "onRunComplete" ? () => () => {} : () => undefined,
+        property === "holdsStarts" ? () => updateRunning : property === "onRunComplete" ? () => () => {} : () => undefined,
     }),
   });
   await new Promise<void>((resolve) => bridge.server.listen(0, "127.0.0.1", resolve));

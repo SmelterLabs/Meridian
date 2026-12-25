@@ -145,7 +145,7 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
           sendJson(res, 405, { error: "Method not allowed." });
           return true;
         }
-        if (cliUpdatesManager.isUpdateRunning()) {
+        if (cliUpdatesManager.holdsStarts()) {
           sendJson(res, 503, { error: "CLI update is in progress.", code: "cli_update_in_progress" });
           return true;
         }
@@ -221,7 +221,7 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
           sendJson(res, 400, { error: validation.error ?? "Invalid request body.", code: "bad_request" });
           return true;
         }
-        if (cliUpdatesManager.isUpdateRunning()) {
+        if (cliUpdatesManager.holdsStarts()) {
           sendJson(res, 409, { error: "CLI update is in progress.", code: "cli_update_in_progress" });
           return true;
         }
@@ -254,7 +254,7 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
           sendJson(res, 400, { error: validation.error, code: "bad_request" });
           return true;
         }
-        if (cliUpdatesManager.isUpdateRunning()) {
+        if (cliUpdatesManager.holdsStarts()) {
           sendJson(res, 409, { error: "CLI update is in progress.", code: "cli_update_in_progress" });
           return true;
         }

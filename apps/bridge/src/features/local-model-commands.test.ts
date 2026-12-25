@@ -66,7 +66,7 @@ beforeEach(async () => {
     localModelProcesses: { runCommand: runner.run, portInUse: async () => false },
     cliUpdatesManager: new Proxy({} as CliUpdatesManager, {
       get: (_target, property) =>
-        property === "isUpdateRunning" ? () => false : property === "onRunComplete" ? () => () => {} : () => undefined,
+        property === "holdsStarts" ? () => false : property === "onRunComplete" ? () => () => {} : () => undefined,
     }),
   });
   await new Promise<void>((resolve) => bridge.server.listen(0, "127.0.0.1", resolve));

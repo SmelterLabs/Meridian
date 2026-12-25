@@ -54,7 +54,7 @@ beforeEach(async () => {
     localModelCatalog: new LocalModelCatalog({ service: localModels, appDataDir: root, log }),
     cliUpdatesManager: new Proxy({} as CliUpdatesManager, {
       get: (_target, property) =>
-        property === "isUpdateRunning" ? () => updateRunning : property === "onRunComplete" ? () => () => {} : () => undefined,
+        property === "holdsStarts" ? () => updateRunning : property === "onRunComplete" ? () => () => {} : () => undefined,
     }),
   });
   await new Promise<void>((resolve) => bridge.server.listen(0, "127.0.0.1", resolve));

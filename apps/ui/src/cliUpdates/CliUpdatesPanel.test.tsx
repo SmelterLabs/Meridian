@@ -351,6 +351,38 @@ describe("CLI updates panel", () => {
     await fire(buttonNamed(`Update when free ${CLI_IDS[0]}`), "click"); await settle();
     expect(client.run.mock.calls[0]).toEqual([[CLI_IDS[0]], expect.any(AbortSignal)]);
   });
+  it("keeps Update on for a CLI in use: one quiet line for one that is swapped, a shown wait for one that is not", async () => {
+    const data = snapshot();
+    const cancel = vi.fn<NonNullable<CliUpdatesClient["cancel"]>>();
+    controller = new CliUpdatesController({ ...client, cancel });
+    const quiet = "Running sessions keep the old version until they are started again.";
+    const before: CliUpdatesSnapshot = { ...data, rows: data.rows.map((row, index) => index === 0
+      // Swapped while in use: two tiles open, and nothing about them but the count.
+      ? { ...row, whileInUse: true, detail: quiet, activeSessions: 2 }
+      : index === 1 ? { ...row, whenFree: true, detail: "In use by Code.exe. The update waits for a free moment.", blocker: { kind: "outside" as const, program: "Code.exe", pid: 4100 } }
+      : row) };
+    const waiting: CliUpdatesSnapshot = { ...before, rows: before.rows.map((row, index) => index === 1
+      ? { ...row, state: "waiting", canUpdate: false, whenFree: undefined as never, detail: "Version 1.1 is downloaded and checked. Waiting for Code.exe to stop using codex." }
+      : row) };
+    client.get.mockResolvedValue(before); client.run.mockResolvedValue(waiting); cancel.mockResolvedValue(before);
+    await open();
+    expect(bodyText()).toContain(quiet);
+    expect(bodyText()).toContain("In use by Code.exe. The update waits for a free moment.");
+    expect(bodyText()).toContain("Process ID 4100");
+    expect(bodyText()).not.toMatch(/Close it|Close them|blocked/);
+    expect(buttonNamed(`Update ${CLI_IDS[0]}`).disabled).toBe(false);
+    expect(buttonNamed(`Update when free ${CLI_IDS[1]}`).disabled).toBe(false);
+
+    // The press leads to a wait that is said, with Cancel: not to an Update button that is off.
+    await fire(buttonNamed(`Update when free ${CLI_IDS[1]}`), "click"); await settle();
+    expect(client.run.mock.calls[0]).toEqual([[CLI_IDS[1]], expect.any(AbortSignal)]);
+    expect(bodyText()).toContain("Waiting to update");
+    expect(bodyText()).toContain("Waiting for Code.exe to stop using codex.");
+    expect(buttonNamed(`Cancel the ${CLI_IDS[1]} update`).disabled).toBe(false);
+    await fire(buttonNamed(`Cancel the ${CLI_IDS[1]} update`), "click"); await settle();
+    expect(cancel.mock.calls[0]).toEqual([[CLI_IDS[1]], expect.any(AbortSignal)]);
+    expect(buttonNamed(`Update when free ${CLI_IDS[1]}`).disabled).toBe(false);
+  });
   it("shows read failure and explicit reconciliation without trusting cached eligibility", async () => {
     await open(); client.refresh.mockRejectedValue(new Error("Safety unavailable")); await fire(buttonNamed("Refresh versions"), "click"); await settle();
     expect(bodyText()).toContain("Safety unavailable"); expect(bodyText()).toContain("Availability is unverified"); expect(bodyText()).toContain("C:/very/long/path/codex");

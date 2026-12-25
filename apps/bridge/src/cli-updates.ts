@@ -1,9 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProcessRunner } from "./bounded-spawn.js";
 import { terminalShells } from "./terminal-shells.js";
 import { CliUseRegistry, runningWork, type CliHoldReason, type CliUsage } from "./cli-use.js";
+import {
+  discardStaged,
+  stageUpdate,
+  swapStaged,
+  tidyUpdateFolder,
+  type SignatureReader,
+  type StagedUpdate,
+} from "./cli-staged-update.js";
 import {
   ALL_CLI_IDS,
   CLI_DISPLAY_NAMES,
@@ -16,13 +24,16 @@ import {
   fetchNpmLatestVersion,
   findCliProcesses,
   isNewerVersion,
-  outsideBlock,
+  npmInstallFolders,
+  outsideBlocker,
   resolveDetectorDeps,
+  updatesWhileInUse,
   type CliDetectorDeps,
   type CliId,
   type CliUpdateBlocker,
   type CliUpdateRow,
   type CliUpdateState,
+  type DetectedCli,
   type ExternalProcessInfo,
   type ExternalProcessScanner,
   type UpdateCommandSpec,
@@ -58,15 +69,31 @@ export interface CliUpdatesManagerDeps extends CliDetectorDeps {
   readonly armedNotePath?: string;
   /** How often an armed update looks whether its CLI is free (default 1 s). */
   readonly waitPollMs?: number;
-  /** How long closed chats are given to end their processes before the update gives up (default 20 s). */
+  /** How long closed chats are given to end their processes before the update waits again (default 20 s). */
   readonly closeWaitMs?: number;
-  /** The least time between two looks at the process list for rows that are blocked (default: none). */
+  /** The least time between two looks at the process list for rows that say what uses them (default: none). */
   readonly busyRecheckMinMs?: number;
+  /** The least time between two looks at the process list for one waiting update (default 3 s). */
+  readonly armedScanMs?: number;
+  /** Reads program signatures for a staged update. Default: Windows' own check. */
+  readonly readSignatures?: SignatureReader;
+  /** At start, undo a swap a stopped Bridge left half done and remove leftovers nothing uses (production). */
+  readonly repairAtStart?: boolean;
+  /** The staging and the swap of an npm tool. Default: the real ones (cli-staged-update.ts). */
+  readonly stagedUpdate?: StagedUpdateSteps;
 }
+
+export interface StagedUpdateSteps {
+  readonly stage: typeof stageUpdate;
+  readonly swap: typeof swapStaged;
+  readonly discard: typeof discardStaged;
+}
+const REAL_STAGED_UPDATE: StagedUpdateSteps = { stage: stageUpdate, swap: swapStaged, discard: discardStaged };
 
 const DEFAULT_LATEST_VERSION_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_WAIT_POLL_MS = 1000;
 const DEFAULT_CLOSE_WAIT_MS = 20_000;
+const DEFAULT_ARMED_SCAN_MS = 3000;
 /** How many times the process list is read again for a process of Meridian's own that is still ending. */
 const OWN_EXIT_RECHECKS = 5;
 
@@ -285,10 +312,17 @@ export async function fetchRuntimeSessions(
   return counts;
 }
 
-export const TILE_CHECK_FAILED = "Could not check for open terminal tiles, so the update is blocked for safety.";
-export const MUSE_LOCKED = "Muse is updating itself (its update lock is present). Try again when it has finished.";
+export const TILE_CHECK_FAILED = "Could not check for open terminal tiles.";
+export const MUSE_LOCKED = "Muse is updating itself (its update lock is present).";
 export const DROPPED_BY_RESTART =
   "Meridian restarted, so the update that was waiting for this CLI was dropped. Choose Update to start it again.";
+export const RESTORED_AT_START =
+  "Meridian stopped in the middle of an update of this CLI. The previous version was put back. Choose Update to start again.";
+export const UNREPAIRED_AT_START =
+  "Meridian stopped in the middle of an update of this CLI and could not put the previous version back. Reinstall it with npm, then choose Recheck.";
+/** The one line a CLI that is updated while in use carries. */
+export const KEEPS_OLD_VERSION = "Running sessions keep the old version until they are started again.";
+const WAITS_FOR_FREE = "The update waits for a free moment.";
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
@@ -324,14 +358,42 @@ export function waitingText(usage: CliUsage, heldStarts: number): string {
   return waitingFor + held;
 }
 
-function tileBlock(live: number, folders: readonly string[] | undefined): { detail: string; blocker: CliUpdateBlocker } {
+/** What is using a CLI that Meridian will not close: said on a row before Update is pressed (`inUse`), and
+ *  while its update waits (`waiting`). Never an instruction to go and close something. */
+interface Block {
+  readonly inUse: string;
+  readonly waiting: string;
+  readonly blocker: CliUpdateBlocker;
+  readonly activeSessions: number | null;
+}
+
+function tileBlock(live: number, folders: readonly string[] | undefined): Omit<Block, "activeSessions"> {
   const where = folders?.length ? ` (${[...new Set(folders)].slice(0, 3).join(", ")})` : "";
-  return {
-    detail: live === 1
-      ? `Open in a Meridian terminal tile${where}. Close it, then update.`
-      : `Open in ${live} Meridian terminal tiles${where}. Close them, then update.`,
-    blocker: { kind: "tile" },
-  };
+  return live === 1
+    ? {
+        inUse: `Open in a Meridian terminal tile${where}.`,
+        waiting: `Waiting for the Meridian terminal tile${where} to be closed.`,
+        blocker: { kind: "tile" },
+      }
+    : {
+        inUse: `Open in ${live} Meridian terminal tiles${where}.`,
+        waiting: `Waiting for ${live} Meridian terminal tiles${where} to be closed.`,
+        blocker: { kind: "tile" },
+      };
+}
+
+function blockerTexts(blocker: CliUpdateBlocker, cliName: string, unknown: string): Pick<Block, "inUse" | "waiting"> {
+  const program = blocker.program ?? "another program";
+  if (blocker.kind === "tile") {
+    return {
+      inUse: `Running in a Meridian terminal (${program}).`,
+      waiting: `Waiting for ${program} in a Meridian terminal to end.`,
+    };
+  }
+  if (blocker.kind === "outside") {
+    return { inUse: `In use by ${program}.`, waiting: `Waiting for ${program} to stop using ${cliName}.` };
+  }
+  return { inUse: unknown, waiting: `${unknown} Checking again.` };
 }
 
 interface Inspection {
@@ -341,10 +403,15 @@ interface Inspection {
   readonly museLocked: boolean;
 }
 
-interface Block {
-  readonly detail: string;
-  readonly blocker: CliUpdateBlocker;
-  readonly activeSessions: number | null;
+/** An update that waits for its CLI to be free. */
+interface Armed {
+  /** The new version, downloaded and checked, when the CLI is an npm tool: only the swap is left. */
+  staged?: StagedUpdate | undefined;
+  /** What it waits for that Meridian does not close, in words; null while it waits for Meridian's own work. */
+  waitingFor: string | null;
+  blocker?: CliUpdateBlocker | undefined;
+  /** When the process list was last read for it. */
+  checkedAt: number;
 }
 
 export class CliUpdatesManager {
@@ -365,18 +432,25 @@ export class CliUpdatesManager {
   } | null = null;
   private inFlightPtyStarts = 0;
   private isClosed = false;
+  /** True while an update that needs its CLI free is checking for that or replacing files: a terminal
+   *  that started now could run a CLI that is half replaced. Not true while a version is downloaded. */
+  private replacing = false;
   private readonly runCompleteListeners = new Set<() => void>();
   private readonly deps: CliUpdatesManagerDeps;
   private readonly latestVersionTtlMs: number;
   private readonly now: () => number;
   private readonly cliUse: CliUseRegistry;
-  /** Updates the person asked for that wait for Meridian's own running work on that CLI, oldest first. */
-  private readonly armed = new Set<CliId>();
+  private readonly steps: StagedUpdateSteps;
+  /** Updates the person asked for that wait for their CLI to be free, oldest first. */
+  private readonly armed = new Map<CliId, Armed>();
+  private armedCheck: Promise<void> | null = null;
   /** Every CLI this manager holds new turns on: the armed ones, and the ones the running job has not finished. */
   private readonly held = new Set<CliId>();
   private armedTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Armed updates a restart dropped, until the person has been told (a recheck, a new update, or a cancel). */
-  private readonly droppedByRestart = new Set<CliId>();
+  /** What the last stop of the Bridge did to an update (dropped while waiting, undone in the middle),
+   *  until the person has been told (a recheck, a new update, or a cancel). */
+  private readonly startNotes = new Map<CliId, string>();
+  private startupRepair: Promise<void> = Promise.resolve();
   /** Where each CLI's open terminal tiles are, for the line that says which to close. */
   private tileFolders = new Map<string, string[]>();
 
@@ -385,8 +459,45 @@ export class CliUpdatesManager {
     this.latestVersionTtlMs = deps.latestVersionTtlMs ?? DEFAULT_LATEST_VERSION_TTL_MS;
     this.now = deps.now ?? Date.now;
     this.cliUse = deps.cliUse ?? new CliUseRegistry();
-    for (const id of this.readArmedNote()) this.droppedByRestart.add(id);
+    this.steps = deps.stagedUpdate ?? REAL_STAGED_UPDATE;
+    for (const id of this.readArmedNote()) this.startNotes.set(id, DROPPED_BY_RESTART);
     this.writeArmedNote();
+    if (deps.repairAtStart && deps.platform === "win32") {
+      this.startupRepair = new Promise<void>((resolve) => setImmediate(resolve)).then(() => this.repairAtStart());
+    }
+  }
+
+  /**
+   * What a Bridge does at start for the npm tools: a swap that a stopped Bridge left half done is undone
+   * from its journal, a staged copy nobody will use is removed, and files earlier updates set aside
+   * (`<name>.old.<time>`, in the tool's own folder only) are deleted where nothing uses them any more.
+   */
+  private repairAtStart(): void {
+    for (const id of ALL_CLI_IDS) {
+      for (const { prefix, packageDirs } of npmInstallFolders(id, this.env())) {
+        try {
+          if (!existsSync(prefix)) continue;
+          const { repaired } = tidyUpdateFolder(prefix, id, packageDirs.filter((dir) => existsSync(dir)));
+          if (repaired === "restored") this.startNotes.set(id, RESTORED_AT_START);
+          else if (repaired === "unrepaired") this.startNotes.set(id, UNREPAIRED_AT_START);
+        } catch {
+          // A folder that cannot be read is looked at again by the next update of that tool.
+        }
+      }
+    }
+  }
+
+  /** Resolves when the start-up repair has run. */
+  whenRepaired(): Promise<void> {
+    return this.startupRepair;
+  }
+
+  /** Whether an update is at a point that a terminal start must wait for: from the moment an update that
+   *  needs its CLI free is asked for, through its check that nothing runs the CLI, to the end of the
+   *  replacing. A tool that is updated while in use, and the download of any tool, do not count:
+   *  nothing live is half written then. */
+  holdsStarts(): boolean {
+    return this.replacing;
   }
 
   onRunComplete(listener: () => void): () => void {
@@ -448,7 +559,7 @@ export class CliUpdatesManager {
     if (!path) return;
     try {
       if (this.armed.size === 0) rmSync(path, { force: true });
-      else writeFileSync(path, JSON.stringify({ armed: [...this.armed] }), "utf8");
+      else writeFileSync(path, JSON.stringify({ armed: [...this.armed.keys()] }), "utf8");
     } catch {
       // Without the note a restart only loses the line that says the update was dropped.
     }
@@ -538,24 +649,29 @@ export class CliUpdatesManager {
     return { sessions, procs, museLocked };
   }
 
-  /** What outside Meridian's own work stops an update of this CLI, or null when nothing does. */
+  /** What outside Meridian's own work an update of this CLI has to wait for, or null when nothing. */
   private blockFor(id: CliId, { sessions, procs, museLocked }: Inspection): Block | null {
-    if (sessions === null) {
-      return { detail: TILE_CHECK_FAILED, blocker: { kind: "unknown" }, activeSessions: null };
-    }
+    const name = CLI_DISPLAY_NAMES[id];
+    const unknown = (said: string, activeSessions: number | null): Block =>
+      ({ ...blockerTexts({ kind: "unknown" }, name, said), blocker: { kind: "unknown" }, activeSessions });
+    if (sessions === null) return unknown(TILE_CHECK_FAILED, null);
     const live = sessions.get(id) ?? 0;
     if (live > 0) return { ...tileBlock(live, this.tileFolders.get(id)), activeSessions: live };
-    if (procs === null) {
-      return { detail: PROCESS_CHECK_FAILED, blocker: { kind: "unknown" }, activeSessions: 0 };
-    }
+    if (procs === null) return unknown(PROCESS_CHECK_FAILED, 0);
     if (procs) {
       const outside = findCliProcesses(id, procs, this.env(), this.ownRoots()).outside[0];
-      if (outside) return { ...outsideBlock(outside, procs), activeSessions: 0 };
+      if (outside) {
+        const blocker = outsideBlocker(id, outside, procs, this.env());
+        return { ...blockerTexts(blocker, name, PROCESS_CHECK_FAILED), blocker, activeSessions: 0 };
+      }
     }
-    if (id === "muse" && museLocked) {
-      return { detail: MUSE_LOCKED, blocker: { kind: "unknown" }, activeSessions: 0 };
-    }
+    if (id === "muse" && museLocked) return unknown(MUSE_LOCKED, 0);
     return null;
+  }
+
+  /** Whether an update of this row needs the CLI free. A tool that is swapped does not. */
+  private needsFree(id: CliId, row = this.cachedSnapshot?.rows.find((r) => r.id === id)): boolean {
+    return row && row.installation !== null ? row.whileInUse !== true : !updatesWhileInUse(id);
   }
 
   // -------------------------------------------------------------------------
@@ -570,7 +686,9 @@ export class CliUpdatesManager {
   ): CliUpdateRow {
     let state = row.state === "waiting" ? "ready" : row.state;
     let detail = row.detail;
-    let blocker = state === "busy" ? row.blocker : undefined;
+    let blocker: CliUpdateBlocker | undefined;
+    // What uses the CLI matters only to an update that needs it free.
+    const needsFree = row.whileInUse !== true;
     const settled = state === "ready" || state === "current" || state === "busy";
     if (row.updateAvailable === false && (settled || state === "updated")) {
       // Nothing to install: whatever is running, the row says so and offers no update.
@@ -578,23 +696,32 @@ export class CliUpdatesManager {
         state = "current";
         detail = "Up to date";
       }
-      blocker = undefined;
-    } else if (liveSessions !== null && liveSessions > 0) {
-      state = "busy";
-      ({ detail, blocker } = tileBlock(liveSessions, this.tileFolders.get(row.id)));
     } else if (state === "ready" || state === "current" || state === "updated") {
-      if (state === "current" && row.updateAvailable === true) {
-        state = "ready";
-      } else if (state === "ready" && row.updateAvailable === undefined) {
-        detail = "Latest version unknown";
-      }
-      if (liveSessions === null && row.updateAvailable === true) {
-        detail = TILE_CHECK_FAILED;
+      if (state === "current" && row.updateAvailable === true) state = "ready";
+      let inUse: string | null = null;
+      if (needsFree && liveSessions !== null && liveSessions > 0) {
+        ({ inUse, blocker } = tileBlock(liveSessions, this.tileFolders.get(row.id)));
+      } else if (needsFree && liveSessions === null && row.updateAvailable === true) {
         blocker = { kind: "unknown" };
+        inUse = TILE_CHECK_FAILED;
+      } else if (needsFree && row.blocker) {
+        blocker = row.blocker;
+        inUse = blockerTexts(blocker, row.name, PROCESS_CHECK_FAILED).inUse;
+      }
+      if (state !== "updated") {
+        // Said as a fact, with what happens on Update: never an instruction to close something.
+        if (inUse) detail = `${inUse} ${WAITS_FOR_FREE}`;
+        // What detection said stays (a migration names its target); only a stale "in use" line is replaced.
+        else if (row.updateAvailable === true) {
+          detail = !needsFree ? KEEPS_OLD_VERSION : detail.endsWith(WAITS_FOR_FREE) ? "Ready to update" : detail;
+        }
+        else if (state === "ready" && row.updateAvailable === undefined) detail = "Latest version unknown";
       }
     }
-    const canUpdate = liveSessions === 0 && row.updateAvailable === true &&
-      (state === "ready" || state === "updated" || (state === "failed" && row.installation !== null));
+    // An update is offered whenever there is one to install. What is running decides only whether it
+    // starts at once or waits, which the row says.
+    const canUpdate = row.updateAvailable === true && row.installation !== null &&
+      (state === "ready" || state === "updated" || state === "failed");
 
     return {
       id: row.id,
@@ -609,29 +736,36 @@ export class CliUpdatesManager {
       canUpdate,
       activeSessions: liveSessions,
       ...(blocker ? { blocker } : {}),
+      ...(row.whileInUse ? { whileInUse: true } : {}),
     };
   }
 
   /** A row as it is shown: the settled row, with what Meridian itself is running on the CLI right now. */
   private shown(row: CliUpdateRow): CliUpdateRow {
-    if (this.armed.has(row.id)) {
+    const armed = this.armed.get(row.id);
+    if (armed) {
       const { blocker: _blocker, ...rest } = row;
+      const waiting = armed.waitingFor ?? waitingText(this.cliUse.usage(row.id), this.cliUse.waitingStarts(row.id));
       return {
         ...rest,
         state: "waiting",
-        detail: waitingText(this.cliUse.usage(row.id), this.cliUse.waitingStarts(row.id)),
+        detail: armed.staged ? `Version ${armed.staged.version} is downloaded and checked. ${waiting}` : waiting,
         canUpdate: false,
+        ...(armed.blocker ? { blocker: armed.blocker } : {}),
       };
     }
     if (!row.canUpdate) return row;
+    const note = this.startNotes.get(row.id);
+    // A tool that is swapped needs nothing of what runs on it: its row never changes with that.
+    if (row.whileInUse) return note ? { ...row, detail: note } : row;
     const usage = this.cliUse.usage(row.id);
-    const dropped = this.droppedByRestart.has(row.id);
     if (runningWork(usage) > 0) {
-      // Not blocked: one click arms the update, which runs when these have finished.
+      // One click arms the update, which runs when these have finished.
       const said = row.state === "failed" ? row.detail : usageText(usage);
-      return { ...row, whenFree: true, detail: dropped ? `${DROPPED_BY_RESTART} ${usageText(usage)}` : said };
+      return { ...row, whenFree: true, detail: note ? `${note} ${usageText(usage)}` : said };
     }
-    if (dropped) return { ...row, detail: DROPPED_BY_RESTART };
+    if (note) return { ...row, ...(row.blocker ? { whenFree: true } : {}), detail: note };
+    if (row.blocker) return { ...row, whenFree: true };
     if (usage.idle > 0 && row.state !== "failed") {
       return {
         ...row,
@@ -739,7 +873,7 @@ export class CliUpdatesManager {
     return checkPromise;
   }
 
-  /** Looks again at every row that something outside Meridian's own work was blocking. */
+  /** Looks again at every row that said something outside Meridian's own work was using its CLI. */
   private async recheckBusyRows(): Promise<CliUpdatesSnapshot> {
     if (this.inFlightBusyCheck) {
       return this.inFlightBusyCheck;
@@ -748,7 +882,7 @@ export class CliUpdatesManager {
     if (!base || this.isUpdateRunning() || this.inFlightRefresh || this.isClosed) {
       return base!;
     }
-    const busyRows = base.rows.filter((r) => r.state === "busy");
+    const busyRows = base.rows.filter((r) => r.state === "busy" || r.blocker);
     if (busyRows.length === 0) {
       return base;
     }
@@ -765,18 +899,17 @@ export class CliUpdatesManager {
         }
 
         const rows = this.cachedSnapshot.rows.map((r) => {
-          if (r.state !== "busy") return r;
+          if (r.state !== "busy" && !r.blocker) return r;
           const block = this.blockFor(r.id, inspection);
-          if (block) {
-            // Still not something to report when there is nothing to install.
-            if (r.updateAvailable === false) return this.formatRow(r, block.activeSessions);
-            const { blocker: _blocker, ...rest } = r;
-            return { ...rest, state: "busy" as CliUpdateState, ...block, canUpdate: false };
-          }
-          if (r.installation === null) {
-            return { ...r, activeSessions: 0 };
-          }
-          return this.formatRow({ ...r, state: "ready", detail: "Ready to update" }, 0);
+          if (r.installation === null) return { ...r, activeSessions: block?.activeSessions ?? 0 };
+          const { blocker: _blocker, ...rest } = r;
+          const base: CliUpdateRow = r.state === "busy" ? { ...rest, state: "ready", detail: "Ready to update" } : rest;
+          const formatted = this.formatRow(
+            { ...base, ...(block ? { blocker: block.blocker } : {}) },
+            block ? block.activeSessions : 0,
+          );
+          // The block's own words: a tile is named with its folder, Muse's lock by name.
+          return block && formatted.blocker ? { ...formatted, detail: `${block.inUse} ${WAITS_FOR_FREE}` } : formatted;
         });
 
         const updated: CliUpdatesSnapshot = {
@@ -808,7 +941,7 @@ export class CliUpdatesManager {
         // A page that follows an armed update reads every few seconds; the process list is not read that often.
         const minGap = this.deps.busyRecheckMinMs ?? 0;
         const due = this.lastBusyCheckAtMs === null || this.now() - this.lastBusyCheckAtMs >= minGap;
-        if (due && this.cachedSnapshot?.rows.some((r) => r.state === "busy")) {
+        if (due && this.cachedSnapshot?.rows.some((r) => r.state === "busy" || r.blocker)) {
           return this.view(await this.recheckBusyRows());
         }
       }
@@ -822,8 +955,8 @@ export class CliUpdatesManager {
 
   /** A fresh look the person asked for (Recheck, Refresh versions). */
   async refresh(): Promise<CliUpdatesSnapshot> {
-    // They have now seen what there was to see about an update a restart dropped.
-    if (!this.isClosed && !this.isUpdateRunning()) this.droppedByRestart.clear();
+    // They have now seen what there was to see about an update a restart dropped or undid.
+    if (!this.isClosed && !this.isUpdateRunning()) this.startNotes.clear();
     return this.reload();
   }
 
@@ -923,8 +1056,9 @@ export class CliUpdatesManager {
   // Starting, arming and cancelling
   // -------------------------------------------------------------------------
 
-  /** Why no update may start right now, or null. */
-  private startRefusal(): { status: number; error: string; code: string } | null {
+  /** Why no update may start right now, or null. A terminal that is being started matters only to an
+   *  update that needs its CLI free (`needsFree`). */
+  private startRefusal(needsFree = true): { status: number; error: string; code: string } | null {
     if (this.isClosed) {
       return { status: 503, error: "Server is shutting down.", code: "shutting_down" };
     }
@@ -934,6 +1068,7 @@ export class CliUpdatesManager {
     if (this.inFlightRefresh) {
       return { status: 409, error: "CLI discovery is in progress; retry.", code: "refresh_in_progress" };
     }
+    if (!needsFree) return null;
     if (this.inFlightPtyStarts > 0) {
       return { status: 409, error: "Terminal launch is in progress; retry.", code: "pty_start_in_progress" };
     }
@@ -950,15 +1085,15 @@ export class CliUpdatesManager {
   /** Whether an update of this row is worth holding new turns for until Meridian's running work ends. */
   private worthWaitingFor(row: CliUpdateRow | undefined): boolean {
     return Boolean(row && row.installation !== null && row.updateAvailable !== false &&
-      (row.state === "ready" || row.state === "current" || row.state === "updated" || row.state === "failed") &&
-      row.activeSessions === 0);
+      (row.state === "ready" || row.state === "current" || row.state === "updated" || row.state === "failed"));
   }
 
   /**
-   * Starts updating the given CLIs. From this call on no new turn starts on any of them: the hold is
-   * placed before anything is checked, so nothing can start between the last check and the updater.
-   * A CLI with Meridian's own replies, plan steps or reviews running is armed: it updates when they have
-   * finished. The rest update now.
+   * Starts updating the given CLIs. A CLI that is swapped while in use starts at once and holds nothing.
+   * For one that needs to be free, no new turn starts on it from this call on: the hold is placed before
+   * anything is checked, so nothing can start between the last check and the updater. With Meridian's own
+   * replies, plan steps or reviews running it is armed and updates when they have finished; anything
+   * else that uses it is found by the update itself, which then waits the same way.
    */
   startUpdate(ids?: readonly CliId[]): {
     readonly ok: boolean;
@@ -967,17 +1102,21 @@ export class CliUpdatesManager {
     readonly code?: string;
     readonly snapshot?: CliUpdatesSnapshot;
   } {
-    const refusal = this.startRefusal();
+    const targetIds = ids && ids.length > 0 ? [...ids] : [...ALL_CLI_IDS];
+    const refusal = this.startRefusal(targetIds.some((id) => this.needsFree(id)));
     if (refusal) return { ok: false, ...refusal };
 
-    const targetIds = ids && ids.length > 0 ? [...ids] : [...ALL_CLI_IDS];
     const now: CliId[] = [];
     for (const id of targetIds) {
-      this.droppedByRestart.delete(id);
+      this.startNotes.delete(id);
       if (this.armed.has(id)) continue;
+      if (!this.needsFree(id)) {
+        now.push(id);
+        continue;
+      }
       this.holdCli(id, "waiting");
       const row = this.cachedSnapshot?.rows.find((r) => r.id === id);
-      if (runningWork(this.cliUse.usage(id)) > 0 && this.worthWaitingFor(row)) this.armed.add(id);
+      if (runningWork(this.cliUse.usage(id)) > 0 && this.worthWaitingFor(row)) this.arm(id, { waitingFor: null });
       else now.push(id);
     }
     this.writeArmedNote();
@@ -992,11 +1131,21 @@ export class CliUpdatesManager {
     return { ok: true, status: 202, snapshot: this.view(this.launchJob(now)) };
   }
 
-  /** Stops waiting for the given CLIs (all armed ones when none are named). Held turns start at once. */
+  /** Makes an update wait for its CLI. Its staged copy, when it has one, is kept for the swap. */
+  private arm(id: CliId, wait: Pick<Armed, "waitingFor" | "blocker" | "staged">): void {
+    const staged = wait.staged ?? this.armed.get(id)?.staged;
+    this.armed.set(id, { waitingFor: wait.waitingFor, blocker: wait.blocker, staged, checkedAt: this.now() });
+  }
+
+  /** Stops waiting for the given CLIs (all armed ones when none are named). Held turns start at once,
+   *  and a version that was downloaded for the swap is thrown away. */
   cancelWaiting(ids?: readonly CliId[]): CliUpdatesSnapshot {
-    for (const id of ids && ids.length > 0 ? ids : [...this.armed]) {
-      this.droppedByRestart.delete(id);
-      if (!this.armed.delete(id)) continue;
+    for (const id of ids && ids.length > 0 ? ids : [...this.armed.keys()]) {
+      this.startNotes.delete(id);
+      const armed = this.armed.get(id);
+      if (!armed) continue;
+      this.armed.delete(id);
+      if (armed.staged) this.steps.discard(armed.staged.spec, id);
       this.releaseCli(id);
     }
     this.writeArmedNote();
@@ -1016,10 +1165,47 @@ export class CliUpdatesManager {
     this.armedTimer.unref?.();
   }
 
-  /** Starts the update of the first armed CLI whose running work has ended. */
+  /** Looks whether an armed CLI has come free, and starts its update when it has. One look at a time. */
   private checkArmed(): void {
-    if (this.isClosed) return;
-    for (const id of [...this.armed]) {
+    if (this.isClosed || this.armedCheck) return;
+    this.armedCheck = this.lookAtArmed().catch(() => {
+      // The next look tries again.
+    }).finally(() => {
+      this.armedCheck = null;
+    });
+  }
+
+  /**
+   * Starts the update of the first armed CLI that is free. What Meridian does not close (a terminal tile,
+   * an outside program) is looked at first, at most every few seconds, and while one of those is in the
+   * way no turn of Meridian's own is held: only the person can close it, and their work goes on meanwhile.
+   * With nothing of that kind left, new turns are held and the update runs when the running ones end.
+   */
+  private async lookAtArmed(): Promise<void> {
+    for (const [id, armed] of [...this.armed]) {
+      if (this.isClosed || this.activeJob) return;
+      if (this.armed.get(id) !== armed) continue;
+      if (armed.waitingFor === null && runningWork(this.cliUse.usage(id)) > 0) {
+        // Meridian's own work is still running: there is nothing to look for yet, and new turns stay held.
+        this.holdCli(id, "waiting");
+        continue;
+      }
+      // The process list is read at most every few seconds for a wait.
+      const scanGap = this.deps.armedScanMs ?? DEFAULT_ARMED_SCAN_MS;
+      if (armed.waitingFor !== null && this.now() - armed.checkedAt < scanGap) continue;
+      const block = this.blockFor(id, await this.inspect([id], undefined));
+      if (this.isClosed || this.activeJob) return;
+      if (this.armed.get(id) !== armed) continue;
+      armed.checkedAt = this.now();
+      if (block) {
+        armed.waitingFor = block.waiting;
+        armed.blocker = block.blocker;
+        this.releaseCli(id);
+        continue;
+      }
+      armed.waitingFor = null;
+      armed.blocker = undefined;
+      this.holdCli(id, "waiting");
       // A chat that has finished its reply is idle now, and is closed like any idle chat.
       this.cliUse.closeIdle(id);
       if (runningWork(this.cliUse.usage(id)) > 0) continue;
@@ -1027,6 +1213,7 @@ export class CliUpdatesManager {
       if (refusal?.code === "pty_start_uncertain") {
         // Nothing clears this before a restart, so the turns are let go instead of held for good.
         this.armed.delete(id);
+        if (armed.staged) this.steps.discard(armed.staged.spec, id);
         this.releaseCli(id);
         this.writeArmedNote();
         this.patchRow(id, { state: "failed", detail: "The update could not start: a terminal's start is unconfirmed. Restart the Bridge, then update.", canUpdate: false });
@@ -1035,7 +1222,7 @@ export class CliUpdatesManager {
       if (refusal) return;
       this.armed.delete(id);
       this.writeArmedNote();
-      this.launchJob([id]);
+      this.launchJob([id], armed.staged);
       return;
     }
   }
@@ -1063,8 +1250,9 @@ export class CliUpdatesManager {
     };
   }
 
-  /** Runs the updater for CLIs that are already held. */
-  private launchJob(targetIds: readonly CliId[]): CliUpdatesSnapshot {
+  /** Runs the update of the given CLIs, one after another. `carried` is the staged copy an armed update of
+   *  the one CLI given already made. */
+  private launchJob(targetIds: readonly CliId[], carried?: StagedUpdate): CliUpdatesSnapshot {
     const jobId = randomUUID();
     const startedAt = new Date().toISOString();
     this.snapshotGeneration++;
@@ -1098,16 +1286,22 @@ export class CliUpdatesManager {
     };
 
     this.cachedSnapshot = snapshot;
+    // Set with the claim, so no terminal start slips in before the job's first step.
+    this.replacing = targetIds.some((id) => this.needsFree(id));
 
     const abortController = new AbortController();
-    const promise = this.runUpdateJob(targetIds, abortController.signal)
+    const promise = this.runUpdateJob(targetIds, abortController.signal, carried)
       .catch(() => {
         // Detached promise error caught - prevents unhandled rejection
       })
       .finally(() => {
-        // Whatever happened, no turn stays held for a CLI this job was given.
-        for (const id of targetIds) this.releaseCli(id);
+        // Whatever happened, no turn stays held for a CLI this job was given, unless its update now
+        // waits for Meridian's own running work.
+        for (const id of targetIds) this.releaseUnlessWaitingForOwn(id);
+        this.replacing = false;
         this.activeJob = null;
+        this.writeArmedNote();
+        this.scheduleArmedCheck();
         if (!this.isClosed) {
           for (const listener of this.runCompleteListeners) {
             try {
@@ -1142,6 +1336,13 @@ export class CliUpdatesManager {
     return null;
   }
 
+  /** A CLI's hold ends with its job, except when the job armed it to wait for Meridian's own work. */
+  private releaseUnlessWaitingForOwn(id: CliId): void {
+    const armed = this.armed.get(id);
+    if (armed && armed.waitingFor === null) return;
+    this.releaseCli(id);
+  }
+
   /** Waits until the Bridge has no process of this CLI left. False: one did not end in time. */
   private async waitForOwnExit(id: CliId, signal: AbortSignal): Promise<boolean> {
     const deadline = Date.now() + (this.deps.closeWaitMs ?? DEFAULT_CLOSE_WAIT_MS);
@@ -1154,51 +1355,64 @@ export class CliUpdatesManager {
     return true;
   }
 
-  /** Updates one CLI that is held. Returns after writing the row's outcome; the caller releases the hold. */
-  private async updateOne(id: CliId, signal: AbortSignal): Promise<void> {
-    const detectFn = this.deps.detectCli ?? defaultDetectCli;
-    this.patchRow(id, { state: "running", detail: "Updating...", canUpdate: false });
+  /** The update of this CLI now waits for it to be free: its row is armed, with what it waits for. */
+  private waitFor(id: CliId, wait: Pick<Armed, "waitingFor" | "blocker" | "staged">): void {
+    this.arm(id, wait);
+    this.writeArmedNote();
+    this.patchRow(id, { state: "ready", detail: "Ready to update", canUpdate: false });
+  }
 
-    // Meridian's own processes first: idle chats are closed, and nothing new can start while the CLI is held.
+  /**
+   * Makes sure nothing is running this CLI, right before its files are replaced. New turns are held
+   * first, so nothing of Meridian's can start between this look and the updater; Meridian's idle chats are
+   * closed; then everything Meridian does not close is looked for. Null: the CLI is free. Otherwise what
+   * the update waits for. Nothing is ever stopped to make it free.
+   */
+  private async waitReason(
+    id: CliId,
+    signal: AbortSignal,
+  ): Promise<Pick<Armed, "waitingFor" | "blocker"> | "aborted" | null> {
+    this.holdCli(id, "waiting");
+    this.replacing = true;
+    // A terminal whose start was let through a moment ago is not in the session list yet.
+    if (this.inFlightPtyStarts > 0) return { waitingFor: "Waiting for a terminal that is being started." };
     this.cliUse.closeIdle(id);
     if (!(await this.waitForOwnExit(id, signal))) {
-      if (signal.aborted) return;
-      const usage = this.cliUse.usage(id);
-      this.patchRow(id, {
-        state: "busy",
-        detail: runningWork(usage) > 0
-          ? `${usageText(usage)} Not updated.`
-          : "A Meridian chat on this CLI is still closing. Try again in a moment.",
-        canUpdate: false,
-        blocker: { kind: "unknown" },
-      });
-      return;
+      if (signal.aborted) return "aborted";
+      return runningWork(this.cliUse.usage(id)) > 0
+        ? { waitingFor: null }
+        : { waitingFor: "Waiting for a Meridian chat on this CLI to finish closing." };
     }
-
-    // Then everything Meridian does not close: terminal tiles, outside programs, another updater.
     let inspection = await this.inspect([id], signal);
     let block = this.blockFor(id, inspection);
     // A process Meridian started can take a moment to go after its chat has closed.
     for (let attempt = 0; !block && inspection.procs && attempt < OWN_EXIT_RECHECKS; attempt++) {
       if (findCliProcesses(id, inspection.procs, this.env(), this.ownRoots()).own.length === 0) break;
       if (attempt === OWN_EXIT_RECHECKS - 1) {
-        block = {
-          detail: "A process Meridian started on this CLI is still closing. Try again in a moment.",
-          blocker: { kind: "unknown" },
-          activeSessions: 0,
-        };
-        break;
+        return { waitingFor: "Waiting for a process Meridian started on this CLI to finish closing." };
       }
       await new Promise((resolve) => setTimeout(resolve, this.deps.waitPollMs ?? DEFAULT_WAIT_POLL_MS));
-      if (signal.aborted) return;
+      if (signal.aborted) return "aborted";
       inspection = await this.inspect([id], signal);
       block = this.blockFor(id, inspection);
     }
-    if (block) {
-      this.patchRow(id, { state: "busy", ...block, canUpdate: false });
-      return;
-    }
-    const liveCount = 0;
+    if (signal.aborted) return "aborted";
+    return block ? { waitingFor: block.waiting, blocker: block.blocker } : null;
+  }
+
+  /**
+   * Updates one CLI. It ends one of three ways, each written to the row: the update was made, it failed
+   * with its reason, or it waits for the CLI to be free (armed, shown, and cancellable). It never ends on
+   * a row that only says the CLI is in use.
+   */
+  private async updateOne(id: CliId, signal: AbortSignal, carried?: StagedUpdate): Promise<void> {
+    this.replacing = this.needsFree(id);
+    await this.startupRepair;
+    const detectFn = this.deps.detectCli ?? defaultDetectCli;
+    this.patchRow(id, { state: "running", detail: "Updating...", canUpdate: false });
+    const dropCarried = () => {
+      if (carried) this.steps.discard(carried.spec, id);
+    };
 
     const detected = await detectFn(id, {
       ...this.deps,
@@ -1213,38 +1427,61 @@ export class CliUpdatesManager {
       installation: detected.installation ?? this.cachedSnapshot?.rows.find((r) => r.id === id)?.installation ?? null,
     });
 
-    if (detected.state !== "ready" || !detected.supported || !detected.updateCommand) {
-      this.patchRow(id, {
-        state: detected.state,
-        detail: detected.detail,
-        canUpdate: false,
-        activeSessions: liveCount,
-        ...(detected.state === "busy" ? { blocker: { kind: "unknown" as const } } : {}),
+    if (detected.state === "busy") {
+      // The CLI's own updater has it (Muse's lock): the update waits for that like for anything else.
+      dropCarried();
+      this.waitFor(id, {
+        waitingFor: `${id === "muse" ? MUSE_LOCKED : `${detected.detail}.`} Checking again.`,
+        blocker: { kind: "unknown" },
       });
+      return;
+    }
+    if (detected.state !== "ready" || !detected.supported || !detected.updateCommand) {
+      dropCarried();
+      this.patchRow(id, { state: detected.state, detail: detected.detail, canUpdate: false });
+      return;
+    }
+
+    if (detected.staged) {
+      await this.updateBySwap(id, detected.staged, detected.version, signal, carried);
+      return;
+    }
+    dropCarried();
+
+    // The CLI's own updater replaces files in place, so the CLI has to be free.
+    const wait = await this.waitReason(id, signal);
+    if (wait === "aborted") return;
+    if (wait) {
+      this.waitFor(id, wait);
       return;
     }
 
     // From here the CLI's files are being replaced: what waits on the hold is told so.
     this.cliUse.hold(id, "updating");
     const previousVersion = detected.version;
-    let failure = await this.runUpdateCommand(detected.updateCommand, "The update", signal);
-    if (!failure && detected.postinstallCommand) {
-      failure = await this.runUpdateCommand(detected.postinstallCommand, "The step after the install", signal);
-    }
-    // The result is read from the installation again, never taken from the updater's word.
-    const postVersion = failure ? null : await detected.verifyPostUpdate({ ...this.deps, signal });
-    if (!failure && postVersion !== null && detected.cleanupCommand) {
-      failure = await this.runUpdateCommand(detected.cleanupCommand, "Removing the previous package", signal);
-    }
-    if (!failure && postVersion !== null && detected.linkCommand) {
-      failure = await this.runUpdateCommand(detected.linkCommand, "Linking the command", signal);
+    let failure: string | null;
+    let postVersion: string | null;
+    try {
+      failure = await this.runUpdateCommand(detected.updateCommand, "The update", signal);
+      if (!failure && detected.postinstallCommand) {
+        failure = await this.runUpdateCommand(detected.postinstallCommand, "The step after the install", signal);
+      }
+      // The result is read from the installation again, never taken from the updater's word.
+      postVersion = failure ? null : await detected.verifyPostUpdate({ ...this.deps, signal });
+      if (!failure && postVersion !== null && detected.cleanupCommand) {
+        failure = await this.runUpdateCommand(detected.cleanupCommand, "Removing the previous package", signal);
+      }
+      if (!failure && postVersion !== null && detected.linkCommand) {
+        failure = await this.runUpdateCommand(detected.linkCommand, "Linking the command", signal);
+      }
+    } finally {
+      this.replacing = false;
     }
     if (failure || postVersion === null) {
       this.patchRow(id, {
         state: "failed",
         detail: failure ?? "The update ran, but the installed version could not be read afterwards. Choose Recheck to see what is installed.",
         canUpdate: false,
-        activeSessions: liveCount,
       });
       return;
     }
@@ -1261,13 +1498,107 @@ export class CliUpdatesManager {
         ? `Updated from ${previousVersion ?? "unknown"} to ${postVersion}`
         : `No version change observed (version ${postVersion})`,
       canUpdate: false,
-      activeSessions: liveCount,
+    });
+  }
+
+  /**
+   * Updates an npm tool by staging the version its row offered and swapping it in (cli-staged-update.ts).
+   * Staging only reads the installation, so nothing is held for it. A tool that is one program file is
+   * then swapped whatever is running: running sessions keep the old file. A tool whose running sessions
+   * start helper programs later is swapped only when nothing runs it, and waits for that moment with the
+   * staged copy kept, so the moment it needs is the swap alone.
+   */
+  private async updateBySwap(
+    id: CliId,
+    spec: NonNullable<DetectedCli["staged"]>,
+    previousVersion: string | null,
+    signal: AbortSignal,
+    carried: StagedUpdate | undefined,
+  ): Promise<void> {
+    const version = this.cachedSnapshot?.rows.find((r) => r.id === id)?.latestVersion ?? null;
+    const fail = (detail: string) => this.patchRow(id, { state: "failed", detail, canUpdate: false });
+    const deps = {
+      runner: this.deps.runner,
+      env: this.env(),
+      signal,
+      now: this.now,
+      ...(this.deps.readSignatures ? { readSignatures: this.deps.readSignatures } : {}),
+    };
+    let staged = carried && carried.version === version && carried.fromVersion === previousVersion ? carried : undefined;
+    if (carried && !staged) this.steps.discard(carried.spec, id);
+    if (!version) {
+      fail("The latest version is not known. Choose Refresh versions, then update.");
+      return;
+    }
+    if (previousVersion && !isNewerVersion(previousVersion, version)) {
+      if (staged) this.steps.discard(spec, id);
+      this.patchRow(id, {
+        updateAvailable: false,
+        state: "current",
+        detail: `No version change observed (version ${previousVersion})`,
+        canUpdate: false,
+      });
+      return;
+    }
+
+    if (!staged) {
+      this.patchRow(id, { state: "running", detail: `Downloading ${version}...`, canUpdate: false });
+      // Only the staging folder is written to: terminals start as usual meanwhile.
+      this.replacing = false;
+      const result = await this.steps.stage(id, spec, version, previousVersion, deps);
+      if (signal.aborted) {
+        this.steps.discard(spec, id);
+        return;
+      }
+      if (!result.ok) {
+        fail(result.reason);
+        return;
+      }
+      staged = result.staged;
+    }
+
+    if (!spec.whileInUse) {
+      const wait = await this.waitReason(id, signal);
+      if (wait === "aborted") {
+        this.steps.discard(spec, id);
+        return;
+      }
+      if (wait) {
+        this.waitFor(id, { ...wait, staged });
+        return;
+      }
+      this.cliUse.hold(id, "updating");
+    } else {
+      this.replacing = false;
+    }
+
+    this.patchRow(id, { state: "running", detail: "Updating...", canUpdate: false });
+    let swapped: Awaited<ReturnType<typeof swapStaged>>;
+    try {
+      swapped = await this.steps.swap(staged, deps);
+    } finally {
+      this.replacing = false;
+    }
+    if (!swapped.ok) {
+      fail(swapped.reason);
+      return;
+    }
+    const latest = this.cachedSnapshot?.rows.find((r) => r.id === id)?.latestVersion;
+    this.patchRow(id, {
+      version: swapped.version,
+      previousVersion,
+      ...(latest ? { updateAvailable: isNewerVersion(swapped.version, latest) } : {}),
+      state: "updated",
+      detail: `Updated from ${previousVersion ?? "unknown"} to ${swapped.version}.` +
+        (spec.whileInUse ? ` Running sessions keep ${previousVersion ?? "the old version"} until they are started again.` : ""),
+      canUpdate: false,
     });
   }
 
   private async runUpdateJob(
     targetIds: readonly CliId[],
     signal: AbortSignal,
+    carried?: StagedUpdate,
   ): Promise<void> {
     try {
       const detectFn = this.deps.detectCli ?? defaultDetectCli;
@@ -1298,7 +1629,7 @@ export class CliUpdatesManager {
           break;
         }
         try {
-          await this.updateOne(id, signal);
+          await this.updateOne(id, signal, carried);
         } catch {
           this.patchRow(id, {
             state: "failed",
@@ -1307,7 +1638,8 @@ export class CliUpdatesManager {
           });
         } finally {
           // This CLI is done, whatever happened: its turns start now, not when the whole job ends.
-          this.releaseCli(id);
+          this.replacing = false;
+          this.releaseUnlessWaitingForOwn(id);
         }
       }
     } finally {
@@ -1351,8 +1683,18 @@ export class CliUpdatesManager {
       this.armedTimer = null;
     }
     // An armed update does not outlive the Bridge. Its note stays on disk, so the next start says so;
-    // the turns it held are let go.
+    // the turns it held are let go, and a version it had downloaded is thrown away.
+    for (const [id, armed] of this.armed) {
+      if (armed.staged) this.steps.discard(armed.staged.spec, id);
+    }
     this.armed.clear();
+    if (this.armedCheck) {
+      try {
+        await this.armedCheck;
+      } catch {
+        // Ignore
+      }
+    }
     if (this.activeRefreshAbortController) {
       this.activeRefreshAbortController.abort();
     }
@@ -1407,6 +1749,7 @@ export function createProductionCliUpdatesManager(options: {
     fetchLatestVersion: options.fetchLatestVersion ?? fetchNpmLatestVersion,
     // The page reads every few seconds while an update waits; the process list is read at most this often.
     busyRecheckMinMs: 10_000,
+    repairAtStart: true,
     ...(options.listSessions ? { listSessions: options.listSessions } : {}),
     ...(options.cliUse ? { cliUse: options.cliUse } : {}),
     ...(options.armedNotePath ? { armedNotePath: options.armedNotePath } : {}),

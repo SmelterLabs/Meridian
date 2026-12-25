@@ -248,7 +248,7 @@ describe("CliUpdatesManager", () => {
     expect(snap1.checkedAt).toBe(snap2.checkedAt);
   });
 
-  it("skips busy targets when active tile is open and proceeds with eligible targets", async () => {
+  it("makes a target with an open tile wait for it and proceeds with the others", async () => {
     let codexRun = false;
     let claudeRun = false;
 
@@ -304,10 +304,13 @@ describe("CliUpdatesManager", () => {
     const claudeRow = finalSnap.rows.find((r) => r.id === "claude");
     const codexRow = finalSnap.rows.find((r) => r.id === "codex");
 
-    expect(claudeRow?.state).toBe("busy");
+    // An updater that replaces files in place needs the CLI free: the update waits, shown, for the tile.
+    expect(claudeRow?.state).toBe("waiting");
     expect(claudeRow?.updateAvailable).toBe(true);
     expect(claudeRow?.canUpdate).toBe(false);
-    expect(claudeRow?.detail).toBe("Open in a Meridian terminal tile. Close it, then update.");
+    expect(claudeRow?.detail).toBe("Waiting for the Meridian terminal tile to be closed.");
+    expect(claudeRun).toBe(false);
+    manager.cancelWaiting(["claude"]);
     expect(codexRow?.state).toBe("updated");
     expect(codexRow?.version).toBe("1.1.0");
     expect(codexRow?.previousVersion).toBe("1.0.0");
@@ -769,7 +772,10 @@ it.skipIf(process.platform !== "win32")("closes a production-style inventory sca
   let entered!: () => void;
   const began = new Promise<void>((resolve) => { entered = resolve; });
   let cancelled = false;
-  const runner: ProcessRunner = async (_exe, _args, options) => {
+  const grokExe = "C:\\Users\\test\\.grok\\bin\\grok.exe";
+  const runner: ProcessRunner = async (exe, _args, options) => {
+    // The installed CLI answers its version; the process listing is what hangs.
+    if (exe === grokExe) return { exitCode: 0, signal: null, stdout: "1.2.3", stderr: "", timedOut: false, aborted: false };
     entered();
     if (!options?.signal) throw Error("missing operation signal");
     return new Promise((resolve) => {
@@ -781,7 +787,8 @@ it.skipIf(process.platform !== "win32")("closes a production-style inventory sca
   };
   // This scanner is constructed before refresh creates its AbortController,
   // exactly as createProductionCliUpdatesManager constructs its dependencies.
-  const manager = new CliUpdatesManager({ ...resolveDetectorDeps({ platform: "win32", env: {}, fs: emptyFs, runner }),
+  const fs = { fileExists: async (path: string) => path === grokExe, readTextFile: async () => "" };
+  const manager = new CliUpdatesManager({ ...resolveDetectorDeps({ platform: "win32", env: { USERPROFILE: "C:\\Users\\test" }, fs, runner }),
     termhostOrigin: "fixture", token: "fixture", listSessions: async () => new Map() });
   const refresh = manager.getSnapshot();
   await began;
@@ -980,7 +987,7 @@ describe("CLI latest-version detection", () => {
     });
   });
 
-  it("re-checks busy rows on getSnapshot and clears stale external-process and tile locks once idle", async () => {
+  it("re-checks rows in use on getSnapshot and clears a stale outside program and tile once idle", async () => {
     const appdata = "C:\\Users\\test\\AppData\\Roaming";
     const codexExe = `${appdata}\\npm\\node_modules\\@openai\\codex\\bin\\codex.js`;
     let procs: { pid: number; executablePath?: string | null; commandLine?: string | null }[] | null = [
@@ -1004,45 +1011,46 @@ describe("CLI latest-version detection", () => {
           version: "1.0.0",
           previousVersion: null,
           installation: `C:/cli/${id}`,
-          state: id === "codex" ? ("busy" as const) : ("ready" as const),
-          detail:
-            id === "codex"
-              ? "In use by node.exe, outside Meridian. Close it, then update."
-              : "Ready to update",
-          canUpdate: id !== "codex",
+          state: "ready" as const,
+          detail: "Ready to update",
+          canUpdate: true,
           activeSessions: null,
+          ...(id === "codex" ? { blocker: { kind: "outside" as const, program: "node.exe", pid: 111228 } } : {}),
         })),
       fetchLatestVersion: async (pkg) =>
         pkg === "@openai/codex" || pkg === "@anthropic-ai/claude-code" ? "2.0.0" : "1.0.0",
     });
 
     const first = await manager.getSnapshot();
+    // In use is said, and the button stays: an update of these rows waits for a free moment.
     expect(first.rows.find((r) => r.id === "codex")).toMatchObject({
-      state: "busy",
-      canUpdate: false,
+      state: "ready",
+      canUpdate: true,
+      whenFree: true,
       updateAvailable: true,
-      detail: "In use by node.exe, outside Meridian. Close it, then update.",
+      detail: "In use by node.exe. The update waits for a free moment.",
     });
     expect(first.rows.find((r) => r.id === "claude")).toMatchObject({
-      state: "busy",
-      canUpdate: false,
+      state: "ready",
+      canUpdate: true,
+      whenFree: true,
       updateAvailable: true,
-      detail: "Open in a Meridian terminal tile. Close it, then update.",
+      detail: "Open in a Meridian terminal tile. The update waits for a free moment.",
       blocker: { kind: "tile" },
     });
 
-    // While process and tile are still active, getSnapshot keeps both busy.
+    // While process and tile are still active, getSnapshot keeps saying so.
     const stillBusy = await manager.getSnapshot();
-    expect(stillBusy.rows.find((r) => r.id === "codex")?.state).toBe("busy");
-    expect(stillBusy.rows.find((r) => r.id === "claude")?.state).toBe("busy");
+    expect(stillBusy.rows.find((r) => r.id === "codex")?.blocker).toMatchObject({ kind: "outside" });
+    expect(stillBusy.rows.find((r) => r.id === "claude")?.blocker).toMatchObject({ kind: "tile" });
 
-    // Scanner failure fails closed while still busy.
+    // A process list that cannot be read is said too.
     procs = null;
     const scanFailed = await manager.getSnapshot();
     expect(scanFailed.rows.find((r) => r.id === "codex")).toMatchObject({
-      state: "busy",
-      canUpdate: false,
-      detail: "Could not check which programs are running, so the update is blocked for safety.",
+      state: "ready",
+      canUpdate: true,
+      detail: "Could not check which programs are running. The update waits for a free moment.",
     });
 
     // Once external process exits and tile closes, getSnapshot clears both locks without manual refresh.

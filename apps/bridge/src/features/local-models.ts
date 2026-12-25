@@ -116,7 +116,7 @@ export function createLocalModelsFeature(
 
   /** The same rule as `/models/catalog`: model routes answer 503 while CLIs are being updated. */
   function refusedDuringCliUpdate(res: ServerResponse): boolean {
-    if (!cliUpdatesManager.isUpdateRunning()) return false;
+    if (!cliUpdatesManager.holdsStarts()) return false;
     sendJson(res, 503, { error: "CLI update is in progress.", code: "cli_update_in_progress" });
     return true;
   }
