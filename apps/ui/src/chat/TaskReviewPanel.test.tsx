@@ -1055,6 +1055,91 @@ describe("TaskReviewPanel", () => {
     stream.close();
   });
 
+  it("shows a review whose copy changed under it as kept and out of date, saying so once", async () => {
+    const sentence = "The task changed while this review ran, so it covers abcdef1, not the latest work.";
+    const run = makeRun({ verdict: "approve", findings: [], summary: "All good.", changedDuring: "task" });
+    const snapshot = makeSnapshot({ latest: run, history: [run], headSha: "9999999888888888", stale: true });
+    vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(snapshot);
+    const stream = createNdjsonStream();
+    vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
+    mount(<TaskReviewPanel project="meridian" session="sess-1" task={makeTask({ commits: 3 })} availableModels={SAMPLE_MODELS} />);
+    await flush();
+
+    const banner = byTestId(container, "review-lifecycle-banner");
+    expect(banner.getAttribute("data-stage")).toBe("ready_to_rereview");
+    expect(banner.getAttribute("data-tone")).toBe("warn");
+    expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Review out of date · Round 1");
+    expect(byTestId(container, "review-lifecycle-detail").textContent).toBe(sentence);
+    expect(byTestId(container, "review-lifecycle-sha").textContent).toBe("abcdef1 → 9999999");
+    // One place: not also a banner, an error box or the body.
+    expect((container.textContent ?? "").split(sentence).length - 1).toBe(1);
+    for (const id of ["review-dirty-warning", "review-loose-files-note", "review-run-error-box", "review-stream-error"]) {
+      expect(byTestIdOptional(container, id)).toBeUndefined();
+    }
+    // Re-review is the way on; its findings are read, not sent.
+    const rerun = byTestId(container, "review-stale-rerun-btn");
+    expect(rerun.textContent).toBe("Re-review");
+    expect(rerun.disabled).toBe(false);
+    expect(byTestIdOptional(container, "review-lifecycle-send-back-btn")).toBeUndefined();
+    // The result itself is still there to read.
+    expect(container.textContent).toContain("All good.");
+    stream.close();
+  });
+
+  it("words an unexplained change without a culprit, and never as a review of something else", () => {
+    const run = makeRun({ verdict: "approve", findings: [], changedDuring: "files" });
+    // Still on the reviewed commit: out of date all the same, and not "compared with something else".
+    const state = describeReviewLifecycle(makeSnapshot({ latest: run, history: [run], stale: true }), false);
+    expect(state).toMatchObject({
+      stage: "ready_to_rereview", title: "Review out of date · Round 1", showRerun: true, rerunLabel: "Re-review",
+      showSendBack: false, nextCommitSha: null,
+      detail: "The files changed while the review ran, so it covers abcdef1, not what the copy holds now.",
+    });
+  });
+
+  it("says a failed review's reason once, in the round card", async () => {
+    const reason = "Reviewer violated read-only rule and modified worktree files (?? left-by-reviewer.txt).";
+    const run = makeRun({ status: "failed", verdict: null, findings: [], summary: "", error: reason, uiVerifyMode: "visible" });
+    vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(makeSnapshot({ latest: run, history: [run] }));
+    const stream = createNdjsonStream();
+    vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
+    mount(<TaskReviewPanel project="meridian" session="sess-1" task={makeTask()} availableModels={SAMPLE_MODELS} />);
+    await flush();
+
+    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-stage")).toBe("failed");
+    expect(byTestId(container, "review-lifecycle-detail").textContent).toBe(reason);
+    expect((container.textContent ?? "").split(reason).length - 1).toBe(1);
+    expect(byTestIdOptional(container, "review-run-error-box")).toBeUndefined();
+    expect(byTestIdOptional(container, "review-dirty-warning")).toBeUndefined();
+    stream.close();
+  });
+
+  it("puts the reason a re-review is off beside the round card's button, once, and removes it when the turn ends", async () => {
+    const reason = "Codex is working. You can review or ship when it finishes.";
+    const run = makeRun({ verdict: "approve", findings: [], changedDuring: "task" });
+    const snapshot = makeSnapshot({ latest: run, history: [run], headSha: "9999999888888888", stale: true });
+    vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(snapshot);
+    const working = makeTask({ commits: 3, model: "codex:gpt-6.2-sol", running: true });
+    for (const task of [working, { ...working, running: false }]) {
+      const stream = createNdjsonStream();
+      vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
+      mount(<TaskReviewPanel project="meridian" session="sess-1" task={task} availableModels={SAMPLE_MODELS} />);
+      await flush();
+      const rerun = byTestId(container, "review-stale-rerun-btn");
+      expect(rerun.disabled).toBe(task.running);
+      expect((container.textContent ?? "").split(reason).length - 1).toBe(task.running ? 1 : 0);
+      if (task.running) {
+        // Inside the round card, next to the button it explains.
+        expect(byTestId(byTestId(container, "review-lifecycle-banner"), "review-disabled-reason").textContent).toBe(reason);
+      } else {
+        expect(byTestIdOptional(container, "review-disabled-reason")).toBeUndefined();
+      }
+      stream.close();
+      act(() => root?.unmount());
+      root = null;
+    }
+  });
+
   it("disables Run Review with a brief reason when 0 commits or author turn is running", async () => {
     vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
     vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(makeSnapshot());
@@ -1091,7 +1176,7 @@ describe("TaskReviewPanel", () => {
     await flush();
 
     expect(byTestId(container, "review-run-btn").disabled).toBe(true);
-    expect(byTestId(container, "review-disabled-reason").textContent).toContain("active task turn");
+    expect(byTestId(container, "review-disabled-reason").textContent).toBe("Claude is working. You can review or ship when it finishes.");
     stream2.close();
   });
 
@@ -1157,7 +1242,7 @@ describe("TaskReviewPanel", () => {
     // Complete the review with stale flag, dirtyWarning, findings, screenshots, and transcript
     const completedRun = makeRun({
       uiVerifyMode: "headless",
-      dirtyWarning: "Reviewer left 1 untracked file in worktree.",
+      dirtyWarning: "The task has uncommitted changes (notes.txt). This review covers only abcdef1.",
     });
     const earlierRun = makeRun({
       id: "rev-0",
@@ -1180,10 +1265,11 @@ describe("TaskReviewPanel", () => {
     });
     await flush();
 
-    // Stale lifecycle banner & dirty warning
+    // Stale lifecycle banner & the quiet note about the task's loose files
     expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-stage")).toBe("ready_to_rereview");
     expect(byTestId(container, "review-lifecycle-title").textContent).toContain("New commits since Round 2");
-    expect(byTestId(container, "review-dirty-warning").textContent).toContain("untracked file");
+    expect(byTestId(container, "review-loose-files-note").textContent).toContain("uncommitted changes (notes.txt)");
+    expect(byTestIdOptional(container, "review-dirty-warning")).toBeUndefined();
 
     // Verdict card, findings, UI checks
     expect(byTestId(container, "review-verdict-pill").textContent).toBe("Changes requested");

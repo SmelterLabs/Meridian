@@ -117,6 +117,9 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
             : "The review ended without a verdict.",
         };
       }
+      // The copy changed while the review ran and the task is still on the commit it covered: nothing new is
+      // committed to review, and what changed the files is a person's to look at.
+      if (latest?.status === "completed" && latest.changedDuring && latest.commitSha === head) return null;
       // Stale without a new commit: the review was compared with something other than what the task merges
       // into. It is run again for that, once.
       const again = latest?.status === "completed" && latest.commitSha === head;

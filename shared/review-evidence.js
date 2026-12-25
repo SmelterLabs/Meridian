@@ -299,6 +299,7 @@ export function summaryFromSnapshot(snapshot) {
     headSha: snapshot.headSha,
     ...(detectNoNewCommits(snapshot.history) ? { sameCommitRereview: true } : {}),
     ...(latest.kind ? { kind: latest.kind } : {}),
+    ...(latest.changedDuring && latest.status === "completed" ? { changedDuring: latest.changedDuring } : {}),
     ...(latest.sentBackAt ? { repliedAfterSendBack: Boolean(snapshot.repliedAfterSendBack) } : {}),
     commitSha: latest.commitSha,
     model: latest.model,

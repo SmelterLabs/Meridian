@@ -793,7 +793,8 @@ export function taskProgress(
     if (review.state === "stale") {
       return {
         label: count,
-        sentence: latestReview && reviewComparedElsewhere(latestReview)
+        sentence: latestReview?.changedDuring ? `${count} — the last review is out of date.`
+          : latestReview && reviewComparedElsewhere(latestReview)
           ? `${count} — the last review does not cover what would merge.` : `${count} — new commits since last review.`,
         action: "ship",
       };

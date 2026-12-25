@@ -1380,7 +1380,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const afterFallback = await waitCompleted(5);
     expect(afterFallback.latest?.messages.some((m) => m.role === "assistant" && m.text.includes("Answered with prior context."))).toBe(true);
 
-    // 3. An unsolicited verdict block cannot change the decision. Integrity checks still apply.
+    // 3. An unsolicited verdict block cannot change the decision. A question's reviewer has no tool that
+    // writes, so a file that turns up meanwhile is not held against it.
     mode = "revise";
     dirtyOutput = "?? stray.tmp\n";
     await runner.reply("proj", "sess-1", { reviewId: started.reviewId, text: "The caller already checks null." });
@@ -1389,7 +1390,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(afterRevise.latest?.summary).toBe(afterInitial.latest?.summary);
     expect(afterRevise.latest?.findings).toEqual(afterInitial.latest?.findings);
     expect(afterRevise.latest?.finishedAt).toBe(afterInitial.latest?.finishedAt);
-    expect(afterRevise.latest?.dirtyWarning).toContain("stray.tmp");
+    expect(afterRevise.latest?.dirtyWarning ?? null).toBeNull();
+    expect(afterRevise.latest?.error ?? null).toBeNull();
 
     await runner.dispose();
   });
@@ -3192,7 +3194,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(failedRun.prompt).toContain("Integrity scan could not read the full diff");
   });
 
-  it("fails closed when a reviewer violates read-only and modifies worktree files", async () => {
+  it("keeps a read-only review whose files changed with nobody known to be at work, out of date and without a culprit", async () => {
     const dataDir = makeTempDir("meridian-review-ro-data-");
     const taskDir = makeTempDir("meridian-review-ro-task-");
     const scriptPath = join(taskDir, "fake-claude.mjs");
@@ -3254,10 +3256,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       latest = (await runner.snapshot("proj", "sess-1")).latest;
     }
     expect(latest?.id).toBe(started.reviewId);
-    expect(latest?.status).toBe("failed");
-    expect(latest?.verdict).toBeNull();
-    expect(latest?.dirtyWarning).toContain("violated read-only rule");
-    expect(latest?.error).toContain("src/app.ts");
+    // This reviewer had no tool that writes, so the change is not put on it; the result is kept, out of date.
+    expect(latest?.status).toBe("completed");
+    expect(latest?.verdict).toBe("approve");
+    expect(latest?.changedDuring).toBe("files");
+    expect(latest?.error ?? null).toBeNull();
+    expect(latest?.dirtyWarning ?? null).toBeNull();
+    expect((await runner.snapshot("proj", "sess-1")).stale).toBe(true);
     await runner.dispose();
   });
 
@@ -3926,13 +3931,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       expect(sent).toContain("Previous reviewer explanation.");
     }
     expect(snap.latest?.status).toBe("completed");
-    expect(snap.latest?.dirtyWarning).toContain("violated read-only rule");
-    expect(snap.latest?.dirtyWarning).toContain("src/mutated.ts");
-    expect(snap.latest?.dirtyWarning).not.toContain("pre-existing.ts");
-    expect(snap.latest?.error).toContain("src/mutated.ts");
-    // Verdict revision from the dirty follow-up must not overwrite the prior verdict.
+    // A file that changed during a question is the task's business: the reviewer answering has no tool
+    // that writes, and the answer changes no verdict.
+    expect(snap.latest?.dirtyWarning ?? null).toBeNull();
+    expect(snap.latest?.error ?? null).toBeNull();
+    expect(snap.latest?.changedDuring).toBeUndefined();
+    // A verdict block in the answer must not overwrite the prior verdict.
     expect(snap.latest?.verdict).toBe("changes_requested");
-    expect(events.some((ev) => ev.type === "error" && ev.message.includes("src/mutated.ts"))).toBe(true);
+    expect(events.some((ev) => ev.type === "error")).toBe(false);
 
     stream.destroy();
     await runner.dispose();
@@ -4056,7 +4062,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
 
   /** Runs a review (or a follow-up on a saved one) whose reviewer applies `mutate` to the repository while it runs. */
-  async function runWithRepoMutation(mode: "review" | "followUp", mutate: (state: SharedRepoState) => void) {
+  async function runWithRepoMutation(
+    mode: "review" | "followUp", mutate: (state: SharedRepoState) => void,
+    opts: { verifyUi?: boolean; taskWorked?: boolean } = {},
+  ) {
     const dataDir = makeTempDir("meridian-review-refs-data-");
     const taskDir = makeTempDir("meridian-review-refs-task-");
     const scriptPath = writeFakeReviewer(taskDir, mode === "review" ? "Looks good." : "Revised to approve.");
@@ -4105,19 +4114,25 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     };
 
     const state = initialRepoState();
+    const repoGit = sharedRepoGit(state);
+    let workStarted = 0;
     const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      // What the task service answers: work that began and ended between the review's two looks.
+      ...(opts.taskWorked ? { workInCopy: () => ({ started: workStarted, active: false }) } : {}),
       getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
       getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
       resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
       spawnCli: () => {
         // The before-snapshot is taken before the CLI starts, so this lands between the two snapshots.
         mutate(state);
+        workStarted += 1;
         return spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] });
       },
-      git: sharedRepoGit(state),
+      // A live UI check is only offered for a change that touches the UI.
+      git: opts.verifyUi ? async (args, cwd, timeoutMs) => (args[0] === "diff" ? { code: 0, stdout: "src/App.tsx\n", stderr: "" } : repoGit(args, cwd, timeoutMs)) : repoGit,
     });
 
-    if (mode === "review") await runner.start("proj", "sess-1");
+    if (mode === "review") await runner.start("proj", "sess-1", opts.verifyUi ? { verifyUi: true } : {});
     else await runner.reply("proj", "sess-1", { reviewId: "rev-followup-refs", text: "Double-check." });
     let latest = (await runner.snapshot("proj", "sess-1")).latest;
     for (let i = 0; i < 100 && (latest?.status === "running" || latest?.followUpRunning); i++) {
@@ -4137,18 +4152,44 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(latest?.error ?? null).toBeNull();
   });
 
-  it.each(OWN_STATE_MUTATIONS)("fails a review closed when the reviewer $name", async ({ mutate, expected }) => {
+  it.each(OWN_STATE_MUTATIONS)("keeps a read-only review as out of date, naming nobody, when something $name", async ({ mutate }) => {
     const latest = await runWithRepoMutation("review", (state) => {
       moveUnrelatedRefs(state);
       mutate(state);
     });
 
+    expect(latest?.status).toBe("completed");
+    expect(latest?.verdict).toBe("approve");
+    expect(latest?.changedDuring).toBe("files");
+    expect(latest?.error ?? null).toBeNull();
+    expect(latest?.dirtyWarning ?? null).toBeNull();
+  });
+
+  it.each(OWN_STATE_MUTATIONS)("puts it on the task when Meridian was at work in the copy and something $name", async ({ mutate }) => {
+    const latest = await runWithRepoMutation("review", (state) => {
+      moveUnrelatedRefs(state);
+      mutate(state);
+    }, { taskWorked: true });
+
+    expect(latest?.status).toBe("completed");
+    expect(latest?.verdict).toBe("approve");
+    expect(latest?.changedDuring).toBe("task");
+  });
+
+  it.each(OWN_STATE_MUTATIONS)("fails a review closed when a reviewer that could run commands $name", async ({ mutate, expected }) => {
+    const latest = await runWithRepoMutation("review", (state) => {
+      moveUnrelatedRefs(state);
+      mutate(state);
+    }, { verifyUi: true });
+
     expect(latest?.status).toBe("failed");
     expect(latest?.verdict).toBeNull();
-    expect(latest?.dirtyWarning).toContain("violated read-only rule and modified git refs");
-    const named = /modified git refs \(([^)]*)\)/.exec(latest?.dirtyWarning ?? "")?.[1]?.split(", ") ?? [];
+    expect(latest?.error).toContain("violated read-only rule and modified git refs");
+    const named = /modified git refs \(([^)]*)\)/.exec(latest?.error ?? "")?.[1]?.split(", ") ?? [];
     expect(named).toEqual(expected);
-    expect(latest?.error).toContain(expected[0]);
+    // Said in one field, so in one place on the screen.
+    expect(latest?.dirtyWarning ?? null).toBeNull();
+    expect(latest?.changedDuring).toBeUndefined();
   });
 
   it("keeps the original verdict without an integrity warning when only unrelated refs change during a question", async () => {
@@ -4160,7 +4201,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(latest?.error ?? null).toBeNull();
   });
 
-  it.each(OWN_STATE_MUTATIONS)("discards a follow-up's verdict revision when the reviewer $name", async ({ mutate, expected }) => {
+  it.each(OWN_STATE_MUTATIONS)("keeps the verdict and blames nobody when something $name during a question", async ({ mutate }) => {
     const latest = await runWithRepoMutation("followUp", (state) => {
       moveUnrelatedRefs(state);
       mutate(state);
@@ -4168,10 +4209,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
     expect(latest?.status).toBe("completed");
     expect(latest?.verdict).toBe("changes_requested");
-    expect(latest?.dirtyWarning).toContain("modified git refs");
-    const named = /modified git refs \(([^)]*)\)/.exec(latest?.dirtyWarning ?? "")?.[1]?.split(", ") ?? [];
-    expect(named).toEqual(expected);
-    expect(latest?.error).toContain(expected[0]);
+    expect(latest?.dirtyWarning ?? null).toBeNull();
+    expect(latest?.error ?? null).toBeNull();
+    expect(latest?.changedDuring).toBeUndefined();
   });
 });
 

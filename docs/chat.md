@@ -773,10 +773,26 @@ the Review controls or jump straight there via the lane badge pill.
   fence is present. A finished reply with missing or malformed output can receive one format
   repair on the same driver within the remaining timeout. The original prose stays visible.
   The runner validates the repair separately and never retries a withdrawal or conflict.
-* After the run: screenshots collected (≤6, 4 MiB) and the temp folder removed; status and refs re-read;
-  a new dirty path or a changed own ref fails a completed run (`violatedReadOnly`); pre-existing dirt
-  only adds `dirtyWarning`. A failure classified by `isFallbackEligibleReviewError` gets
-  `nextFallbackModel` (ranked ladder minus models tried for this commit). These are after-the-fact checks, not a sandbox. A missing Git snapshot limits detection, and concurrent author changes can also move the same refs.
+* After the run: screenshots collected (≤6, 4 MiB) and the temp folder removed; status and refs re-read
+  and compared with the look taken before the CLI started (`copyChanges`: newly uncommitted paths, and
+  the copy's own `HEAD` and task branch). The comparison says that the copy changed, never who changed
+  it. Who is asked of the task service: `deps.workInCopy` (`ProjectChat.workInCopy`) answers
+  `{ started, active }`, a count of the work Meridian has begun in that copy since the Bridge started
+  and whether any is going on. It is read before the first look and after the last, so work that began
+  and ended in between is counted. A completed run whose copy changed is then one of three things:
+  * *Meridian was at work* (the count moved, or work was active at either end): `changedDuring: "task"`.
+    The run stays `completed` with its verdict, findings and summary.
+  * *Nothing of Meridian's, and the reviewer could not write* (every read-only review):
+    `changedDuring: "files"`, kept the same way, with no culprit named.
+  * *Nothing of Meridian's, and the reviewer could run commands* (a live UI check): the run fails with
+    `Reviewer violated read-only rule and modified …` as its `error`, verdict cleared.
+
+  A run with `changedDuring` is out of date at every commit, the one it names included (§9.5), is never
+  sendable, and is not something a later round builds on. With no change at all, paths that were already
+  uncommitted before the review add the quiet note `dirtyWarning`: `The task has uncommitted changes (…).
+  This review covers only <commit>.` A failure classified by `isFallbackEligibleReviewError` gets
+  `nextFallbackModel` (ranked ladder minus models tried for this commit). A missing Git snapshot limits
+  detection: a look that failed proves nothing and changes nothing.
 * `finally` always closes drivers, persists, publishes, calls `onReviewFinished` (schedules prune) and,
   when no review remains, `onIdle` (deploy restart check).
 
@@ -786,8 +802,9 @@ Only on a completed round, never while a review, author turn or PR post runs. Th
 pending notice are mirrored into the task transcript (`recordReviewerMessages`, which does not move
 `lastTurnAt`). The reviewer resumes its CLI session when the id still matches after start-up
 (Codex/ACP may silently start a new one); a failed resume is retried once without it unless the error
-indicates quota, billing or unsupported read-only Claude options. A follow-up never changes the verdict; integrity violations become the
-answer's error. The pending notice is replaced by the answer or error by id.
+indicates quota, billing or unsupported read-only Claude options. A follow-up never changes the verdict, and the
+copy is not compared around it: the reviewer answering has no tool that writes, and what the task does to its copy
+meanwhile is the task's business. The pending notice is replaced by the answer or error by id.
 
 ### 9.5 Freshness
 
@@ -795,6 +812,13 @@ answer's error. The pending notice is replaced by the answer or error by id.
 (`lastCommitSha` for the poll). A different `HEAD` is not stale when it equals `verifiedHeadSha`, or when
 a recomputed `diffHash` matches (persisted as `verifiedHeadSha`); the poll path only starts a deduplicated
 background check and reports stale until it lands. The tried-model set is pruned when the commit changes.
+A run with `changedDuring` (§9.3) is stale before any of this is asked, at every `HEAD`, and is never
+given a `verifiedHeadSha`; the summary carries `changedDuring` so the list and the recommendation can
+say why.
+
+A person's message to a task whose latest review is `running` (`send` with no `reviewId`, also mid-turn)
+is followed in the transcript by one notice, `status: "info"`: `A review is running. It will cover the
+work before this message.` It is added once per review id.
 
 ### 9.6 Send-back handoff
 

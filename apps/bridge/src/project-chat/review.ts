@@ -49,6 +49,7 @@ import { commentPullRequest, copyBranch, runGh, runGit, TRUE_HISTORY_ENV, type G
 import { nestedLooseWork } from "../sessions/nested-repos.js";
 import { neutralizeGitHubText } from "../sessions/github-text.js";
 import { OFF_BRANCH_FIX, offBranchSentence } from "../../../../shared/task-branch.js";
+import { looseFilesSentence, OLD_REVIEWER_BLAME, reviewChangedDuringSentence } from "../../../../shared/review-coverage.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
 import { antigravityLookHome, isCopyRead, isLookOnlyRequest } from "./tool-access.js";
 import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, MEDIA_EXTENSIONS, NO_MEDIA_PATHS } from "../look-only/tools.js";
@@ -335,44 +336,62 @@ function diffGitRefs(before: GitRefsSnapshot | null, after: GitRefsSnapshot | nu
   return changed.sort();
 }
 
-function evaluateDirtyWorktree(
-  beforeDirty: ReadonlySet<string> | null,
-  afterDirty: readonly string[] | null,
-): { dirtyWarning: string; violatedReadOnly: boolean } | null {
-  if (!afterDirty || afterDirty.length === 0) return null;
-  const newDirty = beforeDirty ? afterDirty.filter((line) => !beforeDirty.has(line)) : [...afterDirty];
-  if (newDirty.length > 0) {
-    return {
-      dirtyWarning: `Reviewer violated read-only rule and modified worktree files (${newDirty.slice(0, 5).join(", ")}${newDirty.length > 5 ? ", …" : ""}).`,
-      violatedReadOnly: true,
-    };
-  }
-  return {
-    dirtyWarning: `Reviewer left uncommitted changes in the worktree (${afterDirty.slice(0, 5).join(", ")}${afterDirty.length > 5 ? ", …" : ""}).`,
-    violatedReadOnly: false,
-  };
-}
-
-function evaluateReadOnlyIntegrity(
+/**
+ * What changed in a reviewed copy between two looks: files that are newly uncommitted, and the copy's own
+ * refs. It says that something changed, never who changed it: that is asked of the service that runs the
+ * task's work (`TaskReviewRunnerDeps.workInCopy`). A look that failed proves nothing.
+ */
+function copyChanges(
   beforeDirty: ReadonlySet<string> | null,
   afterDirty: readonly string[] | null,
   beforeRefs: GitRefsSnapshot | null,
   afterRefs: GitRefsSnapshot | null,
-): { dirtyWarning: string; violatedReadOnly: boolean } | null {
-  const dirtyCheck = evaluateDirtyWorktree(beforeDirty, afterDirty);
-  const changedRefs = diffGitRefs(beforeRefs, afterRefs);
-  if (changedRefs.length === 0) return dirtyCheck;
-  const refList = `${changedRefs.slice(0, 5).join(", ")}${changedRefs.length > 5 ? ", …" : ""}`;
-  if (dirtyCheck?.violatedReadOnly) {
-    return {
-      dirtyWarning: `${dirtyCheck.dirtyWarning} Also modified git refs (${refList}).`,
-      violatedReadOnly: true,
-    };
-  }
+): { files: string[]; refs: string[] } {
   return {
-    dirtyWarning: `Reviewer violated read-only rule and modified git refs (${refList}).`,
-    violatedReadOnly: true,
+    files: beforeDirty && afterDirty ? afterDirty.filter((line) => !beforeDirty.has(line)) : [],
+    refs: diffGitRefs(beforeRefs, afterRefs),
   };
+}
+
+/** The one case a reviewer is still blamed: its CLI could write in this review, and nothing else was at work. */
+function reviewerWroteSentence(changed: { files: string[]; refs: string[] }): string {
+  const list = (items: string[]) => `${items.slice(0, 5).join(", ")}${items.length > 5 ? ", …" : ""}`;
+  if (!changed.files.length) return `${OLD_REVIEWER_BLAME} and modified git refs (${list(changed.refs)}).`;
+  return `${OLD_REVIEWER_BLAME} and modified worktree files (${list(changed.files)}).` +
+    (changed.refs.length ? ` Also modified git refs (${list(changed.refs)}).` : "");
+}
+
+/** How much work Meridian has started in a task's copy, and whether any is going on now. */
+export interface CopyWork {
+  /** Goes up by one each time a turn, a plan step, or a commit, sync, merge or checkout of Meridian's begins. */
+  readonly started: number;
+  readonly active: boolean;
+}
+
+/**
+ * A review saved while every change to a copy was blamed on the reviewer. It is put right when the record
+ * itself shows the reviewer could not have done it (it had no tool that writes) and the task did: its own
+ * branch moved, or a turn of it started or ended while the review ran. Anything less is left as it was saved.
+ */
+function recoverOldBlame(run: TaskReviewRun, task: TaskReviewInfo | null): boolean {
+  if (run.status !== "failed" || run.changedDuring || !run.error?.startsWith(OLD_REVIEWER_BLAME)) return false;
+  // A live UI check runs commands: that reviewer could have written, so the record stands.
+  if (!task || run.uiVerifyMode || run.uiVerified !== undefined || !run.finishedAt) return false;
+  const from = Date.parse(run.startedAt);
+  const to = Date.parse(run.finishedAt);
+  const turnAt = task.lastTurnAt ? Date.parse(task.lastTurnAt) : NaN;
+  const turnSeen = Number.isFinite(from) && Number.isFinite(to) && turnAt >= from && turnAt <= to;
+  const refs = /modified git refs \(([^)]*)\)/.exec(run.error)?.[1]?.split(", ") ?? [];
+  if (!turnSeen && !refs.includes(`refs/heads/${task.branch}`)) return false;
+  const replies = initialReplies(run.messages);
+  if (!replies.length) return false;
+  Object.assign(run, parseReviewVerdictBlock(replies));
+  run.status = "completed";
+  run.changedDuring = "task";
+  delete run.error;
+  delete run.dirtyWarning;
+  delete run.nextFallbackModel;
+  return true;
 }
 
 const UI_PATH_PATTERNS = [
@@ -1852,9 +1871,8 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
     lines.push("", "_No issues found._");
   }
 
-  if (run.dirtyWarning) {
-    lines.push("", `> Note: ${run.dirtyWarning}`);
-  }
+  const note = run.changedDuring ? reviewChangedDuringSentence(run.changedDuring, run.commitSha) : run.dirtyWarning;
+  if (note) lines.push("", `> Note: ${note}`);
 
   // The whole comment at once: text from one part can change how the next is read.
   return neutralizeGitHubText(lines.join("\n"));
@@ -1905,6 +1923,8 @@ export interface TaskReviewInfo {
   readonly pr?: TaskPullRequest | null | undefined;
   readonly landed: boolean;
   readonly running: boolean;
+  /** When the task's latest turn started or, once it is over, ended. */
+  readonly lastTurnAt?: string | null | undefined;
   /** Explicit per-task review lane override, when set. */
   readonly reviewLane?: TaskReviewLane | undefined;
   /** What the user asked for in the task, oldest first. Findings sent back from a review are not requests. */
@@ -2020,6 +2040,10 @@ export interface TaskReviewRunnerDeps {
   readonly reviewTimeoutMs?: number | undefined;
   /** Counts each reviewer's CLI as Meridian's own, and holds a new one while that CLI updates. */
   readonly cliUse?: CliUseRegistry | undefined;
+  /** The work Meridian itself has started in a task's copy. Asked before and after a review, so a change
+   *  to the copy meanwhile is known to be the task's as a fact, not guessed from file names or times.
+   *  Absent: nothing is known to have been at work. */
+  readonly workInCopy?: ((projectKey: string, sessionId: string) => CopyWork | null) | undefined;
 }
 
 interface ActiveReview {
@@ -2045,7 +2069,9 @@ interface ActiveReview {
 /** The newest finished review a re-review can build on. A conflict check that ended without a decision
  *  said nothing about the task, so the review before it still stands as the last word. */
 function lastDecidedReview(history: readonly TaskReviewRun[]): TaskReviewRun | undefined {
-  return history.find((entry) => entry.status === "completed" &&
+  // Nor is a review whose copy changed under it something to build on: it may have read newer files than
+  // the commit it names, so no conflict check or re-review of "what changed since" starts from it.
+  return history.find((entry) => entry.status === "completed" && !entry.changedDuring &&
     !(entry.kind === "conflict_check" && (!entry.verdict || entry.verdict === "comment")));
 }
 
@@ -2093,6 +2119,13 @@ function normalizeReviewRuns(raw: unknown): { runs: TaskReviewRun[]; recovered: 
       messages: Array.isArray(run.messages) ? run.messages : [],
     };
     if (normalized.kind !== undefined && normalized.kind !== "conflict_check") delete normalized.kind;
+    if (normalized.changedDuring !== undefined && normalized.changedDuring !== "task" && normalized.changedDuring !== "files") delete normalized.changedDuring;
+    // Notes saved in the old words. Files that were loose before a review were called the reviewer's, and a
+    // blame was written twice: the copy in the note goes, the one in `error` is what `recoverOldBlame` reads.
+    const left = /^Reviewer left uncommitted changes in the worktree \((.*)\)\.$/s.exec(normalized.dirtyWarning ?? "");
+    // Each was a line of `git status`: two letters of state, then the path.
+    if (left) normalized.dirtyWarning = looseFilesSentence(left[1]!.split(", ").map((line) => (line === "…" ? line : line.slice(3))), normalized.commitSha);
+    else if (normalized.dirtyWarning?.startsWith(OLD_REVIEWER_BLAME)) delete normalized.dirtyWarning;
     recoverReviewResult(normalized);
     if (normalized.followUpRunning) {
       recovered = true;
@@ -2132,6 +2165,7 @@ interface CachedReviewSummary {
   readonly recommendation?: ReviewerRecommendation | undefined;
   readonly round: number;
   readonly kind?: TaskReviewKind | undefined;
+  readonly changedDuring?: "task" | "files" | undefined;
   readonly finishedAt: string | null;
   readonly sentBackAt?: string | undefined;
   readonly sentBackCommit?: string | undefined;
@@ -2171,6 +2205,7 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
     ...(recommendation ? { recommendation } : {}),
     round: latest.round && latest.round > 0 ? latest.round : runs.length,
     ...(latest.kind ? { kind: latest.kind } : {}),
+    ...(latest.changedDuring && latest.status === "completed" ? { changedDuring: latest.changedDuring } : {}),
     finishedAt: latest.finishedAt,
     ...(latest.sentBackAt ? { sentBackAt: latest.sentBackAt } : {}),
     ...(latest.sentBackCommit ? { sentBackCommit: latest.sentBackCommit } : {}),
@@ -2317,7 +2352,14 @@ export class TaskReviewRunner {
       const { runs, recovered } = normalizeReviewRuns(parsed);
       this.readFailureCache.delete(key);
       this.readErrorLogged.delete(key);
-      return { runs, recovered, exists: true, ok: true };
+      // Saved once put right: what shows a turn ran during the review is gone after the task's next turn.
+      let blameLifted = false;
+      if (runs.some((run) => run.error?.startsWith(OLD_REVIEWER_BLAME))) {
+        const sep = key.indexOf("\u0000");
+        const task = sep > 0 ? this.deps.getTask(key.slice(0, sep), key.slice(sep + 1)) : null;
+        for (const run of runs) blameLifted = recoverOldBlame(run, task) || blameLifted;
+      }
+      return { runs, recovered: recovered || blameLifted, exists: true, ok: true };
     } catch (error) {
       const kind: "corrupt" | "io" =
         error instanceof Error && (error.name === "CorruptReviewFileError" || error instanceof SyntaxError)
@@ -2660,7 +2702,7 @@ export class TaskReviewRunner {
   /** Whether what the task would merge now is what its review was shown: `comparisonHolds` for the reviewed
    *  commit and, once clean merges of the base were added on top, for the commit the task is on as well. */
   private async coversHead(key: string, task: TaskReviewInfo, latest: CachedReviewSummary, head: string, base: ReviewBase | null): Promise<boolean> {
-    if (!base || !await this.comparisonHolds(key, task, latest, base)) return false;
+    if (latest.changedDuring || !base || !await this.comparisonHolds(key, task, latest, base)) return false;
     if (head === latest.commitSha) return true;
     const mergeBase = await this.mergeBase(task, base, head);
     if (!mergeBase) return false;
@@ -2679,6 +2721,9 @@ export class TaskReviewRunner {
   }
 
   private freshness(key: string, latest: CachedReviewSummary, head: string | null | undefined) {
+    // The copy changed while this review ran: it is out of date at every commit, the one it names included,
+    // and no clean sync carries it anywhere.
+    if (latest.changedDuring) return { stale: true, syncedWithBase: false };
     const carried = this.headCache.get(key);
     if (carried?.reviewId === latest.id && carried.headSha === head && !carried.holds) return { stale: true, syncedWithBase: false };
     const comparison = this.comparisonCache.get(key);
@@ -2813,6 +2858,7 @@ export class TaskReviewRunner {
       ...(!stale && !latest.sentBackAt && latest.recommendation ? { recommendation: latest.recommendation } : {}),
       round: latest.round,
       ...(latest.kind ? { kind: latest.kind } : {}),
+      ...(latest.changedDuring ? { changedDuring: latest.changedDuring } : {}),
       stale,
       ...(syncedWithBase ? { syncedWithBase: true } : {}),
       finishedAt: latest.finishedAt,
@@ -2875,7 +2921,7 @@ export class TaskReviewRunner {
     if ((reviewId && target.id !== reviewId) || target.status !== "completed" || target.followUpRunning ||
         this.active.get(key)?.run.followUpRunning ||
         (target.verdict !== "changes_requested" && !target.findings.some((f) => f.severity === "blocker" || f.severity === "warning")) ||
-        target.sentBackAt || !head || (head !== target.commitSha && (!target.cleanMergeVerified || head !== target.verifiedHeadSha))) {
+        target.sentBackAt || target.changedDuring || !head || (head !== target.commitSha && (!target.cleanMergeVerified || head !== target.verifiedHeadSha))) {
       throw new ProjectChatError(409, "The review is no longer available for send-back.");
     }
     return target;
@@ -3742,6 +3788,10 @@ export class TaskReviewRunner {
     let finalStatus: TaskReviewRun["status"] = "failed";
     let beforeDirty: Set<string> | null = null;
     let beforeRefs: GitRefsSnapshot | null = null;
+    const [projectKey = "", sessionId = ""] = key.split("\u0000");
+    // Read before the first look at the copy and again after the last one, so work that began anywhere
+    // between the two looks is counted, also work that began and ended between them.
+    const workBefore = this.deps.workInCopy?.(projectKey, sessionId) ?? null;
     try {
       if (ctx.shouldVerifyUi) {
         screenshotDir = await mkdtemp(join(tmpdir(), "meridian-review-"));
@@ -3918,16 +3968,25 @@ export class TaskReviewRunner {
         readPorcelainLines(ctx.task.folder, git),
         readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),
       ]);
-      const integrityCheck = evaluateReadOnlyIntegrity(beforeDirty, afterDirty, beforeRefs, afterRefs);
-      if (integrityCheck) {
-        run.dirtyWarning = integrityCheck.dirtyWarning;
-        if (integrityCheck.violatedReadOnly && finalStatus === "completed") {
+      const changed = copyChanges(beforeDirty, afterDirty, beforeRefs, afterRefs);
+      const workAfter = this.deps.workInCopy?.(projectKey, sessionId) ?? null;
+      const taskWorked = Boolean(workAfter && (workAfter.active || workBefore?.active || workAfter.started !== workBefore?.started));
+      if (finalStatus === "completed" && (changed.files.length || changed.refs.length)) {
+        if (!taskWorked && ctx.shouldVerifyUi) {
+          // Nobody else was at work and this reviewer could run commands: the change is its own, and a
+          // review that changed what it was reviewing is not a review.
           finalStatus = "failed";
           run.verdict = null;
           delete run.recommendation;
-          run.error = run.dirtyWarning;
-          this.publish(key, { type: "error", reviewId: run.id, message: run.error });
+          run.error = reviewerWroteSentence(changed);
+        } else {
+          // The result is kept: it is a finished review of the commit it started on. It is out of date
+          // from here on, because the reviewer may have read files after they changed.
+          run.changedDuring = taskWorked ? "task" : "files";
         }
+      } else if (finalStatus === "completed" && beforeDirty?.size) {
+        // Loose before the review started: the task's own files, and outside what was reviewed.
+        run.dirtyWarning = looseFilesSentence([...beforeDirty].map((line) => line.slice(3)), run.commitSha);
       }
       if (finalStatus === "failed" && isFallbackEligibleReviewError(run.error)) {
         const availableModels = await this.deps.getAvailableModels()
@@ -3995,14 +4054,11 @@ export class TaskReviewRunner {
     ]);
     const messageCountBeforeTurn = run.messages.length;
     const git = this.deps.git ?? runGit;
-    const [base, headRes, initialDirty, beforeRefs] = await Promise.all([
+    const [base, headRes] = await Promise.all([
       this.bases.read(ctx.task),
       git(["rev-parse", "HEAD"], ctx.task.folder).catch(() => null),
-      readPorcelainLines(ctx.task.folder, git),
-      readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),
     ]);
     const staleHeadSha = headRes && headRes.code === 0 ? headRes.stdout.trim() || null : null;
-    const beforeDirty = initialDirty ? new Set(initialDirty) : null;
     let interrupted = false;
 
     const closeActiveDriver = async (bounded = false): Promise<void> => {
@@ -4091,20 +4147,8 @@ export class TaskReviewRunner {
       }
     } finally {
       await closeActiveDriver(active.timedOut);
-      const [afterDirty, afterRefs] = await Promise.all([
-        readPorcelainLines(ctx.task.folder, git),
-        readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),
-      ]);
-      const integrityCheck = evaluateReadOnlyIntegrity(beforeDirty, afterDirty, beforeRefs, afterRefs);
-      if (integrityCheck) {
-        run.dirtyWarning = integrityCheck.dirtyWarning;
-        if (integrityCheck.violatedReadOnly) {
-          if (!run.error) {
-            run.error = run.dirtyWarning;
-            this.publish(key, { type: "error", reviewId: run.id, message: run.error });
-          }
-        }
-      }
+      // A question changes no verdict, and the reviewer answering it has no tool that writes: whatever
+      // the copy does meanwhile is the task's business, so the copy is not compared here.
       // Never apply a verdict block from a discussion, even if the reviewer emits one.
       const answers = run.messages.slice(messageCountBeforeTurn)
         .filter((message) => message.role === "assistant" && message.text.trim());

@@ -100,7 +100,7 @@ export function recommendedButtonLabel(
       if (review?.sentBackAt) {
         return review.stale || input.hasUncommitted ? "Review fixes" : "Review updates";
       }
-      return !review?.stale ? "Re-review" : reviewComparedElsewhere(review) ? "Review again" : "Review updates";
+      return !review?.stale || review.changedDuring ? "Re-review" : reviewComparedElsewhere(review) ? "Review again" : "Review updates";
     }
     case "send_findings":
       return "Send findings to task";
