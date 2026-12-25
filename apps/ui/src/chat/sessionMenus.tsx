@@ -55,16 +55,18 @@ export type SessionMenuActions = {
   /** Shows or hides the Details panel, as the header's button does. Absent where there is no panel. */
   onToggleDetails?: (() => void) | undefined;
   detailsOpen?: boolean | undefined;
-  /** Starts a new session, as the header's New session button does. Absent where that button is not shown
+  /** Clears the chat, as the header's Clear chat button does. Absent where that button is not shown
    *  (a task, a merged conversation, outside a conversation). */
-  onNewSession?: (() => void) | undefined;
+  onClearChat?: (() => void) | undefined;
   /** The button is disabled now (a turn is running): the item is shown, disabled. */
-  newSessionDisabled?: boolean | undefined;
+  clearChatDisabled?: boolean | undefined;
+  /** When it becomes available again, shown beside the disabled item: "after this reply". */
+  clearChatWhen?: string | undefined;
   copy?: ((text: string) => void) | undefined;
 };
 
 /** What a conversation adds to the menu opened inside it. */
-export type SessionConversationActions = Pick<SessionMenuActions, "onNewSession" | "newSessionDisabled">;
+export type SessionConversationActions = Pick<SessionMenuActions, "onClearChat" | "clearChatDisabled" | "clearChatWhen">;
 
 export function sessionMenuItems(target: ContextTarget, actions: SessionMenuActions): ContextMenuItem[] {
   const copy = actions.copy ?? copyText;
@@ -105,11 +107,12 @@ export function sessionMenuItems(target: ContextTarget, actions: SessionMenuActi
       },
     ],
     [
-      general && actions.onNewSession && {
-        key: "new-session",
-        label: "New session…",
-        disabled: Boolean(actions.newSessionDisabled),
-        onSelect: actions.onNewSession,
+      general && actions.onClearChat && {
+        key: "clear-chat",
+        label: "Clear chat…",
+        disabled: Boolean(actions.clearChatDisabled),
+        ...(actions.clearChatDisabled && actions.clearChatWhen ? { shortcut: actions.clearChatWhen } : {}),
+        onSelect: actions.onClearChat,
       },
     ],
   );

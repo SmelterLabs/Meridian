@@ -205,6 +205,15 @@ export function IconFolder() {
   );
 }
 
+/** An eraser: clearing a chat. Never a plus, which opens a new tab. */
+export function IconClearChat() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6.3 13.2 2.8 9.7a1.2 1.2 0 0 1 0-1.7l5.5-5.5a1.2 1.2 0 0 1 1.7 0l3.2 3.2a1.2 1.2 0 0 1 0 1.7l-5.8 5.8H6.3zM5.6 5.2l4.9 4.9M7.4 13.2h6.4" />
+    </svg>
+  );
+}
+
 export function IconPlus() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
