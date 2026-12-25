@@ -1,3 +1,12 @@
+function matches(query: string): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  try {
+    return window.matchMedia(query).matches;
+  } catch {
+    return false;
+  }
+}
+
 /** A phone- or tablet-sized window, or a screen whose main pointer is a finger. */
 export const SMALL_OR_TOUCH_QUERY = "(max-width: 900px), (pointer: coarse)";
 
@@ -6,23 +15,24 @@ export const SMALL_OR_TOUCH_QUERY = "(max-width: 900px), (pointer: coarse)";
  * opened before it mounts (`Shell`), and a cockpit that has mounted stays mounted.
  */
 export function isSmallOrTouchScreen(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  try {
-    return window.matchMedia(SMALL_OR_TOUCH_QUERY).matches;
-  } catch {
-    return false;
-  }
+  return matches(SMALL_OR_TOUCH_QUERY);
 }
+
+/** A screen whose main pointer is a finger, at any width. */
+export const TOUCH_QUERY = "(pointer: coarse)";
 
 /** A phone: too narrow for two panes side by side. The stylesheet's phone rules use the same width. */
 export const PHONE_QUERY = "(max-width: 600px)";
 
 /** True while the window is phone-width. Read when asked: a window can be resized across the line. */
 export function isPhoneScreen(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  try {
-    return window.matchMedia(PHONE_QUERY).matches;
-  } catch {
-    return false;
-  }
+  return matches(PHONE_QUERY);
+}
+
+/**
+ * True where choosing a file goes through the device's own chooser: a phone-width window, or a finger for a
+ * pointer (a tablet). Read when asked, like `isPhoneScreen`.
+ */
+export function isPhoneOrTouchScreen(): boolean {
+  return matches(PHONE_QUERY) || matches(TOUCH_QUERY);
 }

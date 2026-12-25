@@ -401,6 +401,47 @@
 @keyframes model-open { from { opacity: 0; transform: translateY(5px); } }
 @media (prefers-reduced-motion: reduce) { .chat-model-popover { animation: none; } }
 
+/* Where an attachment comes from, on a phone or touch screen: fixed above the paperclip. */
+.chat-attach-menu {
+  position: fixed;
+  z-index: calc(var(--layer-modal, 10000) + 1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--panel-border);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font: 15px/1.3 var(--font);
+  animation: model-open 140ms cubic-bezier(.2, .8, .2, 1);
+}
+@media (prefers-reduced-motion: reduce) { .chat-attach-menu { animation: none; } }
+.chat-attach-menu button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-attach-menu button:is(:hover, :active) { background: var(--control-hover); }
+.chat-attach-menu button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.chat-attach-menu svg { flex: none; width: 18px; height: 18px; color: var(--text-dim); }
+
 /* The context ring beside the model picker, and its popover. The level colours the ring and the dot beside
    the number; the number itself is always given in words. */
 .context-ring-root { display: inline-flex; flex: none; }

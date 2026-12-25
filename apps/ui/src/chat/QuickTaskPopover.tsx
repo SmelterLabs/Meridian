@@ -256,7 +256,7 @@ export function QuickTaskPopover({ dock, floating, submitted, onPopOut, project,
       pendingRow = null;
       if (busy !== null || lightbox) return;
       const target = event.target as Element;
-      if (root.current?.contains(target) || target.closest?.(".chat-model-popover, [data-project-order-control]")) return;
+      if (root.current?.contains(target) || target.closest?.(".chat-model-popover, .chat-attach-menu, [data-project-order-control]")) return;
       if (event.button === 2 && target.closest?.(".project-chat-group-head, .project-chat-task-main")) return;
       if (!target.closest?.(".project-chat-group-actions, .project-chat-row-end")) {
         pendingRow = target.closest?.("[data-draggable-pin]") ?? null;

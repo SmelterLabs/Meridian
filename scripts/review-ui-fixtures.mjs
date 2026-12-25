@@ -1227,6 +1227,52 @@ export const SHOTS = [
     },
   },
   {
+    // The paperclip on a phone: Gallery, Camera and Files above it, inside the screen.
+    file: "05d-phone-attach.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await page.click(".project-chat-shell button[aria-label='Attach files']");
+      await page.waitFor(".chat-attach-menu");
+      await page.settle();
+      const fault = await page.evaluate(`(() => {
+        const menu = document.querySelector(".chat-attach-menu");
+        const labels = [...menu.querySelectorAll("[role=menuitem]")].map((el) => el.textContent.trim()).join(", ");
+        if (labels !== "Gallery, Camera, Files") return "it lists " + labels;
+        const box = menu.getBoundingClientRect();
+        const clip = document.querySelector(".project-chat-shell button[aria-label='Attach files']").getBoundingClientRect();
+        if (box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > clip.top) {
+          return "it is at " + [box.left, box.top, box.right, box.bottom].map(Math.round).join(",") + " with the paperclip's top at " + Math.round(clip.top);
+        }
+        return "";
+      })()`);
+      if (fault) throw new Error(`The attach menu is wrong on a phone: ${fault}.`);
+    },
+  },
+  {
+    // The same menu over the Quick Task sheet: using it, or closing it with Escape, leaves the sheet open.
+    file: "05e-phone-quick-task-attach.png",
+    ...PHONE,
+    async prepare(page) {
+      const clip = ".quick-task-popover button[aria-label='Attach files']";
+      await page.waitFor(".project-chat-transcript");
+      await phoneTab(page, "Quick Task");
+      await page.waitFor(".quick-task-popover .quick-task-input");
+      await page.click(clip);
+      await page.waitFor(".chat-attach-menu");
+      const state = () => page.evaluate(`[".quick-task-popover", ".chat-attach-menu"].map((s) => Boolean(document.querySelector(s)?.getClientRects().length)).join()`);
+      await page.evaluate(`document.querySelector(".chat-attach-menu [role=menuitem]").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
+      await page.settle();
+      if (await state() !== "true,true") throw new Error(`A press on the attach menu should leave the Quick Task sheet and the menu open (sheet,menu: ${await state()}).`);
+      await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
+      await page.settle();
+      if (await state() !== "true,false") throw new Error(`Escape should close the attach menu and leave the Quick Task sheet open (sheet,menu: ${await state()}).`);
+      await page.click(clip);
+      await page.waitFor(".chat-attach-menu");
+    },
+  },
+  {
     file: "06-task-night-circuit.png",
     storage: { "meridian.theme": "night-circuit" },
     async prepare(page) {
