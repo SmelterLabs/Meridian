@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { openSettings } from "../settings/settingsStore";
 import { cliUpdatesController, WAITING_POLL_MS, type CliUpdatesController } from "../cliUpdates/controller";
-import { updateActionLabel } from "../cliUpdates/CliUpdatesPanel";
+import { KEEPS_OLD_VERSION, updateActionLabel } from "../cliUpdates/CliUpdatesPanel";
 import {
   cancelCliUpdates,
   getCliUpdates,
@@ -364,8 +364,8 @@ export function UpdatesIndicator({
     return () => clearInterval(timer);
   }, [cliSnapshot?.running, loadQuietly, pollIntervalMs]);
 
-  // Fast poll while a CLI update job is running, and a slower one while an update waits for Meridian's own
-  // replies and reviews; refresh models when the job settles
+  // Fast poll while a CLI update job is running, and a slower one while an update waits for its CLI to be
+  // free; refresh models when the job settles
   const anyWaiting = Boolean(cliSnapshot?.rows.some((row) => row.state === "waiting"));
   useEffect(() => {
     const isRunning = Boolean(cliSnapshot?.running);
@@ -732,6 +732,9 @@ export function UpdatesIndicator({
                               <span className="project-chat-updates-item-pid"> Process ID {row.blocker.pid}.</span>
                             )}
                           </div>
+                        )}
+                        {isUpdated && row.whileInUse && (
+                          <div className="project-chat-updates-item-detail">{KEEPS_OLD_VERSION}</div>
                         )}
                       </div>
                     </div>

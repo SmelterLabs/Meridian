@@ -6,7 +6,8 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Added
 
-- **Update a coding tool while you are working with it.** When a reply, a plan step or a review is running on a tool, its button reads **Update when free**. One click arms the update: what is running finishes normally, nothing new starts on that tool meanwhile, then the update runs. A message you send while it waits is accepted and shown in its chat, and is sent when the update is done. The row says what it is waiting for, with **Cancel**.
+- **Update Claude and OpenCode whatever is using them.** An update no longer needs every other program to have stopped using the tool. The new version is downloaded beside the installed one, checked (it starts, it is the version offered, and its program is signed by the same publisher), and swapped in. Sessions that are running keep the old version until they are started again, and the row says so in one line. Nothing is closed and nothing is stopped.
+- **Update a coding tool while you are working with it.** For a tool that needs a free moment, such as Codex, the button reads **Update when free** when something is using it. One click arms the update: the new version is downloaded and checked, what is running finishes normally, then the update is made by itself. A message you send while it waits for Meridian's own work is accepted and shown in its chat, and is sent when the update is done. The row says what it is waiting for, with **Cancel**.
 
 ### Changed
 
@@ -14,7 +15,12 @@ All notable user-facing changes to Meridian are documented here, newest first.
 - **You can see what changed before you allow it.** Each listed file opens to show the change the task made in it.
 - **Meridian only asks when asking protects something.** A tool on automatic approval can already run any command as you, so its commits go through without the question. It is asked when the tool was set to **Ask me** or runs its commands in a sandbox, and a task that ran that way keeps being asked about if you switch the tool to automatic later.
 - **The task is no longer told about the question.** It could do nothing about it.
-- **Idle chats no longer block a tool's update.** Meridian closes their tool for the update, and they resume with your next message. A terminal tile or the tool running outside Meridian still blocks, and the row now says which one to close.
+- **"Close it, then update" is gone.** A terminal tile or a program outside Meridian using a tool no longer blocks its update or switches its button off. Claude and OpenCode ignore them altogether; Codex says what is using it and waits for a free moment once you press **Update when free**. Pressing Update always leads to the update, a wait you can see and cancel, or a failure with its reason.
+- **The program using a tool is named by what you know it as.** A tool started by another program through a command window was listed as `cmd.exe`; it is now listed under that program's name.
+- **A failed update leaves the version you had.** Nothing is changed until the new version has been checked, a swap that does not work is put back file by file, and a Meridian that stops in the middle puts the previous version back at its next start and says so.
+- **Old program files no longer pile up.** Files a tool's update set aside (`.old.` and a number, each hundreds of megabytes) are removed at the next update or start of Meridian once nothing uses them.
+- **Terminals can be started while a tool's new version is downloaded.** They wait only for the moment a tool that needs to be free is checked and replaced.
+- **Idle chats no longer block a tool's update.** For a tool that needs a free moment, Meridian closes their tool for the update, and they resume with your next message.
 - **While a tool is being updated, new turns on it wait.** A message, a plan step or a review that started during an update used to start the tool while its files were being replaced. It now waits for the update and then starts.
 - **Failed updates say why in plain words** (the exit code, the time limit, or that the installed version could not be read), and keep **Retry**.
 

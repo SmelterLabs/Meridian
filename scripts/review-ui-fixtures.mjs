@@ -694,18 +694,20 @@ const PROJECT_SETTINGS = {
 
 /**
  * The CLI update rows the pop-up and Settings are looked at with. `none` is what every other state reads:
- * nothing to update, so the button is not there. `available` has an update for four CLIs, each stopped or
- * not by something different: Claude is in use by Meridian's own chats, Codex is free, OpenCode is open in
- * a program outside Meridian, and Grok failed last time. From there the page's own clicks move it on:
- * Update when free arms Claude, Update starts Codex, Cancel lets Claude go, and `finishCodexUpdate` is the
- * updater ending.
+ * nothing to update, so the button is not there. `available` has an update for four CLIs: Claude and
+ * OpenCode are updated while in use and say the one line about running sessions, Codex needs a free
+ * moment and another program is using it, and Grok failed last time. Antigravity is up to date with a
+ * terminal tile open. No row is ever blocked. From there the page's own clicks move it on: Update when
+ * free makes Codex wait (downloaded, waiting for the program), Update starts Claude, Cancel lets Codex
+ * go, and `finishClaudeUpdate` is the swap ending.
  */
-const cliUpdatesScene = { on: false, claude: "in-use", codex: "available" };
+const KEEPS_OLD_VERSION = "Running sessions keep the old version until they are started again.";
+const cliUpdatesScene = { on: false, claude: "available", codex: "in-use" };
 export function setCliUpdatesScene(scene) {
-  Object.assign(cliUpdatesScene, { on: scene !== "none", claude: "in-use", codex: "available" });
+  Object.assign(cliUpdatesScene, { on: scene !== "none", claude: "available", codex: "in-use" });
 }
-export function finishCodexUpdate() {
-  cliUpdatesScene.codex = "updated";
+export function finishClaudeUpdate() {
+  cliUpdatesScene.claude = "updated";
 }
 function cliUpdates() {
   const scene = cliUpdatesScene;
@@ -723,23 +725,29 @@ function cliUpdates() {
         row("grok", "Grok", "1.9.2"), row("antigravity", "Antigravity", "1.4.0"), row("muse", "Muse", "0.9.0-R2")],
     };
   }
-  const claude = scene.claude === "in-use"
-    ? available("3.4.3", { whenFree: true, detail: "In use by 2 Meridian chats (1 replying, 1 idle)." })
-    : available("3.4.3", { state: "waiting", canUpdate: false, detail: "Waiting for 1 reply to finish. 1 new turn is waiting and starts after the update." });
-  const codex = scene.codex === "available" ? available("0.62.0")
-    : scene.codex === "running" ? available("0.62.0", { state: "running", detail: "Updating...", canUpdate: false })
-      : { previousVersion: "0.61.0", latestVersion: "0.62.0", updateAvailable: false, state: "updated", detail: "Updated from 0.61.0 to 0.62.0", canUpdate: false };
-  const running = scene.codex === "running";
+  const swapped = { whileInUse: true, detail: KEEPS_OLD_VERSION };
+  // Two terminal tiles are open on Claude and a reply is running: neither is said, because neither matters.
+  const claude = scene.claude === "available" ? available("3.4.3", { ...swapped, activeSessions: 2 })
+    : scene.claude === "running" ? available("3.4.3", { ...swapped, state: "running", detail: "Downloading 3.4.3...", canUpdate: false, activeSessions: 2 })
+      : {
+          previousVersion: "3.4.1", latestVersion: "3.4.3", updateAvailable: false, state: "updated", canUpdate: false, whileInUse: true,
+          detail: "Updated from 3.4.1 to 3.4.3. Running sessions keep 3.4.1 until they are started again.", activeSessions: 2,
+        };
+  const using = { kind: "outside", program: "Code.exe", pid: 18244 };
+  const codex = scene.codex === "in-use"
+    ? available("0.62.0", { whenFree: true, detail: "In use by Code.exe. The update waits for a free moment.", blocker: using })
+    : available("0.62.0", {
+        state: "waiting", canUpdate: false, blocker: using,
+        detail: "Version 0.62.0 is downloaded and checked. Waiting for Code.exe to stop using Codex.",
+      });
+  const running = scene.claude === "running";
   return {
     schema: "meridian-cli-updates/v1", checkedAt: ago(1), running, jobId: running ? "review-ui" : null,
     startedAt: running ? ago(0) : null, finishedAt: null, error: null,
     rows: [
-      row("claude", "Claude", "3.4.1", claude),
-      row("codex", "Codex", scene.codex === "updated" ? "0.62.0" : "0.61.0", codex),
-      row("opencode", "OpenCode", "2.8.0", available("2.9.0", {
-        state: "busy", canUpdate: false, detail: "In use by opencode.exe, outside Meridian. Close it, then update.",
-        blocker: { kind: "outside", program: "opencode.exe", pid: 18244 },
-      })),
+      row("claude", "Claude", scene.claude === "updated" ? "3.4.3" : "3.4.1", claude),
+      row("codex", "Codex", "0.61.0", codex),
+      row("opencode", "OpenCode", "2.8.0", available("2.9.0", swapped)),
       row("grok", "Grok", "1.9.2", available("1.9.4", {
         state: "failed", detail: "The update ended with an error (exit code 1). Nothing else was changed.",
       })),
@@ -792,9 +800,9 @@ export function answerRequest(method, url, postData) {
   }
   if (method === "POST" && path.startsWith("/cli-updates/")) {
     const ids = sent().ids ?? [];
-    if (path === "/cli-updates/run" && ids.includes("claude")) cliUpdatesScene.claude = "waiting";
-    if (path === "/cli-updates/run" && ids.includes("codex")) cliUpdatesScene.codex = "running";
-    if (path === "/cli-updates/cancel") cliUpdatesScene.claude = "in-use";
+    if (path === "/cli-updates/run" && ids.includes("codex")) cliUpdatesScene.codex = "waiting";
+    if (path === "/cli-updates/run" && ids.includes("claude")) cliUpdatesScene.claude = "running";
+    if (path === "/cli-updates/cancel") cliUpdatesScene.codex = "in-use";
     return { body: cliUpdates() };
   }
   if (method === "POST") {
@@ -1129,7 +1137,7 @@ async function expectCliUpdates(page, want) {
   if (JSON.stringify(seen.rows) !== JSON.stringify(want.rows)) throw new Error(`The pop-up lists ${seen.rows.join(", ")}.`);
   if (seen.badge !== want.badge) throw new Error(`The badge reads ${seen.badge}; the pop-up lists ${want.badge} updates.`);
   for (const words of want.says) if (!seen.text.includes(words)) throw new Error(`The pop-up does not say "${words}": ${seen.text}`);
-  for (const words of ["External process", "Up to date", "Antigravity", "Muse"]) {
+  for (const words of ["External process", "Up to date", "Antigravity", "Muse", ...(want.never ?? [])]) {
     if (seen.text.includes(words)) throw new Error(`The pop-up says "${words}".`);
   }
   if (seen.clipped) throw new Error("A row of the pop-up is wider than the pop-up.");
@@ -1998,9 +2006,10 @@ export const SHOTS = [
     },
   },
   {
-    // The updates pop-up with an update for four CLIs: in use by Meridian's own chats (one click arms it),
-    // free, blocked by a program outside Meridian, and failed. Two CLIs need nothing and are not listed,
-    // one of them with a terminal tile open. The badge is the number of rows.
+    // The updates pop-up with an update for four CLIs. Claude and OpenCode are updated while in use: one
+    // quiet line, a plain Update. Codex is in use by another program, named by what it is: the button
+    // stays, and reads Update when free. Grok failed. No button is off and nothing says to close anything.
+    // Two CLIs need nothing and are not listed, one of them with a terminal tile open.
     file: "40-cli-updates-available.png",
     width: 1040,
     height: 720,
@@ -2009,84 +2018,89 @@ export const SHOTS = [
       await expectCliUpdates(page, {
         badge: "4",
         rows: ["Claude", "Codex", "OpenCode", "Grok"],
-        buttons: ["Update when free Claude", "Update Codex", "Update OpenCode (off)", "Retry Grok"],
+        buttons: ["Update Claude", "Update when free Codex", "Update OpenCode", "Retry Grok"],
         says: [
-          "In use by 2 Meridian chats (1 replying, 1 idle).", "In use by opencode.exe, outside Meridian. Close it, then update.",
+          "Running sessions keep the old version until they are started again.",
+          "In use by Code.exe. The update waits for a free moment.",
           "Process ID 18244", "The update ended with an error (exit code 1). Nothing else was changed.",
         ],
+        never: ["Close it", "Close them", "cmd.exe", "outside Meridian"],
       });
       const all = await page.evaluate(`[...document.querySelectorAll(".project-chat-updates-popover button")].find((el) => el.textContent.startsWith("Update all"))?.textContent`);
-      if (all !== "Update all (3)") throw new Error(`Update all reads "${all}".`);
+      if (all !== "Update all (4)") throw new Error(`Update all reads "${all}".`);
     },
   },
   {
-    // One click on "Update when free": the Claude update waits for a reply, with Cancel. Codex, started
-    // beside it, is updating: another CLI is not held up by the wait.
+    // One click on "Update when free": the new Codex version is downloaded and checked, and the update
+    // waits for the program that uses it, with Cancel. Claude, started beside it, is updating although
+    // it is in use: nothing waits for anything of Claude's.
     file: "41-cli-updates-waiting.png",
     width: 1040,
     height: 720,
     async prepare(page) {
       await openCliUpdates(page, "available");
-      await page.click(".project-chat-updates-popover button[aria-label='Update when free Claude']");
+      await page.click(".project-chat-updates-popover button[aria-label='Update when free Codex']");
       await expectCliUpdates(page, {
         badge: "4",
         rows: ["Claude", "Codex", "OpenCode", "Grok"],
-        buttons: ["Cancel the Claude update", "Update Codex", "Update OpenCode (off)", "Retry Grok"],
-        says: ["Waiting for 1 reply to finish. 1 new turn is waiting and starts after the update."],
+        buttons: ["Update Claude", "Cancel the Codex update", "Update OpenCode", "Retry Grok"],
+        says: ["Version 0.62.0 is downloaded and checked. Waiting for Code.exe to stop using Codex.", "Waiting"],
+        never: ["Close it"],
       });
-      await page.click(".project-chat-updates-popover button[aria-label='Update Codex']");
+      await page.click(".project-chat-updates-popover button[aria-label='Update Claude']");
       await expectCliUpdates(page, {
         badge: "4",
         rows: ["Claude", "Codex", "OpenCode", "Grok"],
-        buttons: ["Cancel the Claude update", "Update OpenCode (off)", "Retry Grok (off)"],
-        says: ["Waiting for 1 reply to finish.", "Updating…"],
+        buttons: ["Cancel the Codex update", "Update OpenCode (off)", "Retry Grok (off)"],
+        says: ["Waiting for Code.exe to stop using Codex.", "Updating…"],
       });
     },
   },
   {
-    // Codex was updated from this open pop-up: a result with no button, no longer counted by the badge.
+    // Claude was updated from this open pop-up while it was in use: a result with no button, no longer
+    // counted by the badge, with the line about the sessions that are still running.
     file: "42-cli-updates-updated.png",
     width: 1040,
     height: 720,
     async prepare(page) {
       await openCliUpdates(page, "available");
-      await page.click(".project-chat-updates-popover button[aria-label='Update when free Claude']");
-      await page.waitFor(".project-chat-updates-popover button[aria-label='Cancel the Claude update']");
-      await page.click(".project-chat-updates-popover button[aria-label='Update Codex']");
+      await page.click(".project-chat-updates-popover button[aria-label='Update when free Codex']");
+      await page.waitFor(".project-chat-updates-popover button[aria-label='Cancel the Codex update']");
+      await page.click(".project-chat-updates-popover button[aria-label='Update Claude']");
       await expectCliUpdates(page, {
         badge: "4", rows: ["Claude", "Codex", "OpenCode", "Grok"],
-        buttons: ["Cancel the Claude update", "Update OpenCode (off)", "Retry Grok (off)"], says: ["Updating…"],
+        buttons: ["Cancel the Codex update", "Update OpenCode (off)", "Retry Grok (off)"], says: ["Updating…"],
       });
-      finishCodexUpdate();
+      finishClaudeUpdate();
       await expectCliUpdates(page, {
         badge: "3",
         rows: ["Claude", "Codex", "OpenCode", "Grok"],
-        buttons: ["Cancel the Claude update", "Update OpenCode (off)", "Retry Grok"],
-        says: ["Updated to 0.62.0", "Waiting for 1 reply to finish."],
+        buttons: ["Cancel the Codex update", "Update OpenCode", "Retry Grok"],
+        says: ["Updated to 3.4.3", "Running sessions keep the old version until they are started again.", "Waiting for Code.exe to stop using Codex."],
       });
     },
   },
   {
-    // The rest of the same pop-up, checked without a picture: Cancel lets Claude's held turn go and Claude
-    // is offered again; Recheck drops the row that was only a result; so does closing and opening it.
+    // The rest of the same pop-up, checked without a picture: Cancel ends Codex's wait and Codex is
+    // offered again; Recheck drops the row that was only a result; so does closing and opening it.
     file: "cli-updates-cancel-recheck.png",
     checkOnly: true,
     width: 1040,
     height: 720,
     async prepare(page) {
       await openCliUpdates(page, "available");
-      await page.click(".project-chat-updates-popover button[aria-label='Update when free Claude']");
-      await page.waitFor(".project-chat-updates-popover button[aria-label='Cancel the Claude update']");
-      await page.click(".project-chat-updates-popover button[aria-label='Update Codex']");
+      await page.click(".project-chat-updates-popover button[aria-label='Update when free Codex']");
+      await page.waitFor(".project-chat-updates-popover button[aria-label='Cancel the Codex update']");
+      await page.click(".project-chat-updates-popover button[aria-label='Update Claude']");
       await page.waitFor(".project-chat-updates-status.is-updating");
-      finishCodexUpdate();
+      finishClaudeUpdate();
       await page.waitFor(".project-chat-updates-status.is-done");
-      await page.click(".project-chat-updates-popover button[aria-label='Cancel the Claude update']");
+      await page.click(".project-chat-updates-popover button[aria-label='Cancel the Codex update']");
       await expectCliUpdates(page, {
         badge: "3",
         rows: ["Claude", "Codex", "OpenCode", "Grok"],
-        buttons: ["Update when free Claude", "Update OpenCode (off)", "Retry Grok"],
-        says: ["Updated to 0.62.0", "In use by 2 Meridian chats (1 replying, 1 idle)."],
+        buttons: ["Update when free Codex", "Update OpenCode", "Retry Grok"],
+        says: ["Updated to 3.4.3", "In use by Code.exe. The update waits for a free moment."],
       });
       // Closed and opened again: an updated row is not carried into the next opening.
       await page.click(".project-chat-updates-close-btn");
@@ -2094,23 +2108,24 @@ export const SHOTS = [
       await page.waitFor(".project-chat-updates-popover .project-chat-updates-item");
       await expectCliUpdates(page, {
         badge: "3",
-        rows: ["Claude", "OpenCode", "Grok"],
-        buttons: ["Update when free Claude", "Update OpenCode (off)", "Retry Grok"],
-        says: ["In use by 2 Meridian chats (1 replying, 1 idle)."],
+        rows: ["Codex", "OpenCode", "Grok"],
+        buttons: ["Update when free Codex", "Update OpenCode", "Retry Grok"],
+        says: ["In use by Code.exe. The update waits for a free moment."],
       });
       // Recheck: the list is the updates that are left.
       await page.evaluate(`[...document.querySelectorAll(".project-chat-updates-popover button")].find((el) => el.textContent.trim() === "Recheck").click()`);
       await expectCliUpdates(page, {
         badge: "3",
-        rows: ["Claude", "OpenCode", "Grok"],
-        buttons: ["Update when free Claude", "Update OpenCode (off)", "Retry Grok"],
-        says: ["In use by 2 Meridian chats (1 replying, 1 idle)."],
+        rows: ["Codex", "OpenCode", "Grok"],
+        buttons: ["Update when free Codex", "Update OpenCode", "Retry Grok"],
+        says: ["In use by Code.exe. The update waits for a free moment."],
       });
     },
   },
   {
-    // Settings -> Updates on the same rows: the wait with its Cancel, the outside program with its process
-    // id as a detail, and "Up to date" for a CLI with a terminal tile open on it.
+    // Settings -> Updates on the same rows: Claude with two terminal tiles open and a plain Update, the
+    // Codex wait with its Cancel and the program's process id as a detail, and "Up to date" for a CLI
+    // with a terminal tile open on it. Only the CLIs with nothing to install have a button that is off.
     file: "43-settings-cli-updates.png",
     width: 1040,
     height: 980,
@@ -2120,15 +2135,24 @@ export const SHOTS = [
       await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
       await page.waitFor(".settings-window");
       await page.click("[data-settings-section='updates']");
-      await page.click(".cli-updates-row button[aria-label='Update when free Claude']");
-      await page.waitFor(".cli-updates-row button[aria-label='Cancel the Claude update']");
+      await page.waitFor(".cli-updates-row button[aria-label='Update Claude']");
+      const before = await page.evaluate(`[...document.querySelectorAll(".cli-updates-row button")].filter((el) => el.disabled).map((el) => el.getAttribute("aria-label")).join(", ")`);
+      if (before !== "Update Antigravity, Update Muse") throw new Error(`The buttons that are off before a press: ${before}.`);
+      await page.click(".cli-updates-row button[aria-label='Update when free Codex']");
+      await page.waitFor(".cli-updates-row button[aria-label='Cancel the Codex update']");
       const text = await page.evaluate(`document.querySelector(".cli-updates").textContent`);
-      for (const words of ["Waiting to update", "Waiting for 1 reply to finish.", "In use by opencode.exe, outside Meridian. Close it, then update.", "Process ID 18244", "Up to date", "Open terminal tiles: 1"]) {
+      for (const words of [
+        "Running sessions keep the old version until they are started again.", "Open terminal tiles: 2",
+        "Waiting to update", "Version 0.62.0 is downloaded and checked. Waiting for Code.exe to stop using Codex.",
+        "Process ID 18244", "Up to date", "Open terminal tiles: 1", "Nothing is closed or stopped",
+      ]) {
         if (!text.includes(words)) throw new Error(`Settings does not say "${words}".`);
       }
-      if (text.includes("External process")) throw new Error("Settings calls a process external.");
+      for (const words of ["External process", "Close it", "Close them", "blocked"]) {
+        if (text.includes(words)) throw new Error(`Settings says "${words}".`);
+      }
       const off = await page.evaluate(`[...document.querySelectorAll(".cli-updates-row button")].filter((el) => el.disabled).map((el) => el.getAttribute("aria-label")).join(", ")`);
-      if (off !== "Update OpenCode, Update Antigravity, Update Muse") throw new Error(`The buttons that are off: ${off}.`);
+      if (off !== "Update Antigravity, Update Muse") throw new Error(`The buttons that are off: ${off}.`);
     },
   },
   {

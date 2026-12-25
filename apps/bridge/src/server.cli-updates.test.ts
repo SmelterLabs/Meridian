@@ -530,7 +530,7 @@ describe("CLI updates HTTP routes & admission integration", () => {
     const runRes = await fetch(`${base}/cli-updates/run`, {
       method: "POST",
       headers: { ...AUTH_HEADER, "content-type": "application/json" },
-      body: JSON.stringify({ ids: ["claude"] }),
+      body: JSON.stringify({ ids: ["grok"] }),
     });
     expect(runRes.status).toBe(202);
 
@@ -582,8 +582,8 @@ describe("CLI updates HTTP routes & admission integration", () => {
     expect(postStartRun.status).toBe(202);
   });
 
-  it("treats open tiles on any project as busy and unknown runtime safety as denying updates", async () => {
-    // 1. Open tile for Grok -> Grok is busy, canUpdate false
+  it("counts open tiles on any project, and says so when the Runtime cannot be asked", async () => {
+    // 1. Open tile for Grok -> said on the row; its update would wait for the tile
     runtime.setSessions([
       { id: "tile-1", alive: true, harness: "grok" },
       { id: "tile-2", alive: false, harness: "claude" },
@@ -596,15 +596,15 @@ describe("CLI updates HTTP routes & admission integration", () => {
     const grokRow = snap.rows.find((r: any) => r.id === "grok");
     const claudeRow = snap.rows.find((r: any) => r.id === "claude");
 
-    expect(grokRow.state).toBe("busy");
-    expect(grokRow.canUpdate).toBe(false);
+    expect(grokRow.state).toBe("ready");
+    expect(grokRow.blocker).toEqual({ kind: "tile" });
     expect(grokRow.activeSessions).toBe(1);
 
     expect(claudeRow.state).toBe("ready");
     expect(claudeRow.canUpdate).toBe(true);
     expect(claudeRow.activeSessions).toBe(0);
 
-    // 2. Unknown session safety (runtime failure) -> canUpdate false for all rows
+    // 2. The Runtime cannot be asked -> no row claims to know its tiles
     await bridge.close();
     await initBridge({
       listSessions: async () => null, // simulated failure
@@ -613,7 +613,7 @@ describe("CLI updates HTTP routes & admission integration", () => {
     const unknownRes = await fetch(`${base}/cli-updates`, { headers: AUTH_HEADER });
     const unknownSnap = await unknownRes.json();
     for (const row of unknownSnap.rows) {
-      expect(row.canUpdate).toBe(false);
+      expect(row.state).not.toBe("busy");
       expect(row.activeSessions).toBeNull();
     }
   });
@@ -647,7 +647,7 @@ describe("CLI updates HTTP routes & admission integration", () => {
     const runRes = await fetch(`${base}/cli-updates/run`, {
       method: "POST",
       headers: { ...AUTH_HEADER, "content-type": "application/json" },
-      body: JSON.stringify({ ids: ["claude"] }),
+      body: JSON.stringify({ ids: ["grok"] }),
     });
     expect(runRes.status).toBe(202);
 
@@ -821,7 +821,7 @@ describe("CLI updates HTTP routes & admission integration", () => {
     const runRes = await fetch(`${base}/cli-updates/run`, {
       method: "POST",
       headers: { ...AUTH_HEADER, "content-type": "application/json" },
-      body: JSON.stringify({ ids: ["claude"] }),
+      body: JSON.stringify({ ids: ["grok"] }),
     });
     expect(runRes.status).toBe(202);
 

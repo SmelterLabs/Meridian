@@ -780,16 +780,17 @@ describe("UpdatesIndicator", () => {
     sharedController.close();
   });
 
-  it("disables Update with a busy tooltip while locked and unlocks when reopening sees the lock cleared", async () => {
+  it("keeps Update pressable while another program uses the CLI, names the program, and never says to close it", async () => {
     const busyCli = makeCliSnapshot({
       codex: {
         version: "0.177.4",
         latestVersion: "0.178.0",
         updateAvailable: true,
-        state: "busy",
-        detail: "In use by node.exe, outside Meridian. Close it, then update.",
-        blocker: { kind: "outside", program: "node.exe", pid: 111228 },
-        canUpdate: false,
+        state: "ready",
+        whenFree: true,
+        detail: "In use by Code.exe. The update waits for a free moment.",
+        blocker: { kind: "outside", program: "Code.exe", pid: 111228 },
+        canUpdate: true,
       },
     });
     const unlockedCli = makeCliSnapshot({
@@ -822,13 +823,13 @@ describe("UpdatesIndicator", () => {
     });
     await flushMicrotasks();
 
-    const blockedBtn = findButton(doc.body, "Update Codex")!;
-    expect(blockedBtn.disabled).toBe(true);
-    // The reason is on the row in words, with the process id only as a secondary detail.
-    const blockedText = findByRole(doc.body, "dialog")!.textContent;
-    expect(blockedText).toContain("In use by node.exe, outside Meridian. Close it, then update.");
-    expect(blockedText).toContain("Process ID 111228");
-    expect(blockedText).not.toContain("External process");
+    const waitsBtn = findButton(doc.body, "Update when free Codex")!;
+    expect(waitsBtn.disabled).toBe(false);
+    // What uses it is on the row in words, with the process id only as a secondary detail.
+    const inUseText = findByRole(doc.body, "dialog")!.textContent;
+    expect(inUseText).toContain("In use by Code.exe. The update waits for a free moment.");
+    expect(inUseText).toContain("Process ID 111228");
+    expect(inUseText).not.toMatch(/External process|Close it|cmd\.exe/);
 
     // Close and reopen once the external process has exited
     await act(async () => {
@@ -841,7 +842,92 @@ describe("UpdatesIndicator", () => {
 
     const readyBtn = findButton(doc.body, "Update Codex")!;
     expect(readyBtn.disabled).toBe(false);
-    expect(findByRole(doc.body, "dialog")!.textContent).not.toContain("outside Meridian");
+    expect(findByRole(doc.body, "dialog")!.textContent).not.toContain("In use by");
+  });
+
+  it("a press leads to a wait that is shown, with Cancel, never back to a button that is off", async () => {
+    const inUse = makeCliSnapshot({
+      codex: {
+        version: "0.199.0", latestVersion: "0.200.0", updateAvailable: true, whenFree: true,
+        detail: "In use by Code.exe. The update waits for a free moment.", blocker: { kind: "outside", program: "Code.exe", pid: 4100 },
+      },
+    });
+    const waiting = makeCliSnapshot({
+      codex: {
+        version: "0.199.0", latestVersion: "0.200.0", updateAvailable: true, state: "waiting", canUpdate: false,
+        detail: "Version 0.200.0 is downloaded and checked. Waiting for Code.exe to stop using Codex.",
+        blocker: { kind: "outside", program: "Code.exe", pid: 4100 },
+      },
+    });
+    const done = makeCliSnapshot({
+      codex: { version: "0.200.0", previousVersion: "0.199.0", latestVersion: "0.200.0", updateAvailable: false, state: "updated", detail: "Updated from 0.199.0 to 0.200.0.", canUpdate: false },
+    });
+    let current = inUse;
+    const client = makeClient({
+      getCliUpdates: vi.fn(async () => current),
+      runCliUpdates: vi.fn(async () => (current = waiting)),
+      cancelCliUpdates: vi.fn(async () => (current = inUse)),
+    });
+    const { dialog } = await openWith(client, "1 update available", { waitingPollMs: 10 });
+
+    await act(async () => {
+      clickElement(findButton(doc.body, "Update when free Codex")!);
+    });
+    await flushMicrotasks();
+    // The wait is said, it can be cancelled, and no Update button sits there switched off.
+    expect(dialog.textContent).toContain("Version 0.200.0 is downloaded and checked. Waiting for Code.exe to stop using Codex.");
+    expect(dialog.textContent).toContain("Waiting");
+    expect(findButton(doc.body, "Cancel the Codex update")!.disabled).toBe(false);
+    expect(findButton(doc.body, /^Update (when free )?Codex$/)).toBeUndefined();
+
+    // The program lets go: the page, which keeps reading while a wait is on, shows the result by itself.
+    current = done;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await flushMicrotasks();
+    expect(dialog.textContent).toContain("Updated to 0.200.0");
+    expect(findButton(doc.body, "Cancel the Codex update")).toBeUndefined();
+  });
+
+  it("updates a CLI that is swapped while in use with one quiet line, whatever runs on it", async () => {
+    const quiet = "Running sessions keep the old version until they are started again.";
+    const before = makeCliSnapshot({
+      claude: { version: "2.1.356", latestVersion: "2.1.358", updateAvailable: true, whileInUse: true, detail: quiet, activeSessions: 2 },
+    });
+    const running = makeCliSnapshot({
+      claude: { version: "2.1.356", latestVersion: "2.1.358", updateAvailable: true, whileInUse: true, state: "running", detail: "Downloading 2.1.358...", canUpdate: false },
+    }, { running: true, jobId: "job" });
+    const done = makeCliSnapshot({
+      claude: {
+        version: "2.1.358", previousVersion: "2.1.356", latestVersion: "2.1.358", updateAvailable: false, whileInUse: true, state: "updated",
+        detail: "Updated from 2.1.356 to 2.1.358. Running sessions keep 2.1.356 until they are started again.", canUpdate: false,
+      },
+    });
+    let current = before;
+    const client = makeClient({
+      getCliUpdates: vi.fn(async () => current),
+      runCliUpdates: vi.fn(async () => { const shown = running; current = done; return shown; }),
+    });
+    const { dialog } = await openWith(client, "1 update available");
+
+    // Two terminal tiles are open on it: the row says the one line and the button is simply Update.
+    expect(dialog.textContent).toContain(quiet);
+    expect(dialog.textContent).not.toMatch(/Close|In use|terminal tile/);
+    const update = findButton(doc.body, "Update Claude")!;
+    expect(update.disabled).toBe(false);
+    await act(async () => {
+      clickElement(update);
+    });
+    await flushMicrotasks();
+    expect(dialog.textContent).toContain("Updating…");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await flushMicrotasks();
+    expect(dialog.textContent).toContain("Updated to 2.1.358");
+    expect(dialog.textContent).toContain(quiet);
+    expect(findButton(doc.body, "Update Claude")).toBeUndefined();
   });
 
   async function openWith(client: UpdatesIndicatorClient, label: string | RegExp, props: { waitingPollMs?: number } = {}) {
@@ -1003,25 +1089,25 @@ describe("UpdatesIndicator", () => {
     expect(client.runCliUpdates).toHaveBeenCalledWith(["codex"]);
   });
 
-  it("says which Meridian terminal tile to close, and offers Update all only for what can be updated", async () => {
+  it("says which Meridian terminal tile a CLI is open in, and Update all takes every CLI with an update", async () => {
     const snapshot = makeCliSnapshot({
       claude: { version: "2.1.356", latestVersion: "2.1.358", updateAvailable: true, whenFree: true, detail: "In use by 1 Meridian review." },
       codex: { version: "0.199.0", latestVersion: "0.200.0", updateAvailable: true },
       opencode: {
-        version: "2.3.0", latestVersion: "2.4.0", updateAvailable: true, state: "busy", canUpdate: false, activeSessions: 1,
-        detail: "Open in a Meridian terminal tile (storefront). Close it, then update.", blocker: { kind: "tile" },
+        version: "2.3.0", latestVersion: "2.4.0", updateAvailable: true, whenFree: true, activeSessions: 1,
+        detail: "Open in a Meridian terminal tile (storefront). The update waits for a free moment.", blocker: { kind: "tile" },
       },
     });
     const client = makeClient({ getCliUpdates: vi.fn(async () => snapshot) });
     const { dialog } = await openWith(client, "3 updates available");
 
-    expect(dialog.textContent).toContain("Open in a Meridian terminal tile (storefront). Close it, then update.");
-    expect(findButton(doc.body, "Update Opencode")!.disabled).toBe(true);
+    expect(dialog.textContent).toContain("Open in a Meridian terminal tile (storefront). The update waits for a free moment.");
+    expect(findButton(doc.body, "Update when free Opencode")!.disabled).toBe(false);
     await act(async () => {
-      clickElement(findButton(doc.body, "Update all (2)")!);
+      clickElement(findButton(doc.body, "Update all (3)")!);
     });
     await flushMicrotasks();
-    // The one in use by Meridian goes too: it waits for its review, by the same rule as its own button.
-    expect(client.runCliUpdates).toHaveBeenCalledWith(["claude", "codex"]);
+    // The ones in use go too: each waits for its own free moment, by the same rule as its own button.
+    expect(client.runCliUpdates).toHaveBeenCalledWith(["claude", "codex", "opencode"]);
   });
 });

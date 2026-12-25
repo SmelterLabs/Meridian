@@ -16,7 +16,7 @@ export function createTerminalLaunch(
   localProviders?: OpencodeTerminalConfigDeps["localProviders"],
 ) {
   async function handlePtyStart(req: IncomingMessage, res: ServerResponse, pathWithSearch: string): Promise<void> {
-    if (cliUpdatesManager.isUpdateRunning()) {
+    if (cliUpdatesManager.holdsStarts()) {
       sendJson(res, 503, { error: "CLI update is in progress.", code: "cli_update_in_progress" });
       return;
     }
@@ -62,7 +62,7 @@ export function createTerminalLaunch(
   }
 
   async function handleOpencodeModels(req: IncomingMessage, res: ServerResponse, pathWithSearch: string): Promise<void> {
-    if (cliUpdatesManager.isUpdateRunning()) {
+    if (cliUpdatesManager.holdsStarts()) {
       sendJson(res, 503, { error: "CLI update is in progress.", code: "cli_update_in_progress" });
       return;
     }
