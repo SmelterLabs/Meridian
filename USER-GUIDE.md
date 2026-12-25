@@ -338,7 +338,7 @@ OpenCode starts on **OpenCode default**, the model OpenCode itself is set up to 
 
 In Terminals, expand **Quota** to see available provider windows and reset information. Use **Refresh** for a new reading. “Unknown” is missing information, not zero usage. The numbers are not a bill.
 
-In **Settings → Updates**, use **CLI & Model Updates** to refresh installed versions, update individual tools or use **Update all**. The updates button at the foot of the task list opens the same updates as a short list: it shows only tools that have an update, are being updated or failed, and its number is the number of updates. A tool that is up to date is not listed and is never offered an update, whatever is running on it.
+In **Settings → Updates**, use **CLI & Model Updates** to refresh installed versions, update individual tools or use **Update all**. The updates button at the foot of the task list opens the same updates as a short list: it shows only tools that have an update, are being updated or failed, and its number is the number of tool updates. A tool that is up to date is not listed and is never offered an update, whatever is running on it. A model one of your tools has started to offer is listed there under **New models** and shows as a small dot on the button; it never adds to the number. Mark a model seen and it is gone on every device you open Meridian from, and the number is the same on all of them. On a phone the list opens as a sheet above the bottom bar: every button answers a tap with what is happening, what was done or why it could not be.
 
 You can update a tool while it is in use, by Meridian or by anything else on the computer. You never have to find and close a program first, and Meridian never closes or stops one for you.
 

@@ -29,7 +29,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Cdp, httpJson } from "../apps/ui/tools/rendererCpu/cdp.mjs";
-import { answerRequest, FIXTURE_STORAGE, setCliUpdatesScene, SHOTS } from "./review-ui-fixtures.mjs";
+import { answerRequest, FIXTURE_STORAGE, setCliUpdatesScene, setNewModelsScene, SHOTS } from "./review-ui-fixtures.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -201,10 +201,10 @@ async function openPage(port, appOrigin) {
     const { requestId, request, resourceType } = event;
     const url = new URL(request.url);
     const own = url.origin === appOrigin;
-    // A page on this computer asks the Bridge at its own address for CLI updates, not the page's. Those
-    // requests are answered from the fixtures too, as the Bridge would answer another origin; no other
-    // request to that address is, and none of them leaves the browser.
-    const bridgeData = BRIDGE_ORIGINS.has(url.origin) && /^\/cli-updates(?:\/|$)/.test(url.pathname);
+    // A page on this computer asks the Bridge at its own address for CLI updates and new models, not the
+    // page's. Those requests are answered from the fixtures too, as the Bridge would answer another origin;
+    // no other request to that address is, and none of them leaves the browser.
+    const bridgeData = BRIDGE_ORIGINS.has(url.origin) && /^\/(?:cli-updates|models\/new)(?:\/|$)/.test(url.pathname);
     const cors = bridgeData ? [
       { name: "Access-Control-Allow-Origin", value: appOrigin },
       { name: "Access-Control-Allow-Credentials", value: "true" },
@@ -272,6 +272,8 @@ async function openPage(port, appOrigin) {
     unanswered,
     pageErrors,
     evaluate,
+    /** True when the device is a touch screen: a state then presses with `tap`, as a finger does. */
+    touch: VIEWPORT.touch,
     /** Opens the address with exactly these saved choices, so no state carries over from the last one. */
     async goto(url, storage) {
       if (storageScript) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: storageScript });
@@ -292,6 +294,20 @@ async function openPage(port, appOrigin) {
     async click(selector) {
       await page.waitFor(selector);
       await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    },
+    /** A finger's tap at the middle of the element: the touch itself, so the page gets what a phone sends
+     *  (the touch, then the mouse events and the click the browser makes from it) and the tap lands on
+     *  whatever is really on top at that point. */
+    async tap(selector) {
+      await page.waitFor(selector);
+      const at = await evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        el.scrollIntoView({ block: "nearest" });
+        const rect = el.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     },
     /** A right-click from the mouse itself at the middle of the element, so the page gets the events a person's
      *  click sends (the press, then `contextmenu`). `modifiers` is the DevTools bit field: 8 is Shift. */
@@ -366,6 +382,7 @@ async function main() {
         await page.viewport(sized.width, sized.height);
         // Every state opens with no CLI update on offer; the ones that are about updates say which they want.
         setCliUpdatesScene("none");
+        setNewModelsScene(0);
         await page.goto(new URL(shot.path ?? "", appUrl).toString(), { ...FIXTURE_STORAGE, ...shot.storage });
         if (VIEWPORT.touch && !(await page.evaluate(`matchMedia("(pointer: coarse) and (hover: none)").matches`))) {
           throw new Error("The browser did not become a touch screen.");

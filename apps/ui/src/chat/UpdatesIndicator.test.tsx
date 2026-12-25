@@ -3,10 +3,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLI_IDS, type CliId, type CliUpdateRow, type CliUpdatesSnapshot } from "../transport/cliUpdates";
 import { CliUpdatesController } from "../cliUpdates/controller";
-import { MODEL_FLEET_HARNESSES, type ModelDefaultsHarness, type ModelFleetSnapshot } from "../transport/modelFleet";
+import type { NewModel } from "../transport/modelFleet";
 import {
   SEEN_PROVIDER_MODELS_KEY,
   UpdatesIndicator,
+  updateBlockedReason,
+  updatesTriggerLabel,
   type UpdatesIndicatorClient,
 } from "./UpdatesIndicator";
 
@@ -294,26 +296,24 @@ function makeCliSnapshot(
   };
 }
 
-function makeFleetSnapshot(
-  modelsByHarness: Partial<Record<ModelDefaultsHarness, { id: string; label: string }[]>> = {},
-): ModelFleetSnapshot {
-  const harnesses = {} as ModelFleetSnapshot["harnesses"];
-  const defaults = {} as ModelFleetSnapshot["defaults"];
-  for (const h of MODEL_FLEET_HARNESSES) {
-    const models = (modelsByHarness[h] ?? [{ id: `${h}-default`, label: `${h} Default` }]).map((m) => ({
-      ...m,
-      efforts: null,
-    }));
-    harnesses[h] = { source: "live", models, error: null };
-    defaults[h] = { model: models[0]!.id, effort: "medium" };
-  }
-  return {
-    schema: "meridian-model-fleet/v1",
-    refreshedAt: "2026-12-08T12:00:00.000Z",
-    harnesses,
-    defaults,
-    lastChanges: [],
+const SONNET: NewModel = { provider: "claude", id: "claude-sonnet-5", label: "Claude Sonnet 5" };
+const NOVA: NewModel = { provider: "codex", id: "gpt-6.3-nova", label: "GPT-6.3 Nova" };
+const NEON: NewModel = { provider: "antigravity", id: "gemini-4-neon", label: "Gemini 4 Neon" };
+
+/**
+ * The Bridge's side of the new models, shared by every client made from it: one list of what nobody has
+ * marked seen, as `seen-models.json` is one file for every browser that opens the install.
+ */
+function makeModelsBridge(initial: readonly NewModel[] = []) {
+  const bridge = {
+    unseen: [...initial],
+    getNewModels: vi.fn(async () => [...bridge.unseen]),
+    markModelsSeen: vi.fn(async (models: readonly NewModel[]) => {
+      bridge.unseen = bridge.unseen.filter((left) => !models.some((seen) => seen.provider === left.provider && seen.id === left.id));
+      return [...bridge.unseen];
+    }),
   };
+  return bridge;
 }
 
 function makeClient(overrides: Partial<UpdatesIndicatorClient> = {}): UpdatesIndicatorClient {
@@ -321,11 +321,18 @@ function makeClient(overrides: Partial<UpdatesIndicatorClient> = {}): UpdatesInd
     getCliUpdates: vi.fn(async () => makeCliSnapshot()),
     refreshCliUpdates: vi.fn(async () => makeCliSnapshot()),
     runCliUpdates: vi.fn(async () => makeCliSnapshot()),
-    getModelFleet: vi.fn(async () => makeFleetSnapshot()),
-    refreshModelFleet: vi.fn(async () => makeFleetSnapshot()),
+    getNewModels: vi.fn(async () => []),
+    markModelsSeen: vi.fn(async () => []),
+    refreshModelFleet: vi.fn(async () => undefined),
     ...overrides,
   };
 }
+
+/** What a browser from before the Bridge kept the list had saved: every provider read once, one model seen. */
+const OLD_BROWSER_LIST = JSON.stringify({
+  seen: { "claude:claude-opus-4-6": { id: "claude-opus-4-6", provider: "claude", label: "Claude Opus 4.6", firstSeenAt: "2026-12-01T00:00:00.000Z" } },
+  seededProviders: { claude: true, codex: true, grok: true, antigravity: true, opencode: true, muse: true },
+});
 
 /* ------------------------------------------------------------------ */
 /*  Tests                                                              */
@@ -352,15 +359,10 @@ describe("UpdatesIndicator", () => {
     vi.restoreAllMocks();
   });
 
-  it("stays hidden when there are 0 CLI updates and 0 new models, and seeds localStorage on first run", async () => {
-    const client = makeClient({
-      getCliUpdates: vi.fn(async () => makeCliSnapshot()),
-      getModelFleet: vi.fn(async () =>
-        makeFleetSnapshot({
-          claude: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6" }],
-        }),
-      ),
-    });
+  it("stays hidden with 0 CLI updates and 0 new models, and drops the list an earlier version kept in this browser", async () => {
+    // The old list would have announced every model it did not hold. The Bridge says none is new.
+    storage.setItem(SEEN_PROVIDER_MODELS_KEY, OLD_BROWSER_LIST);
+    const client = makeClient();
 
     await act(async () => {
       root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
@@ -368,70 +370,27 @@ describe("UpdatesIndicator", () => {
     await flushMicrotasks();
 
     expect(client.getCliUpdates).toHaveBeenCalledTimes(1);
-    expect(client.getModelFleet).toHaveBeenCalledTimes(1);
-    expect(findButton(doc.body, /update/i)).toBeUndefined();
-
-    const seededRaw = storage.getItem(SEEN_PROVIDER_MODELS_KEY);
-    expect(seededRaw).not.toBeNull();
-    const seeded = JSON.parse(seededRaw!);
-    expect(seeded.seen).toHaveProperty("claude:claude-opus-4-6");
-    expect(seeded.seededProviders).toHaveProperty("claude", true);
+    expect(client.getNewModels).toHaveBeenCalledTimes(1);
+    expect(findButton(doc.body, /update|model/i)).toBeUndefined();
+    expect(storage.getItem(SEEN_PROVIDER_MODELS_KEY)).toBeNull();
   });
 
-  it("seeds per provider only on its first clean non-empty list so failed/empty harnesses do not flood later", async () => {
-    const firstFleet = makeFleetSnapshot({
-      claude: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6" }],
+  it("announces nothing from the browser's old list when the Bridge cannot say what is new", async () => {
+    storage.setItem(SEEN_PROVIDER_MODELS_KEY, OLD_BROWSER_LIST);
+    const client = makeClient({
+      getNewModels: vi.fn(async () => {
+        throw new Error("The new models could not be read (HTTP 404).");
+      }),
     });
-    // Simulate Codex starting in a failed static fallback and Grok starting empty
-    firstFleet.harnesses.codex = {
-      source: "static",
-      models: [{ id: "codex-fallback", label: "Codex Fallback", efforts: null }],
-      error: "CLI timed out",
-    };
-    firstFleet.harnesses.grok = { source: "live", models: [], error: null };
-
-    const recoveredFleet = makeFleetSnapshot({
-      claude: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6" }],
-      codex: [
-        { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
-        { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
-      ],
-      grok: [{ id: "grok-4.7", label: "Grok 4.7" }],
-    });
-
-    const getModelFleet = vi
-      .fn<UpdatesIndicatorClient["getModelFleet"]>()
-      .mockResolvedValueOnce(firstFleet)
-      .mockResolvedValueOnce(recoveredFleet);
-
-    const client = makeClient({ getModelFleet });
 
     await act(async () => {
       root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
     });
     await flushMicrotasks();
 
-    const afterFirst = JSON.parse(storage.getItem(SEEN_PROVIDER_MODELS_KEY)!);
-    expect(afterFirst.seededProviders.claude).toBe(true);
-    expect(afterFirst.seededProviders.codex).toBeUndefined();
-    expect(afterFirst.seededProviders.grok).toBeUndefined();
-
-    // Unmount and remount when Codex and Grok return live lists: they should seed cleanly, not flood as new
-    await act(async () => {
-      root.unmount();
-    });
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
-    });
-    await flushMicrotasks();
-
-    expect(findButton(doc.body, /update/i)).toBeUndefined();
-    const afterRecover = JSON.parse(storage.getItem(SEEN_PROVIDER_MODELS_KEY)!);
-    expect(afterRecover.seededProviders.codex).toBe(true);
-    expect(afterRecover.seededProviders.grok).toBe(true);
-    expect(afterRecover.seen).toHaveProperty("codex:gpt-6.2-sol");
-    expect(afterRecover.seen).toHaveProperty("grok:grok-4.7");
+    expect(container.childNodes).toHaveLength(0);
+    // Kept until a Bridge that keeps the list has answered; it is read by nothing meanwhile.
+    expect(storage.getItem(SEEN_PROVIDER_MODELS_KEY)).toBe(OLD_BROWSER_LIST);
   });
 
   it("fails silently on network/404 errors without breaking render", async () => {
@@ -439,7 +398,7 @@ describe("UpdatesIndicator", () => {
       getCliUpdates: vi.fn(async () => {
         throw new Error("404 Not Found");
       }),
-      getModelFleet: vi.fn(async () => {
+      getNewModels: vi.fn(async () => {
         throw new TypeError("Failed to fetch");
       }),
     });
@@ -452,114 +411,311 @@ describe("UpdatesIndicator", () => {
     expect(container.childNodes).toHaveLength(0);
   });
 
-  it("flags newly added provider models after seeding and clears them on dismiss or mark all seen", async () => {
-    storage.setItem(
-      SEEN_PROVIDER_MODELS_KEY,
-      JSON.stringify({
-        seen: {
-          "claude:claude-opus-4-6": { id: "claude-opus-4-6", provider: "claude", label: "Claude Opus 4.6", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-          "codex:codex-default": { id: "codex-default", provider: "codex", label: "codex Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-          "grok:grok-default": { id: "grok-default", provider: "grok", label: "grok Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-          "antigravity:antigravity-default": { id: "antigravity-default", provider: "antigravity", label: "antigravity Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-          "opencode:opencode-default": { id: "opencode-default", provider: "opencode", label: "opencode Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-          "muse:muse-default": { id: "muse-default", provider: "muse", label: "muse Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-        },
-        seededProviders: {
-          claude: true,
-          codex: true,
-          grok: true,
-          antigravity: true,
-          opencode: true,
-          muse: true,
-        },
-      }),
-    );
+  it("counts only CLI updates in the badge: new models are a dot and a heading of their own", async () => {
+    expect(updatesTriggerLabel(0, 0)).toBe("Updates");
+    expect(updatesTriggerLabel(1, 0)).toBe("1 update available");
+    expect(updatesTriggerLabel(2, 1)).toBe("2 updates available, 1 new model");
+    expect(updatesTriggerLabel(0, 3)).toBe("3 new models");
 
+    // Ten things to tell: two CLI updates and eight new models. The number is two.
+    const eight = Array.from({ length: 8 }, (_, n): NewModel => ({ provider: "opencode", id: `local-${n}`, label: `Local ${n}` }));
     const client = makeClient({
-      getModelFleet: vi.fn(async () =>
-        makeFleetSnapshot({
-          claude: [
-            { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
-            { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
-          ],
-          codex: [
-            { id: "codex-default", label: "codex Default" },
-            { id: "gpt-6.3-nova", label: "GPT-6.3 Nova" },
-          ],
-        }),
-      ),
+      getCliUpdates: vi.fn(async () => makeCliSnapshot({
+        claude: { version: "2.1.0", latestVersion: "2.2.0", updateAvailable: true },
+        codex: { version: "0.9.0", latestVersion: "0.10.0", updateAvailable: true },
+        // Listed, since it failed, but not an update that is available: it is not counted.
+        grok: { state: "failed", detail: "The update ended with an error.", updateAvailable: false },
+      })),
+      getNewModels: makeModelsBridge(eight).getNewModels,
     });
+    await act(async () => {
+      root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
+    });
+    await flushMicrotasks();
+
+    const trigger = findButton(container, "2 updates available, 8 new models")!;
+    expect(trigger).toBeDefined();
+    const badge = allElements(trigger).find((el) => el.className === "project-chat-updates-badge")!;
+    expect(badge.textContent).toBe("2");
+    expect(allElements(trigger).some((el) => el.className === "project-chat-updates-dot")).toBe(true);
+
+    await act(async () => {
+      clickElement(trigger);
+    });
+    const dialog = findByRole(doc.body, "dialog")!;
+    expect(dialog.textContent).toContain("CLI & model updates2");
+    const sections = allElements(dialog).filter((el) => el.tagName === "SECTION").map((el) => el.getAttribute("aria-label"));
+    expect(sections).toEqual(["CLI updates", "New models"]);
+    const models = allElements(dialog).find((el) => el.getAttribute("aria-label") === "New models")!;
+    expect(allElements(models).filter((el) => el.tagName === "LI")).toHaveLength(8);
+  });
+
+  it("shows new models alone as a dot with no number, and marks them seen on the Bridge", async () => {
+    const bridge = makeModelsBridge([SONNET, NOVA]);
+    const client = makeClient({ getNewModels: bridge.getNewModels, markModelsSeen: bridge.markModelsSeen });
 
     await act(async () => {
       root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
     });
     await flushMicrotasks();
 
-    const trigger = findButton(doc.body, "2 updates available");
+    const trigger = findButton(doc.body, "2 new models")!;
     expect(trigger).toBeDefined();
-    expect(trigger!.textContent).toContain("2");
+    expect(allElements(trigger).some((el) => el.className === "project-chat-updates-badge")).toBe(false);
+    expect(allElements(trigger).some((el) => el.className === "project-chat-updates-dot")).toBe(true);
 
     await act(async () => {
-      clickElement(trigger!);
+      clickElement(trigger);
     });
 
-    const dialog = findByRole(doc.body, "dialog");
-    expect(dialog).toBeDefined();
-    expect(dialog!.textContent).toContain("Sonnet 5");
-    expect(dialog!.textContent).not.toContain("Claude Sonnet 5");
-    expect(dialog!.textContent).toContain("GPT-6.3 Nova");
+    const dialog = findByRole(doc.body, "dialog")!;
+    expect(dialog.textContent).toContain("Sonnet 5");
+    expect(dialog.textContent).not.toContain("Claude Sonnet 5");
+    expect(dialog.textContent).toContain("GPT-6.3 Nova");
 
-    // Dismiss one model
-    const dismissOne = findButton(doc.body, "Dismiss Sonnet 5");
-    expect(dismissOne).toBeDefined();
+    // Dismiss one model: the Bridge is told which, and says what is left.
     await act(async () => {
-      clickElement(dismissOne!);
+      clickElement(findButton(doc.body, "Dismiss Sonnet 5")!);
     });
-    expect(dialog!.textContent).not.toContain("Sonnet 5");
-    expect(findButton(doc.body, "1 update available")).toBeDefined();
-    expect(JSON.parse(storage.getItem(SEEN_PROVIDER_MODELS_KEY)!).seen).toHaveProperty("claude:claude-sonnet-5");
+    await flushMicrotasks();
+    expect(bridge.markModelsSeen).toHaveBeenCalledWith([SONNET]);
+    const listed = () => allElements(dialog).filter((el) => el.tagName === "LI").map((el) => el.textContent);
+    expect(listed()).toEqual(["GPT-6.3 NovaCodexgpt-6.3-nova"]);
+    expect(findByRole(doc.body, "status")!.textContent).toBe("Sonnet 5 marked as seen.");
+    expect(findButton(doc.body, "1 new model")).toBeDefined();
 
-    // Mark all seen clears remaining models
-    const markAll = findButton(doc.body, "Mark all seen");
-    expect(markAll).toBeDefined();
+    // Mark all seen clears the rest
     await act(async () => {
-      clickElement(markAll!);
+      clickElement(findButton(doc.body, "Mark all seen")!);
     });
-    expect(dialog!.textContent).not.toContain("GPT-6.3 Nova");
-    expect(dialog!.textContent).toContain("All caught up");
-    expect(JSON.parse(storage.getItem(SEEN_PROVIDER_MODELS_KEY)!).seen).toHaveProperty("codex:gpt-6.3-nova");
+    await flushMicrotasks();
+    expect(bridge.markModelsSeen).toHaveBeenLastCalledWith([NOVA]);
+    expect(listed()).toEqual([]);
+    expect(dialog.textContent).toContain("All caught up");
+    expect(bridge.unseen).toEqual([]);
 
-    // Closing popover on Escape hides the button when count is 0
+    // Closing popover on Escape hides the button when there is nothing left
     await act(async () => {
       doc.dispatchEvent({ type: "keydown", key: "Escape", stopPropagation: () => {} });
     });
     expect(findByRole(doc.body, "dialog")).toBeUndefined();
-    expect(findButton(doc.body, /update/i)).toBeUndefined();
+    expect(findButton(doc.body, /update|model/i)).toBeUndefined();
+  });
+
+  it("keeps a model listed and says why when the Bridge could not mark it seen", async () => {
+    const bridge = makeModelsBridge([SONNET]);
+    let release!: () => void;
+    const markModelsSeen = vi.fn<UpdatesIndicatorClient["markModelsSeen"]>(() => new Promise((_resolve, reject) => {
+      release = () => reject(new Error("The models could not be marked seen. Try again."));
+    }));
+    const client = makeClient({ getNewModels: bridge.getNewModels, markModelsSeen });
+    await act(async () => {
+      root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      clickElement(findButton(doc.body, "1 new model")!);
+    });
+    await act(async () => {
+      clickElement(findButton(doc.body, "Mark all seen")!);
+    });
+    // The press answers at once, before the Bridge does.
+    expect(findButton(doc.body, "Marking…")!.disabled).toBe(true);
+    await act(async () => {
+      release();
+    });
+    await flushMicrotasks();
+    expect(findByRole(doc.body, "alert")!.textContent).toBe("The models could not be marked seen. Try again.");
+    expect(findByRole(doc.body, "dialog")!.textContent).toContain("Sonnet 5");
+    expect(findButton(doc.body, "Mark all seen")!.disabled).toBe(false);
+  });
+
+  it("shows two devices of one install the same number, and a model marked seen on one is gone from the other", async () => {
+    const bridge = makeModelsBridge([SONNET, NOVA]);
+    const cli = makeCliSnapshot({ claude: { version: "2.1.0", latestVersion: "2.2.0", updateAvailable: true } });
+    const device = () => makeClient({
+      getCliUpdates: vi.fn(async () => cli),
+      getNewModels: bridge.getNewModels,
+      markModelsSeen: bridge.markModelsSeen,
+    });
+    // The phone's browser still holds its own old list; the PC's holds none. Neither list is read.
+    const phoneStorage = new MemoryStorage();
+    phoneStorage.setItem(SEEN_PROVIDER_MODELS_KEY, OLD_BROWSER_LIST);
+    const phone = doc.createElement("div");
+    doc.body.appendChild(phone);
+    const phoneRoot = createRoot(phone as unknown as HTMLElement);
+    await act(async () => {
+      root.render(<UpdatesIndicator client={device()} storage={storage} pollIntervalMs={0} />);
+      phoneRoot.render(<UpdatesIndicator client={device()} storage={phoneStorage} pollIntervalMs={0} />);
+    });
+    await flushMicrotasks();
+
+    const same = "1 update available, 2 new models";
+    expect(findButton(container, same)).toBeDefined();
+    expect(findButton(phone, same)).toBeDefined();
+    expect(phoneStorage.getItem(SEEN_PROVIDER_MODELS_KEY)).toBeNull();
+
+    // On the PC: open the list and mark the models seen.
+    await act(async () => {
+      clickElement(findButton(container, same)!);
+    });
+    await act(async () => {
+      clickElement(findButton(doc.body, "Mark all seen")!);
+    });
+    await flushMicrotasks();
+    expect(findButton(container, "1 update available")).toBeDefined();
+
+    // The phone looks again when it comes back to the front: same number, and nothing new.
+    await act(async () => {
+      doc.dispatchEvent({ type: "visibilitychange" });
+    });
+    await flushMicrotasks();
+    expect(findButton(phone, "1 update available")).toBeDefined();
+    expect(findButton(phone, same)).toBeUndefined();
+
+    await act(async () => {
+      phoneRoot.unmount();
+    });
+  });
+
+  it("opens on a phone as a sheet resting on the bottom bar, wherever the button is, and closes again", async () => {
+    // A 384 by 832 phone whose bar along the bottom starts at 780.
+    doc.defaultView.innerWidth = 384;
+    doc.defaultView.innerHeight = 832;
+    doc.defaultView.matchMedia = (query: string) => ({ matches: query === "(max-width: 600px)" });
+    doc.querySelector = (selector: string) =>
+      selector === ".phone-pane-bar" ? { getBoundingClientRect: () => ({ top: 780, bottom: 832, height: 52 }) } : null;
+    const client = makeClient({
+      getCliUpdates: vi.fn(async () => makeCliSnapshot({ claude: { version: "2.1.0", latestVersion: "2.2.0", updateAvailable: true } })),
+    });
+    await act(async () => {
+      root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
+    });
+    await flushMicrotasks();
+
+    const trigger = findButton(doc.body, "1 update available")!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      clickElement(trigger);
+    });
+    const sheet = findByRole(doc.body, "dialog")!;
+    expect(sheet).toBeDefined();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(sheet.getAttribute("data-sheet")).toBe("true");
+    // From the left edge, its bottom on the bar's top: 832 - 780 above the bottom of the screen.
+    expect(sheet.style).toMatchObject({ left: "0px", bottom: "52px" });
+    // Rendered on the body, not inside the scrolling task list.
+    expect(sheet.parentNode).toBe(doc.body);
+
+    // The tap that opened it does not close it: the press lands on the button, not outside.
+    await act(async () => {
+      doc.dispatchEvent({ type: "mousedown", target: trigger });
+    });
+    expect(findByRole(doc.body, "dialog")).toBeDefined();
+
+    await act(async () => {
+      clickElement(findButton(doc.body, "Close updates")!);
+    });
+    expect(findByRole(doc.body, "dialog")).toBeUndefined();
+    // And a second tap opens it again.
+    await act(async () => {
+      clickElement(findButton(doc.body, "1 update available")!);
+    });
+    expect(findByRole(doc.body, "dialog")!.getAttribute("data-sheet")).toBe("true");
+    // A press anywhere else puts it away.
+    await act(async () => {
+      doc.dispatchEvent({ type: "mousedown", target: doc.body });
+    });
+    expect(findByRole(doc.body, "dialog")).toBeUndefined();
+  });
+
+  it("stays beside its button on a wider screen", async () => {
+    const client = makeClient({
+      getCliUpdates: vi.fn(async () => makeCliSnapshot({ claude: { version: "2.1.0", latestVersion: "2.2.0", updateAvailable: true } })),
+    });
+    await act(async () => {
+      root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      clickElement(findButton(doc.body, "1 update available")!);
+    });
+    const popover = findByRole(doc.body, "dialog")!;
+    expect(popover.getAttribute("data-sheet")).toBeNull();
+    expect(popover.style).toMatchObject({ left: "8px", bottom: "108px" });
+  });
+
+  it("answers a press on Update and on Recheck at once, and says what Recheck found", async () => {
+    const available = makeCliSnapshot({ claude: { version: "2.1.0", latestVersion: "2.2.0", updateAvailable: true } });
+    let started!: (snapshot: CliUpdatesSnapshot) => void;
+    const runCliUpdates = vi.fn<UpdatesIndicatorClient["runCliUpdates"]>(() => new Promise((resolve) => {
+      started = resolve;
+    }));
+    const client = makeClient({
+      getCliUpdates: vi.fn(async () => available),
+      refreshCliUpdates: vi.fn(async () => available),
+      runCliUpdates,
+    });
+    await act(async () => {
+      root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      clickElement(findButton(doc.body, "1 update available")!);
+    });
+
+    await act(async () => {
+      clickElement(findButton(doc.body, "Recheck")!);
+    });
+    await flushMicrotasks();
+    expect(client.refreshModelFleet).toHaveBeenCalledTimes(1);
+    expect(findByRole(doc.body, "status")!.textContent).toBe("Checked: 1 CLI update available.");
+
+    await act(async () => {
+      clickElement(findButton(doc.body, "Update Claude")!);
+    });
+    // Before the Bridge has answered, the pressed button already says the update is starting.
+    const pressed = findButton(doc.body, "Update Claude")!;
+    expect(pressed.textContent).toBe("Starting…");
+    expect(pressed.disabled).toBe(true);
+    await act(async () => {
+      started(makeCliSnapshot({ claude: { version: "2.2.0", previousVersion: "2.1.0", latestVersion: "2.2.0", updateAvailable: false, state: "updated", detail: "Updated from 2.1.0 to 2.2.0" } }));
+    });
+    await flushMicrotasks();
+    expect(findByRole(doc.body, "dialog")!.textContent).toContain("Updated to 2.2.0");
+  });
+
+  it("says why an update cannot run, also when the Bridge gave no reason", async () => {
+    const row = makeCliSnapshot({
+      claude: { updateAvailable: true, latestVersion: "2.2.0", canUpdate: false, state: "busy", detail: "" },
+      codex: { updateAvailable: true, latestVersion: "0.10.0", canUpdate: false, state: "busy", detail: "In use by codex.exe, outside Meridian. Close it, then update." },
+      grok: { updateAvailable: true, latestVersion: "1.9.4" },
+      muse: { updateAvailable: false },
+    }).rows;
+    const by = (id: CliId) => row.find((entry) => entry.id === id)!;
+    expect(updateBlockedReason(by("claude"), false)).toBe("This update cannot run from here. Open Settings for the details.");
+    // The Bridge's own reason is on the row already: it is not said twice.
+    expect(updateBlockedReason(by("codex"), false)).toBeNull();
+    expect(updateBlockedReason(by("grok"), false)).toBeNull();
+    expect(updateBlockedReason(by("grok"), true)).toBe("Waiting for the update that is running to finish.");
+    expect(updateBlockedReason(by("codex"), true)).toBe("Waiting for the update that is running to finish.");
+    expect(updateBlockedReason(by("muse"), true)).toBeNull();
+
+    const client = makeClient({ getCliUpdates: vi.fn(async () => makeCliSnapshot({ claude: by("claude"), codex: by("codex") })) });
+    await act(async () => {
+      root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      clickElement(findButton(doc.body, "2 updates available")!);
+    });
+    const text = findByRole(doc.body, "dialog")!.textContent;
+    expect(text).toContain("This update cannot run from here. Open Settings for the details.");
+    expect(text).toContain("In use by codex.exe, outside Meridian. Close it, then update.");
+    expect(findButton(doc.body, "Update Claude")!.disabled).toBe(true);
   });
 
   it("combines CLI updates and new models, runs POST /cli-updates/run, polls to completion, and handles Recheck errors", async () => {
-    storage.setItem(
-      SEEN_PROVIDER_MODELS_KEY,
-      JSON.stringify({
-        seen: {
-          "claude:claude-default": { id: "claude-default", provider: "claude", label: "claude Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-          "codex:codex-default": { id: "codex-default", provider: "codex", label: "codex Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-          "grok:grok-default": { id: "grok-default", provider: "grok", label: "grok Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-          "antigravity:antigravity-default": { id: "antigravity-default", provider: "antigravity", label: "antigravity Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-          "opencode:opencode-default": { id: "opencode-default", provider: "opencode", label: "opencode Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-          "muse:muse-default": { id: "muse-default", provider: "muse", label: "muse Default", firstSeenAt: "2026-12-01T00:00:00.000Z" },
-        },
-        seededProviders: {
-          claude: true,
-          codex: true,
-          grok: true,
-          antigravity: true,
-          opencode: true,
-          muse: true,
-        },
-      }),
-    );
-
     const initialCli = makeCliSnapshot({
       claude: { version: "2.1.0", latestVersion: "2.2.0", updateAvailable: true },
       codex: { version: "0.9.0", latestVersion: "0.10.0", updateAvailable: true },
@@ -594,14 +750,7 @@ describe("UpdatesIndicator", () => {
       getCliUpdates,
       runCliUpdates,
       refreshCliUpdates,
-      getModelFleet: vi.fn(async () =>
-        makeFleetSnapshot({
-          antigravity: [
-            { id: "antigravity-default", label: "antigravity Default" },
-            { id: "gemini-4-neon", label: "Gemini 4 Neon" },
-          ],
-        }),
-      ),
+      getNewModels: makeModelsBridge([NEON]).getNewModels,
     });
 
     await act(async () => {
@@ -617,8 +766,8 @@ describe("UpdatesIndicator", () => {
     });
     await flushMicrotasks();
 
-    // 2 CLI updates + 1 new model = 3 updates available
-    const trigger = findButton(doc.body, "3 updates available");
+    // 2 CLI updates and 1 new model: the number is the 2
+    const trigger = findButton(doc.body, "2 updates available, 1 new model");
     expect(trigger).toBeDefined();
 
     await act(async () => {
@@ -639,6 +788,8 @@ describe("UpdatesIndicator", () => {
     await flushMicrotasks();
     expect(runCliUpdates).toHaveBeenCalledWith(["claude"]);
     expect(dialog.textContent).toContain("Updating…");
+    // The other update has to wait for this one, and its row says so.
+    expect(dialog.textContent).toContain("Waiting for the update that is running to finish.");
 
     // Wait for runningPollMs (10ms) to poll doneCli
     await act(async () => {
@@ -647,7 +798,7 @@ describe("UpdatesIndicator", () => {
     await flushMicrotasks();
 
     expect(dialog.textContent).toContain("Updated to 2.2.0");
-    expect(findButton(doc.body, "2 updates available")).toBeDefined();
+    expect(findButton(doc.body, "1 update available, 1 new model")).toBeDefined();
 
     // Recheck surfaces error cleanly
     const recheckBtn = findButton(doc.body, "Recheck")!;

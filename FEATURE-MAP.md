@@ -229,7 +229,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Update a CLI while it is in use, without closing anything: Claude and OpenCode are staged, checked (starts, version, same signer) and swapped in under running sessions, which keep the old version; a failure or a stopped Bridge puts the old version back ([rules](docs/providers.md#cli-updates), [swap tests](apps/bridge/src/cli-swap.test.ts), [tests with a running program](apps/bridge/src/cli-staged-update.test.ts)).
 - Update a CLI that needs a free moment (Codex, and the tools with their own updaters): the row names the program using it and keeps its button, **Update when free** downloads and checks first and then waits in view, with **Cancel**, for running replies, plan steps and reviews, terminal tiles and outside programs; new turns of Meridian's own wait only while nothing else is in the way ([in-use tests](apps/bridge/src/cli-updates-in-use.test.ts), [chat hold tests](apps/bridge/src/project-chat-cli-update-hold.test.ts), [naming tests](apps/bridge/src/cli-update-providers.test.ts)).
 - See only the CLIs with an update, a running or waiting update or a failure in the updates pop-up, with a badge that equals the list; verify with `pnpm review:ui cli-updates` ([pop-up tests](apps/ui/src/chat/UpdatesIndicator.test.tsx)).
-- Surface new models and CLI updates separately from Meridian releases; dismiss seen models.
+- Surface new models and CLI updates separately from Meridian releases: the button's number is CLI updates only, and new models are a dot and a heading of their own. Mark models seen for every device at once ([rules](TECHNICAL-GUIDE.md#browser-behavior), [store and route tests](apps/bridge/src/seen-models.test.ts)).
+- Open the updates list on a phone as a sheet above the bottom bar, with finger-sized buttons that each say what they did; verify with `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui phone-updates`.
 
 ## Diagnose, maintain and update
 

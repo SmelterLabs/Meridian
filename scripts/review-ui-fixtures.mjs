@@ -706,6 +706,14 @@ const cliUpdatesScene = { on: false, claude: "available", codex: "in-use" };
 export function setCliUpdatesScene(scene) {
   Object.assign(cliUpdatesScene, { on: scene !== "none", claude: "available", codex: "in-use" });
 }
+/** The models a CLI started to offer that nobody has marked seen. None, unless a state asks for some. */
+const newModelsScene = { models: [] };
+export function setNewModelsScene(count) {
+  newModelsScene.models = [
+    { provider: "claude", id: "claude-sonnet-5-8", label: "Claude Sonnet 5.8" },
+    { provider: "codex", id: "gpt-6.3-nova", label: "GPT-6.3 Nova" },
+  ].slice(0, count);
+}
 export function finishClaudeUpdate() {
   cliUpdatesScene.claude = "updated";
 }
@@ -793,6 +801,11 @@ export function answerRequest(method, url, postData) {
     automationState.tasks[task] = patched(automationState.tasks[task] ?? {}, automation);
     return { body: automationAnswer(task) };
   }
+  if (method === "POST" && path === "/models/new/seen") {
+    const marked = new Set((sent().models ?? []).map((model) => model.provider + ":" + model.id));
+    newModelsScene.models = newModelsScene.models.filter((model) => !marked.has(model.provider + ":" + model.id));
+    return { body: { models: newModelsScene.models } };
+  }
   if (method === "POST" && path === "/project-chat/automation/pause") {
     const { session: task, paused } = sent();
     automationState.paused[task] = paused ? { reason: "Paused by you.", at: ago(0) } : null;
@@ -826,6 +839,7 @@ export function answerRequest(method, url, postData) {
     case "/models/local/operations": return { body: { operations: [], turns: [], settings: LOCAL_SETTINGS } };
     case "/models/local/settings": return { body: LOCAL_SETTINGS };
     case "/models/local/commands": return { body: LOCAL_COMMANDS };
+    case "/models/new": return { body: { models: newModelsScene.models } };
     case "/models/inventory": {
       const ids = ["claude", "codex", "grok", "antigravity", "opencode", "muse"];
       const entries = ids.map(id => {
@@ -913,6 +927,90 @@ async function holdChatStreamsOpen(page) {
 /** Selects a task row by its title, the way a person would. */
 /** The size the phone states are captured at. They run in the desktop sweep and the phone sweep, not on a tablet. */
 const PHONE = { width: 384, height: 832, phone: true };
+
+/** A press as the device makes it: a finger's tap on a touch screen, a click otherwise. */
+const press = (page, selector) => (page.touch ? page.tap(selector) : page.click(selector));
+
+/** Presses the button with this accessible name or text, wherever it is in the updates sheet. */
+async function pressNamed(page, name) {
+  const found = await page.evaluate(`(() => {
+    document.querySelector("[data-review-press]")?.removeAttribute("data-review-press");
+    const button = [...document.querySelectorAll(".project-chat-updates-popover button")]
+      .find((el) => !el.disabled && (el.getAttribute("aria-label") === ${JSON.stringify(name)} || el.textContent.trim() === ${JSON.stringify(name)}));
+    button?.setAttribute("data-review-press", "");
+    return Boolean(button);
+  })()`);
+  if (!found) throw new Error(`The updates sheet has no "${name}" to press.`);
+  await press(page, "[data-review-press]");
+}
+
+async function sheetSays(page, words) {
+  for (let i = 0; i < 80; i++) {
+    if ((await page.evaluate(`document.querySelector(".project-chat-updates-popover")?.textContent ?? ""`)).includes(words)) return;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  throw new Error(`The updates sheet does not say "${words}": ${await page.evaluate(`document.querySelector(".project-chat-updates-popover")?.textContent ?? "(closed)"`)}`);
+}
+
+async function gone(page, selector, message) {
+  for (let i = 0; i < 40; i++) {
+    if (!(await page.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`))) return;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  throw new Error(message);
+}
+
+/** The updates list on a phone is a sheet: on top of everything, as wide as the screen, on the bar, finger-sized. */
+async function phoneUpdatesSheet(page) {
+  await page.settle();
+  const fault = await page.evaluate(`(() => {
+    const sheet = document.querySelector(".project-chat-updates-popover");
+    if (!sheet) return "it is not open";
+    const box = sheet.getBoundingClientRect();
+    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    if (Math.abs(box.left) > 1 || Math.abs(box.right - innerWidth) > 1) return "it spans " + Math.round(box.left) + " to " + Math.round(box.right);
+    if (Math.abs(box.bottom - bar.top) > 1) return "its bottom is at " + Math.round(box.bottom) + ", the bar's top at " + Math.round(bar.top);
+    if (box.top < 40 || box.height < 120) return "it is " + Math.round(box.height) + "px tall from " + Math.round(box.top);
+    for (const y of [box.top + 14, box.top + box.height / 2, box.bottom - 14]) {
+      const top = document.elementFromPoint(innerWidth / 2, y);
+      if (!top || !sheet.contains(top)) return "it is covered at " + Math.round(y) + " by " + (top ? top.tagName.toLowerCase() + "." + top.className : "nothing");
+    }
+    const body = sheet.querySelector(".project-chat-updates-body");
+    if (getComputedStyle(body).overflowY !== "auto") return "its list does not scroll";
+    const small = [...sheet.querySelectorAll("button"), document.querySelector(".project-chat-updates-btn")].filter((el) => {
+      const size = el.getBoundingClientRect();
+      return size.width < 44 || size.height < 44;
+    }).map((el) => el.getAttribute("aria-label") || el.textContent.trim());
+    if (small.length) return "these are smaller than 44px: " + small.join(", ");
+    if (document.documentElement.scrollWidth > innerWidth + 1) return "the page scrolls sideways";
+    return "";
+  })()`);
+  if (fault) throw new Error(`The updates sheet on a phone: ${fault}.`);
+}
+
+/** Opens the updates sheet from the task list of a phone, on four CLI updates and two new models. */
+async function openPhoneUpdates(page) {
+  setCliUpdatesScene("available");
+  setNewModelsScene(2);
+  await phoneTab(page, "Tasks");
+  await page.waitFor(".project-chat-session");
+  await page.evaluate(`document.dispatchEvent(new Event("visibilitychange"))`);
+  await page.waitFor(".project-chat-updates-btn .project-chat-updates-dot");
+  await page.settle();
+  const button = await page.evaluate(`(() => {
+    const el = document.querySelector(".project-chat-updates-btn");
+    const box = el.getBoundingClientRect();
+    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    return { reach: box.top >= 0 && box.bottom <= bar.top + 1, badge: el.querySelector(".project-chat-updates-badge")?.textContent ?? "", label: el.getAttribute("aria-label") };
+  })()`);
+  if (!button.reach) throw new Error("The updates button is not on screen until the task list is scrolled to its end.");
+  if (button.badge !== "4" || button.label !== "4 updates available, 2 new models") {
+    throw new Error(`The updates button reads ${button.badge} ("${button.label}") with 4 CLI updates and 2 new models.`);
+  }
+  await press(page, ".project-chat-updates-btn");
+  await page.waitFor(".project-chat-updates-popover .project-chat-updates-item");
+  await phoneUpdatesSheet(page);
+}
 
 /** Presses a button of the bar along the bottom of a phone. */
 async function phoneTab(page, label) {
@@ -1224,6 +1322,57 @@ export const SHOTS = [
           ? Math.round(box.left) + "," + Math.round(box.right) + "," + Math.round(box.bottom) : "";
       })()`);
       if (off) throw new Error(`The Quick Task sheet is at left,right,bottom ${off} on a ${PHONE.width}×${PHONE.height} screen.`);
+    },
+  },
+  {
+    // The updates button on a phone, pressed with a finger. It is in reach without scrolling to the end of
+    // the list, its number is the CLI updates only (new models are the dot), and the list opens as a sheet
+    // on top of the screen, as wide as it, resting on the bar, with every button finger-sized.
+    file: "05d-phone-updates.png",
+    ...PHONE,
+    storage: { "meridian.theme": "dusk" },
+    async prepare(page) {
+      await openPhoneUpdates(page);
+      const says = await page.evaluate(`document.querySelector(".project-chat-updates-popover").textContent`);
+      for (const words of ["In use by Code.exe. The update waits for a free moment.", "New models", "Mark all seen"]) {
+        if (!says.includes(words)) throw new Error(`The sheet does not say "${words}".`);
+      }
+      // Close answers, and a second tap opens it again.
+      await press(page, ".project-chat-updates-close-btn");
+      await gone(page, ".project-chat-updates-popover", "The sheet stayed open after Close.");
+      await press(page, ".project-chat-updates-btn");
+      await page.waitFor(".project-chat-updates-popover .project-chat-updates-item");
+      await phoneUpdatesSheet(page);
+    },
+  },
+  {
+    // Every button of the sheet answers a finger with something to read: Update shows the update running
+    // and then its result, Update when free waits and Cancel says it was cancelled, Recheck says what it
+    // found, and Mark all seen takes the new models away and says so.
+    file: "05e-phone-updates-actions.png",
+    ...PHONE,
+    async prepare(page) {
+      await openPhoneUpdates(page);
+      const sheet = ".project-chat-updates-popover";
+      await pressNamed(page, "Update Claude");
+      await sheetSays(page, "Updating…");
+      finishClaudeUpdate();
+      await sheetSays(page, "Updated to 3.4.3");
+      await pressNamed(page, "Update when free Codex");
+      await sheetSays(page, "Waiting for Code.exe to stop using Codex.");
+      await pressNamed(page, "Cancel the Codex update");
+      await sheetSays(page, "Codex update cancelled.");
+      await pressNamed(page, "Recheck");
+      await sheetSays(page, "Checked: 3 CLI updates available.");
+      await pressNamed(page, "Mark all seen");
+      await sheetSays(page, "2 models marked as seen.");
+      const left = await page.evaluate(`JSON.stringify({
+        models: Boolean(document.querySelector("${sheet} section[aria-label='New models']")),
+        dot: Boolean(document.querySelector(".project-chat-updates-dot")),
+        badge: document.querySelector(".project-chat-updates-badge")?.textContent ?? "",
+      })`);
+      if (left !== JSON.stringify({ models: false, dot: false, badge: "3" })) throw new Error(`After Mark all seen the button and sheet read ${left}.`);
+      await phoneUpdatesSheet(page);
     },
   },
   {

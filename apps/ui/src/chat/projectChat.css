@@ -5016,9 +5016,11 @@ a.project-chat-pill-btn { text-decoration: none; }
   box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
+/* One step above --layer-modal: at 900px and below the Tasks screen itself sits on that layer, and a
+   list on a lower one opened underneath it, where nobody could see or press it. */
 .project-chat-updates-popover {
   position: fixed;
-  z-index: calc(var(--layer-modal, 10000) - 10);
+  z-index: calc(var(--layer-modal, 10000) + 1);
   width: min(340px, calc(100vw - 16px));
   max-height: min(460px, calc(100vh - 72px));
   display: flex;
@@ -5137,7 +5139,9 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 .project-chat-updates-body {
   flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -5359,6 +5363,78 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-updates-settings-btn:hover {
   background: var(--control-hover);
   color: var(--ink);
+}
+
+/* New models are news, not updates: a small dim dot on the button, never a number. */
+.project-chat-updates-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+
+.project-chat-updates-notice {
+  margin: 8px 12px 0;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.project-chat-updates-item-blocked {
+  color: var(--warn-text, var(--text-dim));
+}
+
+/* Under a finger every control of the list is at least 44px, and so is the button that opens it. */
+@media (pointer: coarse), (max-width: 600px) {
+  .project-chat-updates-btn,
+  .project-chat-add-project-btn { min-height: 44px; }
+  .project-chat-updates-btn { min-width: 44px; padding: 0 12px; }
+  .project-chat-updates-popover { font-size: 14px; }
+  .project-chat-updates-head-title { font-size: 15px; }
+  .project-chat-updates-item { padding: 8px 10px; }
+  .project-chat-updates-item-title { font-size: 14px; }
+  .project-chat-updates-item-detail,
+  .project-chat-updates-notice,
+  .project-chat-updates-error,
+  .project-chat-updates-note { font-size: 12.5px; }
+  .project-chat-updates-action-btn,
+  .project-chat-updates-run-btn,
+  .project-chat-updates-link-btn,
+  .project-chat-updates-settings-btn {
+    height: auto;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+  .project-chat-updates-close-btn,
+  .project-chat-updates-dismiss-btn { width: 44px; height: 44px; }
+  .project-chat-updates-close-btn > svg,
+  .project-chat-updates-dismiss-btn > svg { width: 16px; height: 16px; }
+}
+
+/* A phone: the list is a sheet as wide as the screen, resting on the bar along the bottom (the component
+   sets how far up that is), and it scrolls inside itself. The button that opens it, and Add project
+   beside it, stay in reach at the end of the visible list instead of at the end of a long scroll. */
+@media (max-width: 600px) {
+  .project-chat-updates-popover {
+    left: 0 !important;
+    width: 100vw;
+    max-height: calc(100vh - 150px);
+    max-height: min(80dvh, calc(100dvh - 150px));
+    border-inline: 0;
+    border-bottom: 0;
+    border-radius: 14px 14px 0 0 !important;
+  }
+  .project-chat-updates-item { flex-wrap: wrap; }
+  .project-chat-updates-item-actions { margin-left: auto; }
+  .project-chat-sessions .project-chat-sidebar-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    background: var(--bg);
+  }
 }
 
 .project-chat-project-backdrop {
