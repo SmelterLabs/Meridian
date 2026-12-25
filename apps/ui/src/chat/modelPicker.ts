@@ -56,20 +56,22 @@ export function matchingRows(rows: ModelRow[], query: string, favorites: string[
 }
 
 export function pickerPosition(rect: DOMRect, up: boolean, view: { left: number; top: number; width: number; height: number },
-  layoutHeight: number) {
+  layoutHeight: number, panel = { width: 448, room: 320, least: 168, most: 560 }) {
+  // `panel`: its width, the room it wants before flipping to the other side, the least height it is left
+  // with, and the most it grows to.
   const { left: x, top: y, width, height } = view;
   const above = rect.top - y - 14;
   const below = y + height - rect.bottom - 14;
-  const flip = (up ? above : below) < 320 && (up ? below > above : above > below);
+  const flip = (up ? above : below) < panel.room && (up ? below > above : above > below);
   const topSide = flip ? !up : up;
-  const panelWidth = Math.min(448, width - 16);
-  const offset = Math.max(8, Math.min(height - 168, topSide ? y + height - rect.top + 6 : rect.bottom - y + 6));
+  const panelWidth = Math.min(panel.width, width - 16);
+  const offset = Math.max(8, Math.min(height - panel.least,topSide ? y + height - rect.top + 6 : rect.bottom - y + 6));
   return {
     width: panelWidth,
     left: Math.max(x + 8, Math.min(rect.left, x + width - panelWidth - 8)),
     top: topSide ? undefined : y + offset,
     bottom: topSide ? layoutHeight - y - height + offset : undefined,
-    maxHeight: Math.min(560, height - offset - 8),
+    maxHeight: Math.min(panel.most, height - offset - 8),
   };
 }
 

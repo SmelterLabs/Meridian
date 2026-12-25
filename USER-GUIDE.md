@@ -441,4 +441,6 @@ Use your private HTTPS address while the host and its services are available. In
 
 A phone shows one screen at a time. The bar along the bottom moves between **Tasks** (the project and task list), **Chat** (the open conversation) and **Details** (pull request, review and Ship & Merge). Tapping a task opens its conversation. **Quick Task** in the bar slides the Quick Task composer up from the bottom; it is not docked above the list on a phone.
 
+On a phone or tablet, **Attach files** asks where the file comes from: **Gallery** opens your photos, **Camera** takes one photo, and **Files** opens the file browser for anything else. The limit is still six files and 4 MB in total, so a full-size camera photo can be too large; pick a smaller one or a screenshot.
+
 When you return from another app, give the connection time to catch up. The browser can restore your selection and locally saved draft text after a reload. Unsent attachments outside saved task drafts must be selected again, and clearing site data can remove unsent text. Check the transcript before resending. If an older home-screen installation still opens at the wrong location or orientation, preserve unsent work and reinstall the shortcut from the correct address.
