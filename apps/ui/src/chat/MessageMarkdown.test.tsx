@@ -29,7 +29,7 @@ const REPLIES: Record<string, string> = {
   "block quotes": "> quoted\n> second line\nlazy line\n\n> another quote\n>\n> with two paragraphs\n\n> - a list\n> - in a quote\n>\n> ```\n> code in a quote\n> ```\n\nAfter.",
   tables: "Before the table\n| Part | State |\n|---|:-:|\n| one | ok |\n| two | ~~no~~ |\nthis line is a row\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nAfter.",
   "html is skipped": "Before.\n\n<div>\n\nInside a div.\n\n</div>\n\n<pre>\nkept together\n\nacross a blank line\n</pre>\n\n<!-- a comment\n\nover a blank line -->\n\nAfter.",
-  "a line that changes meaning as it is written": "A paragraph\n#not-a-heading\n\nAnother\n``` `not a fence`\n\n1. one\n\n2. two\n\nfoo\n- bar\n\nText\n===\n\n| not | a table |\n\nEnd.",
+  "a line that changes meaning as it is written": "A paragraph\n#not-a-heading\n\nAnother\n``` `not a fence`\n\n[Note]: remember to restart the server.\n\n1. one\n\n2. two\n\nfoo\n- bar\n\nText\n===\n\n| not | a table |\n\nEnd.",
   "reference links": "See [the guide][guide] and [another].\n\nA paragraph in between.\n\n- an item\n\n[guide]: https://example.com/guide \"The guide\"\n[another]: https://example.com/other\n\nAfter the definitions, [guide] again.",
   footnotes: "A claim.[^one] Another.[^two]\n\nA paragraph in between.\n\n[^one]: The first note.\n\n    Its second paragraph.\n\n[^two]: The second note.\n\nAfter.",
   "windows line endings": "First.\r\n\r\n- a\r\n- b\r\n\r\n```\r\ncode\r\n\r\nmore\r\n```\r\n\r\nLast.",
@@ -199,6 +199,55 @@ describe("a reply drawn while it is written", () => {
     expect(print(streamedBox)).toBe(whole(text));
   });
 
+  it("keeps cutting later blocks after a line that briefly looks like a link definition", () => {
+    const tail = Array.from({ length: 16 }, () => [REPLIES.prose, REPLIES["tight and loose lists"], REPLIES.tables].join("\n\n")).join("\n\n");
+    const text = `Opening context mentioning [Note].\n\n[Note]: remember to restart the server after changing configuration.\n\n${tail}`;
+    parsed.chars = 0;
+    // Step directly onto "[Note]: remember" so the transient link-definition parse is hit mid-stream.
+    const transientEnd = text.indexOf("[Note]: remember") + "[Note]: remember".length;
+    for (let at = 12; at < transientEnd; at += 12) stream(text.slice(0, at));
+    stream(text.slice(0, transientEnd));
+    expect(print(streamedBox)).toBe(whole(text.slice(0, transientEnd)));
+    for (let at = transientEnd + 4; at < text.length; at += 16) stream(text.slice(0, at));
+    stream(text, false);
+    expect(text.length).toBeGreaterThan(6000);
+    expect(parsed.chars / text.length).toBeLessThan(12);
+    expect(print(streamedBox)).toBe(whole(text));
+  });
+
+  it("delays splitting off the newest block while a selection lies inside it, then settles it once a later block starts", () => {
+    const boxRef = { current: streamedBox as unknown as HTMLElement };
+    const renderWithRef = (value: string, live = true) =>
+      act(() => streamed.render(<MessageMarkdown text={value} live={live} containerRef={boxRef} />));
+
+    renderWithRef("First.\n\nSecond with **bold** text.");
+    const secondParagraph = streamedBox.children[1]!;
+    const boldNode = secondParagraph.children[0]!;
+    expect(boldNode.tagName).toBe("STRONG");
+
+    let selectedNode: TestNode | null = boldNode;
+    Object.assign(container.ownerDocument, {
+      getSelection: () => selectedNode
+        ? { isCollapsed: false, anchorNode: selectedNode, focusNode: selectedNode }
+        : { isCollapsed: true, anchorNode: null, focusNode: null },
+    });
+
+    // Completing the second paragraph's line would normally move it into a new piece; active selection holds the cut.
+    renderWithRef("First.\n\nSecond with **bold** text.\n");
+    expect(streamedBox.children[1]).toBe(secondParagraph);
+    expect(streamedBox.children[1]!.children[0]).toBe(boldNode);
+
+    // Once a third paragraph completes its line, cutting before the third paragraph leaves the second paragraph in place.
+    renderWithRef("First.\n\nSecond with **bold** text.\n\nThird paragraph.\n\nFourth paragraph.\n");
+    expect(streamedBox.children[1]).toBe(secondParagraph);
+    expect(streamedBox.children[1]!.children[0]).toBe(boldNode);
+
+    selectedNode = null;
+    renderWithRef("First.\n\nSecond with **bold** text.\n\nThird paragraph.\n\nFourth paragraph.\n", false);
+    expect(streamedBox.children[1]).toBe(secondParagraph);
+    expect(print(streamedBox)).toBe(whole("First.\n\nSecond with **bold** text.\n\nThird paragraph.\n\nFourth paragraph.\n"));
+  });
+
   it("parses a message that was never live once, whole", () => {
     parsed.chars = 0;
     stream(REPLIES.prose!, false);
@@ -233,8 +282,10 @@ describe("where a growing reply can be cut", () => {
     expect(settledCut("One.\n\nTwo.\n", [block("paragraph", 0), { type: "paragraph" }])).toBe(0);
   });
 
-  it("never cuts a reply with a link or footnote definition, however deep", () => {
-    expect(settledCut("a\n\n[x]: /y\n", [block("paragraph", 0), block("definition", 3)])).toBeNull();
-    expect(settledCut("a\n\n> [^n]: y\n", [block("paragraph", 0), block("blockquote", 3, [block("footnoteDefinition", 5)])])).toBeNull();
+  it("holds cutting while a definition is in the last block and disables it once a later block follows", () => {
+    expect(settledCut("a\n\n[x]: /y\n", [block("paragraph", 0), block("definition", 3)])).toBe(-1);
+    expect(settledCut("a\n\n> [^n]: y\n", [block("paragraph", 0), block("blockquote", 3, [block("footnoteDefinition", 5)])])).toBe(-1);
+    expect(settledCut("[x]: /y\n\nb\n", [block("definition", 0), block("paragraph", 9)])).toBeNull();
+    expect(settledCut("> [^n]: y\n\nb\n", [block("blockquote", 0, [block("footnoteDefinition", 2)]), block("paragraph", 11)])).toBeNull();
   });
 });

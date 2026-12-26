@@ -216,25 +216,58 @@ function afterBlankLine(text: string, lineStart: number): boolean {
 /**
  * Where a reply that is still being written can be cut in two so that parsing the halves separately draws what
  * parsing it whole draws: the start of the line its last top-level block begins on, given the blocks one parse of
- * `text` found. 0 is no cut yet; null is never, for this text.
+ * `text` found. 0 is no cut yet; -1 is a link or footnote definition still in the last block (draw whole, keep
+ * listening in case more words on that block turn it into prose); null is a definition already closed above a
+ * later block after a blank line (never cut this reply).
  *
  * Everything before the last block is closed: more text cannot change it. The last block counts only once its
  * first line has ended, because a line still being written can turn out to continue the block before it
  * ("2" after a numbered list is a paragraph, "2. " is the list's next item). The cut is only made after a blank
- * line: a line that directly follows another can be read as its continuation once more text arrives. A link or
- * footnote definition reaches across blocks, so a reply that has one is never cut.
+ * line: a line that directly follows another can be read as its continuation once more text arrives.
  */
 export function settledCut(text: string, blocks: readonly MarkdownBlock[], minCut = 0): number | null {
-  if (hasDefinition(blocks)) return null;
+  const definition = hasDefinition(blocks);
   for (let index = blocks.length - 1; index > 0; index--) {
     const offset = blocks[index]!.position?.start.offset;
-    if (offset === undefined) return 0;
+    if (offset === undefined) return definition ? -1 : 0;
     if (text.indexOf("\n", offset) === -1) continue;
     const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
-    if (lineStart < minCut) return 0;
-    if (afterBlankLine(text, lineStart)) return lineStart;
+    if (!definition && lineStart < minCut) return 0;
+    if (afterBlankLine(text, lineStart)) {
+      if (!definition) return lineStart;
+      return hasDefinition(blocks.slice(0, index)) ? null : -1;
+    }
   }
-  return 0;
+  return definition ? -1 : 0;
+}
+
+/**
+ * True when the reader has highlighted text inside any of the trailing blocks that a cut at `cut` would move into
+ * a new `MarkdownPiece` (which would remount those elements and drop the selection).
+ */
+function selectionInMovedBlocks(
+  container: HTMLElement | null | undefined,
+  blocks: readonly MarkdownBlock[],
+  cut: number,
+): boolean {
+  if (!container || typeof document === "undefined" || typeof document.getSelection !== "function") return false;
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed) return false;
+  let movedElements = 0;
+  for (const block of blocks) {
+    if ((block.position?.start.offset ?? 0) >= cut && block.type !== "html") movedElements++;
+  }
+  const elements = container.children;
+  for (let index = elements.length - 1, end = Math.max(0, elements.length - movedElements); index >= end; index--) {
+    const element = elements[index]!;
+    if (typeof selection.containsNode === "function") {
+      if (selection.containsNode(element, true)) return true;
+    } else if ((selection.anchorNode && element.contains(selection.anchorNode))
+      || (selection.focusNode && element.contains(selection.focusNode))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Everything a parse found, as text: what each block is, what it holds and where it lies, `shift` characters on. */
@@ -283,7 +316,15 @@ function keepsSettled(held: SettledMarkdown, text: string): boolean {
  * parse of both together found. A cut that fails is undone and skipped until a later block boundary, because the
  * parser has context-sensitive readings (a numbered list after tab-indented code is a paragraph, but a list on its own).
  */
-export function MessageMarkdown({ text, live }: { text: string; live: boolean }) {
+export function MessageMarkdown({
+  text,
+  live,
+  containerRef,
+}: {
+  text: string;
+  live: boolean;
+  containerRef?: RefObject<HTMLElement | null> | undefined;
+}) {
   const [held, setHeld] = useState(NOTHING_SETTLED);
   const valid = keepsSettled(held, text);
   // Text that no longer starts with what was set aside is another text: start again.
@@ -295,13 +336,13 @@ export function MessageMarkdown({ text, live }: { text: string; live: boolean })
     latestHeld.current = next;
     setHeld(next);
   }, []);
-  const now = useRef({ text, settled, live });
-  now.current = { text, settled, live };
+  const now = useRef({ text, settled, live, containerRef });
+  now.current = { text, settled, live, containerRef };
   /** The cut still to be checked: the piece it ended, what the parse before it found, and what to go back to. */
   const unchecked = useRef<{ text: string; index: number; cut: number; whole: string; first?: string; before: SettledMarkdown } | null>(null);
   if (!valid) unchecked.current = null;
   const onParsed = useCallback<OnParsed>((index, parsed, blocks) => {
-    const { text, settled, live } = now.current;
+    const { text, settled, live, containerRef } = now.current;
     const check = unchecked.current?.text === text ? unchecked.current : null;
     if (check && index === check.index) {
       check.first = parsedShape(blocks, 0);
@@ -314,8 +355,11 @@ export function MessageMarkdown({ text, live }: { text: string; live: boolean })
       return;
     }
     const cut = settledCut(parsed, blocks, settled.minCut);
-    if (cut === null) updateHeld({ prefix: "", pieces: [], minCut: 0, guard: text, whole: true });
-    else if (cut > 0 && (live || settled.pieces.length > 0)) {
+    if (cut === null) {
+      updateHeld(settled.pieces.length > 0 ? NOTHING_SETTLED : { prefix: "", pieces: [], minCut: 0, guard: text, whole: true });
+    } else if (cut < 0) {
+      if (settled.pieces.length > 0) updateHeld(NOTHING_SETTLED);
+    } else if (cut > 0 && (live || settled.pieces.length > 0) && !selectionInMovedBlocks(containerRef?.current, blocks, cut)) {
       const prefix = settled.prefix + parsed.slice(0, cut);
       unchecked.current = { text, index, cut, whole: parsedShape(blocks, 0), before: settled };
       // A piece is kept without its last line break. A code fence left open inside a list item or quote is closed
@@ -724,8 +768,12 @@ export const MessageRow = memo(function MessageRow({
     if (streaming) scrollToTail();
   }, [streaming, visibleText, scrollToTail]);
 
+  const proseRef = useRef<HTMLDivElement>(null);
   const live = Boolean(streaming);
-  const markdown = useMemo(() => role === "assistant" && <MessageMarkdown text={visibleText} live={live} />, [role, visibleText, live]);
+  const markdown = useMemo(
+    () => role === "assistant" && <MessageMarkdown text={visibleText} live={live} containerRef={proseRef} />,
+    [role, visibleText, live],
+  );
 
   if (role === "notice") {
     if (reviewer) {
@@ -795,7 +843,7 @@ export const MessageRow = memo(function MessageRow({
           {!streaming && text && <CopyButton text={text} label="Copy message" />}
         </div>
       )}
-      <div className="project-chat-prose">{markdown}</div>
+      <div ref={proseRef} className="project-chat-prose">{markdown}</div>
     </article>
   );
 });
