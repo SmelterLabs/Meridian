@@ -1581,7 +1581,8 @@ async function expectArrival(page, buttonSelector, section) {
 /** The writes the page asked for that match, since the page was opened. */
 const postedTo = (path, includes = "") => posted.filter((entry) => entry.path === path && entry.body.includes(includes)).length;
 
-const PHONE_TAB = `((label) => [...document.querySelectorAll(".phone-pane-tab")].find((el) => el.querySelector(":scope > span:not(.phone-pane-tab-icon):not(.phone-visually-hidden)")?.textContent.trim() === label))`;
+/** Finds a tab of the phone's bottom bar by the label it shows; a badge and the words said for it are not part of that. */
+export const PHONE_TAB = `((label) => [...document.querySelectorAll(".phone-pane-tab")].find((el) => el.querySelector(":scope > span:not(.phone-pane-tab-icon):not(.phone-visually-hidden)")?.textContent.trim() === label))`;
 const STEP_STORAGE = { "meridian.taskDetailsOpen": "0" };
 
 /** On a phone exactly one pane is on screen, between the title bar and the bar, and nothing scrolls sideways. */

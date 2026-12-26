@@ -30,7 +30,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Cdp, httpJson } from "../apps/ui/tools/rendererCpu/cdp.mjs";
-import { answerRequest, FIXTURE_STORAGE, resetStepScene, setCliUpdatesScene, setNewModelsScene, setPhoneScene, setSettingsScene, settingsSceneOn, SHOTS } from "./review-ui-fixtures.mjs";
+import { answerRequest, FIXTURE_STORAGE, PHONE_TAB, resetStepScene, setCliUpdatesScene, setNewModelsScene, setPhoneScene, setSettingsScene, settingsSceneOn, SHOTS } from "./review-ui-fixtures.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -518,16 +518,22 @@ async function phonePanes(page, dir, base) {
     await look("open");
     return [...new Set(faults)];
   }
-  for (const [label, view] of [["Tasks", "tasks"], ["Chat", "chat"], ["Details", "details"]]) {
-    const shown = await page.evaluate(`(() => {
-      const tab = [...document.querySelectorAll(".phone-pane-tab")].find((el) => el.textContent.trim() === ${JSON.stringify(label)});
-      if (!tab || tab.disabled) return false;
+  // With the bar on screen all three tabs are in it, so one that cannot be found is the check failing to
+  // look, not a screen with nothing to see. Only a tab the page has switched off (Details with nothing
+  // open) is passed over.
+  const bar = await page.evaluate(`Boolean(document.querySelector(".phone-pane-bar"))`);
+  for (const [label, view] of bar ? [["Tasks", "tasks"], ["Chat", "chat"], ["Details", "details"]] : []) {
+    const tab = await page.evaluate(`(() => {
+      const tab = ${PHONE_TAB}(${JSON.stringify(label)});
+      if (!tab) return "missing";
+      if (tab.disabled) return "off";
       tab.click();
-      return true;
+      return "shown";
     })()`);
-    if (shown) await look(view);
+    if (tab === "shown") await look(view);
+    else if (tab === "missing") faults.push(`${view}: the bottom bar's ${label} tab was not found, so this screen was not checked`);
   }
-  if (!faults.length && !(await page.evaluate(`Boolean(document.querySelector(".phone-pane-bar"))`))) await look("page");
+  if (!faults.length && !bar) await look("page");
   return [...new Set(faults)];
 }
 
