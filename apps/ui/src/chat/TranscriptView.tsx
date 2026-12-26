@@ -195,10 +195,23 @@ const markdownComponents: Options["components"] = {
 };
 
 /** The part of a parsed Markdown node this file reads. */
-export interface MarkdownBlock { type: string; position?: { start: { offset?: number } } | undefined; children?: MarkdownBlock[] }
+export interface MarkdownBlock {
+  type: string;
+  position?: { start: { offset?: number }; end?: { offset?: number } } | undefined;
+  children?: MarkdownBlock[];
+  [field: string]: unknown;
+}
 
 const hasDefinition = (blocks: readonly MarkdownBlock[]): boolean => blocks.some((block) =>
   block.type === "definition" || block.type === "footnoteDefinition" || hasDefinition(block.children ?? []));
+
+function afterBlankLine(text: string, lineStart: number): boolean {
+  let at = lineStart - 1;
+  if (at <= 0 || text[at] !== "\n") return false;
+  if (text[at - 1] === "\r") at--;
+  while (at > 0 && (text[at - 1] === " " || text[at - 1] === "\t")) at--;
+  return at > 0 && text[at - 1] === "\n";
+}
 
 /**
  * Where a reply that is still being written can be cut in two so that parsing the halves separately draws what
@@ -211,61 +224,119 @@ const hasDefinition = (blocks: readonly MarkdownBlock[]): boolean => blocks.some
  * line: a line that directly follows another can be read as its continuation once more text arrives. A link or
  * footnote definition reaches across blocks, so a reply that has one is never cut.
  */
-export function settledCut(text: string, blocks: readonly MarkdownBlock[]): number | null {
+export function settledCut(text: string, blocks: readonly MarkdownBlock[], minCut = 0): number | null {
   if (hasDefinition(blocks)) return null;
   for (let index = blocks.length - 1; index > 0; index--) {
     const offset = blocks[index]!.position?.start.offset;
     if (offset === undefined) return 0;
     if (text.indexOf("\n", offset) === -1) continue;
     const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
-    if (/\n[ \t]*\r?\n$/.test(text.slice(Math.max(0, lineStart - 200), lineStart))) return lineStart;
+    if (lineStart < minCut) return 0;
+    if (afterBlankLine(text, lineStart)) return lineStart;
   }
   return 0;
 }
 
-/** One separately parsed stretch of a reply. A stretch that may still be cut reports the blocks its parse found. */
-const MarkdownPiece = memo(function MarkdownPiece({ text, onParsed }: {
-  text: string;
-  onParsed?: ((text: string, blocks: readonly MarkdownBlock[]) => void) | undefined;
-}) {
+/** Everything a parse found, as text: what each block is, what it holds and where it lies, `shift` characters on. */
+function parsedShape(blocks: readonly MarkdownBlock[], shift: number): string {
+  return blocks.map(({ position, children, ...fields }) =>
+    `${JSON.stringify(fields)}@${(position?.start.offset ?? NaN) + shift}-${(position?.end?.offset ?? NaN) + shift}[${parsedShape(children ?? [], shift)}]`).join("");
+}
+
+type OnParsed = (index: number, text: string, blocks: readonly MarkdownBlock[]) => void;
+
+/** One separately parsed stretch of a reply. Given `onParsed`, it reports the blocks each of its parses found. */
+const MarkdownPiece = memo(function MarkdownPiece({ text, index, onParsed }: { text: string; index: number; onParsed?: OnParsed | undefined }) {
   const blocks = useRef<readonly MarkdownBlock[]>([]);
   const reportingPlugins = useMemo<NonNullable<Options["remarkPlugins"]>>(() => [
     ...remarkPlugins,
     () => (tree: { children: MarkdownBlock[] }) => { blocks.current = tree.children; },
   ], []);
-  useLayoutEffect(() => { onParsed?.(text, blocks.current); });
+  useLayoutEffect(() => { onParsed?.(index, text, blocks.current); });
   return <Markdown remarkPlugins={onParsed ? reportingPlugins : remarkPlugins} skipHtml components={markdownComponents}>{text}</Markdown>;
 });
 
-interface SettledMarkdown { prefix: string; pieces: readonly string[]; whole: boolean }
-const NOTHING_SETTLED: SettledMarkdown = { prefix: "", pieces: [], whole: false };
+/** What is set aside of a reply: `pieces` are the stretches of `prefix` that are not parsed again. */
+interface SettledMarkdown {
+  prefix: string;
+  pieces: readonly string[];
+  /** Offset in the tail past `prefix` below which a cut already failed, so it is not tried again. */
+  minCut: number;
+  /** Text present when `pieces`, `minCut` or `whole` was recorded; kept only while `text` still starts with it. */
+  guard: string;
+  whole: boolean;
+}
+const NOTHING_SETTLED: SettledMarkdown = { prefix: "", pieces: [], minCut: 0, guard: "", whole: false };
+
+function keepsSettled(held: SettledMarkdown, text: string): boolean {
+  if (!held.guard || !text.startsWith(held.guard)) return false;
+  return held.whole || text.length > held.prefix.length;
+}
 
 /**
  * A reply's Markdown. A finished reply is parsed once, whole. While one is being written (`live`), the blocks that
  * can no longer change are set aside as pieces that are not parsed again, so each frame parses only the block
  * still growing instead of the whole reply. The pieces stay when the reply ends: redrawing it whole would freeze
  * the page for as long as the reply is long, to draw the same thing.
+ *
+ * Every cut is checked before anything is painted: the two halves, parsed apart, must come to exactly what the
+ * parse of both together found. A cut that fails is undone and skipped until a later block boundary, because the
+ * parser has context-sensitive readings (a numbered list after tab-indented code is a paragraph, but a list on its own).
  */
 export function MessageMarkdown({ text, live }: { text: string; live: boolean }) {
   const [held, setHeld] = useState(NOTHING_SETTLED);
+  const valid = keepsSettled(held, text);
   // Text that no longer starts with what was set aside is another text: start again.
-  const settled = held.whole || (text.length > held.prefix.length && text.startsWith(held.prefix)) ? held : NOTHING_SETTLED;
-  const tail = text.slice(settled.prefix.length);
-  const onParsed = useCallback((parsed: string, blocks: readonly MarkdownBlock[]) => {
-    const cut = settledCut(parsed, blocks);
-    if (cut === null) setHeld({ prefix: "", pieces: [], whole: true });
-    // A piece is kept without its last line break. A code fence left open inside a list item or quote is closed
-    // by the block that follows, and the parser then leaves out the last line break before that block; at the
-    // end of a text it keeps it.
-    else if (cut > 0) setHeld({ prefix: settled.prefix + parsed.slice(0, cut), pieces: [...settled.pieces, parsed.slice(0, cut).replace(/\r?\n$/, "")], whole: false });
-  }, [settled]);
-  const cutting = !settled.whole && (live || settled.pieces.length > 0);
+  const settled = valid ? held : NOTHING_SETTLED;
+  const pieces = [...settled.pieces, text.slice(settled.prefix.length)];
+  const latestHeld = useRef(held);
+  latestHeld.current = held;
+  const updateHeld = useCallback((next: SettledMarkdown) => {
+    latestHeld.current = next;
+    setHeld(next);
+  }, []);
+  const now = useRef({ text, settled, live });
+  now.current = { text, settled, live };
+  /** The cut still to be checked: the piece it ended, what the parse before it found, and what to go back to. */
+  const unchecked = useRef<{ text: string; index: number; cut: number; whole: string; first?: string; before: SettledMarkdown } | null>(null);
+  if (!valid) unchecked.current = null;
+  const onParsed = useCallback<OnParsed>((index, parsed, blocks) => {
+    const { text, settled, live } = now.current;
+    const check = unchecked.current?.text === text ? unchecked.current : null;
+    if (check && index === check.index) {
+      check.first = parsedShape(blocks, 0);
+      return;
+    }
+    unchecked.current = null;
+    if (index !== settled.pieces.length) return;
+    if (check && check.first + parsedShape(blocks, check.cut) !== check.whole) {
+      updateHeld({ ...check.before, minCut: check.cut + 1, guard: text, whole: false });
+      return;
+    }
+    const cut = settledCut(parsed, blocks, settled.minCut);
+    if (cut === null) updateHeld({ prefix: "", pieces: [], minCut: 0, guard: text, whole: true });
+    else if (cut > 0 && (live || settled.pieces.length > 0)) {
+      const prefix = settled.prefix + parsed.slice(0, cut);
+      unchecked.current = { text, index, cut, whole: parsedShape(blocks, 0), before: settled };
+      // A piece is kept without its last line break. A code fence left open inside a list item or quote is closed
+      // by the block that follows, and the parser then leaves out the last line break before that block; at the
+      // end of a text it keeps it.
+      updateHeld({ prefix, pieces: [...settled.pieces, parsed.slice(0, cut).replace(/\r?\n$/, "")], minCut: 0, guard: prefix, whole: false });
+    }
+  }, [updateHeld]);
+  useLayoutEffect(() => {
+    if (!valid && latestHeld.current === held && held !== NOTHING_SETTLED) {
+      updateHeld(NOTHING_SETTLED);
+    }
+  }, [valid, held, updateHeld]);
+  // A reply that was never live and has nothing set aside is parsed as it always was, with nothing listening.
+  const listening = !settled.whole && (live || settled.pieces.length > 0);
   // Every piece is drawn the same way, so the one still growing keeps its elements when it is set aside. The
   // line break is the one a whole parse puts between two blocks.
-  return [...settled.pieces, tail].map((piece, index, all) => (
+  return pieces.map((piece, index) => (
     <Fragment key={index}>
       {index > 0 && "\n"}
-      <MarkdownPiece text={piece} onParsed={cutting && index === all.length - 1 ? onParsed : undefined} />
+      <MarkdownPiece text={piece} index={index} onParsed={listening ? onParsed : undefined} />
     </Fragment>
   ));
 }

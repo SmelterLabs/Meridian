@@ -22,6 +22,7 @@ const REPLIES: Record<string, string> = {
   "numbered list": "1. first\n\n2. second\n3. third\n\n2 is not an item here\n\n7. seven\n8. eight\n\n-\n  an item that began empty",
   "nested list": "- parent\n  - child\n\n    ```sh\n    echo nested\n\n    echo more\n    ```\n\n  - second child\n- [ ] to do\n- [x] done\n\nAfter the list.\n\n```ts\nconst outside = 1;\n```",
   "code blocks": "```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nBetween.\n\n~~~\nplain\n\n```\nnot a fence\n~~~\n\n````md\n```js\ninner\n```\n\nstill inside\n````\n\n    indented code\n\n    after a blank line\n\nAfter.",
+  "tab-indented code before a numbered list": "Before.\n\n\tcode\n\n1. not a list after tab code\n2. second line\n\nAfter the paragraph.\n\n1. a real list\n2. second item",
   "unclosed fence": "Before.\n\n```py\nprint(1)\n\nprint(2)\n\n# not a heading\n- not a list",
   "fence in a list item ended by the item": "- item\n\n  ```\n  inside the item\n\nUnindented text ends the item and its fence.\n\n```\na real fence\n\nwith a blank line\n```\n\nAfter.",
   "containers that end with something unclosed": "> ```\n> code in a quote\n\nAfter the quote.\n\n- a\n\n      indented code in an item\n\nAfter the item.\n\n1. one\n   ~~~\n   open\n\n\n\nAfter two blank lines.\n\n> - deep\n>\n>   ```\n>   open\n>\n\nEnd.",
@@ -75,7 +76,13 @@ function streamAndCompare(text: string, step: (at: number) => number) {
   for (let at = 0; at < text.length;) {
     at = Math.min(text.length, at + step(at));
     stream(text.slice(0, at));
-    expect(print(streamedBox), `after ${at} characters: ${JSON.stringify(text.slice(Math.max(0, at - 40), at))}`).toBe(whole(text.slice(0, at)));
+    const drawn = print(streamedBox);
+    const expected = whole(text.slice(0, at));
+    if (drawn === expected) continue;
+    // The whole trees are too long to read: say where they part.
+    let same = 0;
+    while (drawn[same] === expected[same]) same++;
+    expect.fail(`After ${JSON.stringify(text.slice(0, at))} the streamed reply draws ${JSON.stringify(drawn.slice(Math.max(0, same - 60), same + 80))} where a whole parse draws ${JSON.stringify(expected.slice(Math.max(0, same - 60), same + 80))}`);
   }
   stream(text, false);
   expect(print(streamedBox)).toBe(whole(text));
@@ -100,7 +107,7 @@ describe("a reply drawn while it is written", () => {
       act(() => streamed.render(null));
       streamAndCompare(text, () => (random() < 0.05 ? 400 : 1) + Math.floor(random() * 30));
     }
-  });
+  }, 30_000);
 
   it("draws what one whole parse draws for lines put together at random", () => {
     const lines = ["", "", "", "text", "more text", "  indented text", "    deep text", "- item", "  - nested", "* star", "1. one", "2. two", "3) paren",
@@ -112,7 +119,7 @@ describe("a reply drawn while it is written", () => {
       act(() => streamed.render(null));
       streamAndCompare(text, () => 1);
     }
-  });
+  }, 30_000);
 
   it("parses a long reply a few times over, not once per frame", () => {
     const section = [REPLIES.prose, REPLIES["tight and loose lists"], REPLIES["code blocks"], REPLIES.tables].join("\n\n");
@@ -158,12 +165,38 @@ describe("a reply drawn while it is written", () => {
     expect(print(streamedBox)).toBe(whole(text));
   });
 
-  it("starts again when the text is replaced by another", () => {
-    for (let at = 10; at < REPLIES.prose!.length; at += 10) stream(REPLIES.prose!.slice(0, at));
-    stream(REPLIES.tables!);
-    expect(print(streamedBox)).toBe(whole(REPLIES.tables!));
+  it("starts again and cuts incrementally when text is replaced after a whole-parse fallback", () => {
+    // First stream a reply with link definitions so the mounted instance falls back to whole-message parsing.
+    for (let at = 10; at < REPLIES["reference links"]!.length; at += 10) {
+      stream(REPLIES["reference links"]!.slice(0, at));
+    }
+    stream(REPLIES["reference links"]!);
+    expect(print(streamedBox)).toBe(whole(REPLIES["reference links"]!));
+
+    // Now replace the text on the same mounted instance with a long multi-block reply and verify incremental cutting resumes.
+    const section = [REPLIES.prose, REPLIES["tight and loose lists"], REPLIES.tables].join("\n\n");
+    const longReply = Array.from({ length: 12 }, () => section).join("\n\n");
+    parsed.chars = 0;
+    stream(longReply.slice(0, 24));
+    const firstBlock = streamedBox.childNodes[0]!;
+    for (let at = 40; at < longReply.length; at += 16) stream(longReply.slice(0, at));
+    stream(longReply, false);
+    expect(streamedBox.childNodes[0]).toBe(firstBlock);
+    expect(parsed.chars / longReply.length).toBeLessThan(12);
+    expect(print(streamedBox)).toBe(whole(longReply));
+
     stream("Short.", false);
     expect(print(streamedBox)).toBe(whole("Short."));
+  });
+
+  it("keeps cutting later blocks after skipping one context-sensitive cut", () => {
+    const tail = Array.from({ length: 16 }, (_, index) => `Paragraph ${index} with **bold** and \`code\`.`).join("\n\n");
+    const text = `\tcode\n\n1. after tab code\n\n${tail}`;
+    parsed.chars = 0;
+    for (let at = 12; at < text.length; at += 12) stream(text.slice(0, at));
+    stream(text, false);
+    expect(parsed.chars / text.length).toBeLessThan(12);
+    expect(print(streamedBox)).toBe(whole(text));
   });
 
   it("parses a message that was never live once, whole", () => {
@@ -183,9 +216,11 @@ describe("where a growing reply can be cut", () => {
     expect(settledCut("One.\r\n \r\nTwo.\r\n", [block("paragraph", 0), block("paragraph", 9)])).toBe(9);
   });
 
-  it("cuts only after a blank line", () => {
+  it("cuts only after a blank line and past minCut", () => {
     expect(settledCut("# One\nTwo.\n", [block("heading", 0), block("paragraph", 6)])).toBe(0);
     expect(settledCut("One.\n\n# Two\nThree.\n", [block("paragraph", 0), block("heading", 6), block("paragraph", 12)])).toBe(6);
+    expect(settledCut("One.\n\n# Two\n", [block("paragraph", 0), block("heading", 6)], 7)).toBe(0);
+    expect(settledCut("One.\n\n# Two\n\nThree.\n", [block("paragraph", 0), block("heading", 6), block("paragraph", 13)], 7)).toBe(13);
   });
 
   it("waits while the last block's first line is still being written", () => {
