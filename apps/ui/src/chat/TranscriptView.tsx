@@ -1,5 +1,5 @@
 import {
-  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, type TouchEvent, type UIEvent, type WheelEvent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -193,6 +193,82 @@ const markdownComponents: Options["components"] = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   table: ({ children }) => <div className="project-chat-table-wrap"><table>{children}</table></div>,
 };
+
+/** The part of a parsed Markdown node this file reads. */
+export interface MarkdownBlock { type: string; position?: { start: { offset?: number } } | undefined; children?: MarkdownBlock[] }
+
+const hasDefinition = (blocks: readonly MarkdownBlock[]): boolean => blocks.some((block) =>
+  block.type === "definition" || block.type === "footnoteDefinition" || hasDefinition(block.children ?? []));
+
+/**
+ * Where a reply that is still being written can be cut in two so that parsing the halves separately draws what
+ * parsing it whole draws: the start of the line its last top-level block begins on, given the blocks one parse of
+ * `text` found. 0 is no cut yet; null is never, for this text.
+ *
+ * Everything before the last block is closed: more text cannot change it. The last block counts only once its
+ * first line has ended, because a line still being written can turn out to continue the block before it
+ * ("2" after a numbered list is a paragraph, "2. " is the list's next item). The cut is only made after a blank
+ * line: a line that directly follows another can be read as its continuation once more text arrives. A link or
+ * footnote definition reaches across blocks, so a reply that has one is never cut.
+ */
+export function settledCut(text: string, blocks: readonly MarkdownBlock[]): number | null {
+  if (hasDefinition(blocks)) return null;
+  for (let index = blocks.length - 1; index > 0; index--) {
+    const offset = blocks[index]!.position?.start.offset;
+    if (offset === undefined) return 0;
+    if (text.indexOf("\n", offset) === -1) continue;
+    const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
+    if (/\n[ \t]*\r?\n$/.test(text.slice(Math.max(0, lineStart - 200), lineStart))) return lineStart;
+  }
+  return 0;
+}
+
+/** One separately parsed stretch of a reply. A stretch that may still be cut reports the blocks its parse found. */
+const MarkdownPiece = memo(function MarkdownPiece({ text, onParsed }: {
+  text: string;
+  onParsed?: ((text: string, blocks: readonly MarkdownBlock[]) => void) | undefined;
+}) {
+  const blocks = useRef<readonly MarkdownBlock[]>([]);
+  const reportingPlugins = useMemo<NonNullable<Options["remarkPlugins"]>>(() => [
+    ...remarkPlugins,
+    () => (tree: { children: MarkdownBlock[] }) => { blocks.current = tree.children; },
+  ], []);
+  useLayoutEffect(() => { onParsed?.(text, blocks.current); });
+  return <Markdown remarkPlugins={onParsed ? reportingPlugins : remarkPlugins} skipHtml components={markdownComponents}>{text}</Markdown>;
+});
+
+interface SettledMarkdown { prefix: string; pieces: readonly string[]; whole: boolean }
+const NOTHING_SETTLED: SettledMarkdown = { prefix: "", pieces: [], whole: false };
+
+/**
+ * A reply's Markdown. A finished reply is parsed once, whole. While one is being written (`live`), the blocks that
+ * can no longer change are set aside as pieces that are not parsed again, so each frame parses only the block
+ * still growing instead of the whole reply. The pieces stay when the reply ends: redrawing it whole would freeze
+ * the page for as long as the reply is long, to draw the same thing.
+ */
+export function MessageMarkdown({ text, live }: { text: string; live: boolean }) {
+  const [held, setHeld] = useState(NOTHING_SETTLED);
+  // Text that no longer starts with what was set aside is another text: start again.
+  const settled = held.whole || (text.length > held.prefix.length && text.startsWith(held.prefix)) ? held : NOTHING_SETTLED;
+  const tail = text.slice(settled.prefix.length);
+  const onParsed = useCallback((parsed: string, blocks: readonly MarkdownBlock[]) => {
+    const cut = settledCut(parsed, blocks);
+    if (cut === null) setHeld({ prefix: "", pieces: [], whole: true });
+    // A piece is kept without its last line break. A code fence left open inside a list item or quote is closed
+    // by the block that follows, and the parser then leaves out the last line break before that block; at the
+    // end of a text it keeps it.
+    else if (cut > 0) setHeld({ prefix: settled.prefix + parsed.slice(0, cut), pieces: [...settled.pieces, parsed.slice(0, cut).replace(/\r?\n$/, "")], whole: false });
+  }, [settled]);
+  const cutting = !settled.whole && (live || settled.pieces.length > 0);
+  // Every piece is drawn the same way, so the one still growing keeps its elements when it is set aside. The
+  // line break is the one a whole parse puts between two blocks.
+  return [...settled.pieces, tail].map((piece, index, all) => (
+    <Fragment key={index}>
+      {index > 0 && "\n"}
+      <MarkdownPiece text={piece} onParsed={cutting && index === all.length - 1 ? onParsed : undefined} />
+    </Fragment>
+  ));
+}
 
 export function FirstMessageSent({
   text,
@@ -577,9 +653,8 @@ export const MessageRow = memo(function MessageRow({
     if (streaming) scrollToTail();
   }, [streaming, visibleText, scrollToTail]);
 
-  const markdown = useMemo(() => role === "assistant" && (
-    <Markdown remarkPlugins={remarkPlugins} skipHtml components={markdownComponents}>{visibleText}</Markdown>
-  ), [role, visibleText]);
+  const live = Boolean(streaming);
+  const markdown = useMemo(() => role === "assistant" && <MessageMarkdown text={visibleText} live={live} />, [role, visibleText, live]);
 
   if (role === "notice") {
     if (reviewer) {

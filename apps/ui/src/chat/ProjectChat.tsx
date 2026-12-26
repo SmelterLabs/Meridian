@@ -37,7 +37,7 @@ import {
 } from "./projectChatAttention";
 import { createNeedsYouDingTracker, needsYouStates } from "./needsYou";
 import { getDingEnabled, playDing } from "../sound/ding";
-import { extractSubagents, type LiveSubagent } from "./subagents";
+import { extractSubagents, sameSubagents, type LiveSubagent } from "./subagents";
 import { AddProjectDialog } from "./AddProjectDialog";
 import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
 import { TaskDetailsDrawer, type DetailsArrival, type LiveRowChecks } from "./DetailsRail";
@@ -2245,10 +2245,14 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     }
     return null;
   }, [state.messages]);
-  const liveSubagents = useMemo(
-    () => extractSubagents(state.messages, turnId !== null),
-    [state.messages, turnId],
-  );
+  // Every chunk of a reply is a new list of messages, and the list goes up to the page, which draws the sidebar
+  // and rails again when it changes: hand up the same list for as long as it says the same thing.
+  const heldSubagents = useRef<LiveSubagent[]>([]);
+  const liveSubagents = useMemo(() => {
+    const next = extractSubagents(state.messages, turnId !== null);
+    if (!sameSubagents(heldSubagents.current, next)) heldSubagents.current = next;
+    return heldSubagents.current;
+  }, [state.messages, turnId]);
   useEffect(() => {
     if (state.models.length) onModels?.(state.models, state.model, state.effort);
   }, [onModels, state.models, state.model, state.effort]);

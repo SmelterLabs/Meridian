@@ -162,3 +162,12 @@ export function extractSubagents(
 
   return [...running, ...finished];
 }
+
+/** Whether two lists show the same subagents, in the same order. */
+export function sameSubagents(a: readonly LiveSubagent[], b: readonly LiveSubagent[]): boolean {
+  return a.length === b.length && a.every((item, index) => {
+    const other = b[index]!;
+    return item.id === other.id && item.name === other.name && item.summary === other.summary
+      && item.detail === other.detail && item.status === other.status;
+  });
+}
