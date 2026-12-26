@@ -1441,6 +1441,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           arrival={phone ? detailsArrival : null}
           onNextStep={phone ? setDetailsStep : undefined}
           runRecommendedRef={runRecommendedRef}
+          onPlanUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
           onInsertComposerText={handleInsertComposerText}
           onReviewSummaryChange={handleTaskReviewSummaryChange}
           onRevertCompleted={handleRevertCompleted}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSy
 import type { ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
+import { usePlanActions } from "./PlanActions";
 import { PlanGapCallout, planGap, planGapConfirm, stalledPlanGap } from "./planGap";
 import { CommitBlockedCallout, isCommitFailure, nothingCommitted } from "./commitBlocked";
 import { OFF_BRANCH_DISABLED, OffBranchCallout, OutsideMergeCallout } from "./taskBranch";
@@ -174,7 +175,7 @@ export interface DetailsArrival {
 
 export type LiveRowChecks = Pick<ChatSessionSummary, "pr" | "suggestedLane" | "reviewLaneOverride" | "hasUncommitted" | "hasLocalConflicts" | "offBranch">;
 
-export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, phone = false, arrival = null, onNextStep, runRecommendedRef, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onClose }: {
+export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, phone = false, arrival = null, onNextStep, runRecommendedRef, onPlanUpdated, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onClose }: {
   project: RegisteredProject;
   sessionId: string;
   /** The task's row from the list: what it offers to do with its pull request. None for the project chat. */
@@ -195,6 +196,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   onNextStep?: ((facts: DetailsStepFacts) => void) | undefined;
   /** Filled with a function that presses the recommended button: the same click as a finger on it. */
   runRecommendedRef?: MutableRefObject<(() => boolean) | null> | undefined;
+  onPlanUpdated?: (updated: ChatSessionSummary) => void;
   onInsertComposerText?: ((text: string, reviewId?: string) => void) | undefined;
   onReviewSummaryChange?: ((projectKey: string, sessionId: string, summary: TaskReviewSummary | null, checks?: LiveRowChecks) => void) | undefined;
   onRevertCompleted?: ((result: ProjectChatPrRevertResponse) => void) | undefined;
@@ -418,7 +420,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   // Steps the plan has not finished: named beside the pull request buttons, and asked about before they act.
   const planIncomplete = task && !isMerged ? planGap(task.plan, task.draft) : null;
   const planStalled = stalledPlanGap(planIncomplete);
-  const recommendation = task && !planInProgress && !(pr?.state === "open" && pr.mergeError && !pr.conflicted) && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
+  const mergeRefused = Boolean(pr?.state === "open" && pr.mergeError && !pr.conflicted);
+  const planActions = usePlanActions(project.key, sessionId, planStalled ? task?.plan : undefined, !canAct || !!offBranch, onPlanUpdated);
+  const recommendPlan = !!planActions.primary && !commitFailure && !mergeRefused && !offBranch;
+  const recommendation = task && !planInProgress && !planIncomplete && !mergeRefused && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
     ? recommendForTask({
       commits: task.commits,
       lane: currentLive.lane,
@@ -505,9 +510,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   // The pull request buttons act on the branch through the copy, so they wait until the copy is back on it.
   const canShip = canAct && !offBranch;
   const shipTitle = offBranch ? OFF_BRANCH_DISABLED : undefined;
-  const recommendsMerge = !advisory && recommendation?.action === "ship_merge" && !recommendation.blocked;
+  const mergeBlocked = planIncomplete || planInProgress || commitFailure || offBranch || mergeRefused;
+  const recommendsMerge = !mergeBlocked && !advisory && recommendation?.action === "ship_merge" && !recommendation.blocked;
   // With a recommendation pointing elsewhere, the merge button steps back to a plain button.
-  const mergeBtnClass = !recommendation || recommendsMerge
+  const mergeBtnClass = !mergeBlocked && (!recommendation || recommendsMerge)
     ? "project-chat-pill-btn project-chat-pr-primary"
     : "project-chat-pill-btn";
   const recSection = recommendation ? recommendationSection(recommendation.action, Boolean(offBranch)) : null;
@@ -520,15 +526,18 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
 
   // The section that holds what the person is asked to press. It is shown open whatever the saved fold says
   // (`RightRailSectionStack`), so a recommended button is never inside a folded section.
-  const mergeRefused = Boolean(pr?.state === "open" && pr.mergeError && !pr.conflicted);
   const actionSection: DetailsSection | null = !task || isMerged ? null
     // A commit that waits for the person's OK, or was refused, and a refused merge are answered in Pull Request.
-    : commitFailure || mergeRefused ? "pr"
+    : commitFailure || mergeRefused || planStalled ? "pr"
     // An approval with warnings offers its ship button in the Review section, beside the warnings.
     : recommendation ? (advisory ? "review" : recSection)
     : null;
+  const actionKey = commitFailure ? `commit:${commitFailure.at}`
+    : mergeRefused ? "merge-refused"
+    : planStalled ? `plan:${task?.plan?.state}:${task?.plan?.currentStepIndex}`
+    : recommendation?.action;
   const openForKey = actionSection
-    ? [sessionKey, recommendation?.action ?? (commitFailure ? `commit:${commitFailure.at}` : "merge-refused"), recommendation?.blocked ? 1 : 0, effectiveReviewSummary?.id ?? "", taskStatusData?.headSha ?? ""].join("|")
+    ? [sessionKey, actionKey, recommendation?.blocked ? 1 : 0, effectiveReviewSummary?.id ?? "", taskStatusData?.headSha ?? ""].join("|")
     : null;
   // A recommendation is briefly absent while the task is read again. The section stays open through that,
   // or it would fold and open again with every commit.
@@ -610,7 +619,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     recommendation: recommendation ? { action: recommendation.action, label: recommendation.label, blocked: Boolean(recommendation.blocked) } : null,
     section: actionSection,
     button: recommendedButton,
-    busy: actingLabel,
+    busy: actingLabel ?? planActions.busyLabel,
+    planAction: recommendPlan ? planActions.primary : undefined,
+    planError: planActions.error,
     resolving: Boolean(resolving),
   };
   const stepFactsKey = JSON.stringify(stepFacts);
@@ -990,7 +1001,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 />
               )}
               {outsideMerge && <OutsideMergeCallout gap={outsideMerge} />}
-              {planStalled && <PlanGapCallout gap={planStalled} />}
+              {planStalled && task?.plan && <PlanGapCallout gap={planStalled} plan={task.plan} actions={planActions} recommend={recommendPlan} />}
               {!planInProgress && !advisory && !hasUncommitted && progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
               )}
@@ -1230,6 +1241,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           project={project.key}
           session={sessionId}
           task={task}
+          planActions={planActions}
           merged={isMerged}
           hasUncommitted={hasUncommitted}
           commitFailure={commitFailure}

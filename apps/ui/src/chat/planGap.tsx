@@ -1,4 +1,5 @@
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
+import { PlanButtons, type PlanActions } from "./PlanActions";
 import type { ConfirmOptions } from "../components/ConfirmDialog";
 
 /** What a Grouped Plan Run still owes its branch: every step that is not done or skipped. */
@@ -120,15 +121,37 @@ export function planGapConfirm(gap: PlanGap, action: PlanGapAction): ConfirmOpti
 }
 
 /** The incomplete-plan warning in the Pull Request card. */
-export function PlanGapCallout({ gap }: { gap: PlanGap }) {
+export function PlanGapCallout({ gap, plan, actions, recommend }: {
+  gap: PlanGap; plan: TaskPlanRun; actions: PlanActions; recommend: boolean;
+}) {
+  const index = plan.currentStepIndex;
+  const step = plan.steps[index];
+  const reason = step?.error?.trim();
   return (
-    <div className="project-chat-pr-conflict" role="alert" data-testid="pr-plan-incomplete">
+    <div className="project-chat-pr-conflict plan-recovery" role="alert" data-testid="pr-plan-incomplete">
       <div className="project-chat-pr-conflict-head">
         <span className="project-chat-conflict-badge" aria-hidden="true">!</span>
         <div className="project-chat-pr-conflict-summary">
           <span>{planGapSentence(gap, "merge")}</span>
         </div>
       </div>
+      {actions.primary && step && (
+        <div>
+          <strong>Step {index + 1}/{gap.total} · {step.title}</strong>
+          {reason && <div title={reason}>{reason.length > 180 ? reason.slice(0, 179) + "…" : reason}</div>}
+        </div>
+      )}
+      <PlanRecovery actions={actions} recommend={recommend} />
     </div>
+  );
+}
+
+export function PlanRecovery({ actions, recommend }: { actions: PlanActions; recommend?: boolean }) {
+  if (!actions.primary) return null;
+  return (
+    <>
+      <div className="plan-recovery-actions"><PlanButtons actions={actions} recommend={!!recommend} /></div>
+      {actions.error && <div role="alert">{actions.error}</div>}
+    </>
   );
 }

@@ -243,6 +243,22 @@ describe("Details on a phone", () => {
 });
 
 describe("the bar's button is the Details button", () => {
+  it("opens a folded Pull Request and retries the failed step from the phone", async () => {
+    storage.set(RIGHT_PANEL_SECTIONS_KEY, JSON.stringify({ collapsed: { pr: true }, weights: {} }));
+    const task = makeTask({ plan: { state: "failed", currentStepIndex: 1, steps: [
+      { id: "1", title: "Schema", prompt: "Schema", status: "done" },
+      { id: "2", title: "Cart", prompt: "Cart", status: "failed" },
+    ] } });
+    const retry = vi.spyOn(chatClient, "retryPlanStep").mockResolvedValue(makeTask({ running: true }));
+    const facts: DetailsStepFacts[] = [];
+    const runRef: MutableRefObject<(() => boolean) | null> = { current: null };
+    await drawer(task, makeStatus(), null, { phone: true, onNextStep: next => facts.push(next), runRef });
+    expect(folded("pr")).toBe(false);
+    expect(phoneNextStep({ row: task, details: facts.at(-1)! })).toMatchObject({ kind: "action", label: "Retry step" });
+    await act(async () => { expect(runRef.current!()).toBe(true); });
+    expect(retry).toHaveBeenCalledExactlyOnceWith("demo", "sess-1");
+  });
+
   it("reports the recommendation and presses Ship & Merge through the same code", async () => {
     const ship = vi.spyOn(chatClient, "shipChatPullRequest").mockResolvedValue(undefined);
     const facts: DetailsStepFacts[] = [];
@@ -297,10 +313,13 @@ describe("the bar's button is the Details button", () => {
         { id: "2", title: "Write notes", prompt: "Notes.", status: "pending" as const },
       ],
     };
-    // A completed plan state with a step left is how the cockpit's plan check is reached with a recommendation.
+    // The unfinished step takes precedence even when the stored state says completed.
     const task = makeTask({ latestReview: summaryOf(run()), plan: { ...plan, state: "completed" as const } });
     await drawer(task, makeStatus(), run(), { phone: true, runRef });
-    await act(async () => { runRef.current!(); });
+    expect(runRef.current!()).toBe(false);
+    const override = byTestId("pr-ship-btn");
+    expect(override.getAttribute("class")).toBe("project-chat-pill-btn");
+    await act(async () => click(override));
     await flush();
     expect(ship).not.toHaveBeenCalled();
     expect(findOptional(container.ownerDocument.body, (node) => node.getAttribute("role") === "dialog" || node.getAttribute("role") === "alertdialog")).toBeDefined();

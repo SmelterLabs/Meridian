@@ -142,6 +142,12 @@ With `planSteps=1` the chat stream also carries `ProjectChatPlanStepEvent` lines
 is never sent them. `GET /project-chat/plan/step?project&session&step=N` reads one step in full
 (`TaskPlanStepLog`).
 
+The progress track and the Pull Request and Review warnings use the same [plan commands](../apps/ui/src/chat/PlanActions.tsx).
+A failed or blocked step offers retry, mark done and skip. A paused plan offers resume and skip.
+Resume and Start plan both call `POST /project-chat/plan/start`. The other commands use
+`/project-chat/plan/retry`, `/project-chat/plan/done` and `/project-chat/plan/skip`.
+The returned session updates the task row. The phone bar invokes the recommended Pull Request control.
+
 The snapshot also carries `context`, the session's latest context reading (`ProjectChatContextUsage`, or
 `null` when its CLI has reported none). With `context=1` the stream is sent a `context` event each time the
 reading changes, which can be once per model request during a turn. A reading that stops describing the

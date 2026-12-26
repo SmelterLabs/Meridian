@@ -398,7 +398,7 @@ const SESSIONS = [
       state: "failed", currentStepIndex: 1,
       steps: [
         { id: "1a", title: "Coupon model", prompt: "Coupon model.", status: "done", dependsOn: [] },
-        { id: "1b", title: "Apply at checkout", prompt: "Apply at checkout.", status: "failed", dependsOn: [], error: "Merge conflict in src/checkout/Checkout.tsx" },
+        { id: "1b", title: "Apply at checkout", prompt: "Apply at checkout.", status: "failed", dependsOn: [], error: "Merge conflict in src/checkout/Checkout.tsx while applying the discount to the order total. Resolve the conflicting changes before retrying." },
         { id: "1c", title: "Coupon admin", prompt: "Coupon admin.", status: "done", dependsOn: [] },
         { id: "1d", title: "Expiry rules", prompt: "Expiry rules.", status: "done", dependsOn: [] },
       ],
@@ -2614,6 +2614,16 @@ export const SHOTS = [
     },
   },
   {
+    file: "phone-plan-recovery.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Coupons at checkout");
+      await expectStepBar(page, { kind: "action", label: "Retry step", details: true });
+    },
+  },
+  {
     // A plan with a step that failed: the track offers Retry, Mark done and Skip, and Details says the branch is short a step.
     file: "10-plan-incomplete.png",
     async prepare(page) {
@@ -2624,6 +2634,18 @@ export const SHOTS = [
       if (!words.includes("Plan incomplete (3/4): 1 step failed")) throw new Error(`The pull request warning reads "${words}".`);
       const actions = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions button")].map((el) => el.textContent.trim()).join(", ")`);
       if (actions !== "Retry step, Mark done, Skip step") throw new Error(`The failed plan offers "${actions}".`);
+      const recovery = await page.evaluate(`[...document.querySelectorAll(".plan-recovery-actions")].map(group =>
+        [...group.querySelectorAll("button")].map(button => button.textContent.trim()).join(", "))`);
+      if (recovery.length !== 2 || recovery.some(labels => labels !== actions)) throw new Error("Plan controls differ between cards.");
+      if (await page.evaluate(`Boolean(document.querySelector("[data-testid='pr-ship-btn'].project-chat-pr-primary"))`)) throw new Error("Ship is highlighted.");
+      const wraps = await page.evaluate(`[...document.querySelectorAll(".plan-track-step-retry, .plan-track-btn")].some(button => {
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        return range.getClientRects().length > 1 || getComputedStyle(button).flexShrink !== "0";
+      })`);
+      if (wraps) throw new Error("A plan button wraps or shrinks.");
+      const errorWrap = await page.evaluate(`getComputedStyle(document.querySelector(".plan-track-step-error")).overflowWrap`);
+      if (errorWrap !== "anywhere") throw new Error("Long step errors can overflow the row.");
     },
   },
   {
