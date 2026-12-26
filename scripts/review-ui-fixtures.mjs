@@ -128,6 +128,8 @@ const TASK_STEP_APPROVED = "task-order-tracking";
 const TASK_STEP_CONFLICT = "task-tax-by-region";
 const TASK_STEP_WAITING = "task-shipping-estimates";
 const TASK_STEP_REVIEWING = "task-barcode-scanner";
+// Findings were sent and the turn that carried them failed: nothing was worked on, and the step is to send again.
+const TASK_STEP_UNWORKED = "task-gift-balance";
 
 const AUTOMATION_OFF = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" };
 const AUTOMATION_ALL = { ...AUTOMATION_OFF, autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "on", autoMerge: "on" };
@@ -335,6 +337,19 @@ const STEP_FINDINGS_SUMMARY = {
   verdict: "changes_requested", findingCount: 2, blockerCount: 2, warningCount: 0, nitCount: 0, round: 1,
   stale: false, finishedAt: STEP_FINDINGS_RUN.finishedAt,
 };
+const STEP_UNWORKED_STANDING = { state: "stopped", at: ago(4), how: "failed", cause: "the tool exited before it answered (exit code 1)" };
+const STEP_UNWORKED_RUN = {
+  ...STEP_FINDINGS_RUN, id: "review-gift-1",
+  summary: "The balance shows, but a card that has run out still reads as usable.",
+  findings: [
+    { severity: "blocker", file: "src/giftcards/Balance.tsx", line: 22, title: "An empty card still says it can be used", detail: "Show a card with nothing left as used up, and refuse it at checkout." },
+  ],
+  sentBackAt: STEP_UNWORKED_STANDING.at, sentBackMessageId: "gc-4",
+};
+const STEP_UNWORKED_SUMMARY = {
+  ...STEP_FINDINGS_SUMMARY, id: STEP_UNWORKED_RUN.id, findingCount: 1, blockerCount: 1,
+  sentBackAt: STEP_UNWORKED_STANDING.at, sentBackCommit: STEP_UNWORKED_RUN.commitSha, sendBack: STEP_UNWORKED_STANDING,
+};
 const STEP_APPROVED_RUN = {
   id: "review-tracking-1", revision: 1, round: 1, commitSha: REVIEW_RUN.commitSha,
   model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
@@ -352,8 +367,9 @@ const STEP_REVIEWING_RUN = { ...STEP_APPROVED_RUN, id: "review-barcode-1", statu
 const STEP_RUNS = {
   [TASK_STEP_FINDINGS]: STEP_FINDINGS_RUN, [TASK_STEP_APPROVED]: STEP_APPROVED_RUN,
   [TASK_STEP_CONFLICT]: STEP_CONFLICT_RUN, [TASK_STEP_REVIEWING]: STEP_REVIEWING_RUN,
+  [TASK_STEP_UNWORKED]: STEP_UNWORKED_RUN,
 };
-const STEP_TASKS = [TASK_STEP_UNREVIEWED, TASK_STEP_FINDINGS, TASK_STEP_APPROVED, TASK_STEP_CONFLICT, TASK_STEP_WAITING, TASK_STEP_REVIEWING];
+const STEP_TASKS = [TASK_STEP_UNREVIEWED, TASK_STEP_FINDINGS, TASK_STEP_APPROVED, TASK_STEP_CONFLICT, TASK_STEP_WAITING, TASK_STEP_REVIEWING, TASK_STEP_UNWORKED];
 
 const REVIEW_SUMMARY = {
   id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
@@ -450,6 +466,10 @@ const SESSIONS = [
   }),
   session(TASK_STEP_UNREVIEWED, "Search suggestions", { commits: 2, lastCommitModel: MODELS[0].id, lastTurnAt: ago(5) }),
   session(TASK_STEP_FINDINGS, "Promo banner", { commits: 2, lastCommitModel: MODELS[0].id, latestReview: STEP_FINDINGS_SUMMARY, lastTurnAt: ago(11) }),
+  session(TASK_STEP_UNWORKED, "Gift card balance", {
+    commits: 2, lastCommitModel: MODELS[0].id, latestReview: STEP_UNWORKED_SUMMARY, lastTurnAt: ago(4),
+    lastTurn: { outcome: "failed", at: ago(4), failure: STEP_UNWORKED_STANDING.cause },
+  }),
   session(TASK_STEP_APPROVED, "Order tracking link", { commits: 2, lastCommitModel: MODELS[0].id, latestReview: stepSummary(STEP_APPROVED_RUN), lastTurnAt: ago(10) }),
   session(TASK_STEP_CONFLICT, "Tax by region", {
     commits: 3, lastCommitModel: MODELS[0].id, latestReview: stepSummary(STEP_CONFLICT_RUN), lastTurnAt: ago(13),
@@ -519,6 +539,12 @@ const stepTalk = (key, asked, answered) => [
 const TRANSCRIPTS = {
   [TASK_STEP_UNREVIEWED]: [...stepTalk("ss", "Suggest products as the shopper types in the search box.", "Suggestions appear after two letters, from the product names and categories, and the arrow keys move through them.\n\nThe list is capped at eight and closes on Escape."), { id: "ss-3", role: "notice", text: "Committed 4 files." }],
   [TASK_STEP_FINDINGS]: [...stepTalk("pb", "Show a banner for the spring promotion at the top of the shop.", "The banner is in, with the promotion's dates read from the shop settings and a button to dismiss it."), { id: "pb-3", role: "notice", text: "Committed 3 files." }],
+  [TASK_STEP_UNWORKED]: [
+    ...stepTalk("gc", "Show a gift card's balance on the account page.", "The account page lists each gift card with what is left on it."),
+    { id: "gc-3", role: "notice", text: "Committed 3 files." },
+    { id: "gc-4", role: "user", reviewId: STEP_UNWORKED_RUN.id, status: "interrupted", text: "Review findings to fix:\n\n1. Blocker · src/giftcards/Balance.tsx:22 · An empty card still says it can be used\nShow a card with nothing left as used up, and refuse it at checkout." },
+    { id: "gc-5", role: "notice", text: "The task stopped: the tool exited before it answered (exit code 1)." },
+  ],
   [TASK_STEP_APPROVED]: [...stepTalk("ot", "Add a tracking link to the order page.", "The order page links to the carrier's tracking page. An order that has not shipped says so in place of the link."), { id: "ot-3", role: "notice", text: "Committed 2 files." }],
   [TASK_STEP_CONFLICT]: [...stepTalk("tr", "Work out tax by the shopper's region.", "Tax is looked up by region and shown on its own line in the order summary."), { id: "tr-3", role: "notice", text: "Committed 5 files." }],
   [TASK_STEP_WAITING]: stepTalk("se", "Show a shipping estimate on the product page.", "I can show an estimate from the parcel's weight and the shopper's postcode, but the shop has two carriers set up and their rates differ.\n\nWhich carrier's rates should the estimate use?"),
@@ -680,6 +706,7 @@ function reviewSnapshot(id) {
       : id === TASK_REVIEW_MOVED_ON ? [MOVED_ON_RUN] : id === TASK_REVIEW_LOOSE ? [LOOSE_RUN]
       : AUTO_APPROVED_TASKS.includes(id) ? [AUTO_APPROVED_RUN]
       : id === TASK_AUTO_REVIEWING ? [{ ...AUTO_APPROVED_RUN, id: "review-notes-1", status: "running", verdict: null, summary: "", finishedAt: null }] : [],
+    ...(id === TASK_STEP_UNWORKED ? { sendBack: STEP_UNWORKED_STANDING } : {}),
     suggestedModel: MODELS[1].id,
     authorModel: MODELS[0].id,
     headSha: ui ? UI_HEAD : reviewed || PLAIN_TASKS.includes(id) ? REVIEW_RUN.commitSha : null,
@@ -1558,6 +1585,23 @@ async function expectBadges(page, { details }) {
   if (!/tasks? needs? you/.test(seen.said)) throw new Error(`The Tasks badge has no words for a screen reader: ${seen.said}.`);
 }
 
+/** Details says the findings were not worked on, offers sending them again, and does not lead with a merge. */
+async function expectNotWorkedOn(page) {
+  const seen = await page.evaluate(`(() => {
+    const send = document.querySelector("[data-testid='review-lifecycle-send-back-btn']");
+    const merge = [...document.querySelectorAll("[data-testid='pr-ship-btn'], [data-testid='pr-merge-btn']")];
+    return {
+      send: send?.textContent.trim() ?? "", disabled: Boolean(send?.disabled),
+      details: document.querySelector(".project-chat-details")?.textContent ?? "",
+      primaryMerge: merge.some((el) => /primary/.test(el.className)),
+    };
+  })()`);
+  if (seen.send !== "Send findings again" || seen.disabled) throw new Error(`The send button reads "${seen.send}"${seen.disabled ? " and is disabled" : ""}.`);
+  if (!seen.details.includes("Findings not worked on · 1 blocker open")) throw new Error("Details does not say the findings were not worked on.");
+  if (!seen.details.includes("exit code 1")) throw new Error("Details does not say why the task stopped.");
+  if (seen.primaryMerge) throw new Error("A merge button is styled as the next step over an open blocker.");
+}
+
 /** Arrived in Details: it is the pane on screen, and this button can be pressed without scrolling or opening anything. */
 async function expectArrival(page, buttonSelector, section) {
   await page.waitFor(buttonSelector);
@@ -2284,6 +2328,44 @@ export const SHOTS = [
       const draft = await page.evaluate(`document.querySelector(".project-chat-shell textarea[aria-label='Message']").value`);
       if (!draft.includes("The banner ignores the end date")) throw new Error(`The message box holds "${draft.slice(0, 120)}".`);
       await onePhonePane(page, ".project-chat-shell");
+    },
+  },
+  {
+    // Findings that were sent and not worked on: the turn that carried them failed. The row, the bar and
+    // Details say so in amber, with the blocker still counted, and the one step is to send them again.
+    file: "64-phone-step-findings-not-worked-on.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Gift card balance");
+      await expectArrival(page, "[data-testid='review-lifecycle-send-back-btn']", "review");
+      await expectNotWorkedOn(page);
+      await tapPhoneTab(page, "Chat");
+      await expectStepBar(page, { kind: "action", words: "Stopped · 1 blocker · send again", label: "Send findings again", tone: "attention" });
+      await tapPhoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await expectBadges(page, { details: true });
+      await tapPhoneTab(page, "Chat");
+      await page.tap("[data-testid='phone-next-step-action']");
+      await page.settle();
+      const draft = await page.evaluate(`document.querySelector(".project-chat-shell textarea[aria-label='Message']").value`);
+      if (!draft.includes("An empty card still says it can be used")) throw new Error(`The message box holds "${draft.slice(0, 120)}".`);
+      await onePhonePane(page, ".project-chat-shell");
+    },
+  },
+  {
+    // The same task above phone width: the row, the lifecycle line and the Pull Request section agree.
+    file: "65-findings-not-worked-on.png",
+    async prepare(page) {
+      await openTask(page, "Gift card balance");
+      await page.waitFor("[data-testid='review-lifecycle-send-back-btn']");
+      await page.settle();
+      await expectNotWorkedOn(page);
+      const row = await page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
+        .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Gift card balance")?.textContent ?? ""`);
+      if (!row.includes("Stopped · 1 blocker · send again")) throw new Error(`The task's row reads "${row}".`);
     },
   },
   {

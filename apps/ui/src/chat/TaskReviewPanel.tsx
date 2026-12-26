@@ -10,7 +10,7 @@ import type {
   TaskReviewStreamEvent,
   TaskReviewSummary,
 } from "../../../../shared/contracts/review";
-import { reviewSendBackHeader, verdictLabel } from "../../../../shared/review-recommendation.js";
+import { reviewSendBackHeader, SEND_BACK_IDLE_REASON, sendBackStoppedReason, verdictLabel } from "../../../../shared/review-recommendation.js";
 import { reviewChangedDuringSentence, taskWorkingReason } from "../../../../shared/review-coverage.js";
 import { providerDisplayName } from "../../../../shared/model-display.js";
 import {
@@ -53,6 +53,7 @@ import {
 import {
   RecommendationLine,
   recommendForTask,
+  SEND_AGAIN_LABEL,
   type DecisionCardActions,
   type ReviewEvidence,
   type ReviewRoundLead,
@@ -119,6 +120,8 @@ export function describeFindingsPill(findings: readonly TaskReviewFinding[]): Fi
 export type ReviewLifecycleStage =
   | "running"
   | "sent_back"
+  /** Sent, and the turn that carried the findings failed or was stopped: they can be sent again. */
+  | "sent_back_stopped"
   | "fixes_ready"
   | "replied_no_commits"
   | "ready_to_rereview"
@@ -245,6 +248,39 @@ export function describeReviewLifecycle(
         round,
         title: "Task replied (no new commits)",
         detail: "Check the task reply against the open findings.",
+        commitSha: (latest.sentBackCommit ?? latest.commitSha).slice(0, 7),
+        showRerun: true,
+        rerunLabel: "Review updates",
+        showSendBack: false,
+        superseded: false,
+      };
+    }
+
+    // How the hand-off stands is the Bridge's own reading, for exactly this send. At rest with the findings
+    // still open is said in amber with the blocker named: a grey "sent back" read as "nothing to do".
+    const standing = snapshot?.sendBack?.at === latest.sentBackAt ? snapshot.sendBack : undefined;
+    const open = counts.blockerCount > 0 ? ` · ${countNoun(counts.blockerCount, "blocker")} open` : "";
+    if (standing?.state === "stopped" && !snapshot?.stale) {
+      return {
+        stage: "sent_back_stopped",
+        tone: "warn",
+        round,
+        title: `Findings not worked on${open}`,
+        detail: sendBackStoppedReason(standing),
+        commitSha: (latest.sentBackCommit ?? latest.commitSha).slice(0, 7),
+        showRerun: false,
+        rerunLabel: "Re-review",
+        showSendBack: true,
+        superseded: false,
+      };
+    }
+    if (standing?.state === "idle") {
+      return {
+        stage: "replied_no_commits",
+        tone: "warn",
+        round,
+        title: `No fix committed${open}`,
+        detail: SEND_BACK_IDLE_REASON,
         commitSha: (latest.sentBackCommit ?? latest.commitSha).slice(0, 7),
         showRerun: true,
         rerunLabel: "Review updates",
@@ -1470,12 +1506,15 @@ export function TaskReviewPanel({
     headMismatch || loadError || snapshot.historyUnavailable || (pollAhead && (polled?.id !== latestRun?.id ||
       polled?.sentBackAt || polled?.followUpRunning || polled?.stale || polled?.verdict !== latestRun?.verdict)));
 
+  // The latest round's findings were sent and the task stopped before it worked on them: the send button is
+  // live again. The Bridge allows it in exactly this case and checks again when the message is sent.
+  const resendable = lifecycle?.stage === "sent_back_stopped";
   // Insertion only edits the draft. The committed chat message owns the handoff.
   const handleSendBack = useCallback((targetRun: TaskReviewRun) => {
     if (!isViewingLatest || sendUnavailable || !canSendRunFindings(targetRun) || targetRun.id !== latestRun?.id ||
-        targetRun.sentBackAt || snapshot?.stale || lifecycle?.superseded) return;
+        (targetRun.sentBackAt && !resendable) || snapshot?.stale || lifecycle?.superseded) return;
     onSendFindings?.(formatFindingsForTask(targetRun, previousCompletedRound(history, history.indexOf(targetRun))), targetRun.id);
-  }, [canSendRunFindings, onSendFindings, latestRun, snapshot?.stale, lifecycle?.superseded, isViewingLatest, sendUnavailable]);
+  }, [canSendRunFindings, onSendFindings, latestRun, snapshot?.stale, lifecycle?.superseded, isViewingLatest, sendUnavailable, resendable]);
 
   const openImage = useCallback((image: ShownImage) => setLightbox(image), []);
 
@@ -1491,7 +1530,7 @@ export function TaskReviewPanel({
   );
   const recommendsSend = Boolean(!recommendation?.blocked && recommendation?.action === "send_findings");
   const bannerShowsSend = Boolean(
-    lifecycle?.showSendBack && canSendLatestFindings && latestRun && !latestRun.sentBackAt,
+    lifecycle?.showSendBack && canSendLatestFindings && latestRun && (!latestRun.sentBackAt || resendable),
   );
 
   // Keep Stop above live activity and put the finished result before the next run's settings.
@@ -1852,7 +1891,7 @@ export function TaskReviewPanel({
                 </div>
               </div>
             )}
-            {!advisory && lifecycle.showSendBack && canSendLatestFindings && latestRun && !latestRun.sentBackAt && (
+            {!advisory && lifecycle.showSendBack && canSendLatestFindings && latestRun && (!latestRun.sentBackAt || resendable) && (
               <button
                 type="button"
                 className={demoteSend
@@ -1863,7 +1902,7 @@ export function TaskReviewPanel({
                 data-recommended={recommendsSend ? "true" : undefined}
                 disabled={sendUnavailable} onClick={() => void handleSendBack(latestRun)}
               >
-                Send findings to task
+                {resendable ? SEND_AGAIN_LABEL : "Send findings to task"}
               </button>
             )}
             {lifecycle.stage === "sent_back" && latestRun?.sentBackAt && (
@@ -2189,13 +2228,15 @@ export function TaskReviewPanel({
             )}
 
             {((canSendFindings && !(selectedRun.sentBackAt && isSupersededRun)) || canPostToPr || isPostedToPr) && (() => {
+              // Sent, and not open to be sent again.
+              const alreadySent = Boolean(selectedRun.sentBackAt && !(isViewingLatest && resendable));
               const showSend = Boolean(!(advisory && isViewingLatest) && canSendFindings && !(selectedRun.sentBackAt && isSupersededRun));
               const bannerOwnsPrimarySend = Boolean(
-                isViewingLatest && lifecycle?.showSendBack && !selectedRun.sentBackAt,
+                isViewingLatest && lifecycle?.showSendBack && !alreadySent,
               );
-              const sendSuperseded = Boolean(!selectedRun.sentBackAt && sendBlockedReason);
-              const sendDemoted = Boolean(selectedRun.sentBackAt || sendSuperseded || bannerOwnsPrimarySend || demoteSend);
-              const sendBtnClass = selectedRun.sentBackAt || sendSuperseded
+              const sendSuperseded = Boolean(!alreadySent && sendBlockedReason);
+              const sendDemoted = Boolean(alreadySent || sendSuperseded || bannerOwnsPrimarySend || demoteSend);
+              const sendBtnClass = alreadySent || sendSuperseded
                 ? "project-chat-pill-btn task-review-send-btn task-review-sent-back-btn"
                 : sendDemoted
                   ? "project-chat-pill-btn task-review-send-btn task-review-run-btn-secondary"
@@ -2213,18 +2254,18 @@ export function TaskReviewPanel({
                       className={sendBtnClass}
                       data-testid="review-send-findings-btn"
                       data-prominence={sendDemoted ? "secondary" : "primary"}
-                      data-recommended={recommendsSend && !bannerShowsSend && isViewingLatest && !selectedRun.sentBackAt && !sendSuperseded ? "true" : undefined}
-                      data-sent-back={selectedRun.sentBackAt ? "true" : undefined}
+                      data-recommended={recommendsSend && !bannerShowsSend && isViewingLatest && !alreadySent && !sendSuperseded ? "true" : undefined}
+                      data-sent-back={alreadySent ? "true" : undefined}
                       data-superseded-send={sendSuperseded ? "true" : undefined}
-                      disabled={Boolean(selectedRun.sentBackAt) || sendSuperseded || sendUnavailable}
+                      disabled={alreadySent || sendSuperseded || sendUnavailable}
                       title={sendTitle}
                       onClick={() => void handleSendBack(selectedRun)}
                     >
-                      {selectedRun.sentBackAt
+                      {alreadySent
                         ? "Sent back ✓"
                         : sendSuperseded
                           ? sendBlockedReason
-                          : "Send findings to task"}
+                          : selectedRun.sentBackAt ? SEND_AGAIN_LABEL : "Send findings to task"}
                     </button>
                   )}
                   {canPostToPr && openPr && (

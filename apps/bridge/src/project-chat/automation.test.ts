@@ -175,6 +175,32 @@ describe("chooseAutomaticAction: automatic review", () => {
     expect(choose({ settings, history: [sent] })).toEqual({ recommendation: null, choice: null });
   });
 
+  it("never sends findings a second time: a hand-off that was not worked on is a stop with its reason", () => {
+    const sendOn = on({ autoReview: "on", autoSendFindings: "blockers_and_warnings" });
+    const at = "2026-12-01T10:03:00.000Z";
+    const sent = run({ verdict: "changes_requested", findings: [blocker], sentBackAt: at });
+    // The turn that carried the findings failed: a person is told to send them again, automation stops.
+    expect(choose({
+      settings: sendOn, history: [sent], lastTurn: { outcome: "failed", at },
+      snapshot: { sendBack: { state: "stopped", at, how: "failed", cause: "The CLI went away" } },
+    })).toEqual({
+      recommendation: "send_findings",
+      choice: { kind: "stop", reason: "The task stopped before it worked on the findings: The CLI went away." },
+    });
+    // At rest with no commit and no reply: a stop that says so, not "ended without a verdict".
+    expect(choose({ settings: sendOn, history: [sent], snapshot: { sendBack: { state: "idle", at } } })).toEqual({
+      recommendation: "re_review",
+      choice: { kind: "stop", reason: "The task stopped working on the findings without a new commit." },
+    });
+    // Still working: nothing.
+    expect(choose({ settings: sendOn, history: [sent], snapshot: { sendBack: { state: "working", at } } }))
+      .toEqual({ recommendation: null, choice: null });
+    // With the settings off nothing is done in any of these states.
+    for (const sendBack of [{ state: "stopped" as const, at, how: "failed" as const }, { state: "idle" as const, at }]) {
+      expect(choose({ settings: AUTOMATION_DEFAULTS, history: [sent], snapshot: { sendBack } }).choice).toBeNull();
+    }
+  });
+
   it("leaves a task with uncommitted files, a copy off its branch or no reviewer to a person", () => {
     expect(choose({ settings, detail: { uncommitted: [" M src/cart.ts"] } })).toEqual({ recommendation: "check_work", choice: null });
     expect(choose({ settings, detail: { offBranch: { on: "main" } } })).toEqual({ recommendation: "check_work", choice: null });

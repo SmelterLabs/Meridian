@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TaskReviewSnapshot } from "../../../shared/contracts/review.js";
+import type { TaskReviewSnapshot, TaskReviewSummary } from "../../../shared/contracts/review.js";
 import { reviewSendBackHeader } from "../../../shared/review-recommendation.js";
 import type { ProjectChatEvent, ProjectChatMessage } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
@@ -111,7 +111,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await stopBridge();
-  await rm(root, { recursive: true, force: true });
+  // A git process that was still reading a task's copy when the Bridge stopped holds its folder for a moment.
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function post(path: string, body: Record<string, unknown>, project = "alpha") {
@@ -1092,6 +1093,97 @@ it("acknowledges the actual findings prompt and carries only its finished answer
     expect((await post("send", body)).status).toBe(409);
     expect((await snapshot()).latest?.sentBackAt).toBeUndefined();
   }
+}, 45000);
+
+it("says findings were not worked on when their turn fails, across a restart, and lets them be sent once more", async () => {
+  await gitRepo(alpha);
+  await runGit(["config", "user.name", "t"], alpha);
+  await runGit(["config", "user.email", "t@t"], alpha);
+  // The task's CLI fails the first findings prompt right after answering one line, then works.
+  let prompts = 0;
+  let release: (() => void) | undefined;
+  syntheticSpawn = (req) => fakeChild(({ type, id, method }, emit) => {
+    if (type === "user") {
+      const verdict = { verdict: "changes_requested", summary: "Check the guard.",
+        findings: [{ severity: "blocker", title: "Missing input guard", detail: "Guard empty input." }] };
+      const text = "Review\n\x60\x60\x60meridian-review\n" + JSON.stringify(verdict) + "\n\x60\x60\x60";
+      emit({ type: "system", subtype: "init", session_id: "reviewer", cwd: req.cwd });
+      emit({ type: "assistant", message: { id: "result", content: [{ type: "text", text }] } });
+      emit({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "reviewer" });
+    } else if (method === "session/prompt") {
+      prompts += 1;
+      if (prompts === 1) {
+        emit({ jsonrpc: "2.0", id, error: { code: -32000, message: "The plan of this account has ended." } });
+        return;
+      }
+      emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "author", update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Added the input guard." },
+      } } });
+      release = () => emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+    } else if (id !== undefined) {
+      emit({ jsonrpc: "2.0", id, result: { protocolVersion: 1, sessionId: "author" } });
+    }
+  });
+  const created = await post("session/create", { title: "Guard", model: "grok:grok-4.7" });
+  const { session: { id: session, folder } } = await created.json();
+  await writeFile(join(folder, "fix.txt"), "initial");
+  await runGit(["add", "fix.txt"], folder);
+  await runGit(["commit", "-m", "initial change"], folder);
+  const snapshot = async (): Promise<TaskReviewSnapshot> =>
+    (await fetch(base + "/review?project=alpha&session=" + session, { headers })).json();
+  const row = async () => {
+    const list = await (await fetch(base + "/sessions?project=alpha", { headers })).json() as { sessions: Array<{ id: string; running: boolean; latestReview?: TaskReviewSummary | null }> };
+    return list.sessions.find((entry) => entry.id === session)!;
+  };
+  expect((await post("review/start", { session, model: "claude:claude-opus-5-6" })).status).toBe(200);
+  await vi.waitFor(async () => expect((await snapshot()).latest?.status).toBe("completed"), { timeout: 10000 });
+  const run = (await snapshot()).latest!;
+  const text = reviewSendBackHeader(run) + "\nSummary: Check the guard.";
+  const body = { session, reviewId: run.id, text, attachments: [] };
+
+  let chat = await connect("alpha&session=" + session);
+  expect((await post("send", body)).status).toBe(200);
+  await chat.until("turn", (e) => e.state === "failed");
+  const firstId = (await snapshot()).latest!.sentBackMessageId!;
+  const stoppedAs = (snap: TaskReviewSnapshot) => {
+    expect(snap.sendBack).toMatchObject({ state: "stopped", how: "failed", at: snap.latest!.sentBackAt });
+    expect(snap.sendBack?.cause).toContain("plan of this account has ended");
+    expect(snap.repliedAfterSendBack).toBe(false);
+  };
+  stoppedAs(await snapshot());
+  expect((await row()).latestReview?.sendBack).toMatchObject({ state: "stopped", how: "failed" });
+  let messages = await readTranscript(root, "alpha\u0000" + session) as ProjectChatMessage[];
+  expect(messages.find((m) => m.id === firstId)).toMatchObject({ reviewId: run.id, status: "interrupted" });
+  // The older notification carries no message, so it can never stand for a second send.
+  expect((await post("review/send-back", { session, reviewId: run.id })).status).toBe(409);
+
+  // The same reading from what was saved, after a restart.
+  await stopBridge();
+  await startBridge();
+  stoppedAs(await snapshot());
+  expect((await row()).latestReview?.sendBack).toMatchObject({ state: "stopped", how: "failed" });
+
+  // Sent again: the same review, the same round, a new message. Two presses send once.
+  chat = await connect("alpha&session=" + session);
+  const [first, second] = await Promise.all([post("send", body), post("send", body)]);
+  expect([first.status, second.status].sort()).toEqual([200, 409]);
+  await chat.until("message", (e) => e.message.role === "assistant");
+  const working = await snapshot();
+  expect(working.sendBack).toMatchObject({ state: "working" });
+  expect(working.latest).toMatchObject({ id: run.id, round: run.round });
+  expect(working.latest!.sentBackMessageId).not.toBe(firstId);
+  expect(working.history).toHaveLength(1);
+  expect((await post("send", body)).status).toBe(409);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  release!();
+  await chat.until("turn", (e) => e.state === "finished");
+  const answered = await snapshot();
+  expect(answered.sendBack).toMatchObject({ state: "answered" });
+  expect(answered.repliedAfterSendBack).toBe(true);
+  // Answered: not sent a third time.
+  expect((await post("send", body)).status).toBe(409);
+  messages = await readTranscript(root, "alpha\u0000" + session) as ProjectChatMessage[];
+  expect(messages.filter((m) => m.reviewId === run.id).map((m) => m.status)).toEqual(["interrupted", "completed"]);
 }, 45000);
 
 it("runs task sessions side by side, each in its own worktree, and closes them", async () => {

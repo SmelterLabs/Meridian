@@ -32,6 +32,7 @@ import type { LiveSubagent } from "./subagents";
 import { TaskPreviewControl } from "./TaskPreview";
 import { hasCurrentVisualProof, useTaskVisualProof } from "./VisualProof";
 import { RecommendationLine, recommendationSection, recommendForTask, type DecisionCardActions } from "./reviewRecommendation";
+import { reviewFindingCounts } from "./reviewStatus";
 import { TaskAutomation } from "./TaskAutomation";
 import {
   TaskReviewPanel,
@@ -486,7 +487,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         : undefined,
       switchModelLabel: alternateModel?.label,
       onShipAnyway: canAct && progress && (progress.action === "ship" || progress.action === "merge")
-        ? () => void act(progress.action === "merge" ? "merge" : "ship")
+        // The decision card is where the person chose to ship over the findings: they are not asked again.
+        ? () => void act(progress.action === "merge" ? "merge" : "ship", "", true)
         : undefined,
       shipLabel: pr?.state === "open" ? "Merge anyway" : "Ship anyway",
       onStopAndRethink: onInsertComposerText
@@ -506,8 +508,19 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const canShip = canAct && !offBranch;
   const shipTitle = offBranch ? OFF_BRANCH_DISABLED : undefined;
   const recommendsMerge = !advisory && recommendation?.action === "ship_merge" && !recommendation.blocked;
-  // With a recommendation pointing elsewhere, the merge button steps back to a plain button.
-  const mergeBtnClass = !recommendation || recommendsMerge
+  // Blockers the latest review left open on the commit the task is on, sent back or not: merging now ships them.
+  const reviewedHere = !isMerged && effectiveReviewSummary?.status === "completed" && !effectiveReviewSummary.stale
+    ? effectiveReviewSummary : null;
+  const openBlockers = reviewedHere ? reviewFindingCounts(reviewedHere).blockerCount : 0;
+  const openBlockerTitle = openBlockers > 0 && currentLive?.latestRun?.id === reviewedHere?.id
+    ? currentLive?.latestRun?.findings.find((finding) => finding.severity === "blocker")?.title.trim() || null
+    : null;
+  // The merge button looks like the thing to press only when it is: the recommendation names it, or there
+  // is no recommendation and the work is approved (or on the Fast lane, where a review is optional). With
+  // no recommendation and a blocker open it used to be the one highlighted button on the screen.
+  const mergeEarned = Boolean(reviewedHere && reviewedHere.verdict === "approve" && openBlockers === 0)
+    || Boolean(!effectiveReviewSummary && effectiveLane === "fast");
+  const mergeBtnClass = recommendsMerge || (!recommendation && mergeEarned)
     ? "project-chat-pill-btn project-chat-pr-primary"
     : "project-chat-pill-btn";
   const recSection = recommendation ? recommendationSection(recommendation.action, Boolean(offBranch)) : null;
@@ -618,7 +631,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     onNextStep?.(JSON.parse(stepFactsKey) as DetailsStepFacts);
   }, [stepFactsKey, onNextStep]);
 
-  async function act(action: PrAction, stamp = "") {
+  /** `decided`: the person already chose to merge over the open findings (Ship anyway on the decision card). */
+  async function act(action: PrAction, stamp = "", decided = false) {
     // Resolving conflicts neither opens nor merges a pull request, so it is not asked about.
     if (planIncomplete && action !== "resolve" && action !== "return" && action !== "allow" && !(await confirmPr(planGapConfirm(planIncomplete, action)))) return;
     if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" || effectiveReviewSummary?.followUpRunning ||
@@ -628,6 +642,22 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         detail: "A review is currently in progress for this task. Continuing now will merge before the reviewer finishes. Do you want to continue?",
         confirmLabel: action === "ship" ? "Ship & merge anyway" : "Merge anyway",
         cancelLabel: "Wait for review",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    // Merging stays possible over an open blocker, but never by one unasked press: the blocker is named
+    // and going back is the safe answer (the focused one, and what Escape gives).
+    if (isMergePrAction(action) && openBlockers > 0 && !decided) {
+      const sent = Boolean(reviewedHere?.sentBackAt);
+      const what = openBlockerTitle
+        ? `${openBlockers === 1 ? "The latest review found a blocker" : `The latest review found ${openBlockers} blockers, the first`}: “${openBlockerTitle}”.`
+        : `The latest review found ${openBlockers === 1 ? "a blocker" : `${openBlockers} blockers`} in this commit.`;
+      const ok = await confirmPr({
+        title: openBlockers === 1 ? "A blocker is still open" : `${openBlockers} blockers are still open`,
+        detail: `${what} ${sent ? "It was sent to the task and no fix has been committed." : "It has not been sent to the task."} Merging now ships the work as it is.`,
+        confirmLabel: action === "ship" ? "Ship & merge anyway" : "Merge anyway",
+        cancelLabel: "Go back",
         tone: "danger",
       });
       if (!ok) return;

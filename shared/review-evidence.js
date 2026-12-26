@@ -301,6 +301,8 @@ export function summaryFromSnapshot(snapshot) {
     ...(latest.kind ? { kind: latest.kind } : {}),
     ...(latest.changedDuring && latest.status === "completed" ? { changedDuring: latest.changedDuring } : {}),
     ...(latest.sentBackAt ? { repliedAfterSendBack: Boolean(snapshot.repliedAfterSendBack) } : {}),
+    // A standing read for an earlier send says nothing about findings that were sent again since.
+    ...(latest.sentBackAt && snapshot.sendBack?.at === latest.sentBackAt ? { sendBack: snapshot.sendBack } : {}),
     commitSha: latest.commitSha,
     model: latest.model,
     status: latest.status,
