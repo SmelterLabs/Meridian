@@ -153,7 +153,14 @@
   min-height: 0;
   gap: 16px;
 }
-.settings-window-phone .settings-project-footer { margin-top: 4px; }
+.settings-window-phone .settings-project-footer { margin-top: 4px; display: block; }
+/* The project is picked from one select, whatever the width (a phone on its side is wide). */
+.settings-window.settings-window-phone .settings-project-list { display: none; }
+.settings-window.settings-window-phone .settings-project-mobile { display: block; }
+.settings-window.settings-window-phone .settings-project-select { width: 100%; }
+.settings-window.settings-window-phone .settings-project-index { max-height: none; }
+.settings-window.settings-window-phone .settings-projects { height: auto; }
+.settings-window.settings-window-phone .settings-review-savebar { margin: auto -14px 0; padding: 7px 14px; }
 .settings-window-phone .settings-project-actions { gap: 8px; }
 .settings-window-phone .settings-project-pin { width: 44px; height: 44px; }
 .settings-window-phone .settings-project-path { font-size: 13px; }
@@ -249,7 +256,7 @@
 
 /* ---- Dialogs Settings opens over the page ------------------------------------------------ */
 /* They are drawn outside the Settings window, so they are scoped by the phone's width instead. */
-@media (max-width: 600px) {
+@media (max-width: 600px), (max-height: 480px) and (pointer: coarse) {
   .app-update-overlay { padding: 10px; }
   .app-update-dialog { max-height: calc(100dvh - 20px); overflow: auto; }
   .app-update-dialog-footer { flex-direction: column; align-items: stretch; gap: 10px; }

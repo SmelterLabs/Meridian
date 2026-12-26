@@ -2270,7 +2270,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 /* A phone is too narrow for two panes: it shows the task list, the conversation or Details, one at a
    time and full size, and the bar along the bottom chooses. A hidden pane stays mounted, so a reply
    keeps streaming and a half-written message is kept while another pane is looked at. */
-@media (max-width: 600px) {
+@media (max-width: 600px), (max-height: 480px) and (pointer: coarse) {
   .project-chat-workspace { flex-direction: column; }
   .project-chat .project-chat-workspace > .project-chat-sessions,
   :root .project-chat .project-chat-workspace > .project-chat-details {
@@ -3160,7 +3160,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 /* On a phone Quick Task is not docked above the task list, where it took the room the list needs: the
    bar's Quick Task button opens the composer as a sheet along the bottom. */
-@media (max-width: 600px) {
+@media (max-width: 600px), (max-height: 480px) and (pointer: coarse) {
   .project-chat-sessions .quick-task-slot { display: none; }
   .project-chat-composer-card.quick-task-popover {
     width: 100vw;
@@ -5458,7 +5458,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 /* A phone: the list is a sheet as wide as the screen, resting on the bar along the bottom (the component
    sets how far up that is), and it scrolls inside itself. The button that opens it, and Add project
    beside it, stay in reach at the end of the visible list instead of at the end of a long scroll. */
-@media (max-width: 600px) {
+@media (max-width: 600px), (max-height: 480px) and (pointer: coarse) {
   .project-chat-updates-popover {
     left: 0 !important;
     width: 100vw;

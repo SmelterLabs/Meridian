@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLI_IDS, type CliId, type CliUpdateRow, type CliUpdatesSnapshot } from "../transport/cliUpdates";
 import { CliUpdatesController } from "../cliUpdates/controller";
 import type { NewModel } from "../transport/modelFleet";
+import { PHONE_QUERY } from "../smallScreen";
 import {
   SEEN_PROVIDER_MODELS_KEY,
   UpdatesIndicator,
@@ -582,7 +583,7 @@ describe("UpdatesIndicator", () => {
     // A 384 by 832 phone whose bar along the bottom starts at 780.
     doc.defaultView.innerWidth = 384;
     doc.defaultView.innerHeight = 832;
-    doc.defaultView.matchMedia = (query: string) => ({ matches: query === "(max-width: 600px)" });
+    doc.defaultView.matchMedia = (query: string) => ({ matches: query === PHONE_QUERY });
     doc.querySelector = (selector: string) =>
       selector === ".phone-pane-bar" ? { getBoundingClientRect: () => ({ top: 780, bottom: 832, height: 52 }) } : null;
     const client = makeClient({

@@ -1,0 +1,203 @@
+/* The whole app on a phone (PHONE_QUERY in smallScreen.ts: 600px wide and below, or a touch screen
+   480px tall and below, which is a phone on its side).
+
+   Everything here is inside that one media query, so a tablet and a desktop cannot be reached by it.
+   What a phone arranges differently (one pane at a time, the Settings page, the updates sheet) lives
+   with its component; this file holds the rules every screen shares:
+
+   1. Every control is at least 44px under the finger.
+   2. Text that is typed or picked is 16px, so the phone does not zoom the page to the field.
+   3. Nothing is wider than the screen: what can be long wraps or scrolls inside its own box.
+
+   Rules are prefixed with `:root` so they win over a component's own rule of the same shape whichever
+   stylesheet loads last. */
+@media (max-width: 600px), (max-height: 480px) and (pointer: coarse) {
+  /* ---- 1. Finger-sized, by one rule ------------------------------------------------------ */
+  /* `:where` keeps this at no weight: it only sets a floor, and `min-*` beats a fixed `height` or
+     `width` however specific. A control that must stay small visually claims its 44px another way
+     (the "small on the page" block below). Terminal screens draw their own. */
+  :where(button, select, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="radio"], a[class*="-btn"]):not(:where(.xterm *, .project-chat-activity-line, .phone-small-target)) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  :root :is(.project-chat-filter-pill, .project-chat-view-menu button, .project-chat-earlier-toggle, .project-chat-step-list button,
+    .task-automation-btn, .meridian-confirm-actions button, .project-chat-copy-btn, .project-chat-details-disclosure, .project-chat-review-pill) { min-height: 44px; }
+  :root :is(.project-chat-filter-pill, .model-star) { min-width: 44px; }
+  :root .model-star { min-height: 44px; }
+  :root :is(.project-chat-icon-btn, .project-chat-send-btn, .context-ring) { width: 44px; height: 44px; }
+  :root :is(.project-chat-new-btn, .project-chat-stop-btn) { height: 44px; }
+  :root a[class*="-btn"] { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
+  :root [role="menuitem"], :root [role="option"] { box-sizing: border-box; }
+
+  /* ---- 2. No zoom on focus ---------------------------------------------------------------- */
+  :root :is(select, textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"])) {
+    font-size: 16px;
+    min-height: 44px;
+    box-sizing: border-box;
+  }
+  :root .project-chat-composer-card textarea { min-height: 44px; }
+
+  /* ---- Small on the page, 44px under the finger ------------------------------------------- */
+  /* Controls that sit inside a line of text or a dense row, where a 44px box would push the row
+     apart: the box stays its size and claims the rest around itself. Their neighbours are far enough
+     away that the areas do not meet. */
+  /* The step count in a row's first line: 34 by 24 to look at, 44 by 44 to press. */
+  :root .project-chat-step-chip { min-height: 0; min-width: 0; }
+  /* Downwards, into its own row: the row above ends 2px over the chip. */
+  :root .project-chat-step-chip::after { content: ""; position: absolute; inset: -2px -6px -20px; }
+  /* A row's tick box: a 44px box to press with a 20px square drawn in its middle. */
+  :root .project-chat-task-check,
+  :root .project-chat-task-check:checked { width: 44px; height: 44px; margin: 0; border: 0; background: transparent; }
+  :root .project-chat-task-check::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    box-sizing: border-box;
+    width: 20px;
+    height: 20px;
+    transform: translate(-50%, -50%);
+    border: 1.5px solid color-mix(in srgb, var(--text-dim) 55%, transparent);
+    border-radius: 5px;
+  }
+  :root .project-chat-task-check:checked::before { border-color: var(--ok); background: var(--ok); }
+  :root .project-chat-task-check:checked::after { left: 50%; top: 50%; width: 5px; height: 10px; transform: translate(-50%, -62%) rotate(45deg); }
+  /* A run of tool calls is a list to read, ten rows in view at a time; at 44px each it would fill the
+     screen. A row is 32px: enough to tell from its neighbours, and still a list. */
+  :root .project-chat-activity-line { min-height: 32px; }
+
+  /* ---- Title bar -------------------------------------------------------------------------- */
+  /* The phone shows the time itself. The clocks took the width the two buttons need; the saved zones
+     and their times are still in Settings → Appearance. */
+  :root .meridian-titlebar-clock { display: none; }
+  :root .meridian-titlebar { min-height: 48px; height: auto; align-items: center; }
+  :root .meridian-titlebar :is(.meridian-titlebar-chat, .meridian-titlebar-diagnostics) { padding-inline: 10px; font-size: 13.5px; }
+
+  /* With the app's own update on offer there is no room for the name beside three buttons. */
+  :root .meridian-titlebar:has(.meridian-app-update-pill) .meridian-brand-mark { display: none; }
+
+  /* ---- Conversation ------------------------------------------------------------------------ */
+  /* The header says whose conversation this is, in full: a name takes a second line before it is cut,
+     and the tabs beside a project's name scroll instead of squeezing it to two letters. */
+  :root .project-chat-header { padding: 2px 4px 2px 14px; min-height: 52px; }
+  :root .project-chat-header-names { flex: 1 1 auto; min-width: 96px; }
+  :root .project-chat-header h2 { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-size: 14.5px; }
+  :root .project-chat-tabs { flex: 0 10 auto; }
+  /* A table keeps its words whole and scrolls sideways in its own box. Squeezed to the screen, its
+     columns broke every word into letters. */
+  :root .project-chat-table-wrap table { width: max-content; min-width: 100%; max-width: 680px; }
+  :root .project-chat-table-wrap :is(th, td) { min-width: 6ch; overflow-wrap: normal; word-break: normal; }
+  /* A plan's steps: the step's words wrap, its buttons keep theirs on one line. */
+  :root .plan-track-step { flex-wrap: wrap; }
+  :root :is(.plan-track-step-retry, .plan-track-btn) { white-space: nowrap; min-height: 44px; }
+  :root .plan-track-step-open { flex: 1 1 200px; }
+
+  /* ---- Task list --------------------------------------------------------------------------- */
+  /* The header is as tall as its two buttons and no taller. */
+  :root .project-chat-sessions-head { padding: 0 2px 0 14px; font-size: 12px; }
+  :root .project-chat-sidebar-controls { padding: 6px 8px 8px; gap: 8px; }
+  :root .project-chat-filter-pills { gap: 2px; }
+  :root .project-chat-filter-pill { font-size: 13.5px; padding: 0 6px; }
+  /* The magnifier is drawn over the field, not under it, and the words start after it. */
+  :root .project-chat-search-icon { left: 12px; z-index: 1; }
+  :root .project-chat-search-icon > svg { width: 16px; height: 16px; }
+  :root .project-chat-search-input { height: 44px; padding: 0 44px 0 36px; border-radius: 10px; }
+  :root .project-chat-search-clear { right: 0; width: 44px; height: 44px; }
+  /* A project's header: its name, then four full buttons (pin, Quick Task, new task, actions). */
+  :root .project-chat-group-head { gap: 0; padding: 0 0 0 4px; }
+  :root .project-chat-group-toggle { font-size: 15px; }
+  :root .project-chat-group-head .project-chat-icon-btn { width: 40px; opacity: 1; }
+  /* A task's row: the controls at its end are full size and centred on the whole row. */
+  :root .project-chat-row-end { margin-top: 0; align-self: center; gap: 0; padding: 0; }
+  :root .project-chat-row-end .project-chat-icon-btn { width: 44px; height: 44px; }
+  /* The foot of the list rests on the bar with nothing under it. */
+  :root .project-chat-sessions .project-chat-sidebar-footer { padding: 6px 8px; }
+
+  /* ---- The bar along the bottom ------------------------------------------------------------ */
+  /* Four icons of one size, so the four labels stand on one line. */
+  :root .phone-pane-tab > svg { width: 18px; height: 18px; flex: none; }
+  :root .phone-pane-tab { font-size: 11.5px; gap: 4px; }
+
+  /* ---- Details ----------------------------------------------------------------------------- */
+  /* Details is one page that scrolls. The recommendation at its top is as tall as what it says: with
+     a scroll of its own, at 42% of the pane, its second row of buttons was cut off under the card below. */
+  :root .project-chat-details .project-chat-recommendation-rail-top { flex: none; max-height: none; overflow: visible; }
+  /* The pane itself is the one thing that scrolls, from its heading to its last card. With only the
+     cards scrolling, the automation controls and the recommendation above them could fill a short
+     screen (the keyboard up) and leave their own last buttons under its edge. */
+  :root .project-chat-workspace > .project-chat-details { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+  :root .project-chat-details > * { flex: none; }
+  :root .project-chat-details .right-rail-stack { flex: none; overflow: visible; margin-block: 0; }
+  :root .project-chat-pill-btn { padding-inline: 14px; font-size: 14px; }
+  :root .task-review-mode-btn { padding-inline: 12px; font-size: 13.5px; }
+  :root .task-automation-btn { font-size: 14px; }
+
+  /* ---- Notices under the title bar --------------------------------------------------------- */
+  /* One notice per line, as wide as the screen: its words wrap and its button stays on screen. In a
+     row of pills, a long notice ran off both sides. */
+  /* Several notices at once never take the screen: each block of them scrolls inside a share of it. */
+  :root .deploy-banner { padding: 6px 8px; max-height: 30dvh; overflow-y: auto; align-items: flex-start; overscroll-behavior: contain; }
+  :root .deploy-banner-items { flex-direction: column; align-items: stretch; gap: 6px; width: 100%; }
+  :root .deploy-banner-item {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px 8px;
+    padding: 4px 4px 4px 12px;
+    border-radius: 12px;
+    white-space: normal;
+  }
+  :root .deploy-banner-item > :is(.deploy-banner-label, .deploy-banner-note) { flex: 1 1 150px; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+  :root .deploy-banner-btn { flex: none; }
+  :root .deploy-banner-label { white-space: normal; }
+  :root .disk-warning-item > .deploy-banner-label { flex-basis: 100%; }
+
+  /* ---- Add project ------------------------------------------------------------------------- */
+  :root :is(.project-chat-project-tab, .project-chat-project-open-btn, .project-chat-project-cancel, .project-chat-project-create, .project-chat-project-dialog button) { min-height: 44px; }
+  :root .project-chat-project-dialog label:has(input[type="checkbox"]) { min-height: 44px; display: flex; align-items: center; }
+  :root .project-chat-project-backdrop { padding: 10px; }
+  :root .project-chat-project-dialog { max-height: calc(100dvh - 20px); overflow: auto; }
+
+  /* ---- Terminals --------------------------------------------------------------------------- */
+  /* The project rail on top, the terminals under it: side by side, the rail took most of the width
+     and cut every project's name short. */
+  :root .mc-root { flex-direction: column; }
+  :root .mc-rail { width: 100% !important; flex: 0 0 auto !important; max-height: 46%; border-right: 0; border-bottom: 1px solid var(--panel-border); }
+  :root .mc-rail-resizer { display: none; }
+  :root .mc-root .mc-overflow-trigger { width: 44px; min-width: 44px; flex: 0 0 44px; }
+  :root :is(.mc-new, .mc-tidy, .mc-usage-refresh) { min-height: 44px; }
+
+  /* ---- Dialogs ----------------------------------------------------------------------------- */
+  /* A dialog is never taller than the screen it is on, keyboard up or not: it scrolls inside itself. */
+  :root .app-update-overlay { padding: 10px; }
+  :root .app-update-dialog { max-height: calc(100dvh - 20px); box-sizing: border-box; overflow-y: auto; }
+  :root label:has(> input:is([type="checkbox"], [type="radio"])) { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; }
+
+  /* ---- Menus and pickers ------------------------------------------------------------------- */
+  /* A key that a phone does not have is not named beside the item. */
+  :root .ctx-menu-shortcut { display: none; }
+  :root .ctx-menu-item { min-height: 44px; font-size: 15px; display: flex; align-items: center; }
+  :root .ctx-menu { max-width: calc(100vw - 16px); }
+}
+
+/* Little height: a phone with its keyboard up keeps about half of it, and a phone on its side has
+   360px or so. A plan's steps and a tool's request scroll inside a share of what there is, and what
+   sits under the conversation (the request, the field, its buttons) scrolls as one when it is taller
+   than the room left, so the last of it is never under the edge of the screen. */
+@media (max-width: 600px) and (max-height: 520px), (max-height: 480px) and (pointer: coarse) {
+  :root .project-chat-header h2 { -webkit-line-clamp: 1; }
+  :root .project-chat-transcript { min-height: 0; }
+  :root .project-chat-workspace > .project-chat-shell { min-height: 0; }
+  :root .project-chat-shell .project-chat-bottom { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  :root .deploy-banner { max-height: 20dvh; }
+  :root .project-chat-approval { max-height: 34dvh; }
+  :root .plan-track { max-height: 34dvh; overflow-y: auto; }
+  /* The foot of the task list scrolls with the list here: pinned, it took a fifth of what is visible. */
+  :root .project-chat-sessions .project-chat-sidebar-footer { position: static; }
+}
+/* With the keyboard up on an upright phone, the bar along the bottom gives its room to what is being
+   typed into, and comes back with the keyboard down. A phone on its side keeps the bar: it is how the
+   panes are reached. */
+@media (max-width: 600px) and (max-height: 520px) {
+  :root .phone-pane-bar { display: none; }
+}

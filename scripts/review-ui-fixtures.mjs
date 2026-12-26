@@ -802,6 +802,41 @@ function settingsAnswer(path, url) {
   return null;
 }
 
+/**
+ * What a phone state asks the page to find: `projects` ("none" for a new install, "down" for a project
+ * list that cannot be read), `deploy` (an update built and waiting), `rich` (a reply with a wide table,
+ * a long line of code and a picture), `working` (a reply in progress) and `permission` (a tool asking).
+ */
+let phoneScene = {};
+export function setPhoneScene(scene) { phoneScene = scene; }
+const RICH_MESSAGES = () => [
+  { id: "rich-1", role: "user", text: "Here is the mock-up. Compare the shipping rates in a table.", images: [{ name: "order-summary-mockup.png", mediaType: "image/png", base64: Buffer.from(mockShot(true)).toString("base64") }] },
+  { id: "rich-2", role: "assistant", model: MODELS[0].id, text: [
+    "The rates, as the carrier API returns them:", "",
+    "| Carrier and service | Zone | Up to 1 kg | Up to 5 kg | Up to 20 kg | Delivery estimate | Tracking |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+    "| Tidewater Express Overnight | Domestic | 9.40 | 14.80 | 31.20 | Next working day before noon | Yes, with signature |",
+    "| Tidewater Standard | Domestic | 4.10 | 7.90 | 18.60 | 2 to 4 working days | Yes |",
+    "| Harbour Freight International Economy | Rest of world | 18.90 | 44.00 | 121.50 | 7 to 21 working days | Partial |", "",
+    "The call that reads them is one long line:", "",
+    "```ts",
+    "const rates = await carrierClient.shipping.rates.list({ origin: warehouse.postcode, destination: order.shippingAddress.postcode, parcels: order.lines.map(toParcel), currency: store.currency });",
+    "```", "",
+    "See https://carrier.example.com/docs/reference/shipping/rates/list?include=estimates&include=tracking&currency=EUR for every field.",
+  ].join("\n") },
+];
+const PERMISSION = {
+  id: "perm-1", title: "Claude wants to run a command",
+  details: [
+    { label: "Command", text: "pnpm --filter @orchard/checkout exec vitest run src/checkout/OrderSummary.test.tsx --reporter=verbose --coverage" },
+    { label: "Folder", text: "D:\\Users\\dev\\AppData\\Roaming\\com.smelterlabs.meridian\\tasks\\orchard\\checkout-order-summary-panel-4f2a" },
+  ],
+  options: [
+    { id: "allow", label: "Allow once", kind: "allow_once" }, { id: "always", label: "Always allow this command", kind: "allow_always" },
+    { id: "reject", label: "Deny", kind: "reject_once" },
+  ],
+};
+
 /** The models a CLI started to offer that nobody has marked seen. None, unless a state asks for some. */
 const newModelsScene = { models: [] };
 export function setNewModelsScene(count) {
@@ -925,7 +960,9 @@ export function answerRequest(method, url, postData) {
   switch (path) {
     case "/token-bootstrap": return { body: { token: "review-ui" } };
     case "/health": return { body: { service: "meridian-bridge", version: "0.0.0", ready: true, chatTurns: 0, ui: { served: true } } };
-    case "/projects": return { body: PROJECTS };
+    case "/projects":
+      if (phoneScene.projects === "down") return { status: 503, body: { error: "The project registry could not be read." } };
+      return { body: phoneScene.projects === "none" ? [] : PROJECTS };
     case "/tools/settings": return { body: {
       approvals: { claude: "ask", codex: "auto", antigravity: "ask", grok: "ask", opencode: "ask", muse: "ask" },
       passApiKeys: false,
@@ -965,7 +1002,9 @@ export function answerRequest(method, url, postData) {
     }
     case "/pty/list_sessions": return { body: [] };
     case "/cli-updates": return { body: cliUpdates() };
-    case "/deploy/status": return { body: { ok: true, pending: [], bridge: null, ui: null, runtime: null } };
+    case "/deploy/status": return phoneScene.deploy
+      ? { body: { ok: true, building: { ui: false, bridge: false, runtime: false }, pending: { ui: 3, bridge: 2, runtime: 1 }, chatTurns: 2, restartBlockers: { projectChats: 1, reviews: 1, shipping: 0, tasks: 0 } } }
+      : { body: { ok: true, pending: [], bridge: null, ui: null, runtime: null } };
     case "/review/settings": return { body: { ...REVIEW_SETTINGS, automation: automationState.global } };
     case "/project-chat/sessions": return { body: { ok: true, sessions: known ? listedSessions() : [] } };
     case "/project-chat/status": return { body: { ok: true, ...taskStatus(known ? id : "") } };
@@ -978,8 +1017,9 @@ export function answerRequest(method, url, postData) {
       return shot ? { body: mockShot(shot.wide), contentType: "image/png" } : null;
     }
     case "/project-chat/stream": return ndjson([{
-      type: "snapshot", messages: (known && TRANSCRIPTS[id]) || [], models: MODELS,
-      model: MODELS[0].id, turnId: null, interrupting: false, permission: null,
+      type: "snapshot", messages: [...((known && TRANSCRIPTS[id]) || []), ...(known && id === TASK_UI && phoneScene.rich ? RICH_MESSAGES() : [])], models: MODELS,
+      model: MODELS[0].id, turnId: known && id === TASK_UI && (phoneScene.working || phoneScene.permission) ? "turn-phone" : null, interrupting: false,
+      permission: known && id === TASK_UI && phoneScene.permission ? PERMISSION : null,
       // Project Chat was started over once: the conversation before that is listed above the current one.
       ...(known && id === "main" ? { earlier: [EARLIER_SESSION] } : {}),
       context: (known && CONTEXT[id]) || null,
@@ -1067,7 +1107,7 @@ async function phoneUpdatesSheet(page) {
     const sheet = document.querySelector(".project-chat-updates-popover");
     if (!sheet) return "it is not open";
     const box = sheet.getBoundingClientRect();
-    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 });
     if (Math.abs(box.left) > 1 || Math.abs(box.right - innerWidth) > 1) return "it spans " + Math.round(box.left) + " to " + Math.round(box.right);
     if (Math.abs(box.bottom - bar.top) > 1) return "its bottom is at " + Math.round(box.bottom) + ", the bar's top at " + Math.round(bar.top);
     if (box.top < 40 || box.height < 120) return "it is " + Math.round(box.height) + "px tall from " + Math.round(box.top);
@@ -1100,10 +1140,11 @@ async function openPhoneUpdates(page) {
   const button = await page.evaluate(`(() => {
     const el = document.querySelector(".project-chat-updates-btn");
     const box = el.getBoundingClientRect();
-    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 });
     return { reach: box.top >= 0 && box.bottom <= bar.top + 1, badge: el.querySelector(".project-chat-updates-badge")?.textContent ?? "", label: el.getAttribute("aria-label") };
   })()`);
-  if (!button.reach) throw new Error("The updates button is not on screen until the task list is scrolled to its end.");
+  // On a screen with little height the foot of the list scrolls with the list, by design.
+  if (!button.reach && (await page.evaluate(`innerHeight`)) > 520) throw new Error("The updates button is not on screen until the task list is scrolled to its end.");
   if (button.badge !== "4" || button.label !== "4 updates available, 2 new models") {
     throw new Error(`The updates button reads ${button.badge} ("${button.label}") with 4 CLI updates and 2 new models.`);
   }
@@ -1275,9 +1316,24 @@ async function phoneSettingsSection(page, id, ready) {
   if (faults.length) throw new Error(`Settings on a phone, ${id}:\n    ${[...new Set(faults)].join("\n    ")}`);
 }
 
+/** Fails with what is wrong with the page as a phone shows it at this step; keeps a picture of the step when named. */
+async function phoneOk(page, what, picture) {
+  await page.settle();
+  if (picture) await page.snap(picture);
+  const faults = await page.faults();
+  if (faults.length) throw new Error(`On a phone, ${what}:\n    ${faults.join("\n    ")}`);
+}
+
+/** Closes the open themed menu the way a finger does: a press outside it. */
+async function closeMenu(page) {
+  await page.evaluate(`document.querySelector(".ctx-menu")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  await gone(page, ".ctx-menu", "The menu stayed open.");
+}
+
 /** Presses a button of the bar along the bottom of a phone. */
 async function phoneTab(page, label) {
-  await page.waitFor(".phone-pane-bar");
+  // In the page is enough: with the keyboard up the bar is not drawn, and its buttons still answer.
+  for (let i = 0; i < 200 && !(await page.evaluate(`Boolean(document.querySelector(".phone-pane-bar"))`)); i++) await new Promise((done) => setTimeout(done, 100));
   const pressed = await page.evaluate(`(() => {
     const tab = [...document.querySelectorAll(".phone-pane-tab")].find((el) => el.textContent.trim() === ${JSON.stringify(label)});
     if (!tab || tab.disabled) return false;
@@ -1295,7 +1351,7 @@ async function onePhonePane(page, shown) {
       .filter((selector) => document.querySelector(".project-chat-workspace > " + selector)?.getClientRects().length);
     if (seen.join() !== ${JSON.stringify(shown)}) return "shows " + (seen.join(" and ") || "no pane");
     const pane = document.querySelector(".project-chat-workspace > " + ${JSON.stringify(shown)}).getBoundingClientRect();
-    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 });
     if (Math.abs(pane.width - innerWidth) > 1) return "pane is " + Math.round(pane.width) + "px wide";
     if (Math.abs(bar.bottom - innerHeight) > 1 || Math.abs(pane.bottom - bar.top) > 1) return "bar is not under the pane";
     if (document.querySelector(".quick-task-docked")?.getClientRects().length) return "Quick Task is docked";
@@ -1691,6 +1747,185 @@ export const SHOTS = [
       await phoneSettingsSection(page, id, ready);
     },
   })),
+  {
+    // The task list's own controls under a finger: the filters, the View menu, a project's menu from its
+    // button, and a held finger on a row in place of a right-click.
+    file: "05p-phone-list-menus.png",
+    ...PHONE,
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await press(page, ".project-chat-filter-pill:nth-child(3)");
+      await phoneOk(page, "the list filtered to Needs you");
+      await press(page, ".project-chat-filter-pill:nth-child(1)");
+      await press(page, "[aria-label='View options']");
+      await page.waitFor(".project-chat-view-menu");
+      await phoneOk(page, "the View menu", "05p-view-menu");
+      // Its submenus open inside the screen too.
+      await page.evaluate(`[...document.querySelectorAll(".project-chat-view-menu button")].find((el) => el.textContent.includes("Grouping"))?.setAttribute("data-review-press", "")`);
+      await press(page, "[data-review-press]");
+      await phoneOk(page, "the View menu's Grouping list", "05p-view-grouping");
+      await press(page, "[aria-label='View options']");
+      await press(page, "[aria-label='Orchard actions']");
+      await page.waitFor(".ctx-menu [role='menuitem']");
+      await phoneOk(page, "a project's menu", "05p-project-menu");
+      await closeMenu(page);
+      await page.evaluate(`[...document.querySelectorAll(".project-chat-session")][2].setAttribute("data-review-row", "")`);
+      if (page.touch) {
+        await page.longPress("[data-review-row]");
+        await page.waitFor(".ctx-menu [role='menuitem']", 4_000).catch(() => { throw new Error("A held finger on a task row opens no menu: Rename is then out of reach on a phone."); });
+      } else {
+        await page.rightClick("[data-review-row]");
+        await page.waitFor(".ctx-menu [role='menuitem']");
+      }
+      const items = await page.evaluate(`[...document.querySelectorAll(".ctx-menu [role='menuitem']")].map((el) => el.textContent.trim()).join(", ")`);
+      if (!items.includes("Rename") || !items.includes("Close task")) throw new Error(`A task row's menu reads: ${items}.`);
+      await phoneOk(page, "a task row's menu");
+      // The press that opened the menu did not also open the row: the list is still what shows.
+      await onePhonePane(page, ".project-chat-sessions");
+    },
+  },
+  {
+    // A new task: its composer and the model picker opened from it.
+    file: "05q-phone-new-task.png",
+    ...PHONE,
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await press(page, ".project-chat-sessions-head [aria-label='New task']");
+      await page.waitFor("[aria-label='New task'] textarea, .project-chat-shell textarea");
+      await phoneOk(page, "the new task composer", "05q-new-task");
+      await press(page, ".project-chat-shell .chat-model-trigger");
+      await page.waitFor(".chat-model-popover, .model-picker, [role='listbox'], .model-row");
+      await phoneOk(page, "the model picker");
+    },
+  },
+  {
+    // Add project: the dialog and each of its tabs.
+    file: "05r-phone-add-project.png",
+    ...PHONE,
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await press(page, ".project-chat-add-project-btn");
+      await page.waitFor(".project-chat-project-dialog");
+      const tabs = await page.evaluate(`document.querySelectorAll(".project-chat-project-dialog [role='tab']").length`);
+      for (let index = tabs; index >= 1; index -= 1) {
+        await press(page, `.project-chat-project-dialog [role='tab']:nth-of-type(${index})`);
+        await phoneOk(page, `Add project, tab ${index}`, `05r-add-project-${index}`);
+      }
+    },
+  },
+  {
+    // Terminals, from the title bar.
+    file: "05s-phone-terminals.png",
+    ...PHONE,
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await page.evaluate(`[...document.querySelectorAll(".meridian-titlebar button")].find((el) => el.textContent.trim() === "Terminals")?.setAttribute("data-review-press", "")`);
+      await press(page, "[data-review-press]");
+      await page.waitFor(".mc-root");
+      await page.settle();
+    },
+  },
+  {
+    // The notices at once: an update built and waiting for a restart, a drive nearly full, and the app's
+    // own update on offer.
+    file: "05t-phone-notices.png",
+    ...PHONE,
+    scene() { setSettingsScene(true); setPhoneScene({ deploy: true }); },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await page.waitFor(".deploy-banner");
+      await phoneTab(page, "Tasks");
+      await phoneOk(page, "the notices over the task list", "05t-notices-tasks");
+      await phoneTab(page, "Chat");
+    },
+  },
+  {
+    // A new install: no project yet.
+    file: "05u-phone-no-projects.png",
+    ...PHONE,
+    storage: { "meridian.selectedTask": "" },
+    scene() { setPhoneScene({ projects: "none" }); },
+    async prepare(page) {
+      // Nothing to move between yet: one screen that says so and offers the one thing to do.
+      await page.waitFor(".project-chat-add-project-btn, .project-chat button");
+      const says = await page.evaluate(`document.body.textContent`);
+      if (!says.includes("No projects registered yet.")) throw new Error("A phone with no project does not say so.");
+    },
+  },
+  {
+    // The project list cannot be read.
+    file: "05v-phone-projects-error.png",
+    ...PHONE,
+    storage: { "meridian.selectedTask": "" },
+    scene() { setPhoneScene({ projects: "down" }); },
+    async prepare(page) {
+      await page.waitFor(".project-chat button");
+      const says = await page.evaluate(`document.body.textContent`);
+      if (!says.includes("Couldn’t load projects.") && !says.includes("Couldn't load projects.")) throw new Error("A phone whose project list cannot be read does not say so.");
+    },
+  },
+  {
+    // A reply with a wide table, a long line of code, a long address and a picture: each stays inside
+    // the screen, the table and the code scrolling in their own boxes. A tool call opens under a finger.
+    file: "05w-phone-rich-transcript.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    scene() { setPhoneScene({ rich: true }); },
+    async prepare(page) {
+      await page.waitFor(".project-chat-table-wrap");
+      await press(page, ".project-chat-activity-line");
+      await phoneOk(page, "an opened tool call", "05w-tool-open");
+      const wide = await page.evaluate(`(() => {
+        const out = [];
+        for (const el of document.querySelectorAll(".project-chat-transcript .project-chat-message, .project-chat-transcript img")) {
+          const r = el.getBoundingClientRect();
+          if (r.right > innerWidth + 1) out.push((el.className || el.tagName) + " ends at " + Math.round(r.right));
+        }
+        const table = document.querySelector(".project-chat-table-wrap");
+        if (table.getBoundingClientRect().right > innerWidth + 1) out.push("the table is wider than the screen");
+        return out.join("; ");
+      })()`);
+      if (wide) throw new Error(`In the conversation on a phone: ${wide}.`);
+      // A picture opens to the size of the screen under a finger, and closes again.
+      await page.evaluate(`document.querySelector(".project-chat-thumb").scrollIntoView({ block: "center" })`);
+      await press(page, ".project-chat-thumb");
+      await page.waitFor(".project-chat-lightbox-close");
+      await phoneOk(page, "an opened picture", "05w-picture-open");
+      const big = await page.evaluate(`(() => { const r = document.querySelector(".project-chat-lightbox-close").parentElement.querySelector("img").getBoundingClientRect(); return r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.left < -1 || r.top < -1; })()`);
+      if (big) throw new Error("An opened picture is larger than the screen.");
+      await press(page, ".project-chat-lightbox-close");
+      await gone(page, ".project-chat-lightbox-close", "The picture stayed open.");
+      await page.evaluate(`document.querySelector(".project-chat-table-wrap").scrollIntoView({ block: "center" })`);
+    },
+  },
+  {
+    // A tool asks before it runs a command: the whole request is readable and each answer is a full button.
+    file: "05x-phone-approval.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    scene() { setPhoneScene({ permission: true }); },
+    async prepare(page) {
+      await page.waitFor(".project-chat-approval");
+      const says = await page.evaluate(`document.querySelector(".project-chat-approval").textContent`);
+      for (const words of ["--reporter=verbose --coverage", "Allow once", "Deny"]) {
+        if (!says.includes(words)) throw new Error(`The approval does not show "${words}".`);
+      }
+    },
+  },
+  {
+    // A reply in progress: Stop is in reach, and a message can still be written to steer it.
+    file: "05y-phone-working.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    scene() { setPhoneScene({ working: true }); },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await page.waitFor(".project-chat-stop-btn");
+    },
+  },
   {
     // The paperclip on a phone: Gallery, Camera and Files above it, inside the screen.
     file: "05z-phone-attach.png",

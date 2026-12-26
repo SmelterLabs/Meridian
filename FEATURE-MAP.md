@@ -13,6 +13,8 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Delay loading terminal workspaces on small or touch screens.
 - On a phone, show the task list, the conversation or Details one at a time, moved between with a bar along the bottom; Quick Task opens from the bar as a sheet ([rule](TECHNICAL-GUIDE.md#browser-behavior), [bar](apps/ui/src/chat/PhonePaneBar.test.tsx), checked by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui`).
 - On a phone, open Settings as a full-screen page: a list of sections, each opening with Back and Close in one bar at the top, every section stacked to the screen's width with finger-sized controls ([rules](TECHNICAL-GUIDE.md#browser-behavior), checked by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui phone-settings`).
+- On a phone, reach every control with a finger: 44 px targets, 16 px fields, nothing wider than the screen, the same one-pane layout upright and on its side, and room for the field with the keyboard up ([rules](TECHNICAL-GUIDE.md#browser-behavior), checked at five sizes by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui` and its `phone-small`, `phone-large`, `phone-keyboard` and `phone-landscape` variants).
+- On a phone, hold a finger on a task or project row for its right-click menu ([tests](apps/ui/src/chat/longPressMenu.test.ts)).
 - Show on a touch screen, at rest, the controls a desktop reveals under the pointer ([rule](TECHNICAL-GUIDE.md#browser-behavior), checked by `MERIDIAN_REVIEW_DEVICE=tablet pnpm review:ui`).
 - Recover visible conversations after backgrounding, sleep or a network interruption.
 - Restore browser-local selections, drafts and panel choices across reloads.
