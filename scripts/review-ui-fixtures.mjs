@@ -2649,6 +2649,27 @@ export const SHOTS = [
     },
   },
   {
+    file: "10-plan-retry-pending.png",
+    wideOnly: true,
+    async prepare(page) {
+      await openTask(page, "Coupons at checkout");
+      await page.waitFor("[data-testid='review-plan-incomplete']");
+      // Keep the retry in flight so the other panes must reflect the same pending command.
+      await page.evaluate(`(() => {
+        const real = window.fetch;
+        window.fetch = (input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          return url.includes("/project-chat/plan/retry") ? new Promise(() => {}) : real(input, init);
+        };
+      })()`);
+      await page.click(".plan-track-actions .is-primary");
+      await page.waitFor("[data-testid='pr-plan-incomplete'] button:disabled");
+      const locked = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions, .plan-recovery-actions")]
+        .filter(group => group.querySelector(".is-primary")?.textContent === "Retrying…" && !group.querySelector("button:enabled")).length`);
+      if (locked !== 3) throw new Error("Retry did not lock the track and both Details cards.");
+    },
+  },
+  {
     // Ship & Merge on that plan asks first, naming the step the branch is missing.
     file: "11-plan-incomplete-confirm.png",
     async prepare(page) {
