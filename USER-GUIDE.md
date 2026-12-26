@@ -341,7 +341,7 @@ OpenCode starts on **OpenCode default**, the model OpenCode itself is set up to 
 
 In Terminals, expand **Quota** to see available provider windows and reset information. Use **Refresh** for a new reading. “Unknown” is missing information, not zero usage. The numbers are not a bill.
 
-In **Settings → Updates**, use **CLI & Model Updates** to refresh installed versions, update individual tools or use **Update all**. The updates button at the foot of the task list opens the same updates as a short list: it shows only tools that have an update, are being updated or failed, and its number is the number of updates. A tool that is up to date is not listed and is never offered an update, whatever is running on it.
+In **Settings → Updates**, use **CLI & Model Updates** to refresh installed versions, update individual tools or use **Update all**. The updates button at the foot of the task list opens the same updates as a short list: it shows only tools that have an update, are being updated or failed, and its number is the number of tool updates. A tool that is up to date is not listed and is never offered an update, whatever is running on it. A model one of your tools has started to offer is listed there under **New models** and shows as a small dot on the button; it never adds to the number. Mark a model seen and it is gone on every device you open Meridian from, and the number is the same on all of them. On a phone the list opens as a sheet above the bottom bar: every button answers a tap with what is happening, what was done or why it could not be.
 
 You can update a tool while it is in use, by Meridian or by anything else on the computer. You never have to find and close a program first, and Meridian never closes or stops one for you.
 
@@ -444,7 +444,17 @@ A code works once, and there is a new one after every start of Meridian. After t
 
 Use your private HTTPS address while the host and its services are available. Install the page from the browser's home-screen menu for a standalone window. This is not offline access. On small or touch screens the terminal workspace waits until you open it. A tablet has everything the desktop has: the open task's tick box and X, each tab's X and each reply's Copy are always on screen. On a tablet, if the layout is cramped, close Details or rotate the device.
 
-A phone shows one screen at a time. The bar along the bottom moves between **Tasks** (the project and task list), **Chat** (the open conversation) and **Details** (pull request, review and Ship & Merge). **Quick Task** in the bar slides the Quick Task composer up from the bottom; it is not docked above the list on a phone.
+A phone shows one screen at a time, upright or on its side. The bar along the bottom moves between **Tasks** (the project and task list), **Chat** (the open conversation) and **Details** (pull request, review and Ship & Merge). **Quick Task** in the bar slides the Quick Task composer up from the bottom; it is not docked above the list on a phone.
+
+On a phone every button is finger-sized and nothing waits for a mouse:
+
+- **Hold a finger on a task or a project** in the list for the menu a right-click opens on the desktop (Rename, Close task, Copy branch name and the rest). A project's menu also opens from its **⋯** button; **Move up** and **Move down** there take the place of dragging a pinned project.
+- **The title bar has no clock** on a phone, which shows the time itself. The time zones you saved, with their times, are in **Settings → Appearance**.
+- **While the keyboard is up** the bar along the bottom makes room for what you are typing and returns when the keyboard closes.
+- **A wide table** in a reply scrolls sideways inside its own box, and a picture opens to the size of the screen when you tap it.
+- **Terminals** shows the project list above the terminals.
+
+**Settings** on a phone is a page of its own that fills the screen. It opens on the list of sections; tap one to open it, **Back** (the arrow at the top left) to return to the list and the **X** at the top right to close. Every setting the desktop has is there, laid out in one column. The version you are running is under the list. The phone's own Back button is not part of this: it leaves Meridian, as it does on every other screen.
 
 **The next step on a phone.** When the open task needs you, a bar directly above the message box says where it stands in a few words and has one large button with the recommended action: **Not reviewed · 2 commits** with **Run Review**, **Changes requested** with **Send findings to task**, **Approved · ready to merge** with **Ship & Merge**, **PR #12 · conflict** with **Resolve conflicts**. The words are the same as on the task's row in the list.
 

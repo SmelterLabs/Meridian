@@ -31,6 +31,7 @@ import {
 import { IconQuickTask, QUICK_TASK_SHORTCUT_LABEL } from "./QuickTaskPopover";
 import { projectMenuItems, sidebarRowMenuItems, sidebarRowMenuLabel, type SidebarMenuHandlers } from "./sidebarMenus";
 import { UpdatesIndicator } from "./UpdatesIndicator";
+import { useLongPressMenu } from "./longPressMenu";
 import {
   IconCheck, IconChevron, IconClose, IconDraft, IconFilter, IconMerge, IconMore, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
   ProjectChatAttentionBadges, SELECTED_TASK_KEY, SessionStand, TASK_COLLAPSED_KEY,
@@ -402,6 +403,9 @@ export function ProjectSidebar({
   const [collapsed, setCollapsed] = useState(readCollapsed);
   // One themed menu for the whole sidebar: a right-click on a row and a project's "actions" button both open it.
   const menu = useContextMenu();
+  // A phone has no right button: a held finger on a row sends the event the rows already answer.
+  const listRef = useRef<HTMLElement>(null);
+  useLongPressMenu(listRef);
   /** The project whose "actions" button opened the menu, for that button's `aria-expanded`. */
   const [menuButtonKey, setMenuButtonKey] = useState<string | null>(null);
   const [draggingProjectKey, setDraggingProjectKey] = useState<string | null>(null);
@@ -698,7 +702,7 @@ export function ProjectSidebar({
     .sort((a, b) => compareFinishedTasks(a.row, b.row));
 
   return (
-      <nav className="project-chat-sessions" aria-label="All project tasks" style={{ width: sidebarWidth }}>
+      <nav ref={listRef} className="project-chat-sessions" aria-label="All project tasks" style={{ width: sidebarWidth }}>
         <div
           className="project-chat-sidebar-resizer"
           role="separator"
