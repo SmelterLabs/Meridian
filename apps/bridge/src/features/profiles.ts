@@ -11,6 +11,7 @@ import { createModelInventoryService } from "../model-inventory.js";
 import { handleProfilesRoute } from "../profiles-routes.js";
 import { readLiveHarnessModels } from "../live-harness-models.js";
 import { MalformedProfilesError } from "../profiles.js";
+import { checkSeenRequest, SeenModelsError, SeenModelsStore } from "../seen-models.js";
 import { CliUpdatesManager, validateRefreshBody } from "../cli-updates.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
 
@@ -43,6 +44,8 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
       ...(options.localModelCatalog ? { localModels: localInventoryModels(options.localModelCatalog) } : {}),
     });
   })();
+
+  const seenModels = options.seenModels ?? new SeenModelsStore(config.appDataDir, log);
 
   let postUpdateRefreshInFlight: Promise<void> | null = null;
   const unsubscribeRunComplete = modelFleet
@@ -263,6 +266,42 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
           sendJson(res, 200, snapshot as unknown as Record<string, unknown>);
         } catch (error) {
           sendModelFleetError(res, error);
+        }
+        return true;
+      }
+
+      // The models nobody has marked seen, and marking them: one answer for every device ("seen-models.ts").
+      if (path === "/models/new" || path === "/models/new/seen") {
+        if (!requireAuth(req, res)) return true;
+        const wanted = path === "/models/new" ? "GET" : "POST";
+        if (method !== wanted) {
+          res.setHeader("Allow", wanted);
+          sendJson(res, 405, { error: "Method not allowed.", code: "method_not_allowed" });
+          return true;
+        }
+        if (!modelFleet) {
+          sendJson(res, 503, { error: "Model inventory is unavailable.", code: "model_inventory_unavailable" });
+          return true;
+        }
+        try {
+          if (method === "POST") {
+            const raw = await readBodyBuffer(req, Math.min(config.maxBodyBytes, 256 * 1024));
+            if (!Buffer.isBuffer(raw)) {
+              sendJson(res, raw.status, { error: raw.message, code: raw.status === 413 ? "payload_too_large" : "bad_request" });
+              return true;
+            }
+            let body: unknown;
+            try { body = JSON.parse(raw.toString("utf8")); }
+            catch { throw new SeenModelsError("Malformed JSON body."); }
+            seenModels.markSeen(checkSeenRequest(body));
+          }
+          sendJson(res, 200, { models: seenModels.reconcile((await modelFleet.snapshot()).harnesses) });
+        } catch (error) {
+          if (error instanceof SeenModelsError) sendJson(res, 400, { error: error.message, code: "bad_request" });
+          else if (method === "POST") {
+            log(`[models] marking models seen failed: ${error instanceof Error ? error.message : String(error)}`);
+            sendJson(res, 503, { error: "The models could not be marked seen. Try again.", code: "seen_models_unsaved" });
+          } else sendModelFleetError(res, error);
         }
         return true;
       }

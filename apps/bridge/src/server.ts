@@ -76,6 +76,8 @@ export interface BridgeServerOptions {
   readonly claudeModels?: ClaudeModelsLoader;
   readonly codexModels?: CodexModelsLoader;
   readonly modelFleet?: ModelFleet | null;
+  /** Which models have been marked seen (`/models/new`). Absent: one is kept in the data folder. */
+  readonly seenModels?: import("./seen-models.js").SeenModelsStore;
   /** Local model server detection for `/models/local`; tests inject one aimed at fake servers. */
   readonly localModels?: import("./local-models/service.js").LocalModelsService;
   /** The known local models; the Bridge passes the one its model fleet also reads. */

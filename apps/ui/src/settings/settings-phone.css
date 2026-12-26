@@ -1,0 +1,273 @@
+/* Settings on a phone (600px and below). `settings-window-phone` is on the window only there, so
+   nothing in this file reaches a tablet or a desktop: every rule is scoped to it, or to the phone
+   width for what Settings draws outside its window (dialogs, menus).
+
+   The shape: a full-screen page with one bar at the top (Back, title, Close), then either the list of
+   sections or one section. Inside a section everything stacks: a title, its description, then its
+   chips and actions, each on a line of its own, and nothing is laid out beside something else unless
+   both fit. Every control is at least 44px under the finger. */
+
+.settings-overlay-phone {
+  padding: 0;
+  background: var(--bg);
+}
+.settings-window-phone {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* The one bar: Back (in a section), the title, Close. */
+.settings-phone-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 52px;
+  padding: env(safe-area-inset-top) 6px 0 6px;
+  border-bottom: 1px solid var(--panel-border);
+  background: var(--panel-subtle);
+  box-sizing: border-box;
+}
+.settings-phone-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-phone-back,
+.settings-window-phone .settings-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.settings-phone-back:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.settings-window-phone .settings-close > svg { width: 18px; height: 18px; }
+
+/* The list of sections: one row each, the build stamp after the last. */
+.settings-window-phone .settings-phone-list {
+  flex: 1 1 auto;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 10px calc(14px + env(safe-area-inset-bottom));
+  border: 0;
+  background: transparent;
+}
+.settings-window-phone .settings-nav-item {
+  min-height: 52px;
+  padding: 6px 8px 6px 10px;
+  gap: 12px;
+  border-radius: 9px;
+  border-bottom: 1px solid var(--panel-border);
+  border-radius: 0;
+  color: var(--text);
+  font-size: 15.5px;
+}
+/* A list of places to go: no row is "the selected one" while the list is all that shows. */
+.settings-window-phone .settings-nav-item.is-selected {
+  background: transparent;
+  font-weight: inherit;
+}
+.settings-window-phone .settings-nav-item > svg:first-child { width: 18px; height: 18px; color: var(--text-dim); }
+.settings-window-phone .settings-nav-badge {
+  min-width: 20px;
+  height: 20px;
+  font-size: 12px;
+  line-height: 20px;
+}
+.settings-nav-chevron { flex: none; color: var(--text-dim); }
+.settings-window-phone .settings-nav-badge + .settings-nav-chevron { margin-left: 0; }
+.settings-window-phone .settings-nav-item > span:not(.settings-nav-badge) { flex: 1 1 auto; min-width: 0; }
+.settings-window-phone .settings-build {
+  margin: 18px 0 0;
+  padding: 0 10px;
+  text-align: left;
+  font-size: 12px;
+}
+
+/* One section: it scrolls, down to the bottom of the screen. */
+.settings-window-phone .settings-content { flex: 1 1 auto; }
+.settings-window-phone .settings-section {
+  /* Whatever a section positions by hand (text kept for screen readers only) stays inside the section's
+     own scroll. Positioned against the window, such a thing far down a long section made the whole
+     window scrollable, and bringing a control into view then slid the bar off the top. */
+  position: relative;
+  padding: 12px 14px calc(16px + env(safe-area-inset-bottom));
+  overflow-x: hidden;
+}
+
+/* Under the finger. Every button, select and field of a section is at least 44px, and text that is
+   typed is 16px so the phone does not zoom the page to it. A switch, tick box or radio is pressed
+   through its row, which is 44px too. */
+.settings-window-phone .settings-section :is(button, select, summary, textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"])) {
+  min-height: 44px;
+  min-width: 44px;
+  box-sizing: border-box;
+}
+.settings-window-phone .settings-section :is(button, summary) { font-size: 14px; }
+.settings-window-phone .settings-section :is(select, textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"])) {
+  font-size: 16px;
+  max-width: 100%;
+}
+.settings-window-phone .settings-section :is(label, .settings-switch-row):has(input:is([type="checkbox"], [type="radio"])) { min-height: 44px; }
+.settings-window-phone .settings-section summary { display: flex; align-items: center; cursor: pointer; }
+.settings-window-phone .settings-note { font-size: 14px; }
+.settings-window-phone .settings-switch-label { font-size: 15px; }
+/* A finger does not hover: a pressed row would otherwise keep the hover colour after the press. */
+.settings-window-phone .settings-nav-item:hover { background: transparent; }
+.settings-window-phone .settings-nav-item:active { background: var(--control-hover); }
+
+/* ---- Projects ---------------------------------------------------------------------------- */
+/* One column that is as tall as what it holds: the desktop's full-height grid left gaps between
+   the project picker, the project and its footer. */
+.settings-window-phone .settings-projects {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 16px;
+}
+.settings-window-phone .settings-project-footer { margin-top: 4px; display: block; }
+/* The project is picked from one select, whatever the width (a phone on its side is wide). */
+.settings-window.settings-window-phone .settings-project-list { display: none; }
+.settings-window.settings-window-phone .settings-project-mobile { display: block; }
+.settings-window.settings-window-phone .settings-project-select { width: 100%; }
+.settings-window.settings-window-phone .settings-project-index { max-height: none; }
+.settings-window.settings-window-phone .settings-projects { height: auto; }
+.settings-window.settings-window-phone .settings-review-savebar { margin: auto -14px 0; padding: 7px 14px; }
+.settings-window-phone .settings-project-actions { gap: 8px; }
+.settings-window-phone .settings-project-pin { width: 44px; height: 44px; }
+.settings-window-phone .settings-project-path { font-size: 13px; }
+/* The five categories of a project: three and two, every one a full button. */
+.settings-window.settings-window-phone .pd-nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.settings-window.settings-window-phone .pd-nav button { grid-column: span 2; padding: 4px 6px; font-size: 13.5px; }
+.settings-window.settings-window-phone .pd-nav button:nth-child(n + 4) { grid-column: span 3; }
+.settings-window.settings-window-phone .pd-grid { grid-template-columns: minmax(0, 1fr); }
+.settings-window.settings-window-phone .pd-caption { font-size: 13.5px; }
+.settings-window.settings-window-phone .pd-caption small { font-size: 12px; }
+
+/* ---- Updates: Meridian's own card -------------------------------------------------------- */
+/* Title, description, then the version chip under them: beside them the chip took the width and left
+   the words a column one word wide. */
+.settings-window-phone .app-update-card { padding: 14px; }
+.settings-window-phone .app-update-card-header { flex-direction: column; align-items: stretch; gap: 8px; }
+.settings-window-phone .app-update-card-header h3 { font-size: 16px; }
+.settings-window-phone .app-update-card-sub { font-size: 14px; line-height: 1.45; }
+.settings-window-phone .app-update-version-badge {
+  align-self: flex-start;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 12.5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Stable and Main: each a label on its own line and what it says under it, so the two rows match
+   whether or not one of them is long. */
+.settings-window-phone .app-update-positions { gap: 10px; padding: 10px 12px; font-size: 14px; }
+.settings-window-phone .app-update-position { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; gap: 2px; }
+.settings-window-phone .app-update-position dt { min-width: 0; }
+.settings-window-phone .app-update-channel-row,
+.settings-window-phone .app-update-status-row,
+.settings-window-phone .app-update-switch-back { flex-direction: column; align-items: stretch; gap: 8px; }
+.settings-window-phone .app-update-channel-label { font-size: 13.5px; }
+.settings-window-phone .app-update-channel-pills { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.settings-window-phone .app-update-status-text,
+.settings-window-phone .app-update-switch-back-note { font-size: 14px; }
+.settings-window-phone .app-update-status-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.settings-window-phone .app-update-status-row { flex-wrap: nowrap; }
+
+/* ---- Updates: the CLIs and their models -------------------------------------------------- */
+.settings-window-phone .settings-updates-subheading { font-size: 13px; }
+.settings-window-phone .cli-updates { font-size: 14px; }
+.settings-window-phone .cli-updates-secondary { font-size: 13px; }
+/* Every row the same: the name and its state on one line, the version under them, the button under
+   that. A button beside the text on one row and under it on the next read as different things. */
+.settings-window-phone .cli-updates-row-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.settings-window-phone .cli-updates-row-heading > strong { grid-column: 1; font-size: 15px; }
+.settings-window-phone .cli-updates-row-heading > span { grid-column: 1 / -1; }
+.settings-window-phone .cli-updates-row-heading > strong + span:not(.cli-updates-result) { grid-row: 2; }
+.settings-window-phone .cli-updates-row-heading > .cli-updates-result { grid-column: 2; grid-row: 1; }
+.settings-window-phone .cli-updates-row-heading > button { grid-column: 1 / -1; justify-self: start; margin-top: 4px; }
+/* The defaults table as one card per CLI: a table three columns wide scrolled sideways under the thumb. */
+.settings-window-phone .fleet-defaults { overflow: visible; border: 0; }
+.settings-window-phone .fleet-defaults table,
+.settings-window-phone .fleet-defaults tbody { display: grid; gap: 8px; min-width: 0; width: auto; }
+.settings-window-phone .fleet-defaults thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+.settings-window-phone .fleet-defaults tbody tr {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.settings-window-phone .fleet-defaults :is(th, td) { display: block; padding: 0; }
+.settings-window-phone .fleet-defaults tbody th { font-size: 15px; }
+.settings-window-phone .fleet-defaults td::before {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+.settings-window-phone .fleet-defaults td:nth-of-type(1)::before { content: "Default model"; }
+.settings-window-phone .fleet-defaults td:nth-of-type(2)::before { content: "Default effort"; }
+
+/* ---- Diagnostics ------------------------------------------------------------------------- */
+/* A project's name is read whole: its size and copies go under it when it is long. */
+.settings-window-phone .diagnostics-task-disk-row { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 2px; }
+.settings-window-phone .diagnostics-task-disk-project { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+
+/* ---- Dialogs Settings opens over the page ------------------------------------------------ */
+/* They are drawn outside the Settings window, so they are scoped by the phone's width instead. */
+@media (max-width: 600px), (max-height: 480px) and (pointer: coarse) {
+  .app-update-overlay { padding: 10px; }
+  .app-update-dialog { max-height: calc(100dvh - 20px); overflow: auto; }
+  .app-update-dialog-footer { flex-direction: column; align-items: stretch; gap: 10px; }
+  .app-update-dialog-actions { display: flex; gap: 8px; }
+  .app-update-dialog-actions > .app-update-btn { flex: 1 1 0; }
+  .app-update-dialog .app-update-btn,
+  .app-update-dialog .app-update-link { min-height: 44px; min-width: 44px; font-size: 14px; }
+  .app-update-dialog .app-update-link { display: inline-flex; align-items: center; }
+  .app-update-version-compare { flex-wrap: wrap; }
+}
+
+/* ---- Local models ------------------------------------------------------------------------ */
+/* A model's whole name is read on the row: there is no pointer to hover for the rest of it. */
+.settings-window-phone .settings-local-model-name { white-space: normal; overflow: visible; overflow-wrap: anywhere; }

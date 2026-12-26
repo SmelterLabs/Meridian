@@ -4,7 +4,7 @@ const claims = {
   admission: ["/health", "/token-bootstrap", "/sign-in", "/sign-in/code"],
   accounts: ["/accounts", "/accounts/policy", ...ACCOUNT_ACTION_PATHS, "/usage", "/usage/refresh"],
   profiles: ["/profiles", "/models/policy", "/models/catalog", "/models/codex", "/models/inventory",
-    "/models/inventory/refresh", "/models/defaults"],
+    "/models/inventory/refresh", "/models/defaults", "/models/new", "/models/new/seen"],
   localModels: LOCAL_MODELS_PATHS,
   projects: ["/projects", "/projects/reload", "/projects/settings", "/projects/folder", "/projects/starter-docs", ...PROJECT_MUTATION_PATHS],
   toolSettings: ["/tools/settings"],

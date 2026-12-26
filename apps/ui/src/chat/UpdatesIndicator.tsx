@@ -12,26 +12,18 @@ import {
   type CliUpdateRow,
   type CliUpdatesSnapshot,
 } from "../transport/cliUpdates";
-import {
-  getModelFleet,
-  MODEL_FLEET_HARNESSES,
-  refreshModelFleet,
-  type ModelDefaultsHarness,
-  type ModelFleetSnapshot,
-} from "../transport/modelFleet";
+import { getNewModels, markModelsSeen, refreshModelFleet, type NewModel } from "../transport/modelFleet";
 import { formatModelDisplayName } from "../mc/modelDisplayName";
+import { isPhoneScreen } from "../smallScreen";
 import { ProviderIcon, providerName } from "./ChatModelPicker";
 
+/**
+ * Where a browser kept its own list of seen models before the Bridge kept one for every device. Nothing
+ * reads it any more: it is removed once the Bridge has answered, so no device keeps a list that differs.
+ */
 export const SEEN_PROVIDER_MODELS_KEY = "meridian.seenProviderModels.v1";
 export const UPDATES_POLL_INTERVAL_MS = 30 * 60 * 1000;
 const RUNNING_POLL_MS = 1000;
-
-export interface SeenProviderModel {
-  readonly id: string;
-  readonly provider: ModelDefaultsHarness;
-  readonly label: string;
-  readonly firstSeenAt: string;
-}
 
 export interface UpdatesIndicatorClient {
   getCliUpdates(signal?: AbortSignal): Promise<CliUpdatesSnapshot>;
@@ -39,8 +31,12 @@ export interface UpdatesIndicatorClient {
   runCliUpdates(ids: readonly CliId[] | undefined, signal?: AbortSignal): Promise<CliUpdatesSnapshot>;
   /** Stops waiting for an armed update. Absent on a client that cannot: the row then shows no Cancel. */
   cancelCliUpdates?(ids: readonly CliId[] | undefined, signal?: AbortSignal): Promise<CliUpdatesSnapshot>;
-  getModelFleet(signal?: AbortSignal): Promise<ModelFleetSnapshot>;
-  refreshModelFleet(signal?: AbortSignal): Promise<ModelFleetSnapshot>;
+  /** The models nobody has marked seen. The Bridge keeps that list, so every device gets the same answer. */
+  getNewModels(signal?: AbortSignal): Promise<readonly NewModel[]>;
+  /** Marks models seen on every device and answers with the ones still new. */
+  markModelsSeen(models: readonly NewModel[], signal?: AbortSignal): Promise<readonly NewModel[]>;
+  /** Asks the CLIs for their model lists again (Recheck). */
+  refreshModelFleet(signal?: AbortSignal): Promise<unknown>;
 }
 
 const defaultClient: UpdatesIndicatorClient = {
@@ -48,7 +44,8 @@ const defaultClient: UpdatesIndicatorClient = {
   refreshCliUpdates: (signal) => refreshCliUpdates({ signal }),
   runCliUpdates: (ids, signal) => runCliUpdates({ signal }, ids),
   cancelCliUpdates: (ids, signal) => cancelCliUpdates({ signal }, ids),
-  getModelFleet: (signal) => getModelFleet({ signal }),
+  getNewModels: (signal) => getNewModels({ signal }),
+  markModelsSeen: (models, signal) => markModelsSeen(models, { signal }),
   refreshModelFleet: (signal) => refreshModelFleet({ signal }),
 };
 
@@ -68,132 +65,32 @@ export function isCliRowListed(row: CliUpdateRow, updatedHere: ReadonlySet<CliId
     row.state === "running" || row.state === "failed";
 }
 
-export function modelSeenKey(provider: ModelDefaultsHarness, id: string): string {
+export function modelSeenKey(provider: NewModel["provider"], id: string): string {
   return `${provider}:${id}`;
 }
 
-export interface SeenProviderModelsStore {
-  readonly seen: Record<string, SeenProviderModel>;
-  readonly seededProviders: Partial<Record<ModelDefaultsHarness, true>>;
+/** A model's name as the list shows it: the CLI's own label, without the family the provider badge already says. */
+export function newModelLabel(model: NewModel): string {
+  return formatModelDisplayName(model.id, { provider: model.provider, preferredLabel: model.label, includeFamilyPrefix: false });
 }
 
-function normalizeSeenEntry(item: unknown): SeenProviderModel | null {
-  if (
-    item &&
-    typeof item === "object" &&
-    typeof (item as SeenProviderModel).id === "string" &&
-    typeof (item as SeenProviderModel).provider === "string"
-  ) {
-    const entry = item as SeenProviderModel;
-    return {
-      id: entry.id,
-      provider: entry.provider,
-      label: typeof entry.label === "string" ? entry.label : entry.id,
-      firstSeenAt: typeof entry.firstSeenAt === "string" ? entry.firstSeenAt : "",
-    };
-  }
-  return null;
+/** The trigger's accessible name: the CLI updates the badge counts, then the new models the dot stands for. */
+export function updatesTriggerLabel(cliUpdates: number, newModels: number): string {
+  const parts = [
+    cliUpdates > 0 ? `${cliUpdates} ${cliUpdates === 1 ? "update" : "updates"} available` : null,
+    newModels > 0 ? `${newModels} new ${newModels === 1 ? "model" : "models"}` : null,
+  ].filter((part): part is string => part !== null);
+  return parts.join(", ") || "Updates";
 }
 
-export function readSeenProviderModelsStore(storage: Storage | null): SeenProviderModelsStore {
-  if (!storage) return { seen: {}, seededProviders: {} };
-  try {
-    const raw = storage.getItem(SEEN_PROVIDER_MODELS_KEY);
-    if (raw === null) return { seen: {}, seededProviders: {} };
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      Array.isArray(parsed) ||
-      typeof (parsed as { seen?: unknown }).seen !== "object" ||
-      (parsed as { seen?: unknown }).seen === null
-    ) {
-      return { seen: {}, seededProviders: {} };
-    }
-    const record = parsed as { seen: Record<string, unknown>; seededProviders?: Record<string, unknown> };
-    const seen: Record<string, SeenProviderModel> = {};
-    const seededProviders: Partial<Record<ModelDefaultsHarness, true>> = {};
-    for (const [key, item] of Object.entries(record.seen)) {
-      const entry = normalizeSeenEntry(item);
-      if (entry) seen[key] = entry;
-    }
-    if (record.seededProviders && typeof record.seededProviders === "object") {
-      for (const provider of MODEL_FLEET_HARNESSES) {
-        if (record.seededProviders[provider] === true) seededProviders[provider] = true;
-      }
-    }
-    return { seen, seededProviders };
-  } catch {
-    return { seen: {}, seededProviders: {} };
-  }
-}
-
-export function writeSeenProviderModelsStore(
-  store: SeenProviderModelsStore,
-  storage: Storage | null,
-): void {
-  if (!storage) return;
-  try {
-    storage.setItem(SEEN_PROVIDER_MODELS_KEY, JSON.stringify(store));
-  } catch {
-    // ignore storage quota/privacy errors
-  }
-}
-
-export function reconcileProviderModels(
-  snapshot: ModelFleetSnapshot,
-  previousUnseen: readonly SeenProviderModel[],
-  storage: Storage | null,
-  nowIso: string = new Date().toISOString(),
-): SeenProviderModel[] {
-  const store = readSeenProviderModelsStore(storage);
-  const nextSeen: Record<string, SeenProviderModel> = { ...store.seen };
-  const nextSeeded: Partial<Record<ModelDefaultsHarness, true>> = { ...store.seededProviders };
-  const prevByKey = new Map(previousUnseen.map((m) => [modelSeenKey(m.provider, m.id), m]));
-  const unseen: SeenProviderModel[] = [];
-  let storeChanged = false;
-
-  for (const provider of MODEL_FLEET_HARNESSES) {
-    const harness = snapshot.harnesses[provider];
-    // Skip empty lists or failed static fallbacks so transient outages do not mis-seed or flood later.
-    if (harness.models.length === 0 || (harness.source === "static" && harness.error !== null)) {
-      continue;
-    }
-    if (!nextSeeded[provider]) {
-      // First clean non-empty read for this provider: seed its current models so the user is not spammed.
-      for (const model of harness.models) {
-        const key = modelSeenKey(provider, model.id);
-        if (!Object.prototype.hasOwnProperty.call(nextSeen, key)) {
-          nextSeen[key] = {
-            id: model.id,
-            provider,
-            label: formatModelDisplayName(model.id, { provider, preferredLabel: model.label, includeFamilyPrefix: false }),
-            firstSeenAt: nowIso,
-          };
-        }
-      }
-      nextSeeded[provider] = true;
-      storeChanged = true;
-      continue;
-    }
-
-    for (const model of harness.models) {
-      const key = modelSeenKey(provider, model.id);
-      if (Object.prototype.hasOwnProperty.call(nextSeen, key)) continue;
-      const existing = prevByKey.get(key);
-      unseen.push({
-        id: model.id,
-        provider,
-        label: formatModelDisplayName(model.id, { provider, preferredLabel: model.label, includeFamilyPrefix: false }),
-        firstSeenAt: existing?.firstSeenAt ?? nowIso,
-      });
-    }
-  }
-
-  if (storeChanged) {
-    writeSeenProviderModelsStore({ seen: nextSeen, seededProviders: nextSeeded }, storage);
-  }
-  return unseen;
+/** Why a listed update has no working button. A row always says it: a dead button with no reason reads as a fault. */
+export function updateBlockedReason(row: CliUpdateRow, anotherRunning: boolean): string | null {
+  if (!isCliUpdateAvailable(row) && row.state !== "failed") return null;
+  if (row.state === "waiting" || row.state === "queued" || row.state === "running") return null;
+  // One update runs at a time, and while it does the Bridge offers no other.
+  if (anotherRunning) return "Waiting for the update that is running to finish.";
+  // The Bridge's own reason is the row's detail; only a row without one needs these words.
+  return row.canUpdate || row.detail ? null : "This update cannot run from here. Open Settings for the details.";
 }
 
 function IconUpdateArrow() {
@@ -280,14 +177,20 @@ export function UpdatesIndicator({
 }: UpdatesIndicatorProps = {}) {
   const resolvedStorage = storage === undefined ? defaultStorage() : storage;
   const [cliSnapshot, setCliSnapshot] = useState<CliUpdatesSnapshot | null>(null);
-  const [unseenModels, setUnseenModels] = useState<SeenProviderModel[]>([]);
+  const [newModels, setNewModels] = useState<readonly NewModel[]>([]);
   const [open, setOpen] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [mutatingCli, setMutatingCli] = useState(false);
+  /** What a press asked for and the Bridge has not answered yet, so the pressed button says so at once. */
+  const [pendingCli, setPendingCli] = useState<{ readonly kind: "run" | "cancel"; readonly ids: readonly CliId[] } | null>(null);
+  const [markingSeen, setMarkingSeen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  /** The last thing a press did, said in words: a list that only loses a row does not say why. */
+  const [notice, setNotice] = useState<string | null>(null);
   const [recentActionIds, setRecentActionIds] = useState<readonly CliId[]>([]);
   const [pollRetryTick, setPollRetryTick] = useState(0);
-  const [anchorPos, setAnchorPos] = useState<{ left: number; bottom: number } | null>(null);
+  /** Where the list is drawn: beside the button, or on a phone as a sheet resting on the bottom bar. */
+  const [anchorPos, setAnchorPos] = useState<{ sheet: boolean; left: number; bottom: number } | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -301,9 +204,15 @@ export function UpdatesIndicator({
     };
   }, []);
 
-  const applyModelFleet = useCallback(
-    (snapshot: ModelFleetSnapshot) => {
-      setUnseenModels((prev) => reconcileProviderModels(snapshot, prev, resolvedStorage));
+  const applyNewModels = useCallback(
+    (models: readonly NewModel[]) => {
+      setNewModels(models);
+      // The Bridge keeps the seen list now. This browser's own list would only differ from it.
+      try {
+        resolvedStorage?.removeItem(SEEN_PROVIDER_MODELS_KEY);
+      } catch {
+        // Storage that cannot be written holds nothing to remove.
+      }
     },
     [resolvedStorage],
   );
@@ -312,17 +221,17 @@ export function UpdatesIndicator({
     async (signal?: AbortSignal) => {
       const [cliRes, fleetRes] = await Promise.allSettled([
         client.getCliUpdates(signal),
-        client.getModelFleet(signal),
+        client.getNewModels(signal),
       ]);
       if (!mountedRef.current || signal?.aborted) return;
       if (cliRes.status === "fulfilled") {
         setCliSnapshot(cliRes.value);
       }
       if (fleetRes.status === "fulfilled") {
-        applyModelFleet(fleetRes.value);
+        applyNewModels(fleetRes.value);
       }
     },
-    [applyModelFleet, client],
+    [applyNewModels, client],
   );
 
   // Initial background load on mount
@@ -391,9 +300,9 @@ export function UpdatesIndicator({
     if (!isRunning) {
       if (wasRunningRef.current) {
         wasRunningRef.current = false;
-        void client.getModelFleet().then(
-          (fleet) => {
-            if (mountedRef.current) applyModelFleet(fleet);
+        void client.getNewModels().then(
+          (models) => {
+            if (mountedRef.current) applyNewModels(models);
           },
           () => {
             // fail silently
@@ -427,13 +336,24 @@ export function UpdatesIndicator({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [anyWaiting, applyModelFleet, cliSnapshot?.running, client, pollRetryTick, runningPollMs, waitingPollMs]);
+  }, [anyWaiting, applyNewModels, cliSnapshot?.running, client, pollRetryTick, runningPollMs, waitingPollMs]);
 
   const updateAnchor = useCallback(() => {
     const el = triggerRef.current;
     if (!el || typeof window === "undefined") return;
+    if (isPhoneScreen()) {
+      // A phone has no room beside the button: the list is a sheet as wide as the screen, resting on the
+      // bar along the bottom, so the bar stays in reach and the sheet never depends on where the button
+      // has scrolled to.
+      const bar = typeof document.querySelector === "function"
+        ? document.querySelector(".phone-pane-bar")?.getBoundingClientRect()
+        : undefined;
+      setAnchorPos({ sheet: true, left: 0, bottom: bar && bar.height > 0 ? Math.max(0, window.innerHeight - bar.top) : 0 });
+      return;
+    }
     const rect = el.getBoundingClientRect();
     setAnchorPos({
+      sheet: false,
       left: Math.max(8, Math.min(rect.left, window.innerWidth - 348)),
       bottom: Math.max(8, window.innerHeight - rect.top + 8),
     });
@@ -484,9 +404,13 @@ export function UpdatesIndicator({
     return (cliSnapshot?.rows ?? []).filter((row) => isCliRowListed(row, updatedHere));
   }, [cliSnapshot, recentActionIds]);
 
-  // What was updated "here" belongs to one opening of the pop-up, however it was closed.
+  // What was updated "here", and what the last press said or failed with, belong to one opening of the
+  // pop-up, however it was closed: the X, Escape and a press outside included.
   useEffect(() => {
-    if (!open) setRecentActionIds([]);
+    if (open) return;
+    setRecentActionIds([]);
+    setActionError(null);
+    setNotice(null);
   }, [open]);
 
   const updatableOutdatedIds = useMemo(
@@ -494,39 +418,47 @@ export function UpdatesIndicator({
     [outdatedCliRows],
   );
 
-  const totalUpdateCount = outdatedCliRows.length + unseenModels.length;
+  // The badge is the CLI updates that are really available, and nothing else. A model a CLI starts to
+  // offer is news, not something to install: it is listed under its own heading and marked by a dot.
+  const cliUpdateCount = outdatedCliRows.length;
 
   const handleRecheck = useCallback(async () => {
     if (rechecking || mutatingCli || cliSnapshot?.running) return;
     setRechecking(true);
     setActionError(null);
+    setNotice(null);
     setRecentActionIds([]);
     try {
       const [cliRes, fleetRes] = await Promise.allSettled([
         client.refreshCliUpdates(),
-        client.refreshModelFleet().catch(() => client.getModelFleet()),
+        // A CLI that cannot be asked again keeps its last list; what is new is read either way.
+        client.refreshModelFleet().then(() => undefined, () => undefined).then(() => client.getNewModels()),
       ]);
       if (!mountedRef.current) return;
       if (cliRes.status === "fulfilled") {
         setCliSnapshot(cliRes.value);
+        const found = cliRes.value.rows.filter(isCliUpdateAvailable).length;
+        setNotice(found === 0 ? "Checked: every CLI is up to date." : `Checked: ${found} CLI ${found === 1 ? "update" : "updates"} available.`);
       } else {
         setActionError(
           cliRes.reason instanceof Error ? cliRes.reason.message : "Failed to recheck CLI updates.",
         );
       }
       if (fleetRes.status === "fulfilled") {
-        applyModelFleet(fleetRes.value);
+        applyNewModels(fleetRes.value);
       }
     } finally {
       if (mountedRef.current) setRechecking(false);
     }
-  }, [applyModelFleet, cliSnapshot?.running, client, mutatingCli, rechecking]);
+  }, [applyNewModels, cliSnapshot?.running, client, mutatingCli, rechecking]);
 
   const handleRunCliUpdates = useCallback(
     async (ids: readonly CliId[]) => {
       if (mutatingCli || cliSnapshot?.running || ids.length === 0) return;
       setMutatingCli(true);
+      setPendingCli({ kind: "run", ids });
       setActionError(null);
+      setNotice(null);
       setRecentActionIds((prev) => Array.from(new Set([...prev, ...ids])));
       try {
         const next = await client.runCliUpdates(ids);
@@ -538,7 +470,10 @@ export function UpdatesIndicator({
           setActionError(err instanceof Error ? err.message : "CLI update failed.");
         }
       } finally {
-        if (mountedRef.current) setMutatingCli(false);
+        if (mountedRef.current) {
+          setMutatingCli(false);
+          setPendingCli(null);
+        }
       }
     },
     [cliSnapshot?.running, client, mutatingCli],
@@ -549,56 +484,53 @@ export function UpdatesIndicator({
       const cancel = client.cancelCliUpdates;
       if (!cancel || mutatingCli) return;
       setMutatingCli(true);
+      setPendingCli({ kind: "cancel", ids: [id] });
       setActionError(null);
+      setNotice(null);
       try {
         const next = await cancel([id]);
-        if (mountedRef.current) setCliSnapshot(next);
+        if (mountedRef.current) {
+          setCliSnapshot(next);
+          const name = next.rows.find((row) => row.id === id)?.name ?? "The";
+          setNotice(`${name} update cancelled.`);
+        }
       } catch (err: unknown) {
         if (mountedRef.current) {
           setActionError(err instanceof Error ? err.message : "Could not cancel the update.");
         }
       } finally {
-        if (mountedRef.current) setMutatingCli(false);
+        if (mountedRef.current) {
+          setMutatingCli(false);
+          setPendingCli(null);
+        }
       }
     },
     [client, mutatingCli],
   );
 
-  const handleDismissModel = useCallback(
-    (model: SeenProviderModel) => {
-      const store = readSeenProviderModelsStore(resolvedStorage);
-      writeSeenProviderModelsStore(
-        {
-          seen: {
-            ...store.seen,
-            [modelSeenKey(model.provider, model.id)]: model,
-          },
-          seededProviders: {
-            ...store.seededProviders,
-            [model.provider]: true,
-          },
-        },
-        resolvedStorage,
-      );
-      setUnseenModels((prev) =>
-        prev.filter((item) => !(item.provider === model.provider && item.id === model.id)),
-      );
+  /** Marks models seen on the Bridge, for every device. The rows stay until it has answered. */
+  const handleMarkSeen = useCallback(
+    async (models: readonly NewModel[]) => {
+      if (markingSeen || models.length === 0) return;
+      setMarkingSeen(true);
+      setActionError(null);
+      setNotice(null);
+      try {
+        const left = await client.markModelsSeen(models);
+        if (mountedRef.current) {
+          applyNewModels(left);
+          setNotice(models.length === 1 ? `${newModelLabel(models[0]!)} marked as seen.` : `${models.length} models marked as seen.`);
+        }
+      } catch (err: unknown) {
+        if (mountedRef.current) {
+          setActionError(err instanceof Error ? err.message : "The models could not be marked seen. Try again.");
+        }
+      } finally {
+        if (mountedRef.current) setMarkingSeen(false);
+      }
     },
-    [resolvedStorage],
+    [applyNewModels, client, markingSeen],
   );
-
-  const handleMarkAllSeen = useCallback(() => {
-    if (unseenModels.length === 0) return;
-    const store = readSeenProviderModelsStore(resolvedStorage);
-    const nextSeen = { ...store.seen };
-    const nextSeeded = { ...store.seededProviders };
-    for (const model of unseenModels) {
-      nextSeen[modelSeenKey(model.provider, model.id)] = model;
-      nextSeeded[model.provider] = true;
-    }
-    writeSeenProviderModelsStore({ seen: nextSeen, seededProviders: nextSeeded }, resolvedStorage);
-    setUnseenModels([]);
-  }, [resolvedStorage, unseenModels]);
 
   const handleOpenSettings = useCallback(() => {
     setOpen(false);
@@ -613,6 +545,7 @@ export function UpdatesIndicator({
     if (open) {
       setOpen(false);
       setActionError(null);
+      setNotice(null);
     } else {
       setOpen(true);
       if (!cliSnapshot?.running) {
@@ -621,14 +554,13 @@ export function UpdatesIndicator({
     }
   }, [cliSnapshot?.running, loadQuietly, open]);
 
-  if (totalUpdateCount === 0 && !open) {
+  const hasAnything = cliUpdateCount > 0 || newModels.length > 0;
+  if (!hasAnything && !open) {
     return null;
   }
 
-  const triggerLabel =
-    totalUpdateCount > 0
-      ? `${totalUpdateCount} ${totalUpdateCount === 1 ? "update" : "updates"} available`
-      : "Updates";
+  const triggerLabel = updatesTriggerLabel(cliUpdateCount, newModels.length);
+  const anotherRunning = Boolean(cliSnapshot?.running);
 
   const popover = open ? (
     <div
@@ -636,6 +568,7 @@ export function UpdatesIndicator({
       className="project-chat-updates-popover"
       role="dialog"
       aria-label="Updates available"
+      data-sheet={anchorPos?.sheet ? "true" : undefined}
       style={
         anchorPos
           ? { left: `${anchorPos.left}px`, bottom: `${anchorPos.bottom}px` }
@@ -644,9 +577,9 @@ export function UpdatesIndicator({
     >
       <div className="project-chat-updates-head">
         <div className="project-chat-updates-head-title">
-          <strong>{totalUpdateCount > 0 ? "CLI & model updates" : "All caught up"}</strong>
-          {totalUpdateCount > 0 && (
-            <span className="project-chat-updates-head-count">{totalUpdateCount}</span>
+          <strong>{hasAnything ? "CLI & model updates" : "All caught up"}</strong>
+          {cliUpdateCount > 0 && (
+            <span className="project-chat-updates-head-count">{cliUpdateCount}</span>
           )}
         </div>
         <div className="project-chat-updates-head-actions">
@@ -675,6 +608,11 @@ export function UpdatesIndicator({
           {actionError}
         </div>
       )}
+      {notice && !actionError && (
+        <div className="project-chat-updates-notice" role="status">
+          {notice}
+        </div>
+      )}
 
       <div className="project-chat-updates-body">
         {visibleCliRows.length > 0 && (
@@ -688,7 +626,7 @@ export function UpdatesIndicator({
                   disabled={mutatingCli || Boolean(cliSnapshot?.running)}
                   onClick={() => void handleRunCliUpdates(updatableOutdatedIds)}
                 >
-                  Update all ({updatableOutdatedIds.length})
+                  {pendingCli?.kind === "run" && pendingCli.ids.length > 1 ? "Starting…" : `Update all (${updatableOutdatedIds.length})`}
                 </button>
               )}
             </div>
@@ -707,6 +645,8 @@ export function UpdatesIndicator({
                   row.canUpdate &&
                   offersUpdate;
                 const action = updateActionLabel(row);
+                const pendingHere = pendingCli?.ids.includes(row.id) ? pendingCli.kind : null;
+                const blockedReason = updateBlockedReason(row, anotherRunning);
                 return (
                   <li
                     key={row.id}
@@ -725,6 +665,9 @@ export function UpdatesIndicator({
                             </span>
                           )}
                         </div>
+                        {blockedReason && (
+                          <div className="project-chat-updates-item-detail project-chat-updates-item-blocked">{blockedReason}</div>
+                        )}
                         {row.detail && !isUpdated && !isUpdating && (
                           <div className="project-chat-updates-item-detail">
                             {row.detail}
@@ -756,7 +699,7 @@ export function UpdatesIndicator({
                               disabled={mutatingCli}
                               onClick={() => void handleCancelWaiting(row.id)}
                             >
-                              Cancel
+                              {pendingHere === "cancel" ? "Cancelling…" : "Cancel"}
                             </button>
                           )}
                         </>
@@ -768,7 +711,7 @@ export function UpdatesIndicator({
                           disabled={!canRunRow}
                           onClick={() => void handleRunCliUpdates([row.id])}
                         >
-                          {action}
+                          {pendingHere === "run" ? "Starting…" : action}
                         </button>
                       ) : null}
                     </div>
@@ -779,56 +722,61 @@ export function UpdatesIndicator({
           </section>
         )}
 
-        {unseenModels.length > 0 && (
+        {newModels.length > 0 && (
           <section className="project-chat-updates-section" aria-label="New models">
             <div className="project-chat-updates-section-head">
               <span>New models</span>
               <button
                 type="button"
                 className="project-chat-updates-link-btn"
-                onClick={handleMarkAllSeen}
+                disabled={markingSeen}
+                onClick={() => void handleMarkSeen(newModels)}
               >
-                Mark all seen
+                {markingSeen ? "Marking…" : "Mark all seen"}
               </button>
             </div>
             <ul className="project-chat-updates-list">
-              {unseenModels.map((model) => (
-                <li
-                  key={modelSeenKey(model.provider, model.id)}
-                  className="project-chat-updates-item"
-                >
-                  <div className="project-chat-updates-item-main">
-                    <ProviderIcon model={model.provider} size={16} />
-                    <div className="project-chat-updates-item-text">
-                      <div className="project-chat-updates-item-title">
-                        <span>{model.label}</span>
-                        <span className="project-chat-updates-provider-badge">
-                          {providerName(model.provider)}
-                        </span>
+              {newModels.map((model) => {
+                const label = newModelLabel(model);
+                return (
+                  <li
+                    key={modelSeenKey(model.provider, model.id)}
+                    className="project-chat-updates-item"
+                  >
+                    <div className="project-chat-updates-item-main">
+                      <ProviderIcon model={model.provider} size={16} />
+                      <div className="project-chat-updates-item-text">
+                        <div className="project-chat-updates-item-title">
+                          <span>{label}</span>
+                          <span className="project-chat-updates-provider-badge">
+                            {providerName(model.provider)}
+                          </span>
+                        </div>
+                        {model.id !== label && (
+                          <div className="project-chat-updates-item-detail">{model.id}</div>
+                        )}
                       </div>
-                      {model.id !== model.label && (
-                        <div className="project-chat-updates-item-detail">{model.id}</div>
-                      )}
                     </div>
-                  </div>
-                  <div className="project-chat-updates-item-actions">
-                    <button
-                      type="button"
-                      className="project-chat-updates-dismiss-btn"
-                      aria-label={`Dismiss ${model.label}`}
-                      title="Mark seen"
-                      onClick={() => handleDismissModel(model)}
-                    >
-                      <IconDismiss />
-                    </button>
-                  </div>
-                </li>
-              ))}
+                    <div className="project-chat-updates-item-actions">
+                      <button
+                        type="button"
+                        className="project-chat-updates-dismiss-btn"
+                        aria-label={`Dismiss ${label}`}
+                        title="Mark seen"
+                        disabled={markingSeen}
+                        onClick={() => void handleMarkSeen([model])}
+                      >
+                        <IconDismiss />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           </section>
         )}
 
-        {visibleCliRows.length === 0 && unseenModels.length === 0 && (
+        {visibleCliRows.length === 0 && newModels.length === 0 && (
           <p className="project-chat-updates-empty">
             All installed CLIs and provider models are up to date.
           </p>
@@ -863,9 +811,10 @@ export function UpdatesIndicator({
         onClick={toggleOpen}
       >
         <IconUpdateArrow />
-        {totalUpdateCount > 0 && (
-          <span className="project-chat-updates-badge">{totalUpdateCount}</span>
+        {cliUpdateCount > 0 && (
+          <span className="project-chat-updates-badge">{cliUpdateCount}</span>
         )}
+        {newModels.length > 0 && <span className="project-chat-updates-dot" aria-hidden="true" />}
       </button>
       {popover && typeof document !== "undefined" ? createPortal(popover, document.body) : null}
     </>

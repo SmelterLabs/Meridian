@@ -6,6 +6,7 @@ import "./motion.css";
 import "./theme/nightCircuit.css";
 import "./theme/dusk.css";
 import "./theme/glass.css";
+import "./phone.css";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { Shell } from "./Shell";

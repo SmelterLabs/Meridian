@@ -777,6 +777,145 @@ const cliUpdatesScene = { on: false, claude: "available", codex: "in-use" };
 export function setCliUpdatesScene(scene) {
   Object.assign(cliUpdatesScene, { on: scene !== "none", claude: "available", codex: "in-use" });
 }
+/**
+ * What the Settings sections read from the Bridge when a state is about them: several accounts with
+ * long names in every state, a GitHub sign-in, the app's own update standing against both channels,
+ * and a diagnostics report with something to say in each card. Off, those requests go unanswered, as
+ * they do for every other state.
+ */
+let settingsScene = false;
+export function setSettingsScene(on) { settingsScene = on; }
+export function settingsSceneOn() { return settingsScene; }
+function settingsAnswer(path, url) {
+  const build = (sha) => ({ version: "0.4.1", sha, date: "2026-12-24", dirty: false, source: "stamped" });
+  const health = (state, detail = null) => ({ state, checkedAt: ago(0), detail });
+  const counts = (turns, input, output, cached) => ({ turns, input, output, cached, total: input + output });
+  switch (path) {
+    case "/github/status": return { body: { installed: true, authenticated: true, username: "orchard-maintainers-bot", host: "github.com" } };
+    case "/app-update/status": return { body: {
+      channel: "main", currentVersion: "0.4.1", currentSha: "b29590a8", currentTag: null,
+      lastStableTag: "v0.4.1", commitsAheadOfStable: 5, latestStableTag: "v0.4.1", behindLatestStable: false,
+      mainSha: "32b257d8", commitsBehindMain: 3, commitsAheadOfMain: 0, commitsAwaitingRebuild: 0,
+      targetVersion: null, targetRef: "origin/main", targetSha: "32b257d8", releaseUrl: null, releaseNotes: null,
+      updateAvailable: true, commitsLostByUpdate: 0, switchBack: { tag: "v0.4.1", commitsRemoved: 5 },
+      checking: false, updating: false, checkedAt: ago(4), lastError: null, dirtyWorkingTree: false,
+      willRestart: { ui: true, bridge: true, runtime: false }, activeWork: 2, activeChatTurns: 1, activeReviews: 1,
+    } };
+    case "/diagnostics": return { body: {
+      schema: "meridian-diagnostics/v1",
+      operations: {
+        terminals: [{ id: "term-7f3a91c2", harness: "claude" }, { id: "term-02bd44e0", harness: "codex" }],
+        previews: [{ project: PROJECT, session: TASK_UI, port: 51734, pid: 20412 }],
+        recentErrors: [
+          { at: ago(12), kind: "cli_spawn", message: "Antigravity could not be started: the program was not found on PATH." },
+          { at: ago(95), kind: "runtime_check", message: "The Runtime did not answer its health check within 3 seconds." },
+        ],
+        bridgeSource: { ui: "32b257d8", bridge: "32b257d8" },
+      },
+      build: { ui: build("32b257d8"), bridge: build("32b257d8"), runtime: build("c0f62083") },
+      health: {
+        bridgeHttp: health("ok"), runtimeHttp: health("mismatch", "The Runtime was built from an older commit than the Bridge."),
+        runtimeWs: health("ok"),
+      },
+      freshness: { lastActivityRefreshAt: ago(1), state: "ok" },
+      lifecycle: { replayResyncCount: 2, lastResyncAt: ago(40), lastError: null },
+      unsupported: [{ source: "runtime-build", reason: "Runtime build c0f62083 differs from Bridge build 32b257d8." }],
+      generatedAt: ago(0),
+    } };
+    case "/diagnostics/token-usage": return { body: {
+      period: url.searchParams.get("period") ?? "today", since: ago(600), asOf: ago(0), incomplete: false,
+      totals: counts(148, 18_420_000, 412_300, 16_900_000),
+      byModel: [
+        { provider: "claude", model: "claude-opus-5-6[1m]", ...counts(71, 11_900_000, 268_000, 11_100_000) },
+        { provider: "codex", model: "gpt-6.1-codex-max-900k", ...counts(52, 5_340_000, 121_000, 4_900_000) },
+        { provider: "antigravity", model: "gemini-4-hydrogen-high", ...counts(25, 1_180_000, 23_300, 900_000) },
+      ],
+      byProject: [
+        { project: PROJECT, ...counts(109, 14_100_000, 330_100, 13_000_000) },
+        { project: "lighthouse-customer-portal", ...counts(39, 4_320_000, 82_200, 3_900_000) },
+      ],
+    } };
+    case "/diagnostics/task-disk": return { body: {
+      taskHome: "D:\\Users\\dev\\AppData\\Roaming\\com.smelterlabs.meridian\\tasks",
+      projects: [
+        { projectKey: PROJECT, copyCount: 14, bytes: 38_400_000_000 },
+        { projectKey: "lighthouse-customer-portal", copyCount: 6, bytes: 9_750_000_000 },
+      ],
+      totalTaskBytes: 48_150_000_000, totalCopies: 20,
+      drive: { path: "D:\\", totalBytes: 512_000_000_000, freeBytes: 41_000_000_000, usedBytes: 471_000_000_000, usedPercent: 92 },
+      warning: true, warningThresholdBytes: 51_200_000_000, measuredAt: ago(0), projectsMeasuredAt: ago(3), refreshing: false,
+    } };
+    case "/accounts": {
+      const accounts = [
+        ["claude_personal", "claude", "Personal", "ready"],
+        ["claude_work_team_seat", "claude", "Work: shared team seat (billing owner)", "exhausted"],
+        ["claude_spare", "claude", "Spare", "login_required"],
+        ["codex_personal", "codex", "Personal", "ready"],
+        ["codex_contract_client", "codex", "Contract client, long-running migrations", "temporary_failure"],
+      ];
+      return { body: {
+        policy: { schemaVersion: 1, revision: 7, enabled: true, policies: [
+          { provider: "claude", primary: "claude_personal", automaticFallback: true, fallbackOrder: ["claude_work_team_seat", "claude_spare"] },
+          { provider: "codex", primary: "codex_personal", automaticFallback: false, fallbackOrder: ["codex_contract_client"] },
+        ] },
+        accounts: accounts.map(([id, provider, label, state]) => ({
+          id, provider, label, state, checkedAt: ago(2), resetAt: state === "exhausted" ? ago(-180) : null, identityVerified: state === "ready" || state === "exhausted",
+        })),
+        singleLoginProviders: [
+          { provider: "grok", installed: true, authentication: "configured" },
+          { provider: "antigravity", installed: true, authentication: "missing" },
+          { provider: "opencode", installed: true, authentication: "unknown" },
+          { provider: "muse", installed: false, authentication: "unknown" },
+        ],
+      } };
+    }
+  }
+  return null;
+}
+
+/**
+ * What a phone state asks the page to find: `projects` ("none" for a new install, "down" for a project
+ * list that cannot be read), `deploy` (an update built and waiting), `rich` (a reply with a wide table,
+ * a long line of code and a picture), `working` (a reply in progress) and `permission` (a tool asking).
+ */
+let phoneScene = {};
+export function setPhoneScene(scene) { phoneScene = scene; }
+const RICH_MESSAGES = () => [
+  { id: "rich-1", role: "user", text: "Here is the mock-up. Compare the shipping rates in a table.", images: [{ name: "order-summary-mockup.png", mediaType: "image/png", base64: Buffer.from(mockShot(true)).toString("base64") }] },
+  { id: "rich-2", role: "assistant", model: MODELS[0].id, text: [
+    "The rates, as the carrier API returns them:", "",
+    "| Carrier and service | Zone | Up to 1 kg | Up to 5 kg | Up to 20 kg | Delivery estimate | Tracking |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+    "| Tidewater Express Overnight | Domestic | 9.40 | 14.80 | 31.20 | Next working day before noon | Yes, with signature |",
+    "| Tidewater Standard | Domestic | 4.10 | 7.90 | 18.60 | 2 to 4 working days | Yes |",
+    "| Harbour Freight International Economy | Rest of world | 18.90 | 44.00 | 121.50 | 7 to 21 working days | Partial |", "",
+    "The call that reads them is one long line:", "",
+    "```ts",
+    "const rates = await carrierClient.shipping.rates.list({ origin: warehouse.postcode, destination: order.shippingAddress.postcode, parcels: order.lines.map(toParcel), currency: store.currency });",
+    "```", "",
+    "See https://carrier.example.com/docs/reference/shipping/rates/list?include=estimates&include=tracking&currency=EUR for every field.",
+  ].join("\n") },
+];
+const PERMISSION = {
+  id: "perm-1", title: "Claude wants to run a command",
+  details: [
+    { label: "Command", text: "pnpm --filter @orchard/checkout exec vitest run src/checkout/OrderSummary.test.tsx --reporter=verbose --coverage" },
+    { label: "Folder", text: "D:\\Users\\dev\\AppData\\Roaming\\com.smelterlabs.meridian\\tasks\\orchard\\checkout-order-summary-panel-4f2a" },
+  ],
+  options: [
+    { id: "allow", label: "Allow once", kind: "allow_once" }, { id: "always", label: "Always allow this command", kind: "allow_always" },
+    { id: "reject", label: "Deny", kind: "reject_once" },
+  ],
+};
+
+/** The models a CLI started to offer that nobody has marked seen. None, unless a state asks for some. */
+const newModelsScene = { models: [] };
+export function setNewModelsScene(count) {
+  newModelsScene.models = [
+    { provider: "claude", id: "claude-sonnet-5-8", label: "Claude Sonnet 5.8" },
+    { provider: "codex", id: "gpt-6.3-nova", label: "GPT-6.3 Nova" },
+  ].slice(0, count);
+}
 export function finishClaudeUpdate() {
   cliUpdatesScene.claude = "updated";
 }
@@ -876,6 +1015,11 @@ export function answerRequest(method, url, postData) {
     automationState.tasks[task] = patched(automationState.tasks[task] ?? {}, automation);
     return { body: automationAnswer(task) };
   }
+  if (method === "POST" && path === "/models/new/seen") {
+    const marked = new Set((sent().models ?? []).map((model) => model.provider + ":" + model.id));
+    newModelsScene.models = newModelsScene.models.filter((model) => !marked.has(model.provider + ":" + model.id));
+    return { body: { models: newModelsScene.models } };
+  }
   if (method === "POST" && path === "/project-chat/automation/pause") {
     const { session: task, paused } = sent();
     automationState.paused[task] = paused ? { reason: "Paused by you.", at: ago(0) } : null;
@@ -892,10 +1036,16 @@ export function answerRequest(method, url, postData) {
     // Nothing else is changed by a capture run: every other write is accepted and forgotten.
     return { body: { ok: true } };
   }
+  if (settingsScene) {
+    const answer = settingsAnswer(path, url);
+    if (answer) return answer;
+  }
   switch (path) {
     case "/token-bootstrap": return { body: { token: "review-ui" } };
     case "/health": return { body: { service: "meridian-bridge", version: "0.0.0", ready: true, chatTurns: 0, ui: { served: true } } };
-    case "/projects": return { body: PROJECTS };
+    case "/projects":
+      if (phoneScene.projects === "down") return { status: 503, body: { error: "The project registry could not be read." } };
+      return { body: phoneScene.projects === "none" ? [] : PROJECTS };
     case "/tools/settings": return { body: {
       approvals: { claude: "ask", codex: "auto", antigravity: "ask", grok: "ask", opencode: "ask", muse: "ask" },
       passApiKeys: false,
@@ -909,6 +1059,7 @@ export function answerRequest(method, url, postData) {
     case "/models/local/operations": return { body: { operations: [], turns: [], settings: LOCAL_SETTINGS } };
     case "/models/local/settings": return { body: LOCAL_SETTINGS };
     case "/models/local/commands": return { body: LOCAL_COMMANDS };
+    case "/models/new": return { body: { models: newModelsScene.models } };
     case "/models/inventory": {
       const ids = ["claude", "codex", "grok", "antigravity", "opencode", "muse"];
       const entries = ids.map(id => {
@@ -934,7 +1085,9 @@ export function answerRequest(method, url, postData) {
     }
     case "/pty/list_sessions": return { body: [] };
     case "/cli-updates": return { body: cliUpdates() };
-    case "/deploy/status": return { body: { ok: true, pending: [], bridge: null, ui: null, runtime: null } };
+    case "/deploy/status": return phoneScene.deploy
+      ? { body: { ok: true, building: { ui: false, bridge: false, runtime: false }, pending: { ui: 3, bridge: 2, runtime: 1 }, chatTurns: 2, restartBlockers: { projectChats: 1, reviews: 1, shipping: 0, tasks: 0 } } }
+      : { body: { ok: true, pending: [], bridge: null, ui: null, runtime: null } };
     case "/review/settings": return { body: { ...REVIEW_SETTINGS, automation: automationState.global } };
     case "/project-chat/sessions": return { body: { ok: true, sessions: known ? listedSessions() : [] } };
     case "/project-chat/status": return { body: { ok: true, ...taskStatus(known ? id : "") } };
@@ -947,8 +1100,9 @@ export function answerRequest(method, url, postData) {
       return shot ? { body: mockShot(shot.wide), contentType: "image/png" } : null;
     }
     case "/project-chat/stream": return ndjson([{
-      type: "snapshot", messages: (known && TRANSCRIPTS[id]) || [], models: MODELS,
-      model: MODELS[0].id, turnId: null, interrupting: false, permission: null,
+      type: "snapshot", messages: [...((known && TRANSCRIPTS[id]) || []), ...(known && id === TASK_UI && phoneScene.rich ? RICH_MESSAGES() : [])], models: MODELS,
+      model: MODELS[0].id, turnId: known && id === TASK_UI && (phoneScene.working || phoneScene.permission) ? "turn-phone" : null, interrupting: false,
+      permission: known && id === TASK_UI && phoneScene.permission ? PERMISSION : null,
       // Project Chat was started over once: the conversation before that is listed above the current one.
       ...(known && id === "main" ? { earlier: [EARLIER_SESSION] } : {}),
       context: (known && CONTEXT[id]) || null,
@@ -1040,9 +1194,272 @@ const checkFullChat = ({ phone }) => `(() => {
 /** The size the phone states are captured at. They run in the desktop sweep and the phone sweep, not on a tablet. */
 const PHONE = { width: 384, height: 832, phone: true };
 
+/** A press as the device makes it: a finger's tap on a touch screen, a click otherwise. */
+const press = (page, selector) => (page.touch ? page.tap(selector) : page.click(selector));
+
+/** Presses the button with this accessible name or text, wherever it is in the updates sheet. */
+async function pressNamed(page, name) {
+  const found = await page.evaluate(`(() => {
+    document.querySelector("[data-review-press]")?.removeAttribute("data-review-press");
+    const button = [...document.querySelectorAll(".project-chat-updates-popover button")]
+      .find((el) => !el.disabled && (el.getAttribute("aria-label") === ${JSON.stringify(name)} || el.textContent.trim() === ${JSON.stringify(name)}));
+    button?.setAttribute("data-review-press", "");
+    return Boolean(button);
+  })()`);
+  if (!found) throw new Error(`The updates sheet has no "${name}" to press.`);
+  await press(page, "[data-review-press]");
+}
+
+async function sheetSays(page, words) {
+  for (let i = 0; i < 80; i++) {
+    if ((await page.evaluate(`document.querySelector(".project-chat-updates-popover")?.textContent ?? ""`)).includes(words)) return;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  throw new Error(`The updates sheet does not say "${words}": ${await page.evaluate(`document.querySelector(".project-chat-updates-popover")?.textContent ?? "(closed)"`)}`);
+}
+
+async function gone(page, selector, message) {
+  for (let i = 0; i < 40; i++) {
+    if (!(await page.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`))) return;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  throw new Error(message);
+}
+
+/** The updates list on a phone is a sheet: on top of everything, as wide as the screen, on the bar, finger-sized. */
+async function phoneUpdatesSheet(page) {
+  await page.settle();
+  const fault = await page.evaluate(`(() => {
+    const sheet = document.querySelector(".project-chat-updates-popover");
+    if (!sheet) return "it is not open";
+    const box = sheet.getBoundingClientRect();
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 }) : { top: innerHeight, bottom: innerHeight, height: 0 });
+    if (Math.abs(box.left) > 1 || Math.abs(box.right - innerWidth) > 1) return "it spans " + Math.round(box.left) + " to " + Math.round(box.right);
+    if (Math.abs(box.bottom - bar.top) > 1) return "its bottom is at " + Math.round(box.bottom) + ", the bar's top at " + Math.round(bar.top);
+    if (box.top < 40 || box.height < 120) return "it is " + Math.round(box.height) + "px tall from " + Math.round(box.top);
+    for (const y of [box.top + 14, box.top + box.height / 2, box.bottom - 14]) {
+      const top = document.elementFromPoint(innerWidth / 2, y);
+      if (!top || !sheet.contains(top)) return "it is covered at " + Math.round(y) + " by " + (top ? top.tagName.toLowerCase() + "." + top.className : "nothing");
+    }
+    const body = sheet.querySelector(".project-chat-updates-body");
+    if (getComputedStyle(body).overflowY !== "auto") return "its list does not scroll";
+    const small = [...sheet.querySelectorAll("button"), document.querySelector(".project-chat-updates-btn")].filter((el) => {
+      const size = el.getBoundingClientRect();
+      return size.width < 44 || size.height < 44;
+    }).map((el) => el.getAttribute("aria-label") || el.textContent.trim());
+    if (small.length) return "these are smaller than 44px: " + small.join(", ");
+    if (document.documentElement.scrollWidth > innerWidth + 1) return "the page scrolls sideways";
+    return "";
+  })()`);
+  if (fault) throw new Error(`The updates sheet on a phone: ${fault}.`);
+}
+
+/** Opens the updates sheet from the task list of a phone, on four CLI updates and two new models. */
+async function openPhoneUpdates(page) {
+  setCliUpdatesScene("available");
+  setNewModelsScene(2);
+  await phoneTab(page, "Tasks");
+  await page.waitFor(".project-chat-session");
+  await page.evaluate(`document.dispatchEvent(new Event("visibilitychange"))`);
+  await page.waitFor(".project-chat-updates-btn .project-chat-updates-dot");
+  await page.settle();
+  const button = await page.evaluate(`(() => {
+    const el = document.querySelector(".project-chat-updates-btn");
+    const box = el.getBoundingClientRect();
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 }) : { top: innerHeight, bottom: innerHeight, height: 0 });
+    return { reach: box.top >= 0 && box.bottom <= bar.top + 1, badge: el.querySelector(".project-chat-updates-badge")?.textContent ?? "", label: el.getAttribute("aria-label") };
+  })()`);
+  // On a screen with little height the foot of the list scrolls with the list, by design.
+  if (!button.reach && (await page.evaluate(`innerHeight`)) > 520) throw new Error("The updates button is not on screen until the task list is scrolled to its end.");
+  if (button.badge !== "4" || button.label !== "4 updates available, 2 new models") {
+    throw new Error(`The updates button reads ${button.badge} ("${button.label}") with 4 CLI updates and 2 new models.`);
+  }
+  await press(page, ".project-chat-updates-btn");
+  await page.waitFor(".project-chat-updates-popover .project-chat-updates-item");
+  await phoneUpdatesSheet(page);
+}
+
+/**
+ * What is wrong with the Settings page a phone is showing, as a list of sentences (none: nothing). The
+ * page fills the screen, nothing in it is wider than the screen or cut off at its side, no two controls
+ * share a spot, and every control is at least 44px under the finger. A switch, tick box or radio is
+ * measured by the label that is pressed for it.
+ */
+const PHONE_SETTINGS_FAULTS = `(() => {
+  const faults = [];
+  const win = document.querySelector(".settings-window");
+  if (!win) return ["Settings is not open"];
+  const box = win.getBoundingClientRect();
+  if (Math.abs(box.left) > 1 || Math.abs(box.top) > 1 || Math.abs(box.right - innerWidth) > 1 || Math.abs(box.bottom - innerHeight) > 1) {
+    faults.push("the page is at " + [box.left, box.top, box.right, box.bottom].map(Math.round).join(",") + ", not the whole screen");
+  }
+  const bar = win.querySelector(".settings-phone-bar");
+  const close = win.querySelector(".settings-close");
+  if (!bar || !close || !bar.contains(close) || Math.abs(bar.getBoundingClientRect().top) > 1) faults.push("Close is not in a bar at the top");
+  // Only the section scrolls. Anything else that has moved has taken the bar off the screen with it.
+  for (const el of [win, win.parentElement, win.querySelector(".settings-content"), document.scrollingElement]) {
+    if (el && (el.scrollTop > 0 || el.scrollHeight > el.clientHeight + 1)) faults.push((el.className || el.tagName) + " can scroll: " + el.scrollTop + " of " + (el.scrollHeight - el.clientHeight));
+  }
+  if (document.documentElement.scrollWidth > innerWidth + 1) faults.push("the page scrolls sideways");
+  const name = (el) => (el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent || el.getAttribute("placeholder") || el.className || el.tagName).trim().replace(/\\s+/g, " ").slice(0, 40) + " <" + el.tagName.toLowerCase() + ">";
+  const shown = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && Number(s.opacity) > 0.05; };
+  for (const el of win.querySelectorAll("*")) {
+    if (!shown(el)) continue;
+    const r = el.getBoundingClientRect();
+    // Something that reaches past the side of the screen, unless a scroller of its own holds it.
+    if (r.right > innerWidth + 1 || r.left < -1) {
+      let held = false;
+      for (let up = el.parentElement; up && up !== win; up = up.parentElement) {
+        const o = getComputedStyle(up).overflowX;
+        if ((o === "auto" || o === "scroll") && up.getBoundingClientRect().right <= innerWidth + 1) { held = true; break; }
+      }
+      if (!held && !el.closest("svg")) faults.push("off the side: " + name(el));
+    }
+    // One line of text that is cut off with nothing to show the rest.
+    const style = getComputedStyle(el);
+    if (el.children.length === 0 && r.width > 2 && el.scrollWidth > el.clientWidth + 1 && style.overflowX === "hidden" && style.textOverflow !== "ellipsis" && el.textContent.trim()) {
+      faults.push("text cut off: " + name(el));
+    }
+    // A column squeezed to about a word wide.
+    if (el.children.length === 0 && el.textContent.trim().length > 30 && r.width < 90 && r.height > 60 && !el.closest("svg")) faults.push("crushed to " + Math.round(r.width) + "px: " + name(el));
+  }
+  // A control that has scrolled out of its pane is not on screen: it is measured when it scrolls in.
+  const pane = win.querySelector(".settings-section, .settings-phone-list")?.getBoundingClientRect();
+  const onScreen = (el) => {
+    if (!pane || !el.closest(".settings-section, .settings-phone-list")) return true;
+    const r = el.getBoundingClientRect();
+    return r.top + r.height / 2 >= pane.top && r.top + r.height / 2 <= pane.bottom;
+  };
+  const controls = [...win.querySelectorAll("button, select, input, textarea, a[href], [role='button'], [role='switch'], [role='radio'], summary")].filter(shown).filter(onScreen);
+  for (const el of controls) {
+    if (el.disabled && el.tagName === "INPUT") continue;
+    const kind = el.getAttribute("type");
+    const pressed = (kind === "checkbox" || kind === "radio") ? (el.closest("label") || el) : el;
+    const r = pressed.getBoundingClientRect();
+    if (r.height < 43.5 || r.width < 43.5) faults.push("too small (" + Math.round(r.width) + "x" + Math.round(r.height) + "): " + name(el));
+  }
+  for (let i = 0; i < controls.length; i++) for (let j = i + 1; j < controls.length; j++) {
+    const a = controls[i], b = controls[j];
+    if (a.contains(b) || b.contains(a) || a.closest("label")?.contains(b) || b.closest("label")?.contains(a)) continue;
+    // What shows of each: a control partly scrolled under the bar is only as tall as its pane lets it be.
+    const seen = (el) => {
+      const r = el.getBoundingClientRect();
+      const within = pane && el.closest(".settings-section, .settings-phone-list");
+      return { left: r.left, right: r.right, top: within ? Math.max(r.top, pane.top) : r.top, bottom: within ? Math.min(r.bottom, pane.bottom) : r.bottom };
+    };
+    const x = seen(a), y = seen(b);
+    if (Math.min(x.right, y.right) - Math.max(x.left, y.left) > 2 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 2) faults.push("overlap: " + name(a) + " and " + name(b));
+  }
+  return [...new Set(faults)];
+})()`;
+
+/** Opens Settings from the title bar, as a phone shows it: the full-screen list of sections. */
+async function openPhoneSettings(page) {
+  await page.waitFor(".project-chat-transcript");
+  const found = await page.evaluate(`(() => {
+    const gear = [...document.querySelectorAll(".meridian-titlebar button")].find((el) => el.textContent.trim() === "Settings");
+    gear?.setAttribute("data-review-press", "");
+    return Boolean(gear);
+  })()`);
+  if (!found) throw new Error("The title bar has no Settings button.");
+  await press(page, "[data-review-press]");
+  await page.waitFor(".settings-window-phone .settings-phone-list");
+}
+
+/** Scrolls the open section from top to bottom and collects what is wrong at each screenful. */
+async function phoneSettingsFaults(page) {
+  await page.settle();
+  const all = new Set();
+  for (let step = 0; step < 30; step++) {
+    for (const fault of await page.evaluate(PHONE_SETTINGS_FAULTS)) all.add(fault);
+    const more = await page.evaluate(`(() => {
+      const pane = document.querySelector(".settings-window-phone .settings-section, .settings-window-phone .settings-phone-list");
+      if (!pane || pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2) return false;
+      pane.scrollTop += Math.round(pane.clientHeight * 0.8);
+      return true;
+    })()`);
+    if (!more) break;
+    await new Promise((done) => setTimeout(done, 60));
+  }
+  await page.evaluate(`document.querySelector(".settings-window-phone .settings-section, .settings-window-phone .settings-phone-list")?.scrollTo(0, 0)`);
+  await page.settle();
+  return [...all];
+}
+
+/** Presses the control of the open Settings section with this accessible name or text. */
+async function pressInSettings(page, name) {
+  const found = await page.evaluate(`(() => {
+    document.querySelector("[data-review-press]")?.removeAttribute("data-review-press");
+    const control = [...document.querySelectorAll(".settings-window button, .app-update-dialog button")]
+      .find((el) => !el.disabled && el.getClientRects().length && (el.getAttribute("aria-label") === ${JSON.stringify(name)} || el.textContent.trim() === ${JSON.stringify(name)}));
+    control?.setAttribute("data-review-press", "");
+    control?.scrollIntoView({ block: "center" });
+    return Boolean(control);
+  })()`);
+  if (!found) throw new Error(`Settings has no "${name}" to press.`);
+  await press(page, "[data-review-press]");
+}
+
+/**
+ * What a section holds beyond its first view: a project's five categories, and the forms that open
+ * inside a section. Each is opened with a finger and held to the same rules as the section itself.
+ */
+const PHONE_SETTINGS_MORE = {
+  projects: ["Automation", "Models", "Accounts", "Workspace", "Review"],
+  accounts: ["+ Add account"],
+  "local-models": ["Add endpoint", "Start/stop commands for osprey-9b"],
+};
+
+/** Opens one section of Settings on a phone from the list, waits for it, and fails on anything wrong with it. */
+async function phoneSettingsSection(page, id, ready) {
+  await openPhoneSettings(page);
+  await press(page, `.settings-phone-list [data-settings-section='${id}']`);
+  await page.waitFor(`.settings-window-phone[data-phone-view='section'] ${ready}`);
+  const faults = (await phoneSettingsFaults(page)).map((fault) => `${fault}`);
+  for (const name of PHONE_SETTINGS_MORE[id] ?? []) {
+    await pressInSettings(page, name);
+    faults.push(...(await phoneSettingsFaults(page)).map((fault) => `after "${name}": ${fault}`));
+  }
+  if (id === "updates") {
+    // The question before the app updates itself is a dialog over the page: it fits the screen too.
+    await pressInSettings(page, "Update Meridian");
+    await page.waitFor(".app-update-dialog");
+    await page.settle();
+    faults.push(...(await page.evaluate(`(() => {
+      const out = [];
+      const box = document.querySelector(".app-update-dialog").getBoundingClientRect();
+      if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1) out.push("the update dialog is at " + [box.left, box.top, box.right, box.bottom].map(Math.round).join(","));
+      for (const el of document.querySelectorAll(".app-update-dialog :is(button, a[href])")) {
+        const r = el.getBoundingClientRect();
+        if (r.width && (r.height < 43.5 || r.width < 43.5)) out.push("in the update dialog, too small (" + Math.round(r.width) + "x" + Math.round(r.height) + "): " + el.textContent.trim());
+        if (r.right > innerWidth + 1) out.push("in the update dialog, off the side: " + el.textContent.trim());
+      }
+      return out;
+    })()`)));
+    await pressInSettings(page, "Cancel");
+  }
+  faults.push(...(await phoneSettingsFaults(page)).map((fault) => `at the end: ${fault}`));
+  if (faults.length) throw new Error(`Settings on a phone, ${id}:\n    ${[...new Set(faults)].join("\n    ")}`);
+}
+
+/** Fails with what is wrong with the page as a phone shows it at this step; keeps a picture of the step when named. */
+async function phoneOk(page, what, picture) {
+  await page.settle();
+  if (picture) await page.snap(picture);
+  const faults = await page.faults();
+  if (faults.length) throw new Error(`On a phone, ${what}:\n    ${faults.join("\n    ")}`);
+}
+
+/** Closes the open themed menu the way a finger does: a press outside it. */
+async function closeMenu(page) {
+  await page.evaluate(`document.querySelector(".ctx-menu")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  await gone(page, ".ctx-menu", "The menu stayed open.");
+}
+
 /** Presses a button of the bar along the bottom of a phone. */
 async function phoneTab(page, label) {
-  await page.waitFor(".phone-pane-bar");
+  // In the page is enough: with the keyboard up the bar is not drawn, and its buttons still answer.
+  for (let i = 0; i < 200 && !(await page.evaluate(`Boolean(document.querySelector(".phone-pane-bar"))`)); i++) await new Promise((done) => setTimeout(done, 100));
   const pressed = await page.evaluate(`(() => {
     const tab = ${PHONE_TAB}(${JSON.stringify(label)});
     if (!tab || tab.disabled) return false;
@@ -1062,7 +1479,11 @@ async function tapFound(page, find, what) {
     return true;
   })()`);
   if (!found) throw new Error(`Nothing to tap: ${what}.`);
-  await page.tap("[data-review-tap]");
+  // With the keyboard up the bar along the bottom is not drawn. Its buttons still answer, so a state
+  // that moves between panes there presses them without a finger.
+  const drawn = await page.evaluate(`Boolean(document.querySelector("[data-review-tap]").getClientRects().length)`);
+  if (drawn) await page.tap("[data-review-tap]");
+  else await page.evaluate(`document.querySelector("[data-review-tap]").click()`);
 }
 const tapPhoneTab = (page, label) => tapFound(page, `${PHONE_TAB}(${JSON.stringify(label)})`, `the bar's ${label}`);
 
@@ -1144,7 +1565,7 @@ async function expectArrival(page, buttonSelector, section) {
   const fault = await page.evaluate(`(() => {
     const button = document.querySelector(${JSON.stringify(buttonSelector)});
     const box = button.getBoundingClientRect();
-    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 });
     if (box.height < 1 || box.top < 0 || box.bottom > bar.top) return "the button is not on screen (top " + Math.round(box.top) + ", bottom " + Math.round(box.bottom) + ", bar at " + Math.round(bar.top) + ")";
     if (box.height < 44) return "the button is " + Math.round(box.height) + " px high";
     const sections = [...document.querySelectorAll(".right-rail-section")];
@@ -1160,7 +1581,8 @@ async function expectArrival(page, buttonSelector, section) {
 /** The writes the page asked for that match, since the page was opened. */
 const postedTo = (path, includes = "") => posted.filter((entry) => entry.path === path && entry.body.includes(includes)).length;
 
-const PHONE_TAB = `((label) => [...document.querySelectorAll(".phone-pane-tab")].find((el) => el.querySelector(":scope > span:not(.phone-pane-tab-icon):not(.phone-visually-hidden)")?.textContent.trim() === label))`;
+/** Finds a tab of the phone's bottom bar by the label it shows; a badge and the words said for it are not part of that. */
+export const PHONE_TAB = `((label) => [...document.querySelectorAll(".phone-pane-tab")].find((el) => el.querySelector(":scope > span:not(.phone-pane-tab-icon):not(.phone-visually-hidden)")?.textContent.trim() === label))`;
 const STEP_STORAGE = { "meridian.taskDetailsOpen": "0" };
 
 /** On a phone exactly one pane is on screen, between the title bar and the bar, and nothing scrolls sideways. */
@@ -1171,7 +1593,7 @@ async function onePhonePane(page, shown) {
       .filter((selector) => document.querySelector(".project-chat-workspace > " + selector)?.getClientRects().length);
     if (seen.join() !== ${JSON.stringify(shown)}) return "shows " + (seen.join(" and ") || "no pane");
     const pane = document.querySelector(".project-chat-workspace > " + ${JSON.stringify(shown)}).getBoundingClientRect();
-    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 }) : { top: innerHeight, bottom: innerHeight, height: 0 });
     if (Math.abs(pane.width - innerWidth) > 1) return "pane is " + Math.round(pane.width) + "px wide";
     if (Math.abs(bar.bottom - innerHeight) > 1 || Math.abs(pane.bottom - bar.top) > 1) return "bar is not under the pane";
     if (document.querySelector(".quick-task-docked")?.getClientRects().length) return "Quick Task is docked";
@@ -1209,7 +1631,8 @@ async function automationSeen(page, title) {
 
 async function openTask(page, title) {
   // A phone shows one pane at a time: the task list is behind the bar's Tasks button.
-  await page.evaluate(`document.querySelector(".phone-pane-bar")?.getClientRects().length && document.querySelector(".phone-pane-tab").click()`);
+  // (With the keyboard up the bar is not drawn; its buttons still answer.)
+  await page.evaluate(`(document.querySelector(".phone-pane-bar")?.getClientRects().length || matchMedia("(max-width: 600px)").matches) && document.querySelector(".phone-pane-tab")?.click()`);
   await page.waitFor(".project-chat-session");
   const clicked = await page.evaluate(`(() => {
     const row = [...document.querySelectorAll(".project-chat-session")]
@@ -1474,8 +1897,303 @@ export const SHOTS = [
     },
   },
   {
+    // The updates button on a phone, pressed with a finger. It is in reach without scrolling to the end of
+    // the list, its number is the CLI updates only (new models are the dot), and the list opens as a sheet
+    // on top of the screen, as wide as it, resting on the bar, with every button finger-sized.
+    file: "05d-phone-updates.png",
+    ...PHONE,
+    storage: { "meridian.theme": "dusk" },
+    async prepare(page) {
+      await openPhoneUpdates(page);
+      const says = await page.evaluate(`document.querySelector(".project-chat-updates-popover").textContent`);
+      for (const words of ["In use by Code.exe. The update waits for a free moment.", "New models", "Mark all seen"]) {
+        if (!says.includes(words)) throw new Error(`The sheet does not say "${words}".`);
+      }
+      // Close answers, and a second tap opens it again.
+      await press(page, ".project-chat-updates-close-btn");
+      await gone(page, ".project-chat-updates-popover", "The sheet stayed open after Close.");
+      await press(page, ".project-chat-updates-btn");
+      await page.waitFor(".project-chat-updates-popover .project-chat-updates-item");
+      await phoneUpdatesSheet(page);
+    },
+  },
+  {
+    // Every button of the sheet answers a finger with something to read: Update shows the update running
+    // and then its result, Update when free waits and Cancel says it was cancelled, Recheck says what it
+    // found, and Mark all seen takes the new models away and says so.
+    file: "05e-phone-updates-actions.png",
+    ...PHONE,
+    async prepare(page) {
+      await openPhoneUpdates(page);
+      const sheet = ".project-chat-updates-popover";
+      await pressNamed(page, "Update Claude");
+      await sheetSays(page, "Updating…");
+      finishClaudeUpdate();
+      await sheetSays(page, "Updated to 3.4.3");
+      await pressNamed(page, "Update when free Codex");
+      await sheetSays(page, "Waiting for Code.exe to stop using Codex.");
+      await pressNamed(page, "Cancel the Codex update");
+      await sheetSays(page, "Codex update cancelled.");
+      await pressNamed(page, "Recheck");
+      await sheetSays(page, "Checked: 3 CLI updates available.");
+      await pressNamed(page, "Mark all seen");
+      await sheetSays(page, "2 models marked as seen.");
+      const left = await page.evaluate(`JSON.stringify({
+        models: Boolean(document.querySelector("${sheet} section[aria-label='New models']")),
+        dot: Boolean(document.querySelector(".project-chat-updates-dot")),
+        badge: document.querySelector(".project-chat-updates-badge")?.textContent ?? "",
+      })`);
+      if (left !== JSON.stringify({ models: false, dot: false, badge: "3" })) throw new Error(`After Mark all seen the button and sheet read ${left}.`);
+      await phoneUpdatesSheet(page);
+    },
+  },
+  {
+    // Settings on a phone is a page of its own: the list of sections fills the screen, with Close at the
+    // top and the build stamp after the last row. A row opens its section, Back returns, Close closes.
+    file: "05f-phone-settings-list.png",
+    ...PHONE,
+    async prepare(page) {
+      setCliUpdatesScene("available");
+      await openPhoneSettings(page);
+      const faults = await phoneSettingsFaults(page);
+      if (faults.length) throw new Error(`Settings on a phone, the list:\n    ${faults.join("\n    ")}`);
+      const list = await page.evaluate(`JSON.stringify({
+        rows: [...document.querySelectorAll(".settings-phone-list .settings-nav-item")].map((el) => el.querySelector("span").textContent),
+        oneColumn: new Set([...document.querySelectorAll(".settings-phone-list .settings-nav-item")].map((el) => Math.round(el.getBoundingClientRect().left))).size === 1,
+        stampLast: document.querySelector(".settings-phone-list").lastElementChild.className === "settings-build",
+        title: document.querySelector(".settings-phone-title").textContent,
+        back: Boolean(document.querySelector(".settings-phone-back")),
+      })`);
+      const want = JSON.stringify({
+        rows: ["Projects", "Accounts", "Permissions", "Local models", "Review", "Automation", "Appearance", "Updates", "Diagnostics"],
+        oneColumn: true, stampLast: true, title: "Settings", back: false,
+      });
+      if (list !== want) throw new Error(`The Settings list on a phone reads ${list}.`);
+      // Into a section and back, then closed from the list.
+      await press(page, ".settings-phone-list [data-settings-section='appearance']");
+      await page.waitFor(".settings-window-phone[data-phone-view='section'] .settings-appearance");
+      if ((await page.evaluate(`document.querySelector(".settings-phone-title").textContent`)) !== "Appearance") throw new Error("The bar does not name the open section.");
+      await press(page, ".settings-phone-back");
+      await page.waitFor(".settings-window-phone[data-phone-view='list'] .settings-phone-list");
+      await press(page, ".settings-close");
+      await gone(page, ".settings-window", "Settings stayed open after Close.");
+      await openPhoneSettings(page);
+    },
+  },
+  ...[
+    ["projects", ".settings-projects"],
+    ["accounts", ".account-settings-body"],
+    ["permissions", ".settings-permissions"],
+    ["local-models", ".settings-local-server"],
+    ["review", ".settings-review"],
+    ["automation", "[data-testid='settings-automation'] [data-testid='automation-autoReview']"],
+    ["appearance", ".settings-appearance"],
+    ["updates", ".cli-updates-row"],
+    ["diagnostics", ".diagnostics"],
+  ].map(([id, ready], index) => ({
+    // Every section of Settings as a phone shows it, opened from the list with a finger.
+    file: `05${"ghijklmno"[index]}-phone-settings-${id}.png`,
+    ...PHONE,
+    async prepare(page) {
+      setCliUpdatesScene("available");
+      setSettingsScene(true);
+      await phoneSettingsSection(page, id, ready);
+    },
+  })),
+  {
+    // The task list's own controls under a finger: the filters, the View menu, a project's menu from its
+    // button, and a held finger on a row in place of a right-click.
+    file: "05p-phone-list-menus.png",
+    ...PHONE,
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await press(page, ".project-chat-filter-pill:nth-child(3)");
+      await phoneOk(page, "the list filtered to Needs you");
+      await press(page, ".project-chat-filter-pill:nth-child(1)");
+      await press(page, "[aria-label='View options']");
+      await page.waitFor(".project-chat-view-menu");
+      await phoneOk(page, "the View menu", "05p-view-menu");
+      // Its submenus open inside the screen too.
+      await page.evaluate(`[...document.querySelectorAll(".project-chat-view-menu button")].find((el) => el.textContent.includes("Grouping"))?.setAttribute("data-review-press", "")`);
+      await press(page, "[data-review-press]");
+      await phoneOk(page, "the View menu's Grouping list", "05p-view-grouping");
+      await press(page, "[aria-label='View options']");
+      await press(page, "[aria-label='Orchard actions']");
+      await page.waitFor(".ctx-menu [role='menuitem']");
+      await phoneOk(page, "a project's menu", "05p-project-menu");
+      await closeMenu(page);
+      await page.evaluate(`[...document.querySelectorAll(".project-chat-session")][2].setAttribute("data-review-row", "")`);
+      if (page.touch) {
+        await page.longPress("[data-review-row]");
+        await page.waitFor(".ctx-menu [role='menuitem']", 4_000).catch(() => { throw new Error("A held finger on a task row opens no menu: Rename is then out of reach on a phone."); });
+      } else {
+        await page.rightClick("[data-review-row]");
+        await page.waitFor(".ctx-menu [role='menuitem']");
+      }
+      const items = await page.evaluate(`[...document.querySelectorAll(".ctx-menu [role='menuitem']")].map((el) => el.textContent.trim()).join(", ")`);
+      if (!items.includes("Rename") || !items.includes("Close task")) throw new Error(`A task row's menu reads: ${items}.`);
+      await phoneOk(page, "a task row's menu");
+      // The press that opened the menu did not also open the row: the list is still what shows.
+      await onePhonePane(page, ".project-chat-sessions");
+    },
+  },
+  {
+    // A new task: its composer and the model picker opened from it.
+    file: "05q-phone-new-task.png",
+    ...PHONE,
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await press(page, ".project-chat-sessions-head [aria-label='New task']");
+      await page.waitFor("[aria-label='New task'] textarea, .project-chat-shell textarea");
+      await phoneOk(page, "the new task composer", "05q-new-task");
+      await press(page, ".project-chat-shell .chat-model-trigger");
+      await page.waitFor(".chat-model-popover, .model-picker, [role='listbox'], .model-row");
+      await phoneOk(page, "the model picker");
+    },
+  },
+  {
+    // Add project: the dialog and each of its tabs.
+    file: "05r-phone-add-project.png",
+    ...PHONE,
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await press(page, ".project-chat-add-project-btn");
+      await page.waitFor(".project-chat-project-dialog");
+      const tabs = await page.evaluate(`document.querySelectorAll(".project-chat-project-dialog [role='tab']").length`);
+      const seen = [];
+      for (let index = tabs - 1; index >= 0; index -= 1) {
+        // Each tab by its place among the tabs, marked for the press, and confirmed to be the one showing.
+        await page.evaluate(`(() => {
+          document.querySelector("[data-review-press]")?.removeAttribute("data-review-press");
+          document.querySelectorAll(".project-chat-project-dialog [role='tab']")[${index}].setAttribute("data-review-press", "");
+        })()`);
+        await press(page, "[data-review-press]");
+        await page.settle();
+        seen.push(await page.evaluate(`document.querySelector(".project-chat-project-dialog [role='tab'][aria-selected='true']")?.textContent.trim() ?? ""`));
+        await phoneOk(page, `Add project, ${seen.at(-1)}`, `05r-add-project-${index + 1}`);
+      }
+      if (new Set(seen).size !== tabs) throw new Error(`Add project showed ${seen.join(", ")}: not each of its ${tabs} tabs.`);
+    },
+  },
+  {
+    // Terminals, from the title bar.
+    file: "05s-phone-terminals.png",
+    ...PHONE,
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await page.evaluate(`[...document.querySelectorAll(".meridian-titlebar button")].find((el) => el.textContent.trim() === "Terminals")?.setAttribute("data-review-press", "")`);
+      await press(page, "[data-review-press]");
+      await page.waitFor(".mc-root");
+      await page.settle();
+    },
+  },
+  {
+    // The notices at once: an update built and waiting for a restart, a drive nearly full, and the app's
+    // own update on offer.
+    file: "05t-phone-notices.png",
+    ...PHONE,
+    scene() { setSettingsScene(true); setPhoneScene({ deploy: true }); },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await page.waitFor(".deploy-banner");
+      await phoneTab(page, "Tasks");
+      await phoneOk(page, "the notices over the task list", "05t-notices-tasks");
+      await phoneTab(page, "Chat");
+    },
+  },
+  {
+    // A new install: no project yet.
+    file: "05u-phone-no-projects.png",
+    ...PHONE,
+    storage: { "meridian.selectedTask": "" },
+    scene() { setPhoneScene({ projects: "none" }); },
+    async prepare(page) {
+      // Nothing to move between yet: one screen that says so and offers the one thing to do.
+      await page.waitFor(".project-chat-add-project-btn, .project-chat button");
+      const says = await page.evaluate(`document.body.textContent`);
+      if (!says.includes("No projects registered yet.")) throw new Error("A phone with no project does not say so.");
+    },
+  },
+  {
+    // The project list cannot be read.
+    file: "05v-phone-projects-error.png",
+    ...PHONE,
+    storage: { "meridian.selectedTask": "" },
+    scene() { setPhoneScene({ projects: "down" }); },
+    async prepare(page) {
+      await page.waitFor(".project-chat button");
+      const says = await page.evaluate(`document.body.textContent`);
+      if (!says.includes("Couldn’t load projects.") && !says.includes("Couldn't load projects.")) throw new Error("A phone whose project list cannot be read does not say so.");
+    },
+  },
+  {
+    // A reply with a wide table, a long line of code, a long address and a picture: each stays inside
+    // the screen, the table and the code scrolling in their own boxes. A tool call opens under a finger.
+    file: "05w-phone-rich-transcript.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    scene() { setPhoneScene({ rich: true }); },
+    async prepare(page) {
+      await page.waitFor(".project-chat-table-wrap");
+      await press(page, ".project-chat-activity-line");
+      await phoneOk(page, "an opened tool call", "05w-tool-open");
+      const wide = await page.evaluate(`(() => {
+        const out = [];
+        for (const el of document.querySelectorAll(".project-chat-transcript .project-chat-message, .project-chat-transcript img")) {
+          const r = el.getBoundingClientRect();
+          if (r.right > innerWidth + 1) out.push((el.className || el.tagName) + " ends at " + Math.round(r.right));
+        }
+        const table = document.querySelector(".project-chat-table-wrap");
+        if (table.getBoundingClientRect().right > innerWidth + 1) out.push("the table is wider than the screen");
+        return out.join("; ");
+      })()`);
+      if (wide) throw new Error(`In the conversation on a phone: ${wide}.`);
+      // A picture opens to the size of the screen under a finger, and closes again. (Not pressed on a
+      // phone on its side: the strip of conversation left there is shorter than the picture's thumbnail,
+      // so its middle, where the harness presses, is out of sight.)
+      if ((await page.evaluate(`innerHeight`)) < 420) return;
+      await page.evaluate(`document.querySelector(".project-chat-thumb").scrollIntoView({ block: "center" })`);
+      await press(page, ".project-chat-thumb");
+      await page.waitFor(".project-chat-lightbox-close");
+      await phoneOk(page, "an opened picture", "05w-picture-open");
+      const big = await page.evaluate(`(() => { const r = document.querySelector(".project-chat-lightbox-close").parentElement.querySelector("img").getBoundingClientRect(); return r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.left < -1 || r.top < -1; })()`);
+      if (big) throw new Error("An opened picture is larger than the screen.");
+      await press(page, ".project-chat-lightbox-close");
+      await gone(page, ".project-chat-lightbox-close", "The picture stayed open.");
+      await page.evaluate(`document.querySelector(".project-chat-table-wrap").scrollIntoView({ block: "center" })`);
+    },
+  },
+  {
+    // A tool asks before it runs a command: the whole request is readable and each answer is a full button.
+    file: "05x-phone-approval.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    scene() { setPhoneScene({ permission: true }); },
+    async prepare(page) {
+      await page.waitFor(".project-chat-approval");
+      const says = await page.evaluate(`document.querySelector(".project-chat-approval").textContent`);
+      for (const words of ["--reporter=verbose --coverage", "Allow once", "Deny"]) {
+        if (!says.includes(words)) throw new Error(`The approval does not show "${words}".`);
+      }
+    },
+  },
+  {
+    // A reply in progress: Stop is in reach, and a message can still be written to steer it.
+    file: "05y-phone-working.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    scene() { setPhoneScene({ working: true }); },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await page.waitFor(".project-chat-stop-btn");
+    },
+  },
+  {
     // The paperclip on a phone: Gallery, Camera and Files above it, inside the screen.
-    file: "05d-phone-attach.png",
+    file: "05z-phone-attach.png",
     ...PHONE,
     storage: { "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
@@ -1499,7 +2217,7 @@ export const SHOTS = [
   },
   {
     // The same menu over the Quick Task sheet: using it, or closing it with Escape, leaves the sheet open.
-    file: "05e-phone-quick-task-attach.png",
+    file: "05za-phone-quick-task-attach.png",
     ...PHONE,
     async prepare(page) {
       const clip = ".quick-task-popover button[aria-label='Attach files']";
@@ -1641,7 +2359,7 @@ export const SHOTS = [
       await page.waitFor("[data-testid='review-decision-actions']");
       await onePhonePane(page, ".project-chat-details");
       const fault = await page.evaluate(`(() => {
-        const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect().top;
+        const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 }).top;
         const first = document.querySelector("[data-testid='decision-targeted-fix']").getBoundingClientRect();
         if (first.top < 0 || first.bottom > bar) return "its first choice is not on screen on arrival";
         // Every choice is reached by scrolling the page, never cut off inside a box of its own.
@@ -1700,6 +2418,8 @@ export const SHOTS = [
     // The keyboard is up, so the screen is shorter: the bar is one line and the message box keeps its room.
     file: "58-phone-step-keyboard.png",
     ...PHONE,
+    // The keyboard up on a phone held upright: on its side there is no height left to take away.
+    upright: true,
     storage: STEP_STORAGE,
     async prepare(page) {
       resetStepScene();
@@ -1741,6 +2461,8 @@ export const SHOTS = [
     // A review finishes while its conversation is only being looked at: Details is shown, at the result.
     file: "60-phone-step-review-done.png",
     ...PHONE,
+    // Measures where the button lands in a pane of an upright phone's height.
+    upright: true,
     storage: STEP_STORAGE,
     async prepare(page) {
       resetStepScene();

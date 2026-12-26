@@ -1698,6 +1698,8 @@ export function TaskReviewPanel({
               data-testid="review-run-btn"
               data-prominence={isRunBtnPrimary ? "primary" : "secondary"}
               data-recommended={recommendsReview && !lifecycle?.showRerun && canStart ? "true" : undefined}
+              // Where an arrival in Details brings the eye, also while the button cannot be pressed yet.
+              data-step-target={recommendsReview && !lifecycle?.showRerun ? "true" : undefined}
               disabled={!canStart}
               title={disabledReason ?? rerunUnchangedWarning ?? undefined}
               onClick={() => void handleStart()}
@@ -1820,6 +1822,7 @@ export function TaskReviewPanel({
                 data-testid="review-stale-rerun-btn"
                 data-prominence="primary"
                 data-recommended={recommendsReview && canStart ? "true" : undefined}
+                data-step-target={recommendsReview ? "true" : undefined}
                 disabled={!canStart}
                 title={disabledReason ?? undefined}
                 onClick={() => void handleStart()}
