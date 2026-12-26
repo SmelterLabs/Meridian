@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { isPhoneOrTouchScreen } from "../smallScreen";
 import { getAppearance, subscribeAppearance } from "../theme/appearance";
 import { chatEffort } from "../../../../shared/chat-effort.js";
 import type { ProjectChatAttachment, ProjectChatContextUsage, ProjectChatModel } from "../../../../shared/contracts/project-chat";
@@ -12,11 +14,13 @@ import { ContextRing, type ContextRingClearing } from "./ContextRing";
 import { PlanProgressTrack } from "./PlanProgressTrack";
 import { FirstMessageSent, ImageLightbox } from "./TranscriptView";
 import {
-  IconClose, IconFile, IconPaperclip, IconSend, IconStop,
+  IconCamera, IconClose, IconFile, IconFolder, IconImage, IconPaperclip, IconSend, IconStop,
   attachmentError, extractPastedImages, formatBytes, readAttachments,
   draftDependencyState, draftStartConfirmation, drafts, type RegisteredProject, type ShownImage,
 } from "./chatShared";
 import { NEW_TASK_DRAFT_KEY } from "./draftStore";
+import { composerViewport, watchComposerBounds } from "./composerViewport";
+import { pickerPosition } from "./modelPicker";
 
 export function useImagePreviews(files: File[]): Map<File, string> {
   // Pasted and attached images preview from object URLs, released when the list changes or the composer unmounts.
@@ -75,21 +79,128 @@ export function pasteImages(count: number, onAdd: (files: File[]) => void) {
   };
 }
 
+/** The image types a message can carry; `attachmentError` refuses any other image. */
+const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp";
+const ATTACH_MENU = { width: 208, room: 168, least: 168, most: 320 };
+const ATTACH_SOURCES = [
+  { key: "gallery", label: "Gallery", Icon: IconImage },
+  { key: "camera", label: "Camera", Icon: IconCamera },
+  { key: "files", label: "Files", Icon: IconFolder },
+] as const;
+type AttachSource = typeof ATTACH_SOURCES[number]["key"];
+
+/**
+ * The paperclip. On a desktop it opens the file picker directly. On a phone or a touch screen it first offers
+ * Gallery, Camera and Files, each with a file input of its own: an input that accepts anything makes Android
+ * ask with its own sheet, which lists the camera twice (photo and video) and has no gallery.
+ */
 export function AttachmentPicker({ input, disabled, onAdd }: {
   input: RefObject<HTMLInputElement | null>;
   disabled: boolean;
   onAdd: (files: File[]) => void;
 }) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const gallery = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [position, setPosition] = useState<ReturnType<typeof pickerPosition>>();
+  const open = visible && !disabled;
+  const inputs: Record<AttachSource, RefObject<HTMLInputElement | null>> = { gallery, camera, files: input };
+
+  function close() {
+    setVisible(false);
+    trigger.current?.focus();
+  }
+
+  useLayoutEffect(() => {
+    // A menu hidden by a send or a read does not come back by itself when the composer is free again.
+    if (disabled) setVisible(false);
+  }, [disabled]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    function place() {
+      // Above the paperclip, inside what the on-screen keyboard leaves visible.
+      if (trigger.current) setPosition(pickerPosition(trigger.current.getBoundingClientRect(), true,
+        composerViewport(), window.innerHeight, ATTACH_MENU));
+    }
+    function outside(event: PointerEvent) {
+      if (!menu.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setVisible(false);
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.isComposing) return;
+      // The composer and the Quick Task sheet also act on Escape; this one only closes the menu.
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+    place();
+    menu.current?.querySelector("button")?.focus({ preventScroll: true });
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("scroll", place, true);
+    const unwatch = watchComposerBounds(trigger.current?.closest?.(".project-chat-composer-card") ?? null, place);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("scroll", place, true);
+      unwatch();
+    };
+  }, [open]);
+
+  function pick(source: AttachSource) {
+    close();
+    inputs[source].current?.click();
+  }
+
+  function move(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Tab") return void setVisible(false);
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+    const at = items.indexOf(event.target as HTMLButtonElement);
+    const next = event.key === "ArrowDown" ? items[(at + 1) % items.length]
+      : event.key === "ArrowUp" ? items[(at - 1 + items.length) % items.length]
+      : event.key === "Home" ? items[0]
+      : event.key === "End" ? items[items.length - 1]
+      : undefined;
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+  }
+
+  function add(event: ChangeEvent<HTMLInputElement>) {
+    onAdd(Array.from(event.currentTarget.files ?? []));
+    // So the same file can be chosen again after it was removed.
+    event.currentTarget.value = "";
+  }
+
   return (
     <>
-      <button type="button" className="project-chat-icon-btn" aria-label="Attach files"
-        title="Attach files or paste screenshot" disabled={disabled} onClick={() => input.current?.click()}>
+      <button type="button" ref={trigger} className="project-chat-icon-btn" aria-label="Attach files"
+        title="Attach files or paste screenshot" disabled={disabled}
+        aria-expanded={open || undefined} aria-controls={open ? id : undefined}
+        onClick={() => {
+          if (open) setVisible(false);
+          else if (isPhoneOrTouchScreen()) setVisible(true);
+          else input.current?.click();
+        }}>
         <IconPaperclip />
       </button>
-      <input ref={input} type="file" multiple hidden disabled={disabled} onChange={(event) => {
-        onAdd(Array.from(event.currentTarget.files ?? []));
-        event.currentTarget.value = "";
-      }} />
+      <input ref={input} type="file" multiple hidden disabled={disabled} data-attach-source="files" onChange={add} />
+      <input ref={gallery} type="file" accept={IMAGE_TYPES} multiple hidden disabled={disabled}
+        data-attach-source="gallery" onChange={add} />
+      <input ref={camera} type="file" accept="image/*" capture="environment" hidden disabled={disabled}
+        data-attach-source="camera" onChange={add} />
+      {open && createPortal(
+        <div className="chat-attach-menu" ref={menu} id={id} role="menu" aria-label="Attach from" style={position} onKeyDown={move}>
+          {ATTACH_SOURCES.map(({ key, label, Icon }) => (
+            <button key={key} type="button" role="menuitem" data-attach-source={key} onClick={() => pick(key)}>
+              <Icon />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>, document.body)}
     </>
   );
 }

@@ -270,6 +270,25 @@ export function IconPaperclip() {
   );
 }
 
+export function IconImage() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="2" />
+      <circle cx="5.75" cy="6.25" r="1.15" />
+      <path d="M2.5 11.5l3.25-3 2.5 2.25 2.25-2 3 2.75" />
+    </svg>
+  );
+}
+
+export function IconCamera() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 6a1.5 1.5 0 011.5-1.5h1.4l1-1.75h4.2l1 1.75h1.4A1.5 1.5 0 0114 6v5.25a1.5 1.5 0 01-1.5 1.5h-9a1.5 1.5 0 01-1.5-1.5V6z" />
+      <circle cx="8" cy="8.5" r="2.4" />
+    </svg>
+  );
+}
+
 export function IconSend() {
   return (
     <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
