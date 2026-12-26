@@ -45,6 +45,23 @@ export function needsYouStates(
   return states;
 }
 
+/** Which projects a hidden page still asks for so the "Needs you" ding can sound when work in flight ends.
+ *  Empty when everything is at rest, so an idle hidden page makes no requests. While a Project Chat reply is
+ *  running it can start a task in any project, so every project is watched; otherwise only projects with a
+ *  working task of their own are asked for. */
+export function projectsToPollForDing<T extends { key: string }>(
+  projects: readonly T[],
+  sessionsByProject: Record<string, readonly ChatSessionSummary[]>,
+): readonly T[] {
+  for (const project of projects) {
+    const rows = sessionsByProject[project.key];
+    if (rows?.some((row) => isProjectChatSession(row) && row.running && !row.needsAttention)) return projects;
+  }
+  return projects.filter((project) =>
+    sessionsByProject[project.key]?.some((row) => !isProjectChatSession(row) && sidebarState(row) === "Working"),
+  );
+}
+
 /** How long after one ding further arrivals stay silent, so a burst is heard once. */
 export const NEEDS_YOU_DING_SHARE_MS = 1000;
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChatSessionSummary } from "./chatClient";
-import { createNeedsYouDingTracker, needsYouStates, sidebarState, type ActiveTaskRow } from "./needsYou";
+import { createNeedsYouDingTracker, needsYouStates, projectsToPollForDing, sidebarState, type ActiveTaskRow } from "./needsYou";
 import { markTaskRead, taskReadStamp, type TaskReadMap } from "./projectChatAttention";
 
 function task(id: string, over: Partial<ChatSessionSummary> = {}): ChatSessionSummary {
@@ -61,6 +61,39 @@ describe("needsYouStates", () => {
 
   it("skips projects that are no longer listed", () => {
     expect(needsYouStates(["p"], { p: [working("a")], gone: [approval("b")] }, {}, null).size).toBe(1);
+  });
+});
+
+describe("projectsToPollForDing", () => {
+  const projects = [{ key: "alpha" }, { key: "beta" }, { key: "gamma" }];
+
+  it("asks for no project while every session is at rest or already waiting for the person", () => {
+    expect(projectsToPollForDing(projects, {
+      alpha: [
+        task("main", { kind: "project-chat", running: true, needsAttention: true }),
+        approval("a"), unshipped("c"), task("d", { draft: true }), task("idle"),
+      ],
+      beta: [task("merged", { landed: true, done: false }), task("done", { done: true })],
+    })).toEqual([]);
+  });
+
+  it("asks only for the projects that have work running on a task", () => {
+    const reviewing = {
+      id: "r1", commitSha: "abc1234", model: "codex:gpt", status: "running" as const,
+      verdict: null, findingCount: 0, stale: false, finishedAt: null,
+    };
+    expect(projectsToPollForDing(projects, {
+      alpha: [task("idle")],
+      beta: [task("rev", { commits: 1, latestReview: reviewing })],
+      gamma: [task("m", { merging: true })],
+    })).toEqual([{ key: "beta" }, { key: "gamma" }]);
+  });
+
+  it("watches every project while a Project Chat reply is running", () => {
+    expect(projectsToPollForDing(projects, {
+      alpha: [task("main", { kind: "project-chat", running: true })],
+      beta: [task("idle")],
+    })).toBe(projects);
   });
 });
 

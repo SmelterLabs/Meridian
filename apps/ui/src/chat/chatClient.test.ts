@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describeReviewStatus } from "./reviewStatus";
 import { fakePage } from "../transport/liveStream.fixture";
 import {
-  ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, fetchPlanStep, compareFinishedTasks, createChatSession, isTaskMerged, listChatSessions,
+  ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, fetchPlanStep, compareFinishedTasks, createChatSession, isTaskMerged, keepUnchangedRows, listChatSessions,
   openChatPullRequest, resolveChatPullRequestConflicts, setChatSessionDone,
   shipChatPullRequest, startDraftSession, taskFinishedAt, taskProgress, taskReviewState, taskStatus, taskStatusText, taskStatusTone, planStepTone, type ChatSessionSummary, updateDraftSession,
 } from "./chatClient";
@@ -1252,5 +1252,63 @@ describe("context readings on a session's stream", () => {
     wire.event({ type: "context", context: { ...reading, used: -5 } } as ProjectChatStreamEvent);
     await vi.waitFor(() => expect(session.getState().connection).toBe("disconnected"));
     expect(session.getState().context).toBeUndefined();
+  });
+});
+
+describe("a task list that is asked for again and again", () => {
+  const row = { id: "task-1", title: "Rail", model: "claude:opus", provider: "claude", branch: "task/rail", folder: "C:/tasks/rail", running: false, landed: false, createdAt: null, updatedAt: null, commits: 1, pr: null };
+  const other = { ...row, id: "task-2", title: "Sidebar" };
+  const list = (sessions: unknown[], etag: string) => Response.json({ sessions }, { headers: { ETag: etag } });
+
+  it("names the answer it holds, and keeps that answer when the Bridge says it has not changed", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(list([row, other], 'W/"one"'))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }))
+      .mockResolvedValueOnce(list([row, { ...other, title: "Sidebar, renamed" }], 'W/"two"'))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    vi.stubGlobal("fetch", fetch);
+    const first = await listChatSessions("project-etag");
+    expect(fetch.mock.calls[0]![1]?.headers).not.toHaveProperty("If-None-Match");
+    // Not changed: the very same rows, so nothing that holds them re-renders.
+    expect(await listChatSessions("project-etag")).toBe(first);
+    expect(fetch.mock.calls[1]![1]?.headers).toMatchObject({ "If-None-Match": 'W/"one"' });
+    // Changed: the row that reads the same keeps its object, the other is new.
+    const changed = await listChatSessions("project-etag");
+    expect(changed).not.toBe(first);
+    expect(changed[0]).toBe(first[0]);
+    expect(changed[1]).toMatchObject({ title: "Sidebar, renamed" });
+    expect(await listChatSessions("project-etag")).toBe(changed);
+    expect(fetch.mock.calls[3]![1]?.headers).toMatchObject({ "If-None-Match": 'W/"two"' });
+    // Another project holds nothing yet.
+    fetch.mockResolvedValueOnce(list([row], 'W/"three"'));
+    await listChatSessions("project-etag-other");
+    expect(fetch.mock.calls[4]![1]?.headers).not.toHaveProperty("If-None-Match");
+  });
+
+  it("asks plainly when the Bridge gave no validator, and after a failed read still holds the last answer", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ sessions: [row] }))
+      .mockResolvedValueOnce(list([row], 'W/"one"'))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    vi.stubGlobal("fetch", fetch);
+    await listChatSessions("project-plain");
+    const held = await listChatSessions("project-plain");
+    expect(fetch.mock.calls[1]![1]?.headers).not.toHaveProperty("If-None-Match");
+    await expect(listChatSessions("project-plain")).rejects.toThrow("Failed to fetch");
+    expect(await listChatSessions("project-plain")).toBe(held);
+  });
+
+  it("keeps the list itself when every row reads the same, whatever objects arrived", () => {
+    const a = { ...row } as ChatSessionSummary, b = { ...other } as ChatSessionSummary;
+    const prev = [a, b];
+    expect(keepUnchangedRows(prev, [{ ...a }, { ...b }])).toBe(prev);
+    expect(keepUnchangedRows(undefined, prev)).toBe(prev);
+    const reordered = keepUnchangedRows(prev, [{ ...b }, { ...a }]);
+    expect(reordered).not.toBe(prev);
+    expect(reordered[0]).toBe(b);
+    const shorter = keepUnchangedRows(prev, [{ ...a }]);
+    expect(shorter).toEqual([a]);
+    expect(shorter).not.toBe(prev);
   });
 });

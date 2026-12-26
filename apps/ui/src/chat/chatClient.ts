@@ -1011,16 +1011,46 @@ async function postSession(route: string, body: Record<string, unknown>, fallbac
   }
 }
 
+/**
+ * `next` with every row that reads the same as before replaced by its old object, and the old list itself when
+ * nothing changed. A list that did not change keeps its identity, so a poll that found nothing new re-renders
+ * nothing.
+ */
+export function keepUnchangedRows(prev: ChatSessionSummary[] | undefined, next: ChatSessionSummary[]): ChatSessionSummary[] {
+  if (!prev || prev === next) return next;
+  const before = new Map(prev.map((row) => [row.id, row]));
+  let same = prev.length === next.length;
+  const kept = next.map((row, index) => {
+    const was = before.get(row.id);
+    const keep = was !== undefined && (was === row || JSON.stringify(was) === JSON.stringify(row)) ? was : row;
+    if (keep !== prev[index]) same = false;
+    return keep;
+  });
+  return same ? prev : kept;
+}
+
+/** The last task list each project answered with, and the validator the Bridge gave it. Kept for the life of
+ *  the page: the list is asked for every few seconds and is the same nearly every time. */
+const heldSessionLists = new Map<string, { etag: string; rows: ChatSessionSummary[] }>();
+
+/** A project's rows. The same array comes back for as long as the Bridge says the list has not changed, and a
+ *  changed list keeps the row objects that read the same: callers treat the rows as read-only. */
 export async function listChatSessions(project: string, signal?: AbortSignal): Promise<ChatSessionSummary[]> {
+  const held = heldSessionLists.get(project);
   const response = await requestBridge(
     `${meridianPath("/project-chat/sessions")}?${new URLSearchParams({ project })}`,
-    signal ? { signal } : {},
+    { ...(signal ? { signal } : {}), ...(held ? { headers: { "If-None-Match": held.etag } } : {}) },
   );
+  if (response.status === 304 && held) return held.rows;
   const body: unknown = await response.json();
   if (!object(body) || !Array.isArray(body.sessions) || !body.sessions.every(sessionSummary)) {
     throw new Error("Invalid session list");
   }
-  return body.sessions.map(normalizeSessionSummary);
+  const rows = keepUnchangedRows(held?.rows, body.sessions.map(normalizeSessionSummary));
+  const etag = response.headers?.get("ETag");
+  if (etag) heldSessionLists.set(project, { etag, rows });
+  else heldSessionLists.delete(project);
+  return rows;
 }
 
 export async function createChatSession(

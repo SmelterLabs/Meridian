@@ -610,4 +610,44 @@ describe("Bridge server", () => {
     expect(collect.status).toBe(404);
     expect(existsSync(join(root, "app", "insights"))).toBe(false);
   });
+
+  it("exposes ETag and allows If-None-Match across loopback origins for the session list while keeping sign-in plain", async () => {
+    const projectDir = join(root, "project-alpha");
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(
+      join(root, "projects.json"),
+      JSON.stringify([{ key: "alpha", name: "Alpha", folder: projectDir }]),
+      "utf8",
+    );
+    const devOrigin = "http://localhost:1420";
+    const preflight = await fetch(`${base}/project-chat/sessions?project=alpha`, {
+      method: "OPTIONS",
+      headers: { origin: devOrigin },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe(devOrigin);
+    expect(preflight.headers.get("access-control-allow-headers")).toContain("if-none-match");
+
+    const first = await fetch(`${base}/project-chat/sessions?project=alpha`, {
+      headers: { ...auth, origin: devOrigin },
+    });
+    expect(first.status).toBe(200);
+    expect(first.headers.get("access-control-expose-headers")).toBe("ETag");
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    expect(first.headers.get("vary")).toBe("Accept-Encoding");
+    const etag = first.headers.get("etag");
+    expect(etag).toMatch(/^W\/"[\w-]+"$/);
+
+    const second = await fetch(`${base}/project-chat/sessions?project=alpha`, {
+      headers: { ...auth, origin: devOrigin, "if-none-match": etag! },
+    });
+    expect(second.status).toBe(304);
+    expect(await second.text()).toBe("");
+
+    const bootstrap = await fetch(`${base}/token-bootstrap`, {
+      headers: { origin: devOrigin },
+    });
+    expect(bootstrap.status).toBe(401);
+    expect(bootstrap.headers.get("etag")).toBeNull();
+  });
 });

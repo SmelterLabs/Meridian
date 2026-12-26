@@ -170,6 +170,26 @@ Review events (`TaskReviewStreamEvent`): `snapshot`, `message`, `status` (carrie
 A draft or a merged task gets a passive snapshot: no CLI is opened, the model list is the real catalog
 (the page takes new-task models from it), and a merged task shows its saved transcript.
 
+### 4.1 Task list polling (`GET /project-chat/sessions`)
+
+`GET /project-chat/sessions?project=<key>` returns `{ sessions: ChatSessionSummary[] }` (including
+`plan.steps[].prompt` for the plan step inspector) through `sendRevalidatedJson`
+([`http-util.ts`](../apps/bridge/src/http-util.ts)):
+
+* Weak SHA-256 `ETag` over the serialized JSON, `Cache-Control: no-store`, `Vary: Accept-Encoding`;
+  `If-None-Match` answers `304` with an empty body; bodies ≥ 1 KiB compress with Brotli (quality 4) or
+  gzip when accepted. Loopback CORS exposes `ETag` and permits `If-None-Match`.
+* `ProjectChat.listSessions(projectKey)` shares one in-flight `readSessions(projectKey)` across concurrent
+  callers while `listEpoch` is unchanged. Index saves, merge/close set changes, permission prompts,
+  `setAutomationActivity`, and mutating `/project-chat/*`, `/review/*` and `/projects/settings` requests
+  bump `listEpoch` (`listChanged()`) so post-mutation callers never receive a pre-mutation read.
+* In the browser, `listChatSessions` ([`chatClient.ts`](../apps/ui/src/chat/chatClient.ts)) holds `{ etag, rows }`
+  per project, reuses `rows` on `304`, and preserves unchanged row and array references via
+  `keepUnchangedRows` so unchanged polls cause no React state updates. `startListPoll`
+  ([`listPoll.ts`](../apps/ui/src/chat/listPoll.ts)) runs single-flight (`LIST_POLL_TIMEOUT_MS` = 60 s),
+  skips hidden ticks except for projects with running work when the "Needs you" sound is enabled
+  (`projectsToPollForDing`), and refreshes immediately when a hidden or restored page returns.
+
 ## 5. Turn lifecycle (`ProjectChat.send`)
 
 The POST returns as soon as the turn is reserved; everything below runs in a tracked operation and
@@ -1102,6 +1122,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Refused resume, Reconnect | [`project-chat-resume-recovery.test.ts`](../apps/bridge/src/project-chat-resume-recovery.test.ts) |
 | Resume after a Bridge restart | [`project-chat-restart-resume.test.ts`](../apps/bridge/src/project-chat-restart-resume.test.ts) |
 | List order | [`project-chat-turn-order.test.ts`](../apps/bridge/src/project-chat-turn-order.test.ts) |
+| List revalidation, compression, single-flight sharing, poll timer | [`http-util.test.ts`](../apps/bridge/src/http-util.test.ts), [`project-chat-list-sharing.test.ts`](../apps/bridge/src/project-chat-list-sharing.test.ts), [`chatClient.test.ts`](../apps/ui/src/chat/chatClient.test.ts), [`listPoll.test.ts`](../apps/ui/src/chat/listPoll.test.ts) |
 | Which edited files are read for a diff | [`project-chat/edit-text.test.ts`](../apps/bridge/src/project-chat/edit-text.test.ts) |
 | Drivers | [`project-chat/cli-drivers.test.ts`](../apps/bridge/src/project-chat/cli-drivers.test.ts), [`project-chat/process-lifecycle.test.ts`](../apps/bridge/src/project-chat/process-lifecycle.test.ts) (fake CLI: [`project-chat/fake-cli.mjs`](../apps/bridge/src/project-chat/fake-cli.mjs)) |
 | Store | [`project-chat/store.test.ts`](../apps/bridge/src/project-chat/store.test.ts) |

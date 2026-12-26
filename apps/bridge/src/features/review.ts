@@ -35,6 +35,7 @@ export function createReviewFeature(
     beforeReview: (projectKey, sessionId) => chat.beforeTaskReview(projectKey, sessionId),
     workInCopy: (projectKey, sessionId) => chat.workInCopy(projectKey, sessionId),
     onReviewFinished: (projectKey, sessionId) => {
+      chat.listChanged();
       chat.scheduleTaskIdlePrune(projectKey, sessionId);
       automation.reviewFinished(projectKey, sessionId);
     },
@@ -93,6 +94,7 @@ export function createReviewFeature(
       return true;
     }
 
+    if (method === "POST" || method === "PUT") chat.listChanged();
     try {
       if (isClosing() || res.destroyed) {
         throw new ProjectChatError(503, "Review service is unavailable.");
@@ -244,6 +246,8 @@ export function createReviewFeature(
       } else {
         sendJson(res, 500, { error: "Review request failed." });
       }
+    } finally {
+      if (method === "POST" || method === "PUT") chat.listChanged();
     }
     return true;
   };

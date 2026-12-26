@@ -1,6 +1,6 @@
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { AccountPolicyDocument } from "../account-types.js";
-import { readBodyBuffer, sendJson } from "../http-util.js";
+import { readBodyBuffer, sendJson, sendRevalidatedJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
 import { readProjectSettings } from "../project-settings.js";
 import { MAIN_SESSION, ProjectChat, ProjectChatError, parseChatAttachments, type ProjectChatDeps } from "../project-chat.js";
@@ -55,6 +55,8 @@ export function createProjectChatFeature(
       return true;
     }
 
+    // A request that can change a task: a list read already running is not handed to callers that ask after it.
+    if (method === "POST") chat.listChanged();
     try {
       let body: Record<string, unknown> | undefined;
       if (method === "POST") {
@@ -85,7 +87,8 @@ export function createProjectChatFeature(
       const root = { key, folder };
 
       if (path === "/project-chat/sessions") {
-        sendJson(res, 200, { sessions: await chat.listSessions(key) });
+        // Asked every few seconds by every open tab: an unchanged list costs its headers, not its body.
+        await sendRevalidatedJson(req, res, { sessions: await chat.listSessions(key) });
         return true;
       }
       if (path === "/project-chat/status") {
@@ -396,6 +399,8 @@ export function createProjectChatFeature(
     } catch (error) {
       if (error instanceof ProjectChatError) sendJson(res, error.status, { ...error.detail, error: error.message });
       else sendJson(res, 500, { error: "Project chat request failed." });
+    } finally {
+      if (method === "POST") chat.listChanged();
     }
     return true;
   };

@@ -1001,10 +1001,16 @@ function openCodeEnvironment(cwd: string): NodeJS.ProcessEnv {
 
 /** A set of task keys in which every key added is reported: the work it stands for has begun. */
 class CountedKeys extends Set<string> {
-  constructor(private readonly began: (key: string) => void) { super(); }
+  constructor(private readonly began: (key: string) => void, private readonly changed?: () => void) { super(); }
   override add(key: string): this {
     this.began(key);
+    this.changed?.();
     return super.add(key);
+  }
+  override delete(key: string): boolean {
+    const removed = super.delete(key);
+    if (removed) this.changed?.();
+    return removed;
   }
 }
 
@@ -1032,9 +1038,9 @@ export class ProjectChat {
   /** The review a task's chat was last told is running, so several messages during one review say it once. */
   private readonly reviewNoticeSaid = new Map<string, string>();
   /** Tasks being closed: no stream, send or reopen may start on them meanwhile. */
-  private readonly closing = new CountedKeys(this.beginCopyWork);
+  private readonly closing = new CountedKeys(this.beginCopyWork, () => { this.listEpoch++; });
   /** Tasks actively shipping/merging (`openPr` with `merge: true` or `landMergedTask`). */
-  private readonly merging = new CountedKeys(this.beginCopyWork);
+  private readonly merging = new CountedKeys(this.beginCopyWork, () => { this.listEpoch++; });
   /** Tasks being created: their rows are in the store, marked, and hidden until the create finishes. */
   private readonly creating = new Set<string>();
   /** Marked rows a read is settling right now, so a second read arriving meanwhile leaves them alone. */
@@ -1144,6 +1150,7 @@ export class ProjectChat {
     const key = storeKey(projectKey, session);
     if (status) this.automationActivity.set(key, status);
     else this.automationActivity.delete(key);
+    this.listEpoch++;
   }
 
   private automationRow(projectKey: string, session: string): PersistedProject {
@@ -2092,6 +2099,7 @@ export class ProjectChat {
 
   /** False when the index is over its ceiling or could not be written. */
   private saveStore(): boolean {
+    this.listEpoch++;
     return this.chatStore.saveIndex();
   }
 
@@ -4045,6 +4053,7 @@ export class ProjectChat {
     const turn = state.turn!;
     const pending = turn.permission!;
     turn.permission = null;
+    this.listEpoch++;
     pending.respond(optionId);
     publish(state, { type: "permission", permission: null });
   }
@@ -4321,6 +4330,7 @@ export class ProjectChat {
       options: req.options,
     };
     turn.permission = { toolId: req.toolId, visible, respond: req.respond };
+    this.listEpoch++;
     publish(state, { type: "permission", permission: visible });
   }
 
@@ -4574,7 +4584,27 @@ export class ProjectChat {
     return changed;
   }
 
-  async listSessions(projectKey: string): Promise<ChatSessionSummary[]> {
+  /** Counts changes to what the list shows (a save of the task index, a request that changes a task): a list
+   *  read that began before one is not handed to a later caller. */
+  private listEpoch = 0;
+  listChanged(): void { this.listEpoch++; }
+  private readonly listReads = new Map<string, { epoch: number; rows: Promise<ChatSessionSummary[]> }>();
+
+  /** A project's rows. Callers that ask while a read of the same project is running share that read (several
+   *  tabs, or a poll that overlaps the last one, would otherwise each run the same git reads), unless a task
+   *  changed since it began: an answer never predates a change its caller has already been told of.
+   *  The rows are shared, so a caller does not change them. */
+  listSessions(projectKey: string): Promise<ChatSessionSummary[]> {
+    const running = this.listReads.get(projectKey);
+    if (running && running.epoch === this.listEpoch && !this.disposed) return running.rows;
+    const read = { epoch: this.listEpoch, rows: this.readSessions(projectKey) };
+    this.listReads.set(projectKey, read);
+    const done = () => { if (this.listReads.get(projectKey) === read) this.listReads.delete(projectKey); };
+    read.rows.then(done, done);
+    return read.rows;
+  }
+
+  private async readSessions(projectKey: string): Promise<ChatSessionSummary[]> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     await this.settleInterrupted();
     const store = this.loadStore();

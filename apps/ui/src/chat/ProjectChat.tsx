@@ -17,12 +17,13 @@ import {
 } from "../mc/workspaceStorage";
 import { getTransport } from "../transport";
 import { requestBridge } from "../transport/http";
-import { onPageResume } from "../visibility";
+import { isDocumentVisible, onPageResume } from "../visibility";
+import { startListPoll } from "./listPoll";
 import { NEW_TASK_DRAFT_KEY, readNewTaskProject, writeNewTaskProject } from "./draftStore";
 import { sentReviewHeader } from "../../../../shared/review-recommendation.js";
 import {
   ChatSession, MAIN_SESSION, closeChatSession, createChatSession, isProjectChatSession,
-  isTaskDone, isTaskMerged, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone,
+  isTaskDone, isTaskMerged, keepUnchangedRows, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone,
   startDraftSession, taskStatus,
   type ChatSessionSummary,
 } from "./chatClient";
@@ -35,7 +36,7 @@ import {
   taskReadStamp, writeTaskReadMap,
   type ProjectChatAttentionMap, type TaskReadMap,
 } from "./projectChatAttention";
-import { createNeedsYouDingTracker, needsYouStates } from "./needsYou";
+import { createNeedsYouDingTracker, needsYouStates, projectsToPollForDing } from "./needsYou";
 import { getDingEnabled, playDing } from "../sound/ding";
 import { extractSubagents, type LiveSubagent } from "./subagents";
 import { AddProjectDialog } from "./AddProjectDialog";
@@ -65,7 +66,7 @@ import { isCommitHold } from "./commitBlocked";
 import {
   Header, IconArrowDown, IconClearChat, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   attachmentError, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
-  SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
+  SESSION_KEY_PREFIX, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
   canMoveProjectBy, closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
   readAttachments, registeredProject, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
   subscribeSelection,
@@ -334,7 +335,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     return () => controller.abort();
   }, [attempt, selectTask]);
 
-  const refreshAll = useCallback(async (list: RegisteredProject[], signal?: AbortSignal) => {
+  const refreshAll = useCallback(async (list: readonly RegisteredProject[], signal?: AbortSignal) => {
     const seq = ++refreshSeqRef.current;
     const before = lastLiveReview.current;
     const entries = await Promise.all(list.map(async (proj) => {
@@ -352,6 +353,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       for (const entry of entries) {
         if (!entry) continue;
         const [projKey, polledRows] = entry;
+        if (polledRows === prev[projKey] && pushed?.projectKey !== projKey && pendingDraftStartsRef.current.size === 0) {
+          continue;
+        }
         const prevRows = prev[projKey] ?? [];
         // A review stream can finish a round during a slow multi-project list read.
         // Keep its revision, but let a later HEAD comparison for that revision through.
@@ -376,20 +380,25 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
             : merged.reduce((idx, r, i) => isProjectChatSession(r) ? i + 1 : idx, 1);
           merged.splice(Math.min(insertAt, merged.length), 0, retained);
         }
-        next[projKey] = merged;
+        next[projKey] = keepUnchangedRows(prev[projKey], merged);
       }
-      return next;
+      // A round that found nothing new keeps the state it had: nothing that reads the lists re-renders.
+      const keys = Object.keys(next);
+      return keys.length === Object.keys(prev).length && keys.every((key) => next[key] === prev[key]) ? prev : next;
     });
   }, []);
 
+  const sessionsByProjectRef = useRef(sessionsByProject);
+  sessionsByProjectRef.current = sessionsByProject;
   useEffect(() => {
     if (!projects?.length) return;
-    const controller = new AbortController();
-    void refreshAll(projects, controller.signal);
-    const timer = setInterval(() => void refreshAll(projects, controller.signal), SESSION_POLL_MS);
-    // Back on the page (a phone froze it in the background): the task list is refreshed now, not a poll later.
-    const offResume = onPageResume(() => void refreshAll(projects, controller.signal));
-    return () => { controller.abort(); clearInterval(timer); offResume(); };
+    // A hidden page stays quiet once everything is at rest; while work runs and the "Needs you" sound is on,
+    // it watches only the projects with work in flight so the ding still sounds when a task finishes.
+    const hiddenProjects = () => getDingEnabled() ? projectsToPollForDing(projects, sessionsByProjectRef.current) : [];
+    return startListPoll({
+      read: (signal) => refreshAll(isDocumentVisible() ? projects : hiddenProjects(), signal),
+      whileHidden: () => hiddenProjects().length > 0,
+    });
   }, [projects, refreshAll]);
 
   // A project list that failed to load (the network was not back yet) is asked for again on return.
@@ -1594,11 +1603,7 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
   }, [project.key]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void refresh(controller.signal);
-    const timer = setInterval(() => void refresh(controller.signal), SESSION_POLL_MS);
-    const offResume = onPageResume(() => void refresh(controller.signal));
-    return () => { controller.abort(); clearInterval(timer); offResume(); };
+    return startListPoll({ read: refresh });
   }, [refresh]);
 
   const select = useCallback((id: string) => {
