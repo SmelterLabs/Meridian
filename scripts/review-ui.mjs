@@ -414,20 +414,6 @@ async function openPage(port, appOrigin) {
       await page.waitFor(selector);
       await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
     },
-    /** A finger's tap at the middle of the element: the touch itself, so the page gets what a phone sends
-     *  (the touch, then the mouse events and the click the browser makes from it) and the tap lands on
-     *  whatever is really on top at that point. */
-    async tap(selector) {
-      await page.waitFor(selector);
-      const at = await evaluate(`(() => {
-        const el = document.querySelector(${JSON.stringify(selector)});
-        el.scrollIntoView({ block: "nearest" });
-        const rect = el.getBoundingClientRect();
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-      })()`);
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] });
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    },
     /** A finger held on the middle of the element for long enough to be a long press: what a phone has
      *  in place of a right-click. The browser makes the `contextmenu` event from it, as a phone does. */
     async longPress(selector) {
@@ -471,7 +457,9 @@ async function openPage(port, appOrigin) {
       await page.waitFor(selector);
       const at = await evaluate(`(() => {
         const el = document.querySelector(${JSON.stringify(selector)});
-        el.scrollIntoView({ block: "nearest" });
+        // To the middle of what scrolls: at an edge, a bar that stays put (the foot of the task list)
+        // would be what the finger lands on.
+        el.scrollIntoView({ block: "center" });
         const rect = el.getBoundingClientRect();
         return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
       })()`);
@@ -550,7 +538,7 @@ async function main() {
   const named = only.length ? SHOTS.filter((shot) => only.some((name) => shot.file.includes(name))) : SHOTS;
   // A phone sweep runs the states made for a phone; a tablet sweep runs the others; a desktop sweep runs all.
   // A phone also gets every state written for a wide window, as a phone shows it ("as-phone" below).
-  const shots = VIEWPORT.phone ? named.filter((shot) => !shot.checkOnly && !shot.wideOnly)
+  const shots = VIEWPORT.phone ? named.filter((shot) => !shot.checkOnly && !shot.wideOnly && !(shot.upright && VIEWPORT.height < 420))
     : VIEWPORT.touch ? named.filter((shot) => !shot.checkOnly && !shot.phone) : named;
   const notes = [];
 

@@ -1233,7 +1233,7 @@ async function phoneUpdatesSheet(page) {
     const sheet = document.querySelector(".project-chat-updates-popover");
     if (!sheet) return "it is not open";
     const box = sheet.getBoundingClientRect();
-    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 });
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 }) : { top: innerHeight, bottom: innerHeight, height: 0 });
     if (Math.abs(box.left) > 1 || Math.abs(box.right - innerWidth) > 1) return "it spans " + Math.round(box.left) + " to " + Math.round(box.right);
     if (Math.abs(box.bottom - bar.top) > 1) return "its bottom is at " + Math.round(box.bottom) + ", the bar's top at " + Math.round(bar.top);
     if (box.top < 40 || box.height < 120) return "it is " + Math.round(box.height) + "px tall from " + Math.round(box.top);
@@ -1266,7 +1266,7 @@ async function openPhoneUpdates(page) {
   const button = await page.evaluate(`(() => {
     const el = document.querySelector(".project-chat-updates-btn");
     const box = el.getBoundingClientRect();
-    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 });
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 }) : { top: innerHeight, bottom: innerHeight, height: 0 });
     return { reach: box.top >= 0 && box.bottom <= bar.top + 1, badge: el.querySelector(".project-chat-updates-badge")?.textContent ?? "", label: el.getAttribute("aria-label") };
   })()`);
   // On a screen with little height the foot of the list scrolls with the list, by design.
@@ -1479,7 +1479,11 @@ async function tapFound(page, find, what) {
     return true;
   })()`);
   if (!found) throw new Error(`Nothing to tap: ${what}.`);
-  await page.tap("[data-review-tap]");
+  // With the keyboard up the bar along the bottom is not drawn. Its buttons still answer, so a state
+  // that moves between panes there presses them without a finger.
+  const drawn = await page.evaluate(`Boolean(document.querySelector("[data-review-tap]").getClientRects().length)`);
+  if (drawn) await page.tap("[data-review-tap]");
+  else await page.evaluate(`document.querySelector("[data-review-tap]").click()`);
 }
 const tapPhoneTab = (page, label) => tapFound(page, `${PHONE_TAB}(${JSON.stringify(label)})`, `the bar's ${label}`);
 
@@ -1561,7 +1565,7 @@ async function expectArrival(page, buttonSelector, section) {
   const fault = await page.evaluate(`(() => {
     const button = document.querySelector(${JSON.stringify(buttonSelector)});
     const box = button.getBoundingClientRect();
-    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 });
     if (box.height < 1 || box.top < 0 || box.bottom > bar.top) return "the button is not on screen (top " + Math.round(box.top) + ", bottom " + Math.round(box.bottom) + ", bar at " + Math.round(bar.top) + ")";
     if (box.height < 44) return "the button is " + Math.round(box.height) + " px high";
     const sections = [...document.querySelectorAll(".right-rail-section")];
@@ -1588,7 +1592,7 @@ async function onePhonePane(page, shown) {
       .filter((selector) => document.querySelector(".project-chat-workspace > " + selector)?.getClientRects().length);
     if (seen.join() !== ${JSON.stringify(shown)}) return "shows " + (seen.join(" and ") || "no pane");
     const pane = document.querySelector(".project-chat-workspace > " + ${JSON.stringify(shown)}).getBoundingClientRect();
-    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 });
+    const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 }) : { top: innerHeight, bottom: innerHeight, height: 0 });
     if (Math.abs(pane.width - innerWidth) > 1) return "pane is " + Math.round(pane.width) + "px wide";
     if (Math.abs(bar.bottom - innerHeight) > 1 || Math.abs(pane.bottom - bar.top) > 1) return "bar is not under the pane";
     if (document.querySelector(".quick-task-docked")?.getClientRects().length) return "Quick Task is docked";
@@ -1626,7 +1630,8 @@ async function automationSeen(page, title) {
 
 async function openTask(page, title) {
   // A phone shows one pane at a time: the task list is behind the bar's Tasks button.
-  await page.evaluate(`document.querySelector(".phone-pane-bar")?.getClientRects().length && document.querySelector(".phone-pane-tab").click()`);
+  // (With the keyboard up the bar is not drawn; its buttons still answer.)
+  await page.evaluate(`(document.querySelector(".phone-pane-bar")?.getClientRects().length || matchMedia("(max-width: 600px)").matches) && document.querySelector(".phone-pane-tab")?.click()`);
   await page.waitFor(".project-chat-session");
   const clicked = await page.evaluate(`(() => {
     const row = [...document.querySelectorAll(".project-chat-session")]
@@ -2145,7 +2150,10 @@ export const SHOTS = [
         return out.join("; ");
       })()`);
       if (wide) throw new Error(`In the conversation on a phone: ${wide}.`);
-      // A picture opens to the size of the screen under a finger, and closes again.
+      // A picture opens to the size of the screen under a finger, and closes again. (Not pressed on a
+      // phone on its side: the strip of conversation left there is shorter than the picture's thumbnail,
+      // so its middle, where the harness presses, is out of sight.)
+      if ((await page.evaluate(`innerHeight`)) < 420) return;
       await page.evaluate(`document.querySelector(".project-chat-thumb").scrollIntoView({ block: "center" })`);
       await press(page, ".project-chat-thumb");
       await page.waitFor(".project-chat-lightbox-close");
@@ -2350,7 +2358,7 @@ export const SHOTS = [
       await page.waitFor("[data-testid='review-decision-actions']");
       await onePhonePane(page, ".project-chat-details");
       const fault = await page.evaluate(`(() => {
-        const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect().top;
+        const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 }).top;
         const first = document.querySelector("[data-testid='decision-targeted-fix']").getBoundingClientRect();
         if (first.top < 0 || first.bottom > bar) return "its first choice is not on screen on arrival";
         // Every choice is reached by scrolling the page, never cut off inside a box of its own.
@@ -2409,6 +2417,8 @@ export const SHOTS = [
     // The keyboard is up, so the screen is shorter: the bar is one line and the message box keeps its room.
     file: "58-phone-step-keyboard.png",
     ...PHONE,
+    // The keyboard up on a phone held upright: on its side there is no height left to take away.
+    upright: true,
     storage: STEP_STORAGE,
     async prepare(page) {
       resetStepScene();
@@ -2450,6 +2460,8 @@ export const SHOTS = [
     // A review finishes while its conversation is only being looked at: Details is shown, at the result.
     file: "60-phone-step-review-done.png",
     ...PHONE,
+    // Measures where the button lands in a pane of an upright phone's height.
+    upright: true,
     storage: STEP_STORAGE,
     async prepare(page) {
       resetStepScene();

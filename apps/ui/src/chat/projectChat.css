@@ -761,7 +761,7 @@
   white-space: nowrap;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 600px), (max-height: 480px) and (pointer: coarse) {
   .project-chat-new-btn-rest { display: none; }
 }
 
@@ -774,7 +774,7 @@
 .project-chat-clear-btn:disabled > .project-chat-clear-btn-label { opacity: 0.5; }
 /* A phone: a finger-sized button, and when it comes back goes on a second line under "Clear", so the
    header keeps room for the chat's name. */
-@media (max-width: 600px) {
+@media (max-width: 600px), (max-height: 480px) and (pointer: coarse) {
   .project-chat-new-btn.project-chat-clear-btn {
     display: inline-grid;
     grid-template-columns: auto auto;
@@ -2337,7 +2337,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   border: 0;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 600px), (max-height: 480px) and (pointer: coarse) {
   .phone-only { display: inline; }
   .phone-hidden { display: none; }
   .phone-next-step {
