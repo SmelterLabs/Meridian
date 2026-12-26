@@ -4752,7 +4752,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--err-text);
 }
 
-.project-chat-section-review-indicator:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="comment"]),
+.project-chat-section-review-indicator:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="unworked"], [data-state="comment"]),
 .project-chat-section-review-indicator[data-state="stale"],
 .project-chat-section-review-indicator[data-state="warnings"] {
   border-color: color-mix(in srgb, var(--warn) 40%, var(--panel-border));
@@ -4783,7 +4783,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 .project-chat-section-review-dot[data-state="approved"] { background: var(--ok); }
 .project-chat-section-review-dot[data-state="failed"] { background: var(--err); }
-.project-chat-section-review-dot:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="comment"]),
+.project-chat-section-review-dot:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="unworked"], [data-state="comment"]),
 .project-chat-section-review-dot[data-state="stale"],
 .project-chat-section-review-dot[data-state="warnings"] { background: var(--warn); }
 .project-chat-section-review-dot[data-severity="blocker"] { background: var(--err); }
@@ -4837,7 +4837,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--err-text);
 }
 
-.project-chat-review-pill:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="comment"]),
+.project-chat-review-pill:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="unworked"], [data-state="comment"]),
 .project-chat-review-pill[data-state="stale"],
 .project-chat-review-pill[data-state="warnings"] {
   border-color: color-mix(in srgb, var(--warn) 42%, var(--panel-border));

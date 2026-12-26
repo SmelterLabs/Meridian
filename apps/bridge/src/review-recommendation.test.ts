@@ -210,7 +210,11 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
     expect(recommendNextAction(state({ review: { ...repeated, stale: true } }))?.action).toBe("re_review");
     expect(recommendNextAction(state({ review: review(), hasUncommitted: true }))?.action).toBe("check_work");
     expect(recommendNextAction(state({ review: review(), workUnknown: true }))?.action).toBe("check_work");
-    expect(recommendNextAction(state({ commits: 0, pr: openPr }))).toBeNull();
+    // An open pull request with no commit of the task's own used to have no next step at all.
+    expect(recommendNextAction(state({ commits: 0, pr: openPr }))).toMatchObject({
+      action: "check_work", reason: expect.stringContaining("no commits of its own"),
+    });
+    expect(recommendNextAction(state({ commits: 0, pr: { state: "closed" } }))).toBeNull();
   });
 
   it("the copy changed while the review ran: Re-review, whatever it found and wherever the copy is now", () => {
@@ -252,6 +256,68 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
       action: "re_review",
       reason: "The last review was stopped before it finished, so these changes are still unchecked.",
     });
+  });
+
+  it("findings sent and not worked on: Send findings again, with the cause when it is known", () => {
+    const sent = { verdict: "changes_requested" as const, blockerCount: 1, sentBack: true };
+    const at = "2026-12-08T10:10:00Z";
+    const stopped = (extra: object = {}) => review({ ...sent, sendBack: { state: "stopped", at, how: "failed", ...extra } });
+    expect(recommendNextAction(state({ review: stopped() }))).toEqual({
+      action: "send_findings", resend: true, source: "rule",
+      reason: "The task stopped before it worked on the findings.",
+    });
+    expect(recommendNextAction(state({ review: stopped({ cause: "The plan of this account has ended." }) }))?.reason)
+      .toBe("The task stopped before it worked on the findings: The plan of this account has ended.");
+    expect(recommendNextAction(state({ review: stopped({ how: "stopped", cause: "ignored" }) }))?.reason)
+      .toBe("The task was stopped before it worked on the findings.");
+    // A long cause is one line and cut short.
+    const long = recommendNextAction(state({ review: stopped({ cause: "x ".repeat(400) + "\nsecond line" }) }))!.reason;
+    expect(long).not.toContain("\n");
+    expect(long.length).toBeLessThan(260);
+    expect(long.endsWith("…")).toBe(true);
+    // The same round however many rounds there were: it is not the cap and not a repeated finding.
+    expect(recommendNextAction(state({ review: { ...stopped(), round: 3, repeatedFindings: true, decision: "repeat" } })))
+      .toMatchObject({ action: "send_findings", resend: true });
+    // Anything in flight, and a state that comes first, still comes first.
+    expect(recommendNextAction(state({ review: stopped(), taskRunning: true }))).toBeNull();
+    expect(recommendNextAction(state({ review: stopped(), hasUncommitted: true }))?.action).toBe("check_work");
+    expect(recommendNextAction(state({ review: { ...stopped(), stale: true } }))).toMatchObject({ action: "re_review" });
+    expect(recommendNextAction(state({ review: stopped(), repliedAfterSendBack: true }))).toMatchObject({ action: "re_review" });
+    expect(recommendNextAction(state({ review: stopped(), pr: conflictedPr }))?.action).toBe("resolve_conflicts");
+    // Nowhere to send from: said, with no button that would do nothing.
+    expect(recommendNextAction(state({ review: stopped(), sendAvailable: false }))).toMatchObject({
+      action: "check_work", reason: expect.stringContaining("Sending them again is unavailable here."),
+    });
+    // Compared with the wrong base: the review does not cover the task, so it is reviewed again, not re-sent.
+    expect(recommendNextAction(state({ review: { ...stopped(), stale: true, comparedElsewhere: true } }))).toMatchObject({
+      action: "re_review", reason: expect.stringContaining("compared with something other"),
+    });
+  });
+
+  it("findings sent, the task at rest with no commit and no reply: Re-review", () => {
+    const sent = { verdict: "changes_requested" as const, blockerCount: 1, sentBack: true };
+    const at = "2026-12-08T10:10:00Z";
+    expect(recommendNextAction(state({ review: review({ ...sent, sendBack: { state: "idle", at } }) }))).toEqual({
+      action: "re_review", source: "rule",
+      reason: "The task is no longer working on the findings and made no new commit. Check its reply against the open findings.",
+    });
+    // The task is working on them, or an older Bridge did not say: the next move is the task's.
+    expect(recommendNextAction(state({ review: review({ ...sent, sendBack: { state: "working", at } }) }))).toBeNull();
+    expect(recommendNextAction(state({ review: review(sent) }))).toBeNull();
+  });
+
+  it("carries the hand-off's standing from the task's summary into the rule", () => {
+    const at = "2026-12-08T10:10:00Z";
+    const summary = {
+      id: "r1", commitSha: "a".repeat(40), model: "m", status: "completed" as const, verdict: "changes_requested" as const,
+      findingCount: 1, blockerCount: 1, warningCount: 0, stale: false, finishedAt: at, sentBackAt: at,
+      sendBack: { state: "stopped" as const, at, how: "failed" as const },
+    };
+    expect(recommendNextAction(recommendationStateForTask({ commits: 1, review: summary }))).toMatchObject({ action: "send_findings", resend: true });
+    // Without `sentBackAt` a standing means nothing.
+    const { sentBackAt: _sent, ...unsent } = summary;
+    expect(recommendNextAction(recommendationStateForTask({ commits: 1, review: unsent }))).toMatchObject({ action: "send_findings" });
+    expect(recommendNextAction(recommendationStateForTask({ commits: 1, review: unsent }))?.resend).toBeUndefined();
   });
 
   it("after findings were sent back: Re-review once the task has answered", () => {

@@ -820,7 +820,7 @@ export function taskProgress(
 
 export type TaskStatusKind = "merging" | "working" | "reviewing" | "waiting" | "pr" | "replied" | "draft" | "done" | "idle" | "failed";
 export type TaskReviewState = "none" | "approved" | "advisory" | "changes" | "stale" | "warnings" | "reviewed" | "failed"
-  | "decision" | "reply" | "sent" | "canceled" | "fast" | "check";
+  | "decision" | "reply" | "sent" | "unworked" | "canceled" | "fast" | "check";
 export type RowTone = "ready" | "attention" | "failed" | "active" | "rest";
 export function planStepTone(status: TaskPlanStep["status"]): RowTone {
   return status === "running" ? "active" : status === "failed" ? "failed" : "rest";
@@ -855,6 +855,15 @@ export function taskReviewState(
     case "issues": return badge.severity === "blocker"
       ? { state: "changes", label: "Changes requested", severity: "blocker" }
       : { state: "changes", label: "Changes requested" };
+    case "unworked": {
+      // Sent, at rest, and still open. The words say what is open and what to press; the colour is amber.
+      const blockers = latestReview ? reviewFindingCounts(latestReview).blockerCount : 0;
+      if (latestReview?.sendBack?.state !== "stopped") return { state: "reply", label: "No fix committed · re-review" };
+      return {
+        state: "unworked",
+        label: blockers ? `Stopped · ${countNoun(blockers, "blocker")} · send again` : "Stopped · send findings again",
+      };
+    }
     case "sent_back": return action === "re_review"
       ? { state: "reply", label: "Task replied · re-review" }
       : { state: "sent", label: "Sent back to task" };
@@ -927,9 +936,17 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
       hasUncommitted: row.hasUncommitted, repliedAfterSendBack: latestReview?.repliedAfterSendBack,
     });
     const action = recommendation?.action;
+    // An open pull request over a branch with no commits of its own: the step is to look at the pull request.
+    if (action === "check_work" && open && commits <= 0 && !row.workUnknown) {
+      return { kind: "pr", label: `PR #${open.number} · check PR`, review: "check", detail: recommendation?.reason };
+    }
     if (action === "check_work" || row.workUnknown) return { kind: "waiting", label: "Check task changes" };
     const review = taskReviewState(latestReview, recommendation);
-    const severity = review.severity ? { severity: review.severity } : {};
+    // Why the task stopped is the row's tooltip: the row has room for the state and the step only.
+    const severity = {
+      ...(review.severity ? { severity: review.severity } : {}),
+      ...(review.state === "unworked" && recommendation?.reason ? { detail: recommendation.reason } : {}),
+    };
     if (open) {
       const head = latestReview?.headSha ?? latestReview?.commitSha;
       if (review.state === "approved" && (!head || open.mergeableHead !== head)) {

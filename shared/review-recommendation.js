@@ -129,6 +129,26 @@ function count(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** Longest cause of a stopped hand-off that is shown. */
+export const MAX_SEND_BACK_CAUSE_LENGTH = 200;
+
+/**
+ * Why the task stopped before it worked on the findings, as one sentence. The cause is what was recorded
+ * when the turn ended; it is cut to one line and never decides anything.
+ * @param {{ how?: "failed" | "stopped", cause?: string } | null | undefined} standing
+ */
+export function sendBackStoppedReason(standing) {
+  if (standing?.how === "stopped") return "The task was stopped before it worked on the findings.";
+  const cause = (standing?.cause ?? "").replace(/\s+/g, " ").trim().replace(/[.!?\s]+$/, "");
+  if (!cause) return "The task stopped before it worked on the findings.";
+  const shown = cause.length > MAX_SEND_BACK_CAUSE_LENGTH ? cause.slice(0, MAX_SEND_BACK_CAUSE_LENGTH - 1).trimEnd() + "…" : cause;
+  return `The task stopped before it worked on the findings: ${shown}${shown.endsWith("…") ? "" : "."}`;
+}
+
+/** What is said when findings were sent, the task is at rest, and nothing shows that it answered them. */
+export const SEND_BACK_IDLE_REASON =
+  "The task is no longer working on the findings and made no new commit. Check its reply against the open findings.";
+
 /** @param {string} action @param {string} reason @param {"reviewer" | "rule"} [source] @param {boolean} [blocked] */
 function rec(action, reason, source = "rule", blocked = false) {
   return blocked ? { action, reason, source, blocked: true } : { action, reason, source };
@@ -164,7 +184,13 @@ export function recommendNextAction(state) {
   if (state.hasUncommitted && !conflicted) {
     return rec("check_work", "Ask the task to commit or discard its edits. Review only checks committed work.");
   }
-  if (state.commits <= 0 && !conflicted) return null;
+  if (state.commits <= 0 && !conflicted) {
+    // An open pull request with no commit of the task's own: nothing to review or merge, and a row that
+    // said only "not reviewed" left the person guessing.
+    return prOpen
+      ? rec("check_work", "The pull request is open but the task's branch has no commits of its own. Check the pull request before going on.")
+      : null;
+  }
 
   /** @param {"run_review" | "re_review"} action @param {string} reason */
   const reviewRec = (action, reason) => {
@@ -323,8 +349,26 @@ export function recommendNextAction(state) {
     if (state.repliedAfterSendBack) {
       return reviewRec("re_review", "The task answered without a new commit. Check its reply against the open findings.");
     }
-    // Sent, and the task has not answered yet: the next move is the task's, not a button's.
-    return null;
+    // How the hand-off stands is a recorded fact the Bridge reads from the sent message and the way its
+    // turn ended (`TaskSendBackStanding`). Nothing here is guessed from prose or from how long it has been.
+    const standing = review.sendBack?.state;
+    if (!review.comparedElsewhere) {
+      // The turn that carried the findings failed or was stopped, and nothing came of it: the findings
+      // are still open and the task is at rest, so they are sent again. It is the same round.
+      if (standing === "stopped") {
+        const reason = sendBackStoppedReason(review.sendBack);
+        if (state.sendAvailable === false) {
+          return rec("check_work", `${reason} Sending them again is unavailable here.`);
+        }
+        return { ...rec("send_findings", reason), resend: true };
+      }
+      // At rest with no new commit and no reply that can be tied to the findings.
+      if (standing === "idle") return reviewRec("re_review", SEND_BACK_IDLE_REASON);
+      // Sent, and the task is working on it (or an older Bridge did not say): the next move is the task's.
+      return null;
+    }
+    // Compared with the wrong base: said below, once the task is at rest.
+    if (standing !== "stopped" && standing !== "idle") return null;
   }
 
   // A finished review of an older state of the copy: kept to be read, never acted on.
@@ -446,6 +490,7 @@ export function recommendationStateForTask(input) {
         ...(review.changedDuring ? { changedDuring: review.changedDuring } : {}),
         ...(reviewComparedElsewhere(review) ? { comparedElsewhere: true } : {}),
         sentBack: Boolean(review.sentBackAt),
+        ...(review.sentBackAt && review.sendBack ? { sendBack: review.sendBack } : {}),
         repeatedFindings: Boolean(review.repeatedFindings || input.evidence?.repeated),
         ...(review.round ? { round: review.round } : {}),
         ...(input.evidence?.sameCommitRereview || review.sameCommitRereview ? { sameCommitRereview: true } : {}),

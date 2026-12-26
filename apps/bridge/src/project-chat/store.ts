@@ -163,6 +163,8 @@ export interface TaskLastTurn {
   waiting?: string;
   /** The turn failed on an account's usage limit: the notice that names the account. */
   usageLimit?: string;
+  /** `failed` only: why, as the chat said it when the turn ended. One line; absent when nothing was known. */
+  failure?: string;
 }
 
 /** How many action keys a row keeps. The oldest go first; a task does not live through this many states. */
@@ -557,6 +559,7 @@ export class ProjectChatStore {
                   outcome: lastTurn.outcome, at: lastTurn.at,
                   ...(limitedString(lastTurn.waiting, 400) ? { waiting: lastTurn.waiting } : {}),
                   ...(limitedString(lastTurn.usageLimit, 1000) ? { usageLimit: lastTurn.usageLimit } : {}),
+                  ...(limitedString(lastTurn.failure, 300) ? { failure: lastTurn.failure } : {}),
                 };
               }
               if (typeof obj.commits === "number" && Number.isInteger(obj.commits) && obj.commits >= 0) row.commits = obj.commits;

@@ -1498,6 +1498,8 @@ export class ProjectChat {
     requests: string[];
     latestAssistantReply?: string | undefined;
     reviewMessages: readonly ProjectChatMessage[];
+    lastTurn?: TaskLastTurn | undefined;
+    resumePending?: boolean | undefined;
   } | null {
     const key = storeKey(projectKey, sessionId);
     const row = this.loadStore().get(key);
@@ -1530,6 +1532,9 @@ export class ProjectChat {
       running: Boolean(live?.turn) || this.hasParallelPlanWorkers(key),
       lastTurnAt: row.lastTurnAt ?? null,
       ...(row.reviewLane ? { reviewLane: row.reviewLane } : {}),
+      ...(row.lastTurn ? { lastTurn: row.lastTurn } : {}),
+      // A turn a restart cut off, which the startup pass has not started again yet or is starting now.
+      ...((row.resumeOnRestart === "task" || row.restartResumed) && !live?.turn ? { resumePending: true } : {}),
     };
   }
 
@@ -3479,12 +3484,15 @@ export class ProjectChat {
             // judged by its plan, not here.
             if (row && turn.planStepIndex === undefined) {
               turnRecorded = true;
+              const outcome = turn.interrupting || terminal === "interrupted" ? "stopped"
+                : terminal === "finished" && !cutShort && !turn.failure && !commitFailed ? "finished" : "failed";
               row.lastTurn = {
-                outcome: turn.interrupting || terminal === "interrupted" ? "stopped"
-                  : terminal === "finished" && !cutShort && !turn.failure && !commitFailed ? "finished" : "failed",
+                outcome,
                 at: new Date().toISOString(),
                 ...(taskWaiting ? { waiting: taskWaiting } : {}),
                 ...(turn.accountCapNotice ? { usageLimit: turn.accountCapNotice.replace(/\s+/g, " ").slice(0, 1000) } : {}),
+                // Why it failed, for a screen that has to say what happened to the work that was asked for.
+                ...(outcome === "failed" && turn.failure ? { failure: turn.failure.replace(/\s+/g, " ").trim().slice(0, 300) } : {}),
               };
               changed = true;
             }
@@ -3525,7 +3533,10 @@ export class ProjectChat {
         // must not stand in for it.
         const endRow = this.loadStore().get(key);
         if (!turnRecorded && endRow?.lastTurn && turn.planStepIndex === undefined) {
-          endRow.lastTurn = { outcome: turn.interrupting ? "stopped" : "failed", at: new Date().toISOString() };
+          endRow.lastTurn = {
+            outcome: turn.interrupting ? "stopped" : "failed", at: new Date().toISOString(),
+            ...(!turn.interrupting && turn.failure ? { failure: turn.failure.replace(/\s+/g, " ").trim().slice(0, 300) } : {}),
+          };
         }
         // The turn is over, however it ended: the row settles once, here.
         this.clearRestartResume(key);

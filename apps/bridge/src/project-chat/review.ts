@@ -22,6 +22,7 @@ import type {
   TaskReviewRiskLevel,
   TaskReviewRun,
   TaskReviewScreenshot,
+  TaskSendBackStanding,
   TaskReviewSnapshot,
   TaskReviewStreamEvent,
   TaskReviewSummary,
@@ -53,7 +54,7 @@ import { looseFilesSentence, OLD_REVIEWER_BLAME, reviewChangedDuringSentence } f
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
 import { antigravityLookHome, isCopyRead, isLookOnlyRequest } from "./tool-access.js";
 import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, MEDIA_EXTENSIONS, NO_MEDIA_PATHS } from "../look-only/tools.js";
-import { settleToolDuration } from "./store.js";
+import { settleToolDuration, type TaskLastTurn } from "./store.js";
 import {
   readChangesSinceReview, readResolutionSides, RESOLUTION_QUESTIONS, resolutionPromptSections,
   type ChangesSinceReview, type CommitRange, type PromptResolution,
@@ -1933,16 +1934,17 @@ export interface TaskReviewInfo {
   readonly latestAssistantReply?: string | undefined;
   /** Live while connected, otherwise the retained transcript. Never part of a review snapshot. */
   readonly reviewMessages?: readonly ProjectChatMessage[];
+  /** How the task's last turn ended, as its row records it. */
+  readonly lastTurn?: TaskLastTurn | undefined;
+  /** A turn a Bridge restart cut off is marked to be started again by itself. */
+  readonly resumePending?: boolean | undefined;
 }
 
 type CoderEvidence = Pick<TaskReviewRun, "coderReply" | "coderReplyStatus">;
 
-/** Match one sent round, never the latest assistant text. Older Bridges could stamp the
- * preceding user ID, so even a stored link needs independent evidence from the prompt. */
-function replyToHandoff(task: TaskReviewInfo, run: TaskReviewRun | undefined, history: readonly TaskReviewRun[]): CoderEvidence {
-  const unavailable = { coderReplyStatus: "unavailable" } as const;
-  const unanswered = { coderReplyStatus: "unanswered" } as const;
-  if (!run?.sentBackAt || run.status !== "completed" || !run.commitSha) return unavailable;
+/** The message that handed a round back to the task, or null when none can be tied to it. Older Bridges
+ * could stamp the preceding user ID, so even a stored link needs independent evidence from the prompt. */
+function handoffPrompt(task: TaskReviewInfo, run: TaskReviewRun, history: readonly TaskReviewRun[]): { message: ProjectChatMessage; index: number } | null {
   const messages = task.reviewMessages ?? [];
   const header = reviewSendBackHeader(run);
   const prompts = messages.flatMap((message, index) => {
@@ -1953,9 +1955,9 @@ function replyToHandoff(task: TaskReviewInfo, run: TaskReviewRun | undefined, hi
   const candidates = prompts.filter((p) => p.line === header);
   const linked = candidates.find((p) => p.message.id === run.sentBackMessageId && p.message.reviewId === run.id);
   const match = linked ?? (candidates.length === 1 ? candidates[0] : undefined);
-  if (!match) return unavailable;
+  if (!match) return null;
   const { message: prompt, index } = match;
-  if (prompt.reviewId && prompt.reviewId !== run.id) return unavailable;
+  if (prompt.reviewId && prompt.reviewId !== run.id) return null;
   if (!prompt.reviewId) {
     // A short SHA can repeat across re-reviews. Check the retained round order too:
     // an old prompt pasted after a newer handoff cannot establish a legacy link.
@@ -1964,9 +1966,21 @@ function replyToHandoff(task: TaskReviewInfo, run: TaskReviewRun | undefined, hi
       if (!other.sentBackAt || other.id === run.id) continue;
       const otherHeader = reviewSendBackHeader(other);
       if (otherHeader === header || prompts.some((p) => p.line === otherHeader &&
-          (i > position ? p.index > index : p.index < index))) return unavailable;
+          (i > position ? p.index > index : p.index < index))) return null;
     }
   }
+  return { message: prompt, index };
+}
+
+/** Match one sent round, never the latest assistant text. */
+function replyToHandoff(task: TaskReviewInfo, run: TaskReviewRun | undefined, history: readonly TaskReviewRun[]): CoderEvidence {
+  const unavailable = { coderReplyStatus: "unavailable" } as const;
+  const unanswered = { coderReplyStatus: "unanswered" } as const;
+  if (!run?.sentBackAt || run.status !== "completed" || !run.commitSha) return unavailable;
+  const messages = task.reviewMessages ?? [];
+  const match = handoffPrompt(task, run, history);
+  if (!match) return unavailable;
+  const { message: prompt, index } = match;
   if (prompt.status === "refused" || prompt.status === "steered") return unavailable;
   if (task.running || (prompt.status && prompt.status !== "completed") || (prompt.reviewId && !prompt.status)) return unanswered;
   let reply = "";
@@ -1983,6 +1997,49 @@ function replyToHandoff(task: TaskReviewInfo, run: TaskReviewRun | undefined, hi
     }
   }
   return reply ? { coderReply: reply.slice(0, MAX_LATEST_ASSISTANT_REPLY_CHARS), coderReplyStatus: "answered" } : unanswered;
+}
+
+function oneLineCause(text: string | undefined): string | undefined {
+  const line = (text ?? "").replace(/\s+/g, " ").trim();
+  return line ? line.slice(0, 300) : undefined;
+}
+
+/**
+ * How the hand-off of a sent round stands (`TaskSendBackStanding`). Recorded facts only: the message the
+ * Bridge itself stamped on the round, the status that message's turn left on it, how the task's last turn
+ * ended, and whether a turn is running or about to be resumed. So it reads the same after a Bridge
+ * restart, and for a task that was saved in this state before the standing existed.
+ */
+export function sendBackStanding(task: TaskReviewInfo, run: TaskReviewRun | undefined, history: readonly TaskReviewRun[]): TaskSendBackStanding | undefined {
+  if (!run?.sentBackAt || run.status !== "completed") return undefined;
+  const at = run.sentBackAt;
+  if (task.running || task.resumePending) return { state: "working", at };
+  if (replyToHandoff(task, run, history).coderReply) return { state: "answered", at };
+  const match = run.commitSha ? handoffPrompt(task, run, history) : null;
+  // Only the message this round is linked to says how its own turn ended.
+  const prompt = match && match.message.id === run.sentBackMessageId && match.message.reviewId === run.id ? match.message : null;
+  const lastTurn = task.lastTurn;
+  // `interrupted`: the turn ended failed, stopped or cut short. `pending`: the turn never reached its end
+  // (the Bridge was killed under it) and nothing is resuming it.
+  const cutOff = prompt?.status === "pending";
+  if (!prompt || (prompt.status !== "interrupted" && !cutOff)) return { state: "idle", at };
+  // A turn that finished since (the person wrote again, or a restart resumed the work) is the task's answer,
+  // whatever it said: that is no longer a hand-off nobody worked on.
+  const recordedSince = Boolean(lastTurn && Date.parse(lastTurn.at) >= Date.parse(at));
+  if (lastTurn?.outcome === "finished" && (!cutOff || recordedSince)) return { state: "idle", at };
+  const how = !cutOff && lastTurn?.outcome === "stopped" ? "stopped" as const : "failed" as const;
+  if (how === "stopped") return { state: "stopped", at, how };
+  let cause = cutOff && !recordedSince ? "Meridian restarted while the task was working" : oneLineCause(lastTurn?.usageLimit ?? lastTurn?.failure);
+  if (!cause && !cutOff) {
+    // A task saved before the reason was recorded: when all the turn produced is one reply, that reply is
+    // what its tool answered instead of working. It is quoted, never interpreted.
+    const after = (task.reviewMessages ?? []).slice(match!.index + 1);
+    const said = after.filter((message) => message.role === "assistant" && message.text.trim());
+    if (said.length === 1 && !after.some((message) => message.role === "tool" || message.role === "user")) {
+      cause = oneLineCause(`its tool answered “${said[0]!.text.trim().replace(/[.!?\s]+$/, "")}”`);
+    }
+  }
+  return { state: "stopped", at, how, ...(cause ? { cause } : {}) };
 }
 
 /** Only the immediately preceding completed review could have prompted these changes.
@@ -2840,11 +2897,13 @@ export class TaskReviewRunner {
     const { stale, syncedWithBase } = this.freshness(key, latest, headSha) ?? { stale: true, syncedWithBase: false };
     const history = latest.sentBackAt ? this.historyFor(key) : null;
     const task = history ? this.deps.getTask(projectKey, sessionId) : null;
+    const standing = history && task ? sendBackStanding(task, history[0], history) : undefined;
     return {
       id: latest.id,
       ...(headSha !== undefined ? { headSha } : {}),
       ...(latest.sameCommitRereview ? { sameCommitRereview: true } : {}),
       ...(history && task ? { repliedAfterSendBack: Boolean(replyToHandoff(task, history[0], history).coderReply) } : {}),
+      ...(standing ? { sendBack: standing } : {}),
       ...(latest.revision !== undefined ? { revision: latest.revision } : {}),
       commitSha: latest.commitSha,
       model: latest.model,
@@ -2907,21 +2966,36 @@ export class TaskReviewRunner {
    * is no await between this check, the append and stamping its actual message ID. */
   prepareHandoff(project: string, session: string, reviewId: string, text: string, head: string) {
     const key = taskKey(project, session);
-    const target = this.sendableReview(key, reviewId, head);
+    // The turn that is asking is the one that will carry the findings: it is the task's only running turn
+    // (a send to a busy task was refused before it got here), so it does not count as work on them.
+    const task = this.deps.getTask(project, session);
+    const target = this.sendableReview(key, reviewId, head, task ? { ...task, running: false, resumePending: false } : null);
     if (sentReviewHeader(text) !== reviewSendBackHeader(target)) {
       throw new ProjectChatError(409, "The message does not match this review.");
     }
     return (messageId: string) => this.recordHandoff(key, target, head, messageId);
   }
 
-  private sendableReview(key: string, reviewId: string | undefined, head: string | null): TaskReviewRun {
+  /**
+   * The round whose findings may be sent now. A round that was sent already is refused, with one exception:
+   * the turn that carried its findings failed or was stopped and nothing came of it (`sendBackStanding`
+   * answers `stopped`). `task` is given only by the path that appends the message itself, so that sending
+   * again always stamps the new message on the round. While that message's turn runs the standing is
+   * `working`, and once it is answered it is `answered`, so a second press, a second window and automation
+   * are all refused here.
+   */
+  private sendableReview(key: string, reviewId: string | undefined, head: string | null, task?: TaskReviewInfo | null): TaskReviewRun {
     if (this.disposed) throw new ProjectChatError(503, "Review service is unavailable.");
-    const target = this.historyFor(key)[0];
+    const history = this.historyFor(key);
+    const target = history[0];
     if (!target) throw new ProjectChatError(404, "Review run not found.");
+    if (target.sentBackAt && (!reviewId || target.id !== reviewId || !task || sendBackStanding(task, target, history)?.state !== "stopped")) {
+      throw new ProjectChatError(409, "These findings were already sent to the task.");
+    }
     if ((reviewId && target.id !== reviewId) || target.status !== "completed" || target.followUpRunning ||
         this.active.get(key)?.run.followUpRunning ||
         (target.verdict !== "changes_requested" && !target.findings.some((f) => f.severity === "blocker" || f.severity === "warning")) ||
-        target.sentBackAt || target.changedDuring || !head || (head !== target.commitSha && (!target.cleanMergeVerified || head !== target.verifiedHeadSha))) {
+        target.changedDuring || !head || (head !== target.commitSha && (!target.cleanMergeVerified || head !== target.verifiedHeadSha))) {
       throw new ProjectChatError(409, "The review is no longer available for send-back.");
     }
     return target;
@@ -3081,11 +3155,13 @@ export class TaskReviewRunner {
       : null;
     const laneOverride = task.reviewLane ?? null;
     const lane: TaskReviewLane = reviewLane(project, task) ?? gitState.suggestedLane;
+    const standing = latest ? sendBackStanding(task, latest, history) : undefined;
     return {
       latest,
       history,
       ...(this.readFailureCache.has(key) ? { historyUnavailable: true } : {}),
       ...(latest?.sentBackAt ? { repliedAfterSendBack: Boolean(replyToHandoff(task, latest, history).coderReply) } : {}),
+      ...(standing ? { sendBack: standing } : {}),
       suggestedModel,
       authorModel,
       headSha: gitState.headSha,

@@ -775,7 +775,7 @@ describe("a task's pull request", () => {
     expect(taskStatus({ ...task, commits: 2 }, { unread: false })).toEqual({ kind: "waiting", label: "Not reviewed", review: "none" });
     expect(taskStatus({ ...task, running: true, needsAttention: true })).toEqual({ kind: "waiting", label: "Needs approval" });
     expect(taskStatus({ ...task, running: true, pr: { ...pr, state: "open" } })).toEqual({ kind: "working", label: "Working" });
-    expect(taskStatus({ ...task, pr: { ...pr, state: "open" } })).toEqual({ kind: "pr", label: "PR #12 · not reviewed", review: "none" });
+    expect(taskStatus({ ...task, pr: { ...pr, state: "open" } })).toMatchObject({ kind: "pr", label: "PR #12 · check PR", review: "check" });
     expect(taskStatus({ ...task, pr: { ...pr, state: "open", conflicted: true } })).toEqual({ kind: "pr", label: "PR #12 · conflict" });
     expect(taskStatus({ ...task, pr: { ...pr, state: "merged" } }).kind).toBe("done");
     expect(taskStatus({ ...task, landed: true }).kind).toBe("done");
