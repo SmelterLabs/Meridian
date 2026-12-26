@@ -2,11 +2,11 @@ import { isDeepStrictEqual } from "node:util";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import { replaceFileAtomicSync } from "../atomic-file.js";
+import { replaceFileAtomic, replaceFileAtomicSync } from "../atomic-file.js";
 import { recordTokenUsage } from "../usage/tokens.js";
 import { StringDecoder } from "node:string_decoder";
 import type { ProjectSettings } from "../../../../shared/contracts/project-settings.js";
@@ -76,6 +76,11 @@ import {
 
 const LEGACY_REVIEWS_FILE = "task-reviews.json";
 export const REVIEWS_DIR_NAME = "task-reviews";
+export const SUMMARY_SIDECAR_FILE = "task-review-summaries.json";
+const SUMMARY_SIDECAR_VERSION = 1;
+const MAX_SUMMARY_SIDECAR_BYTES = 32 * 1024 * 1024;
+const SUMMARY_SIDECAR_DEBOUNCE_MS = 250;
+const WARM_SUMMARIES_CONCURRENCY = 16;
 const MAX_HISTORY_PER_TASK = 5;
 const MAX_STREAMS_PER_TASK = 8;
 const MAX_SCREENSHOTS = 6;
@@ -2234,6 +2239,82 @@ interface CachedReviewSummary {
   readonly sentBackCommit?: string | undefined;
 }
 
+interface SummarySidecarEntry {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly summary: CachedReviewSummary | null;
+}
+
+const VALID_SETTLED_STATUSES = new Set<TaskReviewRun["status"]>(["completed", "failed", "canceled"]);
+
+function canCacheInSidecar(runs: readonly TaskReviewRun[]): boolean {
+  const latest = runs[0];
+  return !latest || (latest.status !== "running" && !latest.followUpRunning);
+}
+
+function parseSidecarSummary(raw: unknown): CachedReviewSummary | null | undefined {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== "string" || !r.id || typeof r.commitSha !== "string" || typeof r.model !== "string") return undefined;
+  if (typeof r.sameCommitRereview !== "boolean") return undefined;
+  if (typeof r.status !== "string" || !VALID_SETTLED_STATUSES.has(r.status as TaskReviewRun["status"])) return undefined;
+  const status = r.status as TaskReviewRun["status"];
+  if (r.verdict !== null && (typeof r.verdict !== "string" || !VALID_VERDICTS.has(r.verdict as TaskReviewVerdict))) return undefined;
+  const verdict = r.verdict as TaskReviewVerdict | null;
+  if (typeof r.blockerCount !== "number" || !Number.isSafeInteger(r.blockerCount) || r.blockerCount < 0) return undefined;
+  if (typeof r.warningCount !== "number" || !Number.isSafeInteger(r.warningCount) || r.warningCount < 0) return undefined;
+  if (typeof r.nitCount !== "number" || !Number.isSafeInteger(r.nitCount) || r.nitCount < 0) return undefined;
+  if (typeof r.round !== "number" || !Number.isSafeInteger(r.round) || r.round <= 0) return undefined;
+  if (r.finishedAt !== null && typeof r.finishedAt !== "string") return undefined;
+  if (r.revision !== undefined && (typeof r.revision !== "number" || !Number.isSafeInteger(r.revision))) return undefined;
+  if (r.verifiedHeadSha !== undefined && typeof r.verifiedHeadSha !== "string") return undefined;
+  if (r.diffHash !== undefined && typeof r.diffHash !== "string") return undefined;
+  if (r.kind !== undefined && r.kind !== "conflict_check") return undefined;
+  if (r.changedDuring !== undefined && r.changedDuring !== "task" && r.changedDuring !== "files") return undefined;
+  if (r.sentBackAt !== undefined && typeof r.sentBackAt !== "string") return undefined;
+  if (r.sentBackCommit !== undefined && typeof r.sentBackCommit !== "string") return undefined;
+  const stored = status === "completed" ? normalizeReviewerRecommendation(r.recommendation) : null;
+  const recommendation = stored && reviewerRecommendationAllowed(stored.action, {
+    verdict, blockerCount: r.blockerCount, warningCount: r.warningCount,
+  }) ? stored : null;
+  return {
+    id: r.id,
+    ...(r.revision !== undefined ? { revision: r.revision } : {}),
+    commitSha: r.commitSha,
+    sameCommitRereview: r.sameCommitRereview,
+    ...(r.verifiedHeadSha ? { verifiedHeadSha: r.verifiedHeadSha } : {}),
+    ...(r.diffHash ? { diffHash: r.diffHash } : {}),
+    model: r.model,
+    status,
+    verdict,
+    blockerCount: r.blockerCount,
+    warningCount: r.warningCount,
+    nitCount: r.nitCount,
+    ...(recommendation ? { recommendation } : {}),
+    round: r.round,
+    ...(r.kind ? { kind: r.kind } : {}),
+    ...(r.changedDuring && status === "completed" ? { changedDuring: r.changedDuring } : {}),
+    finishedAt: r.finishedAt,
+    ...(r.sentBackAt ? { sentBackAt: r.sentBackAt } : {}),
+    ...(r.sentBackCommit ? { sentBackCommit: r.sentBackCommit } : {}),
+  };
+}
+
+function parseSidecarEntry(raw: unknown): SummarySidecarEntry | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.mtimeMs !== "number" || !Number.isFinite(r.mtimeMs)) return undefined;
+  if (typeof r.size !== "number" || !Number.isSafeInteger(r.size) || r.size < 0) return undefined;
+  const summary = parseSidecarSummary(r.summary);
+  if (summary === undefined) return undefined;
+  return { mtimeMs: r.mtimeMs, size: r.size, summary };
+}
+
+function yieldEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary | null {
   const latest = runs[0] ?? null;
   if (!latest) return null;
@@ -2280,6 +2361,18 @@ export class TaskReviewRunner {
   private readonly historyCache = new Map<string, TaskReviewRun[]>();
   /** Lightweight LRU cache of latest-run summary metadata for session-list polling without keeping full transcripts/screenshots in RAM. */
   private readonly summaryCache = new Map<string, CachedReviewSummary | null>();
+  /** Validated on-disk summary sidecar entries keyed by task key, matched against (mtimeMs, size) of each per-task file. */
+  private readonly sidecarEntries = new Map<string, SummarySidecarEntry>();
+  private sidecarLoaded = false;
+  private sidecarLoadPromise: Promise<void> | null = null;
+  private sidecarErrorLogged = false;
+  private sidecarDirty = false;
+  private sidecarSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private sidecarWriteQueue: Promise<void> = Promise.resolve();
+  /** Monotonic per-key mutation counter so an in-flight async warm never overwrites a newer save or delete. */
+  private readonly keyVersion = new Map<string, number>();
+  /** In-flight per-key async warm promises, deduplicated across concurrent polls. */
+  private readonly warmingKeys = new Map<string, Promise<void>>();
   /** Negative cache for unreadable/corrupt per-task files keyed by (mtimeMs, size) so polls do not re-read/re-parse on every tick. */
   private readonly readFailureCache = new Map<string, { mtimeMs: number; size: number; kind: "corrupt" | "io" }>();
   private readonly readErrorLogged = new Set<string>();
@@ -2318,6 +2411,129 @@ export class TaskReviewRunner {
 
   private reviewPath(key: string): string {
     return join(this.reviewsDir, reviewFileName(key));
+  }
+
+  private get sidecarPath(): string {
+    return join(this.dataDir, SUMMARY_SIDECAR_FILE);
+  }
+
+  private bumpKeyVersion(key: string): void {
+    this.keyVersion.set(key, (this.keyVersion.get(key) ?? 0) + 1);
+  }
+
+  private setSidecarEntry(key: string, entry: SummarySidecarEntry): void {
+    const prev = this.sidecarEntries.get(key);
+    if (prev && prev.mtimeMs === entry.mtimeMs && prev.size === entry.size && isDeepStrictEqual(prev.summary, entry.summary)) {
+      return;
+    }
+    this.sidecarEntries.delete(key);
+    this.sidecarEntries.set(key, entry);
+    while (this.sidecarEntries.size > MAX_PER_TASK_CACHE_ENTRIES) {
+      const oldest = this.sidecarEntries.keys().next().value;
+      if (oldest === undefined) break;
+      this.sidecarEntries.delete(oldest);
+    }
+    this.sidecarDirty = true;
+  }
+
+  private deleteSidecarEntry(key: string): void {
+    const removed = this.sidecarEntries.delete(key);
+    if (removed || (!this.sidecarLoaded && existsSync(this.sidecarPath))) {
+      this.sidecarDirty = true;
+    }
+  }
+
+  private loadSidecarRaw(raw: string): void {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    const obj = parsed as { version?: unknown; entries?: unknown };
+    if (obj.version !== SUMMARY_SIDECAR_VERSION || !obj.entries || typeof obj.entries !== "object" || Array.isArray(obj.entries)) return;
+    for (const [key, value] of Object.entries(obj.entries as Record<string, unknown>)) {
+      // Do not overwrite entries already written in memory during this process.
+      if (this.sidecarEntries.has(key) || this.keyVersion.has(key)) continue;
+      if (this.sidecarEntries.size >= MAX_PER_TASK_CACHE_ENTRIES) break;
+      const entry = parseSidecarEntry(value);
+      if (entry) this.sidecarEntries.set(key, entry);
+    }
+  }
+
+  private ensureSidecarLoadedSync(): void {
+    if (this.sidecarLoaded) return;
+    this.sidecarLoaded = true;
+    const filePath = this.sidecarPath;
+    if (!existsSync(filePath)) return;
+    try {
+      const st = statSync(filePath);
+      if (!st.isFile() || st.size > MAX_SUMMARY_SIDECAR_BYTES) return;
+      this.loadSidecarRaw(readFileSync(filePath, "utf8"));
+    } catch (error) {
+      if (!this.sidecarErrorLogged) {
+        this.sidecarErrorLogged = true;
+        this.deps.log?.(`[review] ignoring unreadable summary sidecar ${SUMMARY_SIDECAR_FILE}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  private ensureSidecarLoadedAsync(): Promise<void> {
+    if (this.sidecarLoaded) return Promise.resolve();
+    if (this.sidecarLoadPromise) return this.sidecarLoadPromise;
+    const filePath = this.sidecarPath;
+    this.sidecarLoadPromise = (async () => {
+      try {
+        const st = await stat(filePath);
+        if (!st.isFile() || st.size > MAX_SUMMARY_SIDECAR_BYTES) return;
+        const raw = await readFile(filePath, "utf8");
+        this.loadSidecarRaw(raw);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+        if (code !== "ENOENT" && !this.sidecarErrorLogged) {
+          this.sidecarErrorLogged = true;
+          this.deps.log?.(`[review] ignoring unreadable summary sidecar ${SUMMARY_SIDECAR_FILE}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      } finally {
+        this.sidecarLoaded = true;
+        this.sidecarLoadPromise = null;
+      }
+    })();
+    return this.sidecarLoadPromise;
+  }
+
+  private scheduleSidecarSave(): void {
+    if (this.disposed || !this.sidecarDirty || this.sidecarSaveTimer) return;
+    this.sidecarSaveTimer = setTimeout(() => {
+      this.sidecarSaveTimer = null;
+      void this.flushSidecar();
+    }, SUMMARY_SIDECAR_DEBOUNCE_MS);
+    this.sidecarSaveTimer.unref();
+  }
+
+  private flushSidecar(): Promise<void> {
+    if (this.sidecarSaveTimer) {
+      clearTimeout(this.sidecarSaveTimer);
+      this.sidecarSaveTimer = null;
+    }
+    this.sidecarWriteQueue = this.sidecarWriteQueue.then(async () => {
+      if (!this.sidecarDirty || !existsSync(this.dataDir)) return;
+      // Merge any existing on-disk sidecar entries first so an early single-task write or delete before
+      // the first warmSummaries pass never drops the rest of the saved entries.
+      if (!this.sidecarLoaded) await this.ensureSidecarLoadedAsync();
+      if (!this.sidecarDirty || !existsSync(this.dataDir)) return;
+      const snapshot = JSON.stringify({
+        version: SUMMARY_SIDECAR_VERSION,
+        entries: Object.fromEntries(this.sidecarEntries),
+      });
+      this.sidecarDirty = false;
+      if (Buffer.byteLength(snapshot) > MAX_SUMMARY_SIDECAR_BYTES) return;
+      const temp = join(this.dataDir, `.tmp-${SUMMARY_SIDECAR_FILE}-${randomUUID()}.tmp`);
+      try {
+        await replaceFileAtomic(this.sidecarPath, snapshot, { tmpPath: temp });
+      } catch (error) {
+        if (!this.disposed) {
+          this.deps.log?.(`[review] failed to save summary sidecar ${SUMMARY_SIDECAR_FILE}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    });
+    return this.sidecarWriteQueue;
   }
 
   private getCachedHistory(key: string): TaskReviewRun[] | undefined {
@@ -2368,14 +2584,58 @@ export class TaskReviewRunner {
     }
   }
 
+  private parseReviewFileRaw(key: string, raw: string): { runs: TaskReviewRun[]; recovered: boolean } {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (parseErr) {
+      const err = new Error(parseErr instanceof Error ? parseErr.message : String(parseErr));
+      err.name = "CorruptReviewFileError";
+      throw err;
+    }
+    if (!Array.isArray(parsed) && !(parsed && typeof parsed === "object" && Array.isArray((parsed as { runs?: unknown }).runs))) {
+      const err = new Error("review file did not contain a run array");
+      err.name = "CorruptReviewFileError";
+      throw err;
+    }
+    const { runs, recovered } = normalizeReviewRuns(parsed);
+    this.readFailureCache.delete(key);
+    this.readErrorLogged.delete(key);
+    // Saved once put right: what shows a turn ran during the review is gone after the task's next turn.
+    let blameLifted = false;
+    if (runs.some((run) => run.error?.startsWith(OLD_REVIEWER_BLAME))) {
+      const sep = key.indexOf("\u0000");
+      const task = sep > 0 ? this.deps.getTask(key.slice(0, sep), key.slice(sep + 1)) : null;
+      for (const run of runs) blameLifted = recoverOldBlame(run, task) || blameLifted;
+    }
+    return { runs, recovered: recovered || blameLifted };
+  }
+
+  private recordReadError(key: string, mtimeMs: number, size: number, error: unknown): "corrupt" | "io" {
+    const kind: "corrupt" | "io" =
+      error instanceof Error && (error.name === "CorruptReviewFileError" || error instanceof SyntaxError)
+        ? "corrupt"
+        : "io";
+    if (mtimeMs >= 0) {
+      this.setReadFailure(key, { mtimeMs, size, kind });
+    }
+    this.deleteSidecarEntry(key);
+    if (!this.readErrorLogged.has(key)) {
+      this.readErrorLogged.add(key);
+      this.deps.log?.(`[review] failed to read review history for ${key}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return kind;
+  }
+
   private readTaskFile(
     key: string,
     opts: { bypassFailureCache?: boolean } = {},
-  ): { runs: TaskReviewRun[]; recovered: boolean; exists: boolean; ok: boolean; kind?: "corrupt" | "io" } {
+  ): { runs: TaskReviewRun[]; recovered: boolean; exists: boolean; ok: boolean; kind?: "corrupt" | "io"; mtimeMs?: number; size?: number } {
     const filePath = this.reviewPath(key);
     if (!existsSync(filePath)) {
       this.readFailureCache.delete(key);
       this.readErrorLogged.delete(key);
+      this.deleteSidecarEntry(key);
       return { runs: [], recovered: false, exists: false, ok: true };
     }
     let mtimeMs = -1;
@@ -2399,42 +2659,10 @@ export class TaskReviewRunner {
         throw err;
       }
       const raw = readFileSync(filePath, "utf8");
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch (parseErr) {
-        const err = new Error(parseErr instanceof Error ? parseErr.message : String(parseErr));
-        err.name = "CorruptReviewFileError";
-        throw err;
-      }
-      if (!Array.isArray(parsed) && !(parsed && typeof parsed === "object" && Array.isArray((parsed as { runs?: unknown }).runs))) {
-        const err = new Error("review file did not contain a run array");
-        err.name = "CorruptReviewFileError";
-        throw err;
-      }
-      const { runs, recovered } = normalizeReviewRuns(parsed);
-      this.readFailureCache.delete(key);
-      this.readErrorLogged.delete(key);
-      // Saved once put right: what shows a turn ran during the review is gone after the task's next turn.
-      let blameLifted = false;
-      if (runs.some((run) => run.error?.startsWith(OLD_REVIEWER_BLAME))) {
-        const sep = key.indexOf("\u0000");
-        const task = sep > 0 ? this.deps.getTask(key.slice(0, sep), key.slice(sep + 1)) : null;
-        for (const run of runs) blameLifted = recoverOldBlame(run, task) || blameLifted;
-      }
-      return { runs, recovered: recovered || blameLifted, exists: true, ok: true };
+      const { runs, recovered } = this.parseReviewFileRaw(key, raw);
+      return { runs, recovered, exists: true, ok: true, mtimeMs, size };
     } catch (error) {
-      const kind: "corrupt" | "io" =
-        error instanceof Error && (error.name === "CorruptReviewFileError" || error instanceof SyntaxError)
-          ? "corrupt"
-          : "io";
-      if (mtimeMs >= 0) {
-        this.setReadFailure(key, { mtimeMs, size, kind });
-      }
-      if (!this.readErrorLogged.has(key)) {
-        this.readErrorLogged.add(key);
-        this.deps.log?.(`[review] failed to read review history for ${key}: ${error instanceof Error ? error.message : String(error)}`);
-      }
+      const kind = this.recordReadError(key, mtimeMs, size, error);
       return { runs: [], recovered: false, exists: true, ok: false, kind };
     }
   }
@@ -2549,6 +2777,7 @@ export class TaskReviewRunner {
 
   private saveTaskHistory(key: string, runs: TaskReviewRun[]): boolean {
     const bounded = runs.slice(0, MAX_HISTORY_PER_TASK);
+    this.bumpKeyVersion(key);
     this.setCachedHistory(key, bounded);
     const json = this.serializeTaskRuns(bounded);
     const targetPath = this.reviewPath(key);
@@ -2557,6 +2786,21 @@ export class TaskReviewRunner {
       replaceFileAtomicSync(targetPath, json, { tmpPath: temp, ensureDir: true, write: { flag: "wx", mode: 0o600 } });
       this.readFailureCache.delete(key);
       this.readErrorLogged.delete(key);
+      // Keep the summary sidecar in step with the settled per-task file. Runs still in progress are
+      // omitted so a crash mid-review always reads the full file on next start for crash recovery.
+      if (canCacheInSidecar(bounded)) {
+        try {
+          const st = statSync(targetPath);
+          this.setSidecarEntry(key, { mtimeMs: st.mtimeMs, size: st.size, summary: summarizeLatestRun(bounded) });
+          this.scheduleSidecarSave();
+        } catch {
+          this.deleteSidecarEntry(key);
+          this.scheduleSidecarSave();
+        }
+      } else {
+        this.deleteSidecarEntry(key);
+        this.scheduleSidecarSave();
+      }
       return true;
     } catch (error) {
       this.deps.log?.(`[review] failed to save review history for ${key}: ${error instanceof Error ? error.message : String(error)}`);
@@ -2605,8 +2849,11 @@ export class TaskReviewRunner {
   /** Removes a task's per-task review file and evicts all in-memory caches for that task. */
   deleteTaskReviews(projectKey: string, sessionId: string): void {
     const key = taskKey(projectKey, sessionId);
+    this.bumpKeyVersion(key);
     this.historyCache.delete(key);
     this.summaryCache.delete(key);
+    this.deleteSidecarEntry(key);
+    this.scheduleSidecarSave();
     this.readFailureCache.delete(key);
     this.readErrorLogged.delete(key);
     this.freshnessCache.delete(key);
@@ -2722,7 +2969,7 @@ export class TaskReviewRunner {
   private persistVerifiedHeadSha(key: string, reviewId: string, headSha: string): void {
     const existing = this.loadTaskHistory(key);
     const target = existing.find((entry) => entry.id === reviewId);
-    if (!target || (target.cleanMergeVerified && target.verifiedHeadSha === headSha)) return;
+    if (!target || target.status !== "completed" || target.changedDuring || (target.cleanMergeVerified && target.verifiedHeadSha === headSha)) return;
     target.cleanMergeVerified = true;
     target.verifiedHeadSha = headSha;
     this.updatePersistedRun(key, target);
@@ -2833,7 +3080,7 @@ export class TaskReviewRunner {
     // Not remembered as stale on a base that could not be confirmed: the next look may have a better one.
     if (!this.disposed && (matched || base?.confirmed)) {
       this.setFreshnessCache(key, result);
-      if (matched && base?.confirmed) this.persistVerifiedHeadSha(key, latest.id, head);
+      if (matched && base?.confirmed && latest.status === "completed") this.persistVerifiedHeadSha(key, latest.id, head);
     }
     return result;
   }
@@ -2864,6 +3111,145 @@ export class TaskReviewRunner {
     return state.suggestedLane;
   }
 
+  /**
+   * Pre-populates `summaryCache` for a project's task list without blocking the event loop on a cold start.
+   * On steady-state polls every key is already cached and this returns immediately with zero I/O.
+   * On a cold start it reads the small summary sidecar once and validates each task's `(mtimeMs, size)`;
+   * any missing or changed review file is read asynchronously on the libuv threadpool with yields before
+   * parsing so other routes and streams never stall, then persisted back to the sidecar.
+   */
+  async warmSummaries(projectKey: string, sessionIds: readonly string[]): Promise<void> {
+    if (this.disposed || sessionIds.length === 0) return;
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    for (const sessionId of sessionIds) {
+      const key = taskKey(projectKey, sessionId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (this.active.has(key) || this.historyCache.has(key) || this.summaryCache.has(key) || this.readFailureCache.has(key)) continue;
+      missing.push(key);
+    }
+    if (missing.length === 0) return;
+
+    this.ensureLegacyMigrated();
+    await this.ensureSidecarLoadedAsync();
+    if (this.disposed) return;
+
+    let existingFiles: Set<string> | null = null;
+    try {
+      existingFiles = new Set(await readdir(this.reviewsDir));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null | undefined)?.code === "ENOENT") {
+        existingFiles = new Set();
+      }
+    }
+    if (this.disposed) return;
+
+    const toWait: Promise<void>[] = [];
+    const toWarm: Array<{ key: string; resolve: () => void }> = [];
+    for (const key of missing) {
+      if (this.active.has(key) || this.historyCache.has(key) || this.summaryCache.has(key) || this.readFailureCache.has(key)) continue;
+      const inFlight = this.warmingKeys.get(key);
+      if (inFlight) {
+        toWait.push(inFlight);
+        continue;
+      }
+      if (existingFiles && !existingFiles.has(reviewFileName(key))) {
+        this.setCachedSummary(key, null);
+        this.deleteSidecarEntry(key);
+        continue;
+      }
+      let resolveKey!: () => void;
+      const promise = new Promise<void>((resolve) => { resolveKey = resolve; });
+      this.warmingKeys.set(key, promise);
+      toWait.push(promise);
+      toWarm.push({ key, resolve: resolveKey });
+    }
+
+    if (toWarm.length > 0) {
+      let nextIndex = 0;
+      const warmOne = async (key: string): Promise<void> => {
+        const startVersion = this.keyVersion.get(key) ?? 0;
+        const stale = () => this.disposed || (this.keyVersion.get(key) ?? 0) !== startVersion || this.active.has(key);
+        const filePath = this.reviewPath(key);
+        let mtimeMs = -1;
+        let size = -1;
+        try {
+          const st = await stat(filePath);
+          if (stale()) return;
+          if (!st.isFile()) {
+            throw Object.assign(new Error("review history path is not a regular file"), { code: "EISDIR" });
+          }
+          mtimeMs = st.mtimeMs;
+          size = st.size;
+          const prevFail = this.readFailureCache.get(key);
+          if (prevFail && prevFail.mtimeMs === mtimeMs && prevFail.size === size) return;
+          const sidecar = this.sidecarEntries.get(key);
+          if (sidecar && sidecar.mtimeMs === mtimeMs && sidecar.size === size && sidecar.summary?.status !== "running") {
+            this.setCachedSummary(key, sidecar.summary);
+            return;
+          }
+          if (size > MAX_LEGACY_REVIEW_READ_BYTES) {
+            const err = new Error(`review file exceeds ${MAX_LEGACY_REVIEW_READ_BYTES} bytes (${size})`);
+            err.name = "CorruptReviewFileError";
+            throw err;
+          }
+          const raw = await readFile(filePath, "utf8");
+          await yieldEventLoop();
+          if (stale()) return;
+          const { runs, recovered } = this.parseReviewFileRaw(key, raw);
+          if (stale()) return;
+          const summary = summarizeLatestRun(runs);
+          this.setCachedSummary(key, summary);
+          if (recovered && runs.length > 0) {
+            this.saveTaskHistory(key, runs);
+          } else if (canCacheInSidecar(runs)) {
+            this.setSidecarEntry(key, { mtimeMs, size, summary });
+          } else {
+            this.deleteSidecarEntry(key);
+          }
+        } catch (error) {
+          if (stale()) return;
+          if ((error as NodeJS.ErrnoException | null | undefined)?.code === "ENOENT") {
+            this.readFailureCache.delete(key);
+            this.readErrorLogged.delete(key);
+            this.deleteSidecarEntry(key);
+            this.setCachedSummary(key, null);
+            return;
+          }
+          this.recordReadError(key, mtimeMs, size, error);
+        }
+      };
+
+      const worker = async (): Promise<void> => {
+        while (!this.disposed) {
+          const item = toWarm[nextIndex++];
+          if (!item) return;
+          try {
+            await warmOne(item.key);
+          } finally {
+            this.warmingKeys.delete(item.key);
+            item.resolve();
+          }
+        }
+        // Release any unstarted waiters if disposed mid-warm so callers never hang.
+        while (nextIndex < toWarm.length) {
+          const item = toWarm[nextIndex++];
+          if (!item) break;
+          this.warmingKeys.delete(item.key);
+          item.resolve();
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(WARM_SUMMARIES_CONCURRENCY, toWarm.length) }, worker));
+    }
+
+    if (toWait.length > 0) await Promise.all(toWait);
+    if (this.sidecarDirty && !this.disposed) {
+      void this.flushSidecar();
+    }
+  }
+
   private latestMetadata(projectKey: string, sessionId: string): CachedReviewSummary | null {
     const key = taskKey(projectKey, sessionId);
     this.ensureLegacyMigrated();
@@ -2882,12 +3268,28 @@ export class TaskReviewRunner {
         if (cachedSum !== undefined) {
           latest = cachedSum;
         } else {
+          this.ensureSidecarLoadedSync();
+          const sidecar = this.sidecarEntries.get(key);
+          if (sidecar && sidecar.summary?.status !== "running") {
+            try {
+              const st = statSync(this.reviewPath(key));
+              if (st.isFile() && st.mtimeMs === sidecar.mtimeMs && st.size === sidecar.size) {
+                this.setCachedSummary(key, sidecar.summary);
+                return sidecar.summary;
+              }
+            } catch {
+              // Fall through to readTaskFile to handle missing or unreadable files cleanly.
+            }
+          }
           const res = this.readTaskFile(key);
           if (!res.ok) return null;
           latest = summarizeLatestRun(res.runs);
           this.setCachedSummary(key, latest);
           if (res.recovered && res.runs.length > 0) {
             this.saveTaskHistory(key, res.runs);
+          } else if (res.exists && res.mtimeMs !== undefined && res.size !== undefined && canCacheInSidecar(res.runs)) {
+            this.setSidecarEntry(key, { mtimeMs: res.mtimeMs, size: res.size, summary: latest });
+            this.scheduleSidecarSave();
           }
         }
       }
@@ -4271,8 +4673,15 @@ export class TaskReviewRunner {
   }
 
   async dispose(): Promise<void> {
+    if (this.sidecarSaveTimer) {
+      clearTimeout(this.sidecarSaveTimer);
+      this.sidecarSaveTimer = null;
+    }
+    if (this.sidecarDirty) {
+      void this.flushSidecar();
+    }
     this.disposed = true;
-    const pending: Promise<void>[] = [];
+    const pending: Promise<void>[] = [...this.warmingKeys.values(), this.sidecarWriteQueue];
     for (const active of this.active.values()) {
       active.canceling = true;
       active.holdAbort?.abort();
@@ -4291,14 +4700,17 @@ export class TaskReviewRunner {
       set.clear();
     }
     this.streams.clear();
+    await Promise.allSettled(pending);
     this.historyCache.clear();
     this.summaryCache.clear();
+    this.sidecarEntries.clear();
+    this.warmingKeys.clear();
+    this.keyVersion.clear();
     this.readFailureCache.clear();
     this.freshnessCache.clear();
     this.laneCache.clear();
     this.comparisonCache.clear();
     this.headCache.clear();
     this.comparedAt.clear();
-    await Promise.allSettled(pending);
   }
 }

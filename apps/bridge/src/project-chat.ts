@@ -1097,6 +1097,7 @@ export class ProjectChat {
   private disposed = false;
   private restartResumeTimer: NodeJS.Timeout | null = null;
   private prepareSessionReview?: ((project: string, session: string, head: string) => Promise<TaskReviewLane | null | undefined>) | undefined;
+  private warmReviewSummaries?: ((project: string, sessions: readonly string[]) => Promise<void>) | undefined;
   private latestReviewProvider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined;
   private reviewHandoffContextProvider: ((projectKey: string, sessionId: string) => TaskHandoffReviewContext | null) | undefined;
   private onTaskClosedCleanup: ((projectKey: string, sessionId: string) => void) | undefined;
@@ -1353,8 +1354,10 @@ export class ProjectChat {
   setLatestReviewProvider(
     provider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined,
     prepare?: ProjectChat["prepareSessionReview"],
+    warm?: ProjectChat["warmReviewSummaries"],
   ): void {
     this.prepareSessionReview = prepare;
+    this.warmReviewSummaries = warm;
     this.latestReviewProvider = provider;
   }
 
@@ -4581,6 +4584,13 @@ export class ProjectChat {
     const { models, fleet } = await this.modelCatalog();
     const settings = await this.projectSettings(projectKey);
     const fallback = projectModel(settings.projectChat, models, fleet);
+    if (this.warmReviewSummaries) {
+      const taskSessions: string[] = [];
+      for (const [key, row] of store) {
+        if (this.isTask(key, row, projectKey) || this.isDraftRow(key, row, projectKey)) taskSessions.push(row.session!);
+      }
+      if (taskSessions.length) await this.warmReviewSummaries(projectKey, taskSessions);
+    }
     const projectChats: ChatSessionSummary[] = [];
     const tasks: ChatSessionSummary[] = [];
     let counted = false;

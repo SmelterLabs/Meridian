@@ -11,6 +11,7 @@
 //   --tabs N           browser tabs polling at the same moment (default 1)
 //   --slow-read-ms N   hold every read of a review file N ms, like a slow disk or a virus scanner (default 0)
 //   --runs N           Bridge starts per build; medians are over the runs (default 3)
+//   --clear-sidecar 1  delete task-review-summaries.json before each start to measure an upgrade cold start (default 0)
 //   --bridge DIR       a built Bridge folder (has dist/index.js); repeat it to compare builds, run in turn
 //   --fixture DIR      keep the invented data in DIR and reuse it next time (default: a temp folder, removed)
 //
@@ -27,7 +28,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const opts = { tasks: 700, "review-kb": 190, tabs: 1, "slow-read-ms": 0, runs: 3, bridge: [], fixture: "" };
+const opts = { tasks: 700, "review-kb": 190, tabs: 1, "slow-read-ms": 0, runs: 3, "clear-sidecar": 0, bridge: [], fixture: "" };
 for (let i = 2; i < process.argv.length; i += 2) {
   const name = process.argv[i].replace(/^--/, "");
   const value = process.argv[i + 1];
@@ -132,11 +133,20 @@ const fs = require("fs");
 const slow = Number(process.env.BENCH_SLOW_READ_MS || 0);
 const cell = new Int32Array(new SharedArrayBuffer(4));
 let reads = 0, bytes = 0;
+const isReviewFile = (file) => typeof file === "string" && (file.includes("task-reviews") || file.includes("task-review-summaries"));
 const read = fs.readFileSync;
 fs.readFileSync = function (file, ...rest) {
-  const review = typeof file === "string" && file.includes("task-reviews");
+  const review = isReviewFile(file);
   if (review && slow) Atomics.wait(cell, 0, 0, slow);
   const out = read.call(this, file, ...rest);
+  if (review) { reads++; bytes += out.length; }
+  return out;
+};
+const readAsync = fs.promises.readFile;
+fs.promises.readFile = async function (file, ...rest) {
+  const review = isReviewFile(file);
+  if (review && slow) await new Promise((ok) => setTimeout(ok, slow));
+  const out = await readAsync.call(this, file, ...rest);
   if (review) { reads++; bytes += out.length; }
   return out;
 };
@@ -164,6 +174,9 @@ function freePort() {
 }
 
 async function measure(bridgeDir, fixture) {
+  if (opts["clear-sidecar"]) {
+    rmSync(join(fixture, "data", "task-review-summaries.json"), { force: true });
+  }
   const port = await freePort();
   const preload = join(fixture, "bench-preload.cjs");
   writeFileSync(preload, PRELOAD);
@@ -176,7 +189,7 @@ async function measure(bridgeDir, fixture) {
   };
   const get = (path, headers = {}) => new Promise((ok, fail) => {
     const started = performance.now();
-    http.get({ host: "127.0.0.1", port, path, headers: { authorization: `Bearer ${TOKEN}`, ...headers } }, (res) => {
+    http.get({ host: "127.0.0.1", port, path, agent: false, headers: { authorization: `Bearer ${TOKEN}`, ...headers } }, (res) => {
       const chunks = [];
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => ok({ status: res.statusCode, ms: performance.now() - started, body: Buffer.concat(chunks), etag: res.headers.etag }));
@@ -184,29 +197,59 @@ async function measure(bridgeDir, fixture) {
   });
   const started = performance.now();
   const child = spawn(process.execPath, ["--expose-gc", "--require", preload, "dist/index.js"], { cwd: bridgeDir, env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
-  const stats = () => new Promise((ok) => { child.once("message", ok); child.send("stats"); });
   let log = "";
+  // A Bridge that dies mid-run fails the run with its output, instead of leaving a question unanswered.
+  const gone = new Promise((ok) => child.once("exit", ok));
+  const orGone = (answer) => Promise.race([answer, gone.then((code) => { throw new Error(`Bridge exited ${code}`); })]);
+  const stats = () => orGone(new Promise((ok) => { child.once("message", ok); child.send("stats"); }));
   try {
     await new Promise((ok, fail) => {
       const onData = (chunk) => { log += chunk; if (log.includes("[bridge] listening")) ok(); };
       child.stdout.on("data", onData);
       child.stderr.on("data", onData);
-      child.once("exit", (code) => fail(new Error(`Bridge exited ${code}\n${log}`)));
-      setTimeout(() => fail(new Error(`Bridge did not start\n${log}`)), 120_000).unref();
+      gone.then((code) => fail(new Error(`Bridge exited ${code}`)));
+      setTimeout(() => fail(new Error("Bridge did not start")), 120_000).unref();
     });
     const out = { startMs: performance.now() - started };
     const etags = new Map();
-    /** One moment at which every tab asks for every project, with a request to another route just behind it. */
+    /** One moment at which every tab asks for every project, while another route is asked serially:
+     *  the longest any probe waited is how long the poll held everything else up, without flooding
+     *  the listen backlog during multi-second stalls. */
     const poll = async () => {
       const at = performance.now();
-      const other = new Promise((ok) => setTimeout(ok, 2)).then(() => get("/health")).then((r) => r.ms);
-      const answers = await Promise.all(Array.from({ length: opts.tabs }, () => PROJECTS.map(async (project) => {
-        const tag = etags.get(project);
-        const answer = await get(`/project-chat/sessions?project=${project}`, tag ? { "if-none-match": tag } : {});
-        if (answer.etag) etags.set(project, answer.etag);
-        return answer;
-      })).flat());
-      return { ms: performance.now() - at, stallMs: await other, answers };
+      let polling = true;
+      const waits = [];
+      const other = (async () => {
+        await new Promise((ok) => setTimeout(ok, 2));
+        do {
+          try {
+            waits.push((await get("/health")).ms);
+          } catch (err) {
+            if (!polling) break;
+            return { error: err };
+          }
+          if (polling) await new Promise((ok) => setTimeout(ok, 25));
+        } while (polling);
+        return { max: waits.length ? Math.max(...waits) : 0 };
+      })();
+      let answers;
+      try {
+        answers = await Promise.all(Array.from({ length: opts.tabs }, () => PROJECTS.map(async (project) => {
+          const tag = etags.get(project);
+          const answer = await get(`/project-chat/sessions?project=${project}`, tag ? { "if-none-match": tag } : {});
+          if (answer.etag) etags.set(project, answer.etag);
+          return answer;
+        })).flat());
+      } catch (err) {
+        polling = false;
+        await other.catch(() => {});
+        throw err;
+      }
+      polling = false;
+      const ms = performance.now() - at;
+      const probe = await other;
+      if (probe.error) throw new Error(`health probe failed during poll: ${probe.error instanceof Error ? probe.error.message : probe.error}`);
+      return { ms, stallMs: probe.max, answers };
     };
     const first = await poll();
     if (first.answers.some((answer) => answer.status !== 200)) throw new Error(`first poll answered ${first.answers.map((a) => a.status)}`);
@@ -215,6 +258,7 @@ async function measure(bridgeDir, fixture) {
     out.tasksListed = first.answers.slice(0, PROJECTS.length).reduce((n, answer) => n + JSON.parse(answer.body).sessions.length - 1, 0);
     const afterFirst = await stats();
     out.firstPollReads = afterFirst.reads;
+    out.firstPollMb = afterFirst.bytes / 1048576;
     const polls = [];
     for (let i = 0; i < 12; i++) polls.push(await poll());
     const afterSteady = await stats();
@@ -233,12 +277,13 @@ async function measure(bridgeDir, fixture) {
   } catch (error) {
     throw new Error(`${error instanceof Error ? error.message : error}\nBridge output:\n${log.slice(-4000)}`);
   } finally {
-    child.removeAllListeners("exit");
-    const gone = new Promise((ok) => child.once("exit", ok));
-    if (child.connected) child.send("exit");
-    const force = setTimeout(() => child.kill(), 8000);
-    await gone;
-    clearTimeout(force);
+    if (child.exitCode === null && child.signalCode === null) {
+      if (child.connected) child.send("exit");
+      const force = setTimeout(() => child.kill(), 8000);
+      force.unref();
+      await gone;
+      clearTimeout(force);
+    }
   }
 }
 
@@ -258,6 +303,7 @@ try {
       firstPollMs: round1(median(of("firstPollMs"))),
       firstPollStallMs: round1(median(of("firstPollStallMs"))),
       firstPollReads: median(of("firstPollReads")),
+      firstPollMb: round1(median(of("firstPollMb"))),
       pollMs: round1(median(of("pollMs"))),
       pollMaxMs: round1(Math.max(...of("pollMaxMs"))),
       otherRequestStallMs: round1(median(of("stallMs"))),
