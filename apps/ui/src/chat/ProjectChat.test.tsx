@@ -5291,10 +5291,14 @@ describe("a phone opens the pane the next step is in", () => {
     chat.setSessions([{ id: "main", title: "Project chat", model: "codex:gpt", provider: "codex", kind: "project-chat",
       branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, messageCount: 0, createdAt: null, updatedAt: null },
       done, idle, asked, unreviewed]);
+    // The review's own stream says it finished, before the next read of the list.
     await chat.emitReview({ type: "snapshot", snapshot: snapshotOf(approved) });
-    await chat.tickPoll();
     expect(chat.pane()).toBe("details");
     expect(chat.announced()).toBe("Review finished. Showing Details.");
+    await chat.tickPoll();
+    expect(chat.pane()).toBe("details");
+    // The words are cleared once said, so a later switch with the same words is read out again.
+    expect(chat.announced()).toBe("");
     // Gone back to the conversation, the person stays there: later polls of the same review do not switch.
     await chat.tab("Chat");
     expect(chat.pane()).toBe("chat");

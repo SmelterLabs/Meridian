@@ -81,6 +81,9 @@ export {
 // survives dismissal, and replacing any attachment produces a new array.
 const quickAttempts = new Map<string, { files: File[]; signature: string; requestId: string }>();
 
+/** How long a pane switch stays written in the live region: long enough to be read out, then cleared. */
+const PHONE_ANNOUNCEMENT_MS = 4000;
+
 function quickRequestId(project: string, files: File[], signature: string) {
   const prior = quickAttempts.get(project);
   if (prior?.signature === signature && prior.files === files) return prior.requestId;
@@ -499,6 +502,13 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     goToDetails(arrived.section);
     setPhoneAnnouncement(arrived.announcement);
   }, [openTaskRow, activeConversationKey, goToDetails]);
+  // The words are taken away again shortly after they are said: the next switch may say the same words, and
+  // a live region only speaks when its text changes.
+  useEffect(() => {
+    if (!phoneAnnouncement) return;
+    const timer = setTimeout(() => setPhoneAnnouncement(""), PHONE_ANNOUNCEMENT_MS);
+    return () => clearTimeout(timer);
+  }, [phoneAnnouncement]);
   const focusChatTarget = (target: ChatTarget) => {
     const root = workspaceRef.current;
     if (!root) return;

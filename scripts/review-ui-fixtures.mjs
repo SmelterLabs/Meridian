@@ -456,7 +456,8 @@ const SESSIONS = [
     pr: { number: 240, url: "https://example.com/orchard/pull/240", state: "open", base: "main", conflicted: true },
   }),
   // The task's last reply ended by asking the person something.
-  session(TASK_STEP_WAITING, "Shipping estimates", { commits: 0, lastTurnAt: ago(4), waitingFor: "Which carrier's rates should the estimate use?" }),
+  // It has commits too: answering is still the next step, in the bar and on its row.
+  session(TASK_STEP_WAITING, "Shipping estimates", { commits: 1, lastCommitModel: MODELS[0].id, lastTurnAt: ago(4), waitingFor: "Which carrier's rates should the estimate use?" }),
   session(TASK_STEP_REVIEWING, "Barcode scanner", { commits: 2, lastCommitModel: MODELS[0].id, latestReview: stepSummary(STEP_REVIEWING_RUN), lastTurnAt: ago(3) }),
   session(TASK_OUTSIDE_MERGE, "Low-stock badges", { commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(14), outsideMerge: OUTSIDE_MERGE }),
   session(TASK_PLAN_DONE, "Order history page with reorder", {

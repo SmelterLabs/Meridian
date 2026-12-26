@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
-import type { ChatSessionSummary } from "./chatClient";
+import { taskStatus, type ChatSessionSummary } from "./chatClient";
 import { sidebarState } from "./needsYou";
 import {
-  createPhoneArrivalTracker, phoneNextStep, phoneOpenDestination, phoneSwitchBlocked, probePhoneBusy, rowStepSection, stepInDetails,
+  createPhoneArrivalTracker, phoneNextStep, phoneOpenDestination, phoneSwitchBlocked, probePhoneBusy, rowStepSection, stepInDetails, waitingForAnswer,
   type DetailsStepFacts, type PhoneBusyProbe,
 } from "./phoneNextStep";
 import { recommendForTask, recommendationSection } from "./reviewRecommendation";
@@ -149,6 +149,17 @@ describe("a step that is in the conversation", () => {
     const step = phoneNextStep({ row, details: details(row) });
     expect(step).toMatchObject({ kind: "chat", words: "Waiting for your answer", detail: "Which carrier's rates should the estimate use?", label: "Reply", target: "composer" });
     expect(phoneOpenDestination(row)).toEqual({ pane: "chat" });
+    // One rule for the bar and the row, whatever else the row's status says.
+    expect(waitingForAnswer(row)).toBe("Which carrier's rates should the estimate use?");
+    expect(taskStatus(row).label).toBe("Not reviewed");
+    // Something running, an approval prompt, a draft and a finished task come first.
+    for (const busy of [
+      { running: true }, { merging: true }, { running: true, needsAttention: true }, { draft: true }, { done: true },
+      { latestReview: review({ status: "running", verdict: null, finishedAt: null }) },
+    ]) {
+      expect(waitingForAnswer({ ...row, ...busy })).toBeNull();
+    }
+    expect(waitingForAnswer(task({ waitingFor: "   " }))).toBeNull();
     // With no commits either: the row alone would read Idle.
     expect(phoneNextStep({ row: task({ commits: 0, waitingFor: "Which one?" }) })?.kind).toBe("chat");
   });

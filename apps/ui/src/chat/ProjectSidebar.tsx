@@ -14,6 +14,7 @@ import {
   planProgressTitle, planStepTone, renameChatSession, setChatSessionDone, taskStatus, taskStatusText, taskStatusTone, retainedFiles,
   type ChatSessionSummary,
 } from "./chatClient";
+import { WAITING_FOR_ANSWER, waitingForAnswer } from "./phoneNextStep";
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
 import { useComposerModel } from "./modelPicker";
 import { isSidebarRowUnread, sidebarState, type SidebarState } from "./needsYou";
@@ -805,8 +806,7 @@ export function ProjectSidebar({
                 : taskStatusText(status, row.commits);
               // A phone's bar above the message box says a task is waiting for an answer; its row there says
               // the same. Wider screens keep the row's words as they are.
-              const phoneStand = !isMain && !row.running && row.waitingFor?.trim() && (status.kind === "idle" || status.kind === "replied")
-                ? "Waiting for your answer" : null;
+              const phoneStand = !isMain && waitingForAnswer(row, status) ? WAITING_FOR_ANSWER : null;
               const entry = seriesIndex.get(row);
               const displayTitle = entry ? `${entry.step.name}: ${entry.step.description}` : opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);

@@ -1,7 +1,7 @@
 import type { ReviewNextAction } from "../../../../shared/review-recommendation.js";
 import {
   isProjectChatSession, isTaskDone, taskStatus, taskStatusText, taskStatusTone,
-  type ChatSessionSummary, type RowTone,
+  type ChatSessionSummary, type RowTone, type TaskStatus,
 } from "./chatClient";
 import { recommendationSection, recommendForTask } from "./reviewRecommendation";
 
@@ -52,6 +52,20 @@ export type PhoneNextStep =
 /** The recommended actions whose button does the whole step. The others need a choice made in Details. */
 const ONE_TAP: ReadonlySet<ReviewNextAction> = new Set(["run_review", "re_review", "send_findings", "ship_merge", "resolve_conflicts"]);
 
+/** What the bar and the task's row say when its last reply asked the person something. */
+export const WAITING_FOR_ANSWER = "Waiting for your answer";
+
+/**
+ * The question a task is waiting on, when answering it is the next step; otherwise `null`. One rule for the
+ * bar and for the task's row in the list, so the two say the same. Something running, an approval prompt, a
+ * draft and a finished task come first: the answer is not what moves those.
+ */
+export function waitingForAnswer(row: ChatSessionSummary, status: Pick<TaskStatus, "kind"> = taskStatus(row)): string | null {
+  if (isProjectChatSession(row) || row.draft || isTaskDone(row) || row.running || row.merging || row.needsAttention) return null;
+  if (status.kind === "done" || status.kind === "draft" || status.kind === "merging" || status.kind === "reviewing" || status.kind === "working") return null;
+  return typeof row.waitingFor === "string" && row.waitingFor.trim() ? row.waitingFor.trim() : null;
+}
+
 /** The section a task's next step is in, from its row alone: used before Details has read the task. */
 export function rowStepSection(row: ChatSessionSummary): DetailsSection | null {
   const open = row.pr?.state === "open" ? row.pr : null;
@@ -85,9 +99,8 @@ export function phoneNextStep({ row, details = null }: {
     return details?.resolving ? { kind: "quiet", words: "Resolving conflicts…", tone: "active" } : null;
   }
   if (details?.busy) return { kind: "quiet", words: details.busy, tone: "active" };
-  if (typeof row.waitingFor === "string" && row.waitingFor.trim()) {
-    return { kind: "chat", words: "Waiting for your answer", detail: row.waitingFor.trim(), tone: "attention", label: "Reply", target: "composer" };
-  }
+  const asked = waitingForAnswer(row, status);
+  if (asked) return { kind: "chat", words: WAITING_FOR_ANSWER, detail: asked, tone: "attention", label: "Reply", target: "composer" };
   // A plan that failed, is paused or was never started is settled with the plan's own controls, in the chat.
   if (row.plan && row.plan.state !== "completed" && /^(Plan |Start plan)/.test(status.label)) {
     return { kind: "chat", ...said, label: "Show plan", target: "plan" };
