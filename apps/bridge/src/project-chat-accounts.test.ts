@@ -1038,4 +1038,47 @@ describe("account rollover in the middle of work", () => {
     expect(account.state).toBe("ready");
     expect(account.heldUntil ?? null).toBeNull();
   }, 20_000);
+
+  it("reproduces the original case end to end: old pin ignored when switching to B, and A failing mid-task rolls over to B", async () => {
+    // Part 1: an old per-project pin to account A (claude_personal) is saved in projects.json,
+    // A's payment is refused, the person selects B (claude_work) as primary, and sends a message.
+    const h1 = await startHarness({ projectSettings: { accounts: { claude: "claude_personal" } } });
+    await h1.accountStore.updateAccountHealth("claude_personal", {
+      state: "payment_required",
+      identityVerified: true,
+      checkedAt: "2026-12-07T00:00:00.000Z",
+      heldUntil: new Date(Date.now() + 6 * 3_600_000).toISOString(),
+    });
+    await h1.switchPrimary("claude", "claude_work");
+    const status1 = (await (await h1.api("/accounts")).json()) as {
+      launchAccounts: Record<string, string>;
+      accounts: Array<{ id: string; state: string }>;
+    };
+    expect(status1.launchAccounts.claude).toBe("claude_work");
+    expect(status1.accounts.find((a) => a.id === "claude_personal")?.state).toBe("payment_required");
+
+    const chatResult = await turn(h1, "env");
+    expect(chatResult.state).toBe("finished");
+    expect(homesOf(h1)).toEqual([h1.homes.claudeWork]);
+    const chatReply = (await messagesOf(h1)).filter((m) => m.role === "assistant").at(-1)!;
+    expect(chatReply.text).toContain(h1.homes.claudeWork);
+
+    // Part 2: separately, account A fails halfway through a task (after editing a file) with payment refused,
+    // and Meridian rolls over mid-turn to account B without losing the edit or pausing the task.
+    const h2 = await startHarness({ gitInit: true });
+    await allowFallback(h2);
+    const task = await createTask(h2, { title: "Mid-task payment refusal" });
+    const taskResult = await turn(h2, "[fake:acct-payment] [fake:acct-edit] [fake:echo-prompt] finish the change", task.id);
+    expect(taskResult.state).toBe("finished");
+    expect(homesOf(h2)).toEqual([h2.homes.claudePersonal, h2.homes.claudeWork]);
+    const taskMessages = await messagesOf(h2, task.id);
+    expect(taskMessages.some((m) => m.role === "notice" && m.text.includes("Personal") && m.text.includes("Work"))).toBe(true);
+    expect(taskMessages.filter((m) => m.role === "assistant").at(-1)!.text).toContain(`HOME=${h2.homes.claudeWork}`);
+    const status2 = (await (await h2.api("/accounts")).json()) as {
+      launchAccounts: Record<string, string>;
+      accounts: Array<{ id: string; state: string }>;
+    };
+    expect(status2.launchAccounts.claude).toBe("claude_work");
+    expect(status2.accounts.find((a) => a.id === "claude_personal")?.state).toBe("payment_required");
+  }, 40_000);
 });

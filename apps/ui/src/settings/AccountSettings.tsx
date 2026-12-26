@@ -39,9 +39,59 @@ const DEFAULT_SERVICES: AccountSettingsServices = {
 };
 
 const STATE_LABELS: Record<AccountState, string> = {
-  ready: "Verified", exhausted: "Limit reached", payment_required: "Payment problem", login_required: "Signed out",
+  ready: "Ready", exhausted: "Limit reached", payment_required: "Payment refused", login_required: "Signed out",
   temporary_failure: "Check failed", unknown: "Not verified", disabled: "Unavailable",
 };
+
+function available(account: PublicAccount | undefined, now = Date.now()): boolean {
+  if (!account?.identityVerified) return false;
+  if (account.state === "ready") return true;
+  if (account.state !== "exhausted" && account.state !== "payment_required") return false;
+  const until = account.heldUntil ? Date.parse(account.heldUntil) : Number.NaN;
+  return Number.isFinite(until) && now >= until;
+}
+
+function effectiveLaunchAccountId(
+  policy: ProviderPolicy,
+  accounts: readonly PublicAccount[],
+  reported?: AccountId,
+  now = Date.now(),
+): AccountId {
+  const order = policy.automaticFallback ? [policy.primary, ...policy.fallbackOrder] : [policy.primary];
+  if (reported && order.includes(reported)) return reported;
+  if (!policy.automaticFallback || !policy.fallbackOrder.length) return policy.primary;
+  for (const id of order) {
+    const account = accounts.find((row) => row.id === id && row.provider === policy.provider);
+    if (available(account, now)) return id;
+  }
+  return policy.primary;
+}
+
+function accountStatusText(account: PublicAccount): string {
+  if (ready(account)) return "Ready";
+  if (account.state === "ready") return "Not verified";
+  return STATE_LABELS[account.state];
+}
+
+function accountStatusClass(account: PublicAccount): string {
+  if (ready(account)) return "login-ok";
+  if (account.state === "payment_required") return "login-err";
+  if (account.state === "exhausted" || account.state === "login_required") return "login-warn";
+  return "";
+}
+
+function reasonShort(account: PublicAccount | undefined): string {
+  if (!account) return "unavailable";
+  if (account.state === "payment_required") return "payment refused";
+  if (account.state === "exhausted") {
+    return account.resetAt ? `limit reached (resets ${timestamp(account.resetAt)})` : "limit reached";
+  }
+  if (account.state === "login_required") return "signed out";
+  if (account.state === "temporary_failure") return "check failed";
+  if (account.state === "disabled") return "unavailable";
+  if (!account.identityVerified || account.state === "unknown") return "not verified";
+  return "unavailable";
+}
 
 const SINGLES = [
   ["opencode", "OpenCode", "opencode auth login"],
@@ -118,9 +168,10 @@ type Editor = {
   blockedBy?: string[];
 };
 
-function ProviderLogins({ policy, accounts, busy, editor, setEditor, edit, save, check }: {
+function ProviderLogins({ policy, accounts, launchAccountId, busy, editor, setEditor, edit, save, check }: {
   policy: ProviderPolicy;
   accounts: PublicAccount[];
+  launchAccountId?: AccountId;
   busy: boolean;
   editor: Editor | null;
   setEditor: (editor: Editor | null) => void;
@@ -134,6 +185,12 @@ function ProviderLogins({ policy, accounts, busy, editor, setEditor, edit, save,
   const order = [primary, ...fallbacks];
   const rank = (id: AccountId) => order.includes(id) ? order.indexOf(id) : order.length;
   const sorted = accounts.filter((row) => row.provider === provider).sort((a, b) => rank(a.id) - rank(b.id));
+  const byId = new Map(sorted.map((row) => [row.id, row]));
+  const primaryAccount = byId.get(primary);
+  const inUseId = effectiveLaunchAccountId(policy, sorted, launchAccountId);
+  const inUseAccount = byId.get(inUseId);
+  const availableFallbacks = fallbacks.filter((id) => available(byId.get(id)));
+  const rolloverLabels = order.map((id) => byId.get(id)?.label ?? id);
   const blocked = busy || !!editor;
   const commitOrder = (next: AccountId[], first = primary) =>
     save({ provider, primary: first, fallbackOrder: next, automaticFallback: next.length > 0 });
@@ -142,7 +199,7 @@ function ProviderLogins({ policy, accounts, busy, editor, setEditor, edit, save,
     const next = fallbacks.filter((candidate) => candidate !== id);
     if (role === "primary") {
       const previous = sorted.find((row) => row.id === primary);
-      if (fallbacks.includes(id) && previous && ready(previous)) next.unshift(primary);
+      if (previous && previous.id !== id && choosable(previous)) next.unshift(primary);
       commitOrder(next, id);
     } else {
       if (role === "fallback") next.push(id);
@@ -202,20 +259,49 @@ function ProviderLogins({ policy, accounts, busy, editor, setEditor, edit, save,
         <button type="button" className="login-add" disabled={blocked} aria-label={`Add ${name} account`}
           onClick={() => setEditor({ action: "add", provider, label: "" })}>+ Add account</button>
       </div>
+      <div className="login-summary">
+        <div className="login-in-use" data-testid={`provider-in-use-${provider}`}>
+          {inUseId !== primary && primaryAccount && inUseAccount ? (
+            <span className="login-warn">
+              <b>{primaryAccount.label}</b>: {reasonShort(primaryAccount)}. Using <b>{inUseAccount.label}</b>.
+            </span>
+          ) : available(primaryAccount) ? (
+            <span className="login-ok">
+              In use now: <b>{primaryAccount?.label ?? primary}</b>
+            </span>
+          ) : (
+            <span className={primaryAccount?.state === "payment_required" ? "login-err" : "login-warn"}>
+              <b>{primaryAccount?.label ?? primary}</b>: {reasonShort(primaryAccount)}. No available fallback.
+            </span>
+          )}
+        </div>
+        <div className="login-rollover" data-testid={`provider-rollover-${provider}`}>
+          {fallbacks.length === 0 ? (
+            <span className="login-rollover-warn">Automatic rollover: off (no fallback chosen).</span>
+          ) : (
+            <>
+              <span>Rollover order: {rolloverLabels.join(" → ")}</span>
+              {availableFallbacks.length === 0 && (
+                <span className="login-rollover-warn"> · No fallback currently available.</span>
+              )}
+            </>
+          )}
+        </div>
+      </div>
       {form()}
       {sorted.map((account) => {
         const { id, label, checkedAt, resetAt } = account;
         const index = fallbacks.indexOf(id);
         const role = id === primary ? "primary" : index >= 0 ? "fallback" : "manual";
-        const verified = ready(account);
+        const statusClass = accountStatusClass(account);
         const title = `${name} ${label}`;
         return (
           <div key={id} className="login-entry" data-testid={`account-row-${id}`}>
             <div className="login-row">
               <div className="login-name">
                 <b>{label}</b>
-                <span className={verified ? "login-ok" : ""} title={checkedAt ? "Checked " + timestamp(checkedAt) : "Not checked"}>
-                  {verified ? "Verified" : account.state === "ready" ? "Not verified" : STATE_LABELS[account.state]}
+                <span className={statusClass} title={checkedAt ? "Checked " + timestamp(checkedAt) : "Not checked"}>
+                  {accountStatusText(account)}
                   {resetAt && ` · Resets ${timestamp(resetAt)}`}
                 </span>
               </div>
@@ -349,11 +435,32 @@ export function AccountSettingsBody({ services = DEFAULT_SERVICES }: { services?
 
   function save(change: ProviderPolicy) {
     if (!truth) return;
+    const previousPolicy = truth.policy.policies.find((row) => row.provider === change.provider);
+    const primaryChanged = !!previousPolicy && previousPolicy.primary !== change.primary;
     const policy = { ...truth.policy, policies: truth.policy.policies.map((row) =>
       row.provider === change.provider ? change : row) };
     void run("Saving order…", async (signal) => {
       const saved = await services.save({ expectedRevision: policy.revision, policy, signal });
-      return [{ ...truth, policy: saved.policy }, "Account order saved."];
+      const accounts = primaryChanged ? truth.accounts.map((row) =>
+        row.id === change.primary && (row.state === "exhausted" || row.state === "payment_required")
+          ? { ...row, state: "ready" as const, resetAt: null, heldUntil: null } : row)
+        : truth.accounts;
+      const savedRow = saved.policy.policies.find((row) => row.provider === change.provider) ?? change;
+      const nextLaunch = {
+        ...truth.launchAccounts,
+        [change.provider]: effectiveLaunchAccountId(savedRow, accounts),
+      };
+      let message = "Account order saved.";
+      if (primaryChanged) {
+        const providerName = change.provider === "claude" ? "Claude" : "Codex";
+        const chosen = accounts.find((row) => row.id === change.primary);
+        const prev = accounts.find((row) => row.id === previousPolicy.primary);
+        message = `${chosen?.label ?? "Selected account"} is now primary for ${providerName}. Every project uses it from the next message.`;
+        if (prev && !savedRow.fallbackOrder.includes(prev.id)) {
+          message += ` ${prev.label} is not verified, so it was not added as a fallback.`;
+        }
+      }
+      return [{ ...truth, policy: saved.policy, accounts, launchAccounts: nextLaunch }, message];
     });
   }
 
@@ -377,7 +484,12 @@ export function AccountSettingsBody({ services = DEFAULT_SERVICES }: { services?
     if (!truth) return;
     void run(action === "verify" ? "Verifying…" : "Sign in using the browser on this computer…", async (signal) => {
       const account = await services.check(action, id, { signal });
-      return [{ ...truth, accounts: truth.accounts.map((row) => row.id === id ? account : row) },
+      const accounts = truth.accounts.map((row) => row.id === id ? account : row);
+      const providerPolicy = truth.policy.policies.find((row) => row.provider === account.provider);
+      const launchAccounts = providerPolicy
+        ? { ...truth.launchAccounts, [account.provider]: effectiveLaunchAccountId(providerPolicy, accounts) }
+        : truth.launchAccounts;
+      return [{ ...truth, accounts, launchAccounts },
         ready(account) ? "Account verified." : "Couldn’t verify this account. Try signing in."];
     });
   }
@@ -386,14 +498,15 @@ export function AccountSettingsBody({ services = DEFAULT_SERVICES }: { services?
     <div className="account-settings-body">
       <section className="login-section">
         <h3>Multiple logins per provider</h3>
-        <p>Use several accounts with the same CLI. For automatic failover, choose “Use as fallback”. When the account in use cannot serve a request (its usage limit, a payment problem, an expired login), the work moves to the next fallback in order by itself and carries on. An account set to “Manual only” is never used automatically.</p>
+        <p>One primary account per provider is used across every project. For automatic rollover, choose “Use as fallback”. When the account in use cannot serve a request (limit reached, payment refused, or signed out), the work moves to the next available fallback in order by itself and carries on. An account set to “Manual only” is never used automatically.</p>
         {(busy || notice || error) && <div className="login-feedback" role={error ? "alert" : "status"}>
           {busy || error || notice}
           {error && !busy && <button type="button" data-testid="account-settings-retry" onClick={() => void refresh()}>Retry</button>}
         </div>}
         {truth && (["claude", "codex"] as const).map((provider) => {
           const policy = truth.policy.policies.find((row) => row.provider === provider);
-          return policy && <ProviderLogins key={provider} policy={policy} accounts={truth.accounts} busy={!!busy}
+          return policy && <ProviderLogins key={provider} policy={policy} accounts={truth.accounts}
+            launchAccountId={truth.launchAccounts?.[provider]} busy={!!busy}
             editor={editor} setEditor={setEditor} edit={edit} save={save} check={check} />;
         })}
       </section>

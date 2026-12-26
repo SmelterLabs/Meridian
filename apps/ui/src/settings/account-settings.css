@@ -99,6 +99,20 @@
   border-radius: 10px 10px 0 0;
   padding: 7px 12px;
 }
+.login-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--panel-border);
+  background: color-mix(in srgb, var(--panel-subtle) 65%, transparent);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.login-in-use b { font-weight: 600; }
+.login-rollover { color: var(--text-dim); }
+.login-rollover-warn { color: var(--warn-text); }
 .login-entry, .login-single + .login-single { border-top: 1px solid var(--panel-border); }
 .login-row, .login-single-row {
   display: grid;
@@ -114,16 +128,20 @@
 .login-name { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 .login-name b, .login-single-row strong { font-weight: 550; }
 .login-name span { color: var(--text-dim); font-size: 12px; }
-.login-name .login-ok, .login-single-row .login-ok { color: var(--ok-text); }
-.login-ok::before {
+.login-name .login-ok, .login-single-row .login-ok, .login-in-use .login-ok { color: var(--ok-text); }
+.login-name .login-warn, .login-in-use .login-warn { color: var(--warn-text); }
+.login-name .login-err, .login-in-use .login-err { color: var(--err-text); }
+.login-ok::before, .login-warn::before, .login-err::before {
   display: inline-block;
   content: "";
-  background: var(--ok);
   width: 6px;
   height: 6px;
   margin: 0 6px 2px 0;
   border-radius: 50%;
 }
+.login-ok::before { background: var(--ok); }
+.login-warn::before { background: var(--warn); }
+.login-err::before { background: var(--err); }
 .login-order, .login-actions { gap: 4px; }
 .login-actions { justify-content: flex-end; }
 .login-primary {

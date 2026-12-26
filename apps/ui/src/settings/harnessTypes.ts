@@ -86,4 +86,5 @@ export interface PublicAccount {
   checkedAt: string | null;
   resetAt: string | null;
   identityVerified: boolean;
+  heldUntil?: string | null;
 }

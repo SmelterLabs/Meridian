@@ -91,8 +91,13 @@ before it is sent (`auditSecretFree`).
 **Policy.** `PUT /accounts/policy` takes `{expectedRevision, policy}`. Each provider has one `primary`,
 an ordered `fallbackOrder` and an `automaticFallback` flag. All references must be distinct registered ids
 of that provider. A changed provider needs a bound, verified primary and, when automatic fallback is set,
-verified fallbacks. Choosing **Use as fallback** enables automatic failover for that provider. Removing
+verified fallbacks. Choosing **Use as fallback** enables automatic rollover for that provider. Removing
 the last active fallback turns it off. Accounts outside the active order are available for manual use.
+In Settings → Accounts, choosing **Make primary** keeps the previous verified primary as first fallback
+(never silently dropping it to Manual only; an unavailable one is skipped until it recovers), confirms
+that every project uses the new primary from the next message, shows which account is in use now (and
+why when rolled over), lists the rollover order (warning when no fallback is chosen or none is available),
+and displays each account's real state (**Ready**, **Limit reached**, **Payment refused**, **Signed out**).
 
 `launchAccounts` maps each provider to its effective default. With automatic failover on, the Bridge
 checks the primary and then each fallback against the current health and home bindings, choosing the

@@ -2169,7 +2169,8 @@ export const SHOTS = [
     },
   },
   {
-    // An account a request was refused on says so, can still be chosen, and the page says work moves on by itself.
+    // An account a request was refused on says so, shows which account is in use now and why, lists the
+    // rollover order, warns when a provider has no fallback, and says work moves on by itself.
     file: "39-settings-accounts-payment-problem.png",
     async prepare(page) {
       resetAutomation();
@@ -2179,10 +2180,39 @@ export const SHOTS = [
       await page.waitFor(".settings-window");
       await page.click("[data-settings-section='accounts']");
       await page.waitFor("[data-testid='account-row-claude_work']");
+      const inUseClaude = await page.evaluate(`document.querySelector("[data-testid='provider-in-use-claude']").textContent`);
+      if (inUseClaude !== "Personal: payment refused. Using Work.") throw new Error(`Claude in-use reads "${inUseClaude}".`);
+      const orderClaude = await page.evaluate(`document.querySelector("[data-testid='provider-rollover-claude']").textContent`);
+      if (orderClaude !== "Rollover order: Personal → Work") throw new Error(`Claude rollover reads "${orderClaude}".`);
+      const orderCodex = await page.evaluate(`document.querySelector("[data-testid='provider-rollover-codex']").textContent`);
+      if (orderCodex !== "Automatic rollover: off (no fallback chosen).") throw new Error(`Codex rollover reads "${orderCodex}".`);
       const row = await page.evaluate(`document.querySelector("[data-testid='account-row-claude_personal']").textContent`);
-      if (!row.includes("Payment problem")) throw new Error(`The refused account's row reads "${row}".`);
+      if (!row.includes("Payment refused")) throw new Error(`The refused account's row reads "${row}".`);
+      if (row.includes("Verified")) throw new Error(`The refused account's row still says Verified: "${row}".`);
       const said = await page.evaluate(`document.querySelector(".account-settings-body").textContent`);
-      if (!said.includes("moves to the next fallback in order by itself and carries on")) throw new Error("The Accounts page does not say work moves on by itself.");
+      if (!said.includes("moves to the next available fallback in order by itself and carries on")) {
+        throw new Error("The Accounts page does not say work moves on by itself.");
+      }
+      const overflow = await page.evaluate(`(() => { const el = document.querySelector(".account-settings-body"); return el.scrollWidth - el.clientWidth; })()`);
+      if (overflow > 2) throw new Error(`Accounts body overflows horizontally by ${overflow}px.`);
+    },
+  },
+  {
+    // The same Accounts screen on a phone: in-use status, rollover order and rows fit without horizontal overflow.
+    file: "39b-phone-settings-accounts.png",
+    ...PHONE,
+    async prepare(page) {
+      resetAutomation();
+      accountsState.refused = true;
+      await page.waitFor(".phone-pane-bar");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings" || el.getAttribute("aria-label") === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='accounts']");
+      await page.waitFor("[data-testid='account-row-claude_work']");
+      const inUseClaude = await page.evaluate(`document.querySelector("[data-testid='provider-in-use-claude']").textContent`);
+      if (inUseClaude !== "Personal: payment refused. Using Work.") throw new Error(`Phone Claude in-use reads "${inUseClaude}".`);
+      const overflow = await page.evaluate(`(() => { const el = document.querySelector(".account-settings-body"); return el.scrollWidth - el.clientWidth; })()`);
+      if (overflow > 2) throw new Error(`Phone Accounts body overflows horizontally by ${overflow}px.`);
     },
   },
   {
