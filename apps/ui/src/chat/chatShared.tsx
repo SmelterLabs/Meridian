@@ -205,6 +205,15 @@ export function IconFolder() {
   );
 }
 
+/** An eraser: clearing a chat. Never a plus, which opens a new tab. */
+export function IconClearChat() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6.3 13.2 2.8 9.7a1.2 1.2 0 0 1 0-1.7l5.5-5.5a1.2 1.2 0 0 1 1.7 0l3.2 3.2a1.2 1.2 0 0 1 0 1.7l-5.8 5.8H6.3zM5.6 5.2l4.9 4.9M7.4 13.2h6.4" />
+    </svg>
+  );
+}
+
 export function IconPlus() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
@@ -257,6 +266,25 @@ export function IconPaperclip() {
   return (
     <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M13.2 7.5L7.55 13.15a3.5 3.5 0 01-4.95-4.95l5.9-5.9a2.3 2.3 0 013.25 3.25l-5.7 5.7a1.1 1.1 0 01-1.56-1.56l5.2-5.2" />
+    </svg>
+  );
+}
+
+export function IconImage() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="2" />
+      <circle cx="5.75" cy="6.25" r="1.15" />
+      <path d="M2.5 11.5l3.25-3 2.5 2.25 2.25-2 3 2.75" />
+    </svg>
+  );
+}
+
+export function IconCamera() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 6a1.5 1.5 0 011.5-1.5h1.4l1-1.75h4.2l1 1.75h1.4A1.5 1.5 0 0114 6v5.25a1.5 1.5 0 01-1.5 1.5h-9a1.5 1.5 0 01-1.5-1.5V6z" />
+      <circle cx="8" cy="8.5" r="2.4" />
     </svg>
   );
 }
