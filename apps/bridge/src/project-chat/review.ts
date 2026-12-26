@@ -2802,7 +2802,9 @@ export class TaskReviewRunner {
     if (known && !provisional) return known;
     const git = this.deps.git ?? runGit;
     const cleanSync = async () => {
-      if (!latest.diffHash) return false;
+      // A review still running when the branch moves has not settled `changedDuring` yet, and only a
+      // finished review has a decision that a clean merge can carry forward.
+      if (latest.status !== "completed" || !latest.diffHash) return false;
       // Several syncs can land between polls. Only a reconstruction verified for this
       // review can shorten the walk back to the reviewed commit.
       const ref = base?.ref;
@@ -2825,7 +2827,8 @@ export class TaskReviewRunner {
     const matched = await cleanSync().catch(() => false);
     const result = { headSha: head, reviewId: latest.id, stale: !matched, syncedWithBase: matched, confirmed: Boolean(base?.confirmed) };
     // Not remembered as stale on a base that could not be confirmed: the next look may have a better one.
-    if (!this.disposed && (matched || base?.confirmed)) {
+    // Nor remembered while the review is still running: its own end settles whether the copy changed under it.
+    if (!this.disposed && latest.status !== "running" && (matched || base?.confirmed)) {
       this.setFreshnessCache(key, result);
       if (matched && base?.confirmed) this.persistVerifiedHeadSha(key, latest.id, head);
     }
@@ -4059,6 +4062,8 @@ export class TaskReviewRunner {
           // The result is kept: it is a finished review of the commit it started on. It is out of date
           // from here on, because the reviewer may have read files after they changed.
           run.changedDuring = taskWorked ? "task" : "files";
+          delete run.cleanMergeVerified;
+          delete run.verifiedHeadSha;
         }
       } else if (finalStatus === "completed" && beforeDirty?.size) {
         // Loose before the review started: the task's own files, and outside what was reviewed.

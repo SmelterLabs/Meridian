@@ -82,7 +82,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session; account switches between turns post a transcript notice naming both accounts ([account tests](apps/bridge/src/project-chat-accounts.test.ts)).
 - Send with Enter and add lines with Shift+Enter.
 - Attach, drop, paste, preview or remove files and images. On a phone or touch screen the paperclip offers Gallery, Camera and Files ([rule](TECHNICAL-GUIDE.md#browser-behavior), [picker tests](apps/ui/src/chat/AttachmentPicker.test.tsx)). Check by hand on an Android phone: each opens the photo picker, the camera and the file browser.
-- Stream replies and render formatted messages.
+- Stream replies and render formatted messages; when a live conversation passes its in-memory history ceiling (800 messages or 2 MiB of text), trim back to three quarters in one snapshot so subsequent updates stream as single-message events while keeping every open tab in step ([rules](docs/chat.md#31-chat-index-and-transcripts), [trim tests](apps/bridge/src/project-chat-history-trim.test.ts)).
 - Read each tool call as a compact one-line activity row (state, tool, key argument, duration), open one call's output with a click, and scroll a long run of calls inside its own ten-row window ([rules](TECHNICAL-GUIDE.md#browser-behavior), [row tests](apps/ui/src/chat/toolActivity.test.ts), [chat tests](apps/ui/src/chat/ProjectChat.test.tsx)).
 - Copy text, code or tool output with its copy control or a right-click, and enlarge conversation images.
 - Read earlier messages without forced scrolling and jump to the latest reply.

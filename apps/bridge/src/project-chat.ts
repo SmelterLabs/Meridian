@@ -363,6 +363,8 @@ const MAX_HISTORY = 2 * 1024 * 1024;
 // Leave room for transcript text and JSON in the stream's backpressure budget.
 const MAX_HISTORY_IMAGE_CHARS = 8 * 1024 * 1024;
 const MAX_MESSAGES = 800;
+/** How much of each ceiling a live history is cut back to once it passes one (see `trimHistory`). */
+const HISTORY_TRIM_TO = 0.75;
 const IN_FLIGHT_SAVE_MS = 2_000;
 /** Wait 2 minutes of idle time before auto-pruning so rapid follow-ups and background post-commit autopush finish first. */
 const DEFAULT_IDLE_PRUNE_DELAY_MS = 2 * 60_000;
@@ -846,15 +848,27 @@ function publish(state: ProjectState, event: ProjectChatStreamEvent, only?: Weak
   }
 }
 
-function trimHistory(conversation: Conversation): boolean {
-  const { messages } = conversation;
+/** The index of the oldest message that fits when the newest `maxMessages` messages and `maxChars`
+ *  characters of text are kept. */
+function historyStart(messages: readonly ProjectChatMessage[], maxMessages: number, maxChars: number): number {
   let chars = 0;
   let keepFrom = messages.length;
-  while (keepFrom > 0 && messages.length - keepFrom < MAX_MESSAGES) {
+  while (keepFrom > 0 && messages.length - keepFrom < maxMessages) {
     chars += messages[keepFrom - 1]!.text.length;
-    if (chars > MAX_HISTORY) break;
+    if (chars > maxChars) break;
     keepFrom--;
   }
+  return keepFrom;
+}
+
+/** Drops what a live history may no longer hold; true when it did, and every open page then needs the
+ *  whole transcript again, because the stream has no event that removes a message. So a history over a
+ *  ceiling is cut to `HISTORY_TRIM_TO` of both ceilings, not to the ceiling: cut to the ceiling, the very
+ *  next message is over it again, and every message and tool call of a long chat sends the transcript. */
+function trimHistory(conversation: Conversation): boolean {
+  const { messages } = conversation;
+  let keepFrom = historyStart(messages, MAX_MESSAGES, MAX_HISTORY);
+  if (keepFrom) keepFrom = historyStart(messages, MAX_MESSAGES * HISTORY_TRIM_TO, MAX_HISTORY * HISTORY_TRIM_TO);
   if (keepFrom) messages.splice(0, keepFrom);
 
   let imageChars = 0;

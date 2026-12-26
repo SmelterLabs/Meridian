@@ -94,8 +94,15 @@ with 409 when `<task home>/<project>` would lie inside any registered project's 
   chat deletes the folder with its transcript (`deleteTranscriptFile`).
 
 In memory, a live conversation holds up to `MAX_MESSAGES` (800) messages and `MAX_HISTORY` (2 MiB of
-text, counted in characters) plus 8 Mi characters of images; idle eviction keeps that longer transcript
-in `evictedTranscripts` (bounded by `MAX_PROJECTS` = 48) so reopening does not truncate to 200.
+text, counted in characters) plus 8 Mi characters of images. When a new message pushes the live
+history over either the message or text ceiling, `trimHistory` cuts it back to `HISTORY_TRIM_TO`
+(three quarters: 600 messages and 1.5 MiB of text) of both ceilings and publishes one full
+`snapshot`, because the stream has no event that drops an older message; the next messages stay
+under both ceilings and go out as small `message` events again instead of sending the whole
+transcript on every update ([trim tests](../apps/bridge/src/project-chat-history-trim.test.ts)).
+Images past the 8 Mi-character budget are still evicted oldest-first without dropping their
+messages. Idle eviction keeps that live transcript in `evictedTranscripts` (bounded by
+`MAX_PROJECTS` = 48) so reopening does not truncate to 200.
 
 ### 3.2 Review history
 
