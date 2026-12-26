@@ -1087,41 +1087,32 @@ export const DEFAULT_PRUNE_RECENT_WRITE_MS = 2 * 60_000;
 export const DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS = 30_000;
 
 /**
- * Captures a single OS process listing snapshot and returns a reusable
- * `FolderInUseChecker` so a multi-task sweep spawns only one process listing
+ * Captures a single process listing snapshot and returns a reusable
+ * `FolderInUseChecker` so a multi-task sweep takes only one process listing
  * instead of one per task. Fails safe (returns `true` for every folder) if
- * the OS listing fails or times out.
+ * the listing fails or times out.
  */
-export async function createFolderInUseChecker(): Promise<FolderInUseChecker> {
-  const cmd = process.platform === "win32" ? "powershell.exe" : "ps";
-  const args = process.platform === "win32"
-    ? ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { ($_.ExecutablePath + ' ' + $_.CommandLine) }"]
-    : ["-eo", "args="];
-  return new Promise((done) => {
-    execFile(cmd, args, { timeout: 5_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
-      if (error) {
-        done(async () => true);
-        return;
-      }
-      const lines = String(stdout).split(/\r?\n/).filter((line) => line.length > 0);
-      done(async (folder: string) => {
-        const resolved = resolve(folder);
-        return lines.some((line) => matchesProcessInFolder(resolved, line));
-      });
-    });
-  });
+export async function createFolderInUseChecker(
+  snapshot: ProcessSnapshot = snapshotRunningProcesses,
+): Promise<FolderInUseChecker> {
+  const snap = await snapshot(5_000);
+  if (snap.status !== "ok") return async () => true;
+  return async (folder: string) => matchProcessesInFolder(folder, snap.processes).length > 0;
 }
 
 /**
  * Best-effort process-in-use check: inspects host process executable paths and
  * command lines for references to `folder`. Fails safe (returns true) if the
- * OS process listing fails or times out. Note: on Windows, a process that only
+ * process listing fails or times out. Note: on Windows, a process that only
  * holds `folder` as its working directory without referencing the path in its
- * executable or command line is not exposed by `Win32_Process`; auto-pruning
- * pairs this with a recent-write check and OS file locks protect open files.
+ * executable or command line is not exposed by process command-line queries;
+ * auto-pruning pairs this with a recent-write check and OS file locks protect open files.
  */
-export async function isFolderInUse(folder: string): Promise<boolean> {
-  const checker = await createFolderInUseChecker();
+export async function isFolderInUse(
+  folder: string,
+  snapshot: ProcessSnapshot = snapshotRunningProcesses,
+): Promise<boolean> {
+  const checker = await createFolderInUseChecker(snapshot);
   return checker(folder);
 }
 
@@ -1418,22 +1409,23 @@ export type ProcessCheckResult =
 export type ProcessFinder = (folder: string) => Promise<ProcessCheckResult>;
 
 function normalizeForMatch(value: string, caseInsensitive: boolean): string {
-  // Collapse repeated backslashes (e.g. JSON-escaped `C:\\path\\to\\copy`) to `/` for uniform matching.
-  const normalized = value.replace(/\\+/g, "/").replace(/\/+$/, "");
+  // Collapse Windows `\\?\` verbatim prefixes and repeated backslashes (e.g. JSON-escaped `C:\\path\\to\\copy`) to `/`.
+  const stripped = value.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
+  const normalized = stripped.replace(/\\+/g, "/").replace(/\/+$/, "");
   return caseInsensitive ? normalized.toLowerCase() : normalized;
 }
 
 function isBoundaryBefore(haystack: string, idx: number, normFolder: string): boolean {
   if (idx <= 0) return true;
   const ch = haystack[idx - 1]!;
-  if (/[\s"'=(,;:/]/.test(ch)) return true;
+  if (/[\s"'=(,;:/@`]/.test(ch)) return true;
   // Attached single-letter CLI flags before a Windows drive path (e.g. `-CC:\path`, `-IC:\path`).
   if (/^[a-z]:\//i.test(normFolder) && idx >= 2 && haystack[idx - 2] === "-") return true;
   return false;
 }
 
 function isBoundaryAfter(ch: string | undefined): boolean {
-  return ch === undefined || /[/\s"'),;:&|>?]/.test(ch);
+  return ch === undefined || /[/\s"'),;:&|>?`]/.test(ch);
 }
 
 function referencesFolder(text: string | undefined, normFolder: string, caseInsensitive: boolean): boolean {
@@ -1561,12 +1553,97 @@ export async function snapshotRunningProcesses(timeoutMs = 10_000): Promise<Proc
   });
 }
 
-/** Queries the OS for running processes executing from or referencing `folder` (e.g. a dev server, Tauri app,
- *  or cargo build). Bounded by a timeout and returns `{ status: "unknown", reason }` on failure so callers
- *  fail closed instead of deleting a copy that may be in use. */
-export async function findProcessesInFolder(folder: string, timeoutMs = 10_000): Promise<ProcessCheckResult> {
+/** Takes the list of running processes a cleanup is checked against. */
+export type ProcessSnapshot = (timeoutMs?: number) => Promise<ProcessCheckResult>;
+
+/** How long the Runtime may take to list processes before the OS query is used instead. */
+export const RUNTIME_PROCESS_LIST_TIMEOUT_MS = 2_000;
+
+function samePath(a: string | undefined, b: string): boolean {
+  return Boolean(a) && normalizeForMatch(a!, true) === normalizeForMatch(b, true);
+}
+
+/** What the Runtime's `GET /host/processes` answered, or why it cannot be used. Every row must be well formed:
+ *  a list that is partly unreadable is not a list of what is running. */
+function readRuntimeProcessList(body: unknown): ProcessInFolder[] | string {
+  const list = (body as { processes?: unknown } | null)?.processes;
+  if (!Array.isArray(list)) return "no process list in the answer";
+  const procs: ProcessInFolder[] = [];
+  for (const item of list) {
+    const row = item as { pid?: unknown; name?: unknown; executablePath?: unknown; commandLine?: unknown } | null;
+    const text = (value: unknown) => value === undefined || typeof value === "string";
+    if (!row || !Number.isInteger(row.pid) || (row.pid as number) <= 0 || typeof row.name !== "string" ||
+        !text(row.executablePath) || !text(row.commandLine)) {
+      return "a malformed row in the process list";
+    }
+    procs.push({
+      pid: row.pid as number, name: row.name,
+      executablePath: row.executablePath as string | undefined, commandLine: row.commandLine as string | undefined,
+    });
+  }
+  return procs;
+}
+
+/** A process snapshot that asks the Runtime first and the OS second. The Runtime reads the list with native
+ *  calls in a fraction of a second; the OS query on Windows starts PowerShell and asks WMI, which takes
+ *  seconds and, on a loaded computer, can run out its time and refuse a close. The Runtime's answer is used
+ *  only when it can be trusted to be this computer's list as this Bridge would see it: it came in time, it is
+ *  a well-formed list, and it holds this very process under its own executable path. Anything else (no
+ *  Runtime, an older one without the route, an error, a late or empty answer, another computer's list) falls
+ *  back to the OS query, whose own failure is still "unknown", so the check stays fail-closed. */
+export function runtimeFirstProcessSnapshot(
+  runtime: { readonly origin: string; readonly token: string },
+  deps: {
+    readonly fetch?: typeof fetch | undefined;
+    readonly fallback?: ProcessSnapshot | undefined;
+    readonly self?: { readonly pid: number; readonly execPath: string } | undefined;
+    readonly timeoutMs?: number | undefined;
+    readonly log?: ((message: string) => void) | undefined;
+  } = {},
+): ProcessSnapshot {
+  const ask = deps.fetch ?? fetch;
+  const fallback = deps.fallback ?? snapshotRunningProcesses;
+  const self = deps.self ?? { pid: process.pid, execPath: process.execPath };
+  // The reason is logged when it changes, not at every close: an older Runtime gives the same one each time.
+  let said = "";
+  return async (timeoutMs = 10_000) => {
+    let reason: string;
+    try {
+      const response = await ask(`${runtime.origin}/host/processes`, {
+        headers: { Authorization: `Bearer ${runtime.token}`, Origin: runtime.origin, Accept: "application/json" },
+        signal: AbortSignal.timeout(Math.min(deps.timeoutMs ?? RUNTIME_PROCESS_LIST_TIMEOUT_MS, timeoutMs)),
+      });
+      if (!response.ok) {
+        reason = `status ${response.status}`;
+      } else {
+        const procs = readRuntimeProcessList(await response.json());
+        if (typeof procs === "string") reason = procs;
+        else if (!procs.some((proc) => proc.pid === self.pid && samePath(proc.executablePath, self.execPath))) {
+          reason = "the list does not hold this Bridge";
+        } else {
+          said = "";
+          return { status: "ok", processes: procs };
+        }
+      }
+    } catch (error) {
+      reason = error instanceof Error && error.name === "TimeoutError" ? "no answer in time" : "no answer";
+    }
+    if (reason !== said) {
+      said = reason;
+      deps.log?.(`[bridge] the Runtime's process list was not used (${reason}); asking the system instead`);
+    }
+    return fallback(timeoutMs);
+  };
+}
+
+/** Looks in a snapshot of running processes for those executing from or referencing `folder` (e.g. a dev
+ *  server, Tauri app, or cargo build). Bounded by a timeout and returns `{ status: "unknown", reason }` on
+ *  failure so callers fail closed instead of deleting a copy that may be in use. */
+export async function findProcessesInFolder(
+  folder: string, timeoutMs = 10_000, snapshot: ProcessSnapshot = snapshotRunningProcesses,
+): Promise<ProcessCheckResult> {
   if (!folder) return { status: "ok", processes: [] };
-  const snap = await snapshotRunningProcesses(timeoutMs);
+  const snap = await snapshot(timeoutMs);
   if (snap.status !== "ok") return snap;
   return { status: "ok", processes: matchProcessesInFolder(folder, snap.processes) };
 }

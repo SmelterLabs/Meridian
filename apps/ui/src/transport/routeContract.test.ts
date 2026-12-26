@@ -171,6 +171,7 @@ describe("route contract — HTTP_ROUTES matches the daemon dispatcher", () => {
       // The Runtime serves these too, and the page has no use for them: they stay out of a browser's reach.
       expect(forwarded("/fleet/manifest")).toBe(false);
       expect(forwarded("/daemon/shutdown")).toBe(false);
+      expect(forwarded("/host/processes")).toBe(false);
     });
 
     it("method mismatches are caught, not just missing paths", () => {

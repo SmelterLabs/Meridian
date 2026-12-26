@@ -249,7 +249,7 @@ async function seedProjectChat(dataDir: string, taskHome: string, folder: string
 }
 
 afterEach(() => {
-  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe("project context brief", () => {

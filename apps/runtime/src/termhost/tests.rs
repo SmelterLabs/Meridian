@@ -111,9 +111,10 @@ fn missing_or_corrupt_lock_file_names_no_runtime() {
 
 #[test]
 fn lock_file_naming_an_exited_process_names_no_runtime() {
-    let child = exited_child();
+    let mut child = exited_child();
     assert!(!is_pid_alive(child.id()));
     assert_eq!(locked_pid_for("exited", Some(&child.id().to_string())), None);
+    let _ = child.wait();
 }
 
 #[cfg(windows)]
@@ -130,8 +131,9 @@ fn running_process_is_found_with_its_program_file() {
 #[cfg(windows)]
 #[test]
 fn exited_process_is_not_running_even_while_its_handle_is_held() {
-    let child = exited_child();
+    let mut child = exited_child();
     assert_eq!(running_process_image(child.id()), None);
+    let _ = child.wait();
 }
 
 /// A recycled process ID: the lock names a live process, but it is another program.
@@ -1133,6 +1135,9 @@ fn the_real_routes_answer_through_the_server() {
     let service = http_service(0, "fixture".into(), "127.0.0.1:8850".into(), PtySupervisor::default(), sink);
     let port = spawn_http(service.route);
     assert_eq!(ask(port, &format!("GET /pty/list_sessions HTTP/1.1\r\n{ALLOWED}\r\n")).unwrap().0, 200);
+    assert_eq!(ask(port, "GET /host/processes HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap().0, 401);
+    #[cfg(windows)]
+    assert_eq!(ask(port, &format!("GET /host/processes HTTP/1.1\r\n{ALLOWED}\r\n")).unwrap().0, 200);
     assert_eq!(ask(port, &format!("GET /nothing-here HTTP/1.1\r\n{ALLOWED}\r\n")).unwrap().0, 400);
     // Refused for its body before any program is started.
     let mut stream = connect(port);
