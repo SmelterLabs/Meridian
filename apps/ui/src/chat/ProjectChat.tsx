@@ -49,6 +49,8 @@ import { PlanStepInspector } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, useSelectedPlanStep } from "./planStepSelection";
 import { useSessionContextMenu, type SessionContextMenuHandler } from "./sessionMenus";
 import { EarlierSessions } from "./EarlierSessions";
+import { ClearChatNudge } from "./ClearChatNudge";
+import { CLEAR_AFTER_REPLY } from "./contextUsage";
 import { olderReview, REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
 import {
   ImageLightbox, LandedFooter, MessageRow, ToolActivity, TranscriptView, groupTranscript, withoutSettledCommitWaits,
@@ -56,7 +58,7 @@ import {
 } from "./TranscriptView";
 import { isCommitHold } from "./commitBlocked";
 import {
-  Header, IconArrowDown, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
+  Header, IconArrowDown, IconClearChat, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   attachmentError, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
   SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
   canMoveProjectBy, closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
@@ -2236,20 +2238,23 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     for (const message of loaded) earlierTexts.current.set(message.id, message.text);
   }, []);
 
-  // New session is Project Chat's: a task keeps one conversation, because its reviews read it.
-  const canStartNewSession = !readOnly && (sessionId === MAIN_SESSION || Boolean(headerTabs));
-  /** The header's New session button and the right-click item both come here. An empty conversation has
-   *  nothing to archive, so it is not asked about. */
-  async function startNewSession() {
+  // Clear chat is Project Chat's: a task keeps one conversation, because its reviews read it.
+  const canClearChat = !readOnly && (sessionId === MAIN_SESSION || Boolean(headerTabs));
+  /** Said wherever Clear chat is shown but cannot be pressed because a reply is under way. */
+  const clearWhen = turnId !== null || permission ? CLEAR_AFTER_REPLY : undefined;
+  /** Every way to clear the chat comes here: the header button, the right-click item, the context ring's
+   *  detail and the line shown when the chat is nearly full. An empty conversation has nothing to keep,
+   *  so it is not asked about. */
+  async function clearChat() {
     if (!idle) return;
     if (state.messages.length > 0 && !(await confirm({
-      title: `Start a new session in ${project.name}?`,
+      title: `Clear the chat in ${project.name}?`,
       detail: [
-        "This conversation is archived, not deleted: it stays at the top of the chat as an earlier session you can open and read.",
-        "The CLI starts again with an empty context and remembers nothing said here.",
-        "The project's files and its tasks are not touched.",
+        "The conversation is kept. It stays at the top of this chat, folded, for you to open and read.",
+        "The assistant starts fresh: it does not remember this chat, and it reads the project's guide and work list again.",
+        "Your tasks and the project's files are not touched.",
       ].join("\n\n"),
-      confirmLabel: "Start new session",
+      confirmLabel: "Clear chat",
     }))) return;
     snapToBottom();
     void session.act({ route: "new" });
@@ -2267,8 +2272,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     <div
       className="project-chat-shell"
       data-dragging={dragging ? "true" : undefined}
-      onContextMenu={onSessionContextMenu ? (event) => onSessionContextMenu(event, messageTextForMenu, canStartNewSession
-        ? { onNewSession: () => void startNewSession(), newSessionDisabled: !idle }
+      onContextMenu={onSessionContextMenu ? (event) => onSessionContextMenu(event, messageTextForMenu, canClearChat
+        ? { onClearChat: () => void clearChat(), clearChatDisabled: !idle, clearChatWhen: clearWhen }
         : undefined) : undefined}
       {...dragHandlers}
     >
@@ -2295,20 +2300,22 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           </button>
         )}
         {headerActions}
-        {canStartNewSession && (
+        {canClearChat && (
           <button
             type="button"
-            className="project-chat-new-btn"
+            className="project-chat-new-btn project-chat-clear-btn"
             disabled={!idle}
-            title={turnId !== null
-              ? "A new session can start once this turn ends"
-              : "Start a new session: archive this conversation and start the CLI with an empty context"}
-            aria-label="New session"
-            onClick={() => void startNewSession()}
+            title={clearWhen
+              ? `Clear chat is available ${clearWhen}`
+              : "Clear chat: keep this conversation to read, and start the assistant fresh"}
+            aria-label={clearWhen ? `Clear chat (available ${clearWhen})` : "Clear chat"}
+            onClick={() => void clearChat()}
           >
-            <IconPlus />
+            <IconClearChat />
             {/* The second word gives way on a phone, where the header has no room for it. */}
-            <span>New<span className="project-chat-new-btn-rest"> session</span></span>
+            <span className="project-chat-clear-btn-label">Clear<span className="project-chat-new-btn-rest"> chat</span></span>
+            {/* When it comes back is read on the button, not only in its tooltip. */}
+            {clearWhen && <span className="project-chat-clear-btn-when">{clearWhen}</span>}
           </button>
         )}
       </Header>
@@ -2425,6 +2432,17 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           </section>
         )}
 
+        {canClearChat && (
+          // One line, and only when no other bar stands here: a reply, an approval and a connection
+          // error each come first. A task has no such line; what stands above its message box is its own.
+          <ClearChatNudge
+            chatKey={`${project.key}\u0000${sessionId}`}
+            earlierCount={state.earlier.length}
+            context={state.context}
+            quiet={!idle || Boolean(state.error) || Boolean(state.turnNotice) || selectedStep !== null}
+            onClear={() => void clearChat()}
+          />
+        )}
         <ChatComposer
           projectName={project.name}
           activeProvider={activeProvider}
@@ -2443,6 +2461,9 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           models={state.models}
           model={state.model}
           context={state.context}
+          clearing={canClearChat
+            ? { kind: "project", onClear: () => void clearChat(), disabled: !idle, when: clearWhen }
+            : { kind: "task" }}
           lightboxOpen={Boolean(lightbox)}
           fileError={fileError}
           textareaRef={textareaRef}

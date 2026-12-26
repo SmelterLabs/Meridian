@@ -535,6 +535,19 @@
   font-size: 11px;
   color: var(--text-dim);
 }
+/* The share in use, and beside it what can be done about it. */
+.context-ring-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 1px;
+}
+.context-ring-top .context-ring-headline { margin-top: 0; }
+.context-ring-panel .context-ring-clear { flex: none; height: 26px; }
+@media (pointer: coarse), (max-width: 600px) {
+  .context-ring-panel .context-ring-clear { height: 40px; padding: 0 14px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .context-ring, .context-ring-arc { transition: none; }
 }
@@ -750,6 +763,49 @@
 
 @media (max-width: 600px) {
   .project-chat-new-btn-rest { display: none; }
+}
+
+/* Clear chat in a Project Chat's header. While a reply runs it cannot be pressed, and it says when it can:
+   the words stay at full strength, only the icon and the name are dimmed. */
+.project-chat-clear-btn-when { color: var(--text-dim); font-weight: 400; }
+.project-chat-clear-btn-when::before { content: "· "; }
+.project-chat-clear-btn:disabled { opacity: 1; }
+.project-chat-clear-btn:disabled > svg,
+.project-chat-clear-btn:disabled > .project-chat-clear-btn-label { opacity: 0.5; }
+/* A phone: a finger-sized button, and when it comes back goes on a second line under "Clear", so the
+   header keeps room for the chat's name. */
+@media (max-width: 600px) {
+  .project-chat-new-btn.project-chat-clear-btn {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    align-content: center;
+    justify-content: center;
+    gap: 1px 4px;
+    height: 44px;
+    min-width: 44px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  .project-chat-clear-btn-when { grid-column: 1 / -1; font-size: 10.5px; line-height: 1.1; }
+  .project-chat-clear-btn-when::before { content: none; }
+}
+
+/* The one amber line above a Project Chat's message box when the chat is nearly full. Quiet: an outline
+   and amber words, no filled bar. */
+.project-chat-status.project-chat-clear-nudge {
+  flex-wrap: nowrap;
+  padding: 4px 4px 4px 12px;
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--panel-border));
+  background: transparent;
+  color: var(--warn-text);
+}
+/* One line where there is room. On a phone the words wrap beside the two buttons, which stay on the right. */
+.project-chat-clear-nudge > span:first-child { flex: 1 1 0; min-width: 0; }
+.project-chat-clear-nudge-actions { display: inline-flex; flex: none; align-items: center; gap: 2px; }
+.project-chat-clear-nudge .project-chat-icon-btn { width: 28px; height: 28px; }
+@media (pointer: coarse), (max-width: 600px) {
+  .project-chat-clear-nudge .project-chat-pill-btn { height: 40px; padding: 0 14px; }
+  .project-chat-clear-nudge .project-chat-icon-btn { width: 40px; height: 40px; }
 }
 
 .project-chat-pill-btn {

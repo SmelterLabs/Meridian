@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ProjectChatContextUsage } from "../../../../shared/contracts/project-chat";
 import {
   CONTEXT_AMBER_PERCENT, CONTEXT_NOT_REPORTED, CONTEXT_RED_PERCENT, CONTEXT_UNAVAILABLE, CONTEXT_WINDOW_UNKNOWN,
-  contextArc, contextLevel, contextPercent, describeContextUsage, formatCompactTokens, formatExactTokens,
-  placeContextPopover,
+  contextArc, contextLevel, contextNudgeStep, contextNudgeText, contextPercent, describeContextUsage, formatCompactTokens,
+  formatExactTokens, placeContextPopover, readingPercent,
 } from "./contextUsage";
 
 const labels: Record<string, string> = { "claude:model-main": "Main 5", "claude:model-big": "Big 5 · 1M", "muse:default": "Muse" };
@@ -31,6 +31,15 @@ describe("percent and level", () => {
     expect([CONTEXT_AMBER_PERCENT, CONTEXT_RED_PERCENT]).toEqual([50, 80]);
     expect([0, 49, 50, 79, 80, 100].map(contextLevel)).toEqual(["ok", "ok", "warn", "warn", "danger", "danger"]);
     expect(contextLevel(null)).toBe("unknown");
+  });
+
+  it("suggests clearing from 75%, and once more from 90%, and never for a share that is not known", () => {
+    expect([null, 0, 74, 75, 89, 90, 100].map(contextNudgeStep)).toEqual([0, 0, 0, 75, 75, 90, 90]);
+    expect(contextNudgeText(78)).toBe("This chat is 78% full. Clear it to start fresh; the conversation is kept.");
+    expect(readingPercent(reading({ used: 156_000 }))).toBe(78);
+    expect(readingPercent(reading({ window: null }))).toBeNull();
+    expect(readingPercent(null)).toBeNull();
+    expect(readingPercent(undefined)).toBeNull();
   });
 
   it("draws a small share long enough to be seen, and nothing for none", () => {

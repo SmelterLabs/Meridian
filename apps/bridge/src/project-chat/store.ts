@@ -147,7 +147,7 @@ export interface PersistedSessionMeta {
   /** The work now in flight was started by an automatic resume. Cut off again before it ends, it waits for
    *  the person: one interruption is resumed once, so a Bridge that keeps stopping cannot loop on a task. */
   restartResumed?: boolean;
-  /** A Project Chat's earlier sessions, oldest first: each transcript that New session set aside, kept in
+  /** A Project Chat's earlier sessions, oldest first: each transcript that Clear chat set aside, kept in
    *  its own file under `project-chat-earlier/`. */
   earlier?: ProjectChatEarlierSession[];
 }
@@ -184,7 +184,7 @@ export const ARCHIVE_TRIM_SUFFIX = "\n… (trimmed on archive)";
 export const TRANSCRIPTS_DIR_NAME = "project-chat-messages";
 export const STEP_LOGS_DIR_NAME = "project-chat-step-logs";
 export const EARLIER_DIR_NAME = "project-chat-earlier";
-/** How many earlier sessions one chat lists. Past it New session is refused; nothing is dropped to make room. */
+/** How many earlier sessions one chat lists. Past it Clear chat is refused; nothing is dropped to make room. */
 export const MAX_EARLIER_SESSIONS = 200;
 const EARLIER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Ceiling for one plan step's log file; the log itself is bounded well below this in characters. */
@@ -862,7 +862,7 @@ export class ProjectChatStore {
     return entry;
   }
 
-  /** Takes back an earlier session whose New session did not go through: the conversation it copied is
+  /** Takes back an earlier session whose Clear chat did not go through: the conversation it copied is
    *  still the chat's own, so only a duplicate is removed. The caller saves the index. */
   unarchiveEarlier(key: string, id: string): void {
     const row = this.load().get(key);

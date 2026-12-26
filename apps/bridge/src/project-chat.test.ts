@@ -1974,8 +1974,8 @@ it("keeps a task told when its running CLI gives the session a new id, and refus
     await say(chat, inTask, "three");
     expect(prompts.slice(1)).toEqual(["two", "three"]);
     expect(resumed).toEqual([undefined, "claude-session-1"]);
-    // New session is for Project Chat: a task's reviews read its conversation, so it is kept whole.
-    await expect(chat.edit(inTask)).rejects.toThrow(/New session is for Project Chat/);
+    // Clear chat is for Project Chat: a task's reviews read its conversation, so it is kept whole.
+    await expect(chat.edit(inTask)).rejects.toThrow(/Clear chat is for Project Chat.*change its model/);
     const row = (JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { briefed?: string; sessionId: string; earlier?: unknown }>)[`alpha\u0000${task.id}`]!;
     expect(row.briefed).toBe("4:claude-session-2");
     expect(row.earlier).toBeUndefined();
@@ -1988,7 +1988,7 @@ it("keeps a task told when its running CLI gives the session a new id, and refus
   }
 });
 
-describe("New session in a Project Chat", () => {
+describe("Clear chat in a Project Chat", () => {
   type Row = { sessionId: string; briefed?: string; messageCount: number; earlier?: Array<{ id: string; endedAt: string; messageCount: number; model?: string }> };
   /** An ACP CLI whose sessions are numbered, with a switch that makes the next start fail and one that holds a turn open. */
   function cli() {
@@ -2111,6 +2111,65 @@ describe("New session in a Project Chat", () => {
       // With nothing said since, there is nothing to archive.
       await chat.edit(project());
       expect((await row(data)).earlier).toHaveLength(2);
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  // The test above speaks the Agent Client Protocol, which Antigravity, Grok, OpenCode and Muse share.
+  // Claude Code and Codex each have a wire of their own, and name their session at another moment.
+  it.each([
+    {
+      cli: "Claude Code",
+      model: "claude:claude-opus-5-6",
+      spawn: (prompts: string[], sessions: string[]): ChatSpawnFn => () => {
+        const session = `claude-session-${sessions.length + 1}`;
+        sessions.push(session);
+        return fakeChild((frame, emit) => {
+          if (frame.type !== "user") return;
+          const content = (frame.message as { content: string | Array<{ type: string; text?: string }> }).content;
+          prompts.push(typeof content === "string" ? content : content.find(({ type }) => type === "text")?.text ?? "");
+          emit({ type: "system", subtype: "init", session_id: session });
+          emit({ type: "result", subtype: "success", session_id: session });
+        });
+      },
+    },
+    {
+      cli: "Codex",
+      model: "codex:gpt-6.2-sol",
+      spawn: (prompts: string[], sessions: string[]): ChatSpawnFn => () => fakeChild(({ method, params, id }, emit) => {
+        if (method === "initialize") emit({ id, result: {} });
+        if (method === "thread/start") {
+          sessions.push(`thread-${sessions.length + 1}`);
+          emit({ id, result: { thread: { id: sessions.at(-1) } } });
+        }
+        if (method === "turn/start") {
+          const { threadId, input } = params as { threadId: string; input: Array<{ text?: string }> };
+          prompts.push(input[0]?.text ?? "");
+          emit({ id, result: { turn: { id: "turn" } } });
+          emit({ method: "turn/completed", params: { threadId, turn: { id: "turn", status: "completed" } } });
+        }
+      }),
+    },
+  ])("briefs the cleared chat's new session again on $cli, with the project's guide and work list named", async ({ model, spawn }) => {
+    await writeFile(join(alpha, "TECHNICAL-GUIDE.md"), "# Guide\n");
+    await writeFile(join(alpha, "current-work.md"), "# Owed\n");
+    const prompts: string[] = [];
+    const sessions: string[] = [];
+    const chat = new ProjectChat(join(root, "store-clear-briefing"), { spawnCli: spawn(prompts, sessions) });
+    try {
+      await chat.edit(project(), model);
+      const briefing = projectChatBriefing("alpha", alpha);
+      expect(briefing).toContain(`Before anything else, read these: ${join(alpha, "TECHNICAL-GUIDE.md")}, ${join(alpha, "current-work.md")}.`);
+      await say(chat, "first");
+      await say(chat, "second");
+      await chat.edit(project());
+      await say(chat, "third");
+      await say(chat, "fourth");
+      // Told once per CLI session: at the start, and again after the clear, with nothing of the old chat.
+      expect(prompts).toEqual([briefing + "first", "second", briefing + "third", "fourth"]);
+      expect(new Set(sessions).size).toBe(sessions.length);
+      expect(sessions.length).toBeGreaterThanOrEqual(2);
     } finally {
       await chat.dispose();
     }

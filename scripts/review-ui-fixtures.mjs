@@ -435,7 +435,7 @@ const UI_SURVEY = [
   text: status === "failed" ? "File does not exist." : name === "Bash" ? `$ ${arg}` : "",
 }));
 
-/** The conversation Project Chat held before New session, and how the snapshot lists it. */
+/** The conversation Project Chat held before it was cleared, and how the snapshot lists it. */
 const EARLIER_MESSAGES = [
   { id: "e-1", role: "user", text: "Which pages does a shopper pass through between the cart and the receipt?" },
   { id: "e-2", role: "assistant", model: MODELS[0].id, text: "Three: the cart, the order summary and the payment page. The receipt is an email, not a page." },
@@ -443,16 +443,16 @@ const EARLIER_MESSAGES = [
 ];
 const EARLIER_SESSION = { id: "7d1f0c52-3b8e-4a6f-9c1d-2e5a8b4f6071", endedAt: "2026-03-02T16:20:00.000Z", messageCount: EARLIER_MESSAGES.length, model: MODELS[0].id };
 /** Each session's context reading, one per state of the composer's ring: green on the task that opens
- *  first, red on the reviewed task, amber from a CLI's own gauge in Project Chat. Every other session has
- *  none, which is the ring's unknown state. */
+ *  first, amber on the reviewed task, red from a CLI's own gauge in Project Chat, which stands at 83%: a
+ *  chat full enough to be told so. Every other session has none, which is the ring's unknown state. */
 const reading = (used, extra = {}) => ({
   used, window: 200_000, basis: "request", input: 1_200, cacheRead: used - 5_200, cacheWrite: 4_000,
   model: MODELS[0].id, at: ago(4), ...extra,
 });
 const CONTEXT = {
   [TASK_UI]: reading(76_800),
-  [TASK_REVIEWED]: reading(172_400),
-  main: { used: 131_000, window: 200_000, basis: "gauge", model: MODELS[0].id, at: ago(30) },
+  [TASK_REVIEWED]: reading(131_000),
+  main: { used: 166_000, window: 200_000, basis: "gauge", model: MODELS[0].id, at: ago(30) },
 };
 
 const TRANSCRIPTS = {
@@ -890,25 +890,68 @@ export const FIXTURE_STORAGE = {
  * as reconnecting, with everything that needs a live chat disabled. For a state that needs one, the chat
  * streams opened after this call are held open once their fixture lines have been read, as the Bridge's are.
  */
-async function holdChatStreamsOpen(page) {
+async function holdChatStreamsOpen(page, { running = false } = {}) {
   await page.evaluate(`(() => {
     const real = window.fetch;
+    // With "running", each held stream ends on a reply that has started and not finished.
+    let more = ${running ? `[JSON.stringify({ type: "turn", turnId: "fixture-turn", state: "running" }) + "\\n"]` : "[]"};
     window.fetch = async (input, init) => {
       const response = await real(input, init);
       const url = String(typeof input === "string" || input instanceof URL ? input : input.url);
       if (!url.includes("/project-chat/stream") || !response.body) return response;
       const reader = response.body.getReader();
+      const after = [...more];
       const held = new ReadableStream({
         async pull(controller) {
           const { done, value } = await reader.read();
-          if (done) return new Promise(() => {});
-          controller.enqueue(value);
+          if (!done) return controller.enqueue(value);
+          if (after.length) return controller.enqueue(new TextEncoder().encode(after.shift()));
+          return new Promise(() => {});
         },
       });
       return new Response(held, { status: response.status, headers: response.headers });
     };
   })()`);
 }
+
+/**
+ * A Project Chat that is nearly full, measured: the header button's words, the one amber line above the
+ * message box, and Clear chat in the ring's pinned detail. Returns what is wrong, or nothing.
+ */
+const checkFullChat = ({ phone }) => `(() => {
+  const box = (el) => el.getBoundingClientRect();
+  const button = document.querySelector(".project-chat-clear-btn");
+  const label = button.querySelector(".project-chat-clear-btn-label");
+  const words = ${phone} ? "Clear" : "Clear chat";
+  const read = getComputedStyle(button.querySelector(".project-chat-new-btn-rest")).display === "none" ? "Clear" : label.textContent;
+  if (read !== words) return 'the header button reads "' + read + '", not "' + words + '"';
+  if (button.querySelector("svg path").getAttribute("d").startsWith("M8 3.25")) return "the header button still shows a plus";
+  if (${phone} && (box(button).height < 44 || box(button).width < 44)) return "the header button is " + Math.round(box(button).width) + " by " + Math.round(box(button).height) + ", too small for a finger";
+  const header = box(document.querySelector(".project-chat-header"));
+  if (box(button).right > header.right + 1 || box(button).left < header.left) return "the header button leaves the header";
+  const line = document.querySelector("[data-testid='clear-chat-nudge']");
+  const text = line.querySelector("span").textContent;
+  if (text !== "This chat is 83% full. Clear it to start fresh; the conversation is kept.") return 'the line reads "' + text + '"';
+  const composer = box(document.querySelector(".project-chat-bottom .project-chat-composer-card"));
+  if (box(line).bottom > composer.top + 1) return "the line is not above the message box";
+  if (box(line).left < 0 || box(line).right > innerWidth) return "the line is wider than the screen";
+  if (box(line).height > (${phone} ? 72 : 44)) return "the line is " + Math.round(box(line).height) + "px tall: more than a line";
+  if (document.querySelectorAll(".project-chat-bottom > .project-chat-status").length !== 1) return "more than one bar stands above the message box";
+  for (const el of line.querySelectorAll("button")) {
+    if (box(el).right > box(line).right + 1) return "a button of the line is cut off";
+    if (${phone} && box(el).height < 40) return "a button of the line is too small for a finger";
+  }
+  const panel = document.querySelector(".context-ring-panel");
+  const clear = panel.querySelector(".context-ring-clear");
+  if (clear.textContent.trim() !== "Clear chat") return 'the detail offers "' + clear.textContent + '"';
+  const head = box(panel.querySelector("[data-testid='context-ring-headline']"));
+  if (box(clear).top > head.bottom || box(clear).bottom < head.top) return "Clear chat is not beside the share in use";
+  if (box(clear).right > box(panel).right || box(panel).right > innerWidth || box(panel).left < 0 || box(panel).top < 0) return "the detail or its button is cut off";
+  if (${phone} && box(clear).height < 40) return "Clear chat in the detail is too small for a finger";
+  if (!panel.textContent.includes("83% used")) return "the detail does not give the share";
+  if (panel.querySelector("[data-testid='context-ring-task-note']")) return "a Project Chat's detail has the line meant for a task";
+  return "";
+})()`;
 
 /** Selects a task row by its title, the way a person would. */
 /** The size the phone states are captured at. They run in the desktop sweep and the phone sweep, not on a tablet. */
@@ -1805,7 +1848,7 @@ export const SHOTS = [
     async prepare(page) {
       // One session per state of the ring, each read from that session's own reading.
       const ring = (level) => `.project-chat-composer:not([hidden]) .context-ring[data-level='${level}']`;
-      for (const [title, level] of [["Checkout: Cart API", "danger"], ["Project chat", "warn"], ["Wishlist with sharing", "unknown"]]) {
+      for (const [title, level] of [["Checkout: Cart API", "warn"], ["Project chat", "danger"], ["Wishlist with sharing", "unknown"]]) {
         await openTask(page, title);
         await page.waitFor(ring(level));
       }
@@ -1825,6 +1868,10 @@ export const SHOTS = [
         const top = document.elementFromPoint(panel.left + panel.width / 2, panel.top + 12);
         if (!top?.closest(".context-ring-panel")) return "the popover is covered";
         if (!document.querySelector(".context-ring-panel").textContent.includes("38% used")) return "the popover does not give the share";
+        // A task cannot be cleared: no button, and one line on how it gets a fresh session.
+        if (document.querySelector(".context-ring-clear")) return "a task's popover offers Clear chat";
+        if (!document.querySelector("[data-testid='context-ring-task-note']")?.textContent.includes("change its model")) return "a task's popover does not say how it gets a fresh session";
+        if (document.querySelector("[data-testid='clear-chat-nudge']")) return "a task shows the line for a full chat";
       })()`);
       if (fault) throw new Error(`Context ring: ${fault}.`);
     },
@@ -2156,15 +2203,15 @@ export const SHOTS = [
     },
   },
   {
-    // Project Chat after New session: the conversation before it is a folded divider above the current
+    // Project Chat after Clear chat: the conversation before it is a folded divider above the current
     // one, and opens to be read.
     file: "17-new-session-earlier.png",
     storage: { "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
       await openTask(page, "Project chat");
       await page.waitFor(".project-chat-earlier-toggle[aria-expanded='false']");
-      const header = await page.evaluate(`document.querySelector(".project-chat-new-btn").textContent.trim()`);
-      if (header !== "New session") throw new Error(`The header button reads "${header}".`);
+      const header = await page.evaluate(`document.querySelector(".project-chat-clear-btn").textContent.trim()`);
+      if (header !== "Clear chat") throw new Error(`The header button reads "${header}".`);
       await page.click(".project-chat-earlier-toggle");
       await page.waitFor(".project-chat-earlier-body .project-chat-message");
       const read = await page.evaluate(`document.querySelector(".project-chat-earlier-body").textContent`);
@@ -2177,39 +2224,162 @@ export const SHOTS = [
     },
   },
   {
-    // New session asks first, saying what is kept and what the CLI forgets.
+    // Clear chat asks first, saying in plain words what stays and what goes.
     file: "18-new-session-confirm.png",
     storage: { "meridian.theme": "night-circuit", "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");
       await holdChatStreamsOpen(page);
       await openTask(page, "Project chat");
-      await page.waitFor(".project-chat-new-btn:enabled");
-      await page.click(".project-chat-new-btn");
+      await page.waitFor(".project-chat-clear-btn:enabled");
+      await page.click(".project-chat-clear-btn");
       await page.waitFor(".meridian-confirm-dialog");
-      const asked = await page.evaluate(`document.querySelector(".meridian-confirm-detail").textContent`);
-      for (const part of ["archived, not deleted", "empty context", "files and its tasks are not touched"]) {
+      const asked = await page.evaluate(`document.querySelector(".meridian-confirm-dialog").textContent`);
+      for (const part of ["Clear the chat in", "The conversation is kept", "does not remember this chat", "reads the project's guide and work list again", "tasks and the project's files are not touched", "Clear chat"]) {
         if (!asked.includes(part)) throw new Error(`The question does not say "${part}": "${asked}".`);
       }
     },
   },
   {
-    // A task has no New session, in its header or in its right-click menu: its reviews read its one conversation.
+    // A task has no Clear chat, in its header or in its right-click menu: its reviews read its one conversation.
     file: "19-new-session-menu.png",
     storage: { "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");
-      const onTask = await page.evaluate(`document.querySelectorAll(".project-chat-new-btn").length`);
-      if (onTask !== 0) throw new Error("A task's header offers New session.");
+      const onTask = await page.evaluate(`document.querySelectorAll(".project-chat-clear-btn").length`);
+      if (onTask !== 0) throw new Error("A task's header offers Clear chat.");
       await holdChatStreamsOpen(page);
       await openTask(page, "Project chat");
-      await page.waitFor(".project-chat-new-btn:enabled");
+      await page.waitFor(".project-chat-clear-btn:enabled");
       await page.rightClick(".project-chat-message[data-role='assistant'] .project-chat-prose");
       await page.waitFor(".ctx-menu [role='menuitem']");
       const last = await page.evaluate(`[...document.querySelectorAll(".ctx-menu [role='menuitem']")].at(-1).textContent.trim()`);
-      if (last !== "New session…") throw new Error(`The menu ends with "${last}".`);
+      if (last !== "Clear chat…") throw new Error(`The menu ends with "${last}".`);
       const off = await page.evaluate(`[...document.querySelectorAll(".ctx-menu [role='menuitem']")].at(-1).getAttribute("aria-disabled")`);
-      if (off === "true") throw new Error("New session is disabled in the menu of an idle Project Chat.");
+      if (off === "true") throw new Error("Clear chat is disabled in the menu of an idle Project Chat.");
+    },
+  },
+  {
+    // A Project Chat at 83%: one amber line above the message box says so and offers Clear chat, and the
+    // ring's detail has the same button beside the figures. Both run the header's action. The picture is
+    // taken with the detail closed, so the line is in full view.
+    file: "20-clear-chat-full.png",
+    width: 1040,
+    height: 720,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await holdChatStreamsOpen(page);
+      await openTask(page, "Project chat");
+      await page.waitFor("[data-testid='clear-chat-nudge']");
+      await page.click(".project-chat-composer .context-ring");
+      await page.waitFor(".context-ring-panel[data-pinned='true'] .context-ring-clear:enabled");
+      const fault = await page.evaluate(checkFullChat({ phone: false }));
+      if (fault) throw new Error(`Clear chat: ${fault}.`);
+      // The line's button asks the same question as the header's.
+      await page.click("[data-testid='clear-chat-nudge'] .project-chat-pill-btn");
+      await page.waitFor(".meridian-confirm-dialog");
+      const asked = await page.evaluate(`document.querySelector(".meridian-confirm-title").textContent`);
+      if (!asked.startsWith("Clear the chat in")) throw new Error(`The line's button asks "${asked}".`);
+      await page.click(".meridian-confirm-cancel");
+      await page.waitFor(".project-chat-clear-btn:enabled");
+      await page.click(".project-chat-composer .context-ring");
+      await page.waitFor(".project-chat-composer .context-ring[aria-expanded='false']");
+    },
+  },
+  {
+    // The ring's detail in the same chat, pinned open: Clear chat beside the share in use.
+    file: "20a-clear-chat-ring-detail.png",
+    width: 1040,
+    height: 720,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await holdChatStreamsOpen(page);
+      await openTask(page, "Project chat");
+      await page.waitFor("[data-testid='clear-chat-nudge']");
+      await page.click(".project-chat-composer .context-ring");
+      await page.waitFor(".context-ring-panel[data-pinned='true'] .context-ring-clear:enabled");
+      // Its button asks the header's question, and the detail steps aside for it.
+      await page.click(".context-ring-clear");
+      await page.waitFor(".meridian-confirm-dialog");
+      if (await page.evaluate(`Boolean(document.querySelector(".context-ring-panel"))`)) throw new Error("The ring's detail stays open over the question.");
+      await page.click(".meridian-confirm-cancel");
+      await page.waitFor(".project-chat-clear-btn:enabled");
+      await page.click(".project-chat-composer .context-ring");
+      await page.waitFor(".context-ring-panel[data-pinned='true']");
+    },
+  },
+  {
+    // While a reply runs nothing can be cleared, and each place says when it can: the header button in its
+    // own words, the ring's detail under its button, and no amber line at all.
+    file: "21-clear-chat-running.png",
+    width: 1040,
+    height: 720,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await holdChatStreamsOpen(page, { running: true });
+      await openTask(page, "Project chat");
+      await page.waitFor(".project-chat-clear-btn:disabled .project-chat-clear-btn-when");
+      await page.click(".project-chat-composer .context-ring");
+      await page.waitFor(".context-ring-panel[data-pinned='true'] .context-ring-clear:disabled");
+      const fault = await page.evaluate(`(() => {
+        const button = document.querySelector(".project-chat-clear-btn");
+        if (button.textContent !== "Clear chatafter this reply") return 'the header button reads "' + button.textContent + '"';
+        const when = button.querySelector(".project-chat-clear-btn-when").getBoundingClientRect();
+        const header = document.querySelector(".project-chat-header").getBoundingClientRect();
+        if (!when.width || when.right > header.right || when.left < header.left) return "the words on the header button are cut off";
+        if (document.querySelector("[data-testid='clear-chat-nudge']")) return "the amber line shows while a reply runs";
+        const said = document.querySelector("[data-testid='context-ring-clear-when']")?.textContent;
+        if (said !== "Clear chat is available after this reply.") return 'the detail says "' + said + '"';
+      })()`);
+      if (fault) throw new Error(`Clear chat while a reply runs: ${fault}.`);
+    },
+  },
+  {
+    // The same full chat on a phone: the header button reads "Clear" and is a finger wide and tall, the
+    // amber line fits the screen, and the ring's detail has Clear chat under a finger too.
+    file: "22-phone-clear-chat.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await holdChatStreamsOpen(page);
+      await openTask(page, "Project chat");
+      await page.waitFor("[data-testid='clear-chat-nudge']");
+      await onePhonePane(page, ".project-chat-shell");
+      await page.click(".project-chat-composer .context-ring");
+      await page.waitFor(".context-ring-panel[data-pinned='true'] .context-ring-clear:enabled");
+      const fault = await page.evaluate(checkFullChat({ phone: true }));
+      if (fault) throw new Error(`Clear chat on a phone: ${fault}.`);
+      // Closed again for the picture: the line and the header button are what a person meets first.
+      await page.click(".project-chat-composer .context-ring");
+      await page.waitFor(".project-chat-composer .context-ring[aria-expanded='false']");
+    },
+  },
+  {
+    // A phone while a reply runs: the header button still fits, and still says when it comes back.
+    file: "23-phone-clear-chat-running.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await holdChatStreamsOpen(page, { running: true });
+      await openTask(page, "Project chat");
+      await page.waitFor(".project-chat-clear-btn:disabled .project-chat-clear-btn-when");
+      await onePhonePane(page, ".project-chat-shell");
+      const fault = await page.evaluate(`(() => {
+        const box = (el) => el.getBoundingClientRect();
+        const button = document.querySelector(".project-chat-clear-btn");
+        const when = button.querySelector(".project-chat-clear-btn-when");
+        if (when.textContent !== "after this reply" || !box(when).width) return "the header button does not say when it comes back";
+        const header = box(document.querySelector(".project-chat-header"));
+        if (box(button).right > header.right + 1 || box(when).right > box(button).right + 1) return "the header button is cut off";
+        if (document.documentElement.scrollWidth > innerWidth) return "the page scrolls sideways";
+        if (document.querySelector("[data-testid='clear-chat-nudge']")) return "the amber line shows while a reply runs";
+      })()`);
+      if (fault) throw new Error(`Clear chat on a phone while a reply runs: ${fault}.`);
     },
   },
   // The sidebar at its narrowest, in every theme, grouped by status so each group a row can sit in is on

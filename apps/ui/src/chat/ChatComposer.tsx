@@ -10,7 +10,7 @@ import {
 } from "./chatClient";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { ChatModelPicker } from "./ChatModelPicker";
-import { ContextRing } from "./ContextRing";
+import { ContextRing, type ContextRingClearing } from "./ContextRing";
 import { PlanProgressTrack } from "./PlanProgressTrack";
 import { FirstMessageSent, ImageLightbox } from "./TranscriptView";
 import {
@@ -904,6 +904,7 @@ export function ChatComposer({
   model,
   effort,
   context,
+  clearing,
   lightboxOpen,
   fileError,
   textareaRef,
@@ -918,6 +919,8 @@ export function ChatComposer({
 }: {
   /** The open session's context reading (`ContextRing`). */
   context: ProjectChatContextUsage | null | undefined;
+  /** What the ring's detail offers for a full chat: Clear chat in a Project Chat, one line in a task. */
+  clearing?: ContextRingClearing | undefined;
   projectName: string;
   activeProvider: string;
   readOnly: boolean;
@@ -995,7 +998,7 @@ export function ChatComposer({
               />
             )}
             {model && !readOnly && (
-              <ContextRing context={context} model={model} models={models} running={turnId !== null} />
+              <ContextRing context={context} model={model} models={models} running={turnId !== null} clearing={clearing} />
             )}
           </div>
 

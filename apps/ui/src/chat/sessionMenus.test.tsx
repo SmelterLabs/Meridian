@@ -164,22 +164,26 @@ describe("session menu items", () => {
     expect(shape(items(prose, "", { onQuickTask: undefined, onToggleDetails: undefined }))).toEqual(["Copy message"]);
   });
 
-  it("puts a Project Chat's New session last, after its own divider, disabled while a turn runs", () => {
+  it("puts a Project Chat's Clear chat last, after its own divider, disabled while a turn runs", () => {
     const { canvas, prose } = conversation();
-    const onNewSession = vi.fn();
-    const idle = items(canvas, "", { onNewSession });
-    expect(shape(idle)).toEqual(["Quick Task", "Show Details panel", "|", "New session…"]);
-    expect(pick(idle, "New session…").disabled).toBe(false);
-    pick(idle, "New session…").onSelect();
-    expect(onNewSession).toHaveBeenCalledTimes(1);
-    expect(pick(items(canvas, "", { onNewSession, newSessionDisabled: true }), "New session…").disabled).toBe(true);
+    const onClearChat = vi.fn();
+    const idle = items(canvas, "", { onClearChat });
+    expect(shape(idle)).toEqual(["Quick Task", "Show Details panel", "|", "Clear chat…"]);
+    expect(pick(idle, "Clear chat…").disabled).toBe(false);
+    pick(idle, "Clear chat…").onSelect();
+    expect(onClearChat).toHaveBeenCalledTimes(1);
+    expect(pick(idle, "Clear chat…").shortcut).toBeUndefined();
+    const busy = pick(items(canvas, "", { onClearChat, clearChatDisabled: true, clearChatWhen: "after this reply" }), "Clear chat…");
+    expect(busy.disabled).toBe(true);
+    // When it comes back is said on the item itself, in view.
+    expect(busy.shortcut).toBe("after this reply");
     // On a message it still comes last; where there is no such button (a task) there is no item.
-    expect(shape(items(prose, "", { onNewSession })).at(-1)).toBe("New session…");
-    expect(labels(items(canvas))).not.toContain("New session…");
+    expect(shape(items(prose, "", { onClearChat })).at(-1)).toBe("Clear chat…");
+    expect(labels(items(canvas))).not.toContain("Clear chat…");
     // Under a dialog the page is inert, this item included.
     const text = el("p", {}, "Close this task?");
     el("div", { role: "dialog", "aria-modal": "true" }, text);
-    expect(items(text, "", { onNewSession })).toEqual([]);
+    expect(items(text, "", { onClearChat })).toEqual([]);
   });
 
   it("offers only the copy items inside a dialog", () => {

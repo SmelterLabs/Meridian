@@ -6,7 +6,7 @@ import { IconChevron, type ShownImage } from "./chatShared";
 import { MessageRow, ToolActivity, groupTranscript } from "./TranscriptView";
 
 /**
- * The conversations New session set aside, above the current one: one folded divider each, oldest first, so
+ * The conversations Clear chat set aside, above the current one: one folded divider each, oldest first, so
  * the page reads in the order things were said. Opening a divider reads that session from the Bridge and
  * draws it with the transcript's own rows. It is there to read: nothing in it can be sent, resumed or edited,
  * and the CLI's new session knows none of it.

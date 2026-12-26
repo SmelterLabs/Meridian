@@ -16,6 +16,7 @@ import { setAppearance } from "../theme/appearance";
 import { ProjectChat } from "./ProjectChat";
 import type { ChatSession } from "./chatClient";
 import { drafts, SESSION_KEY_PREFIX as SAVED_SESSION_KEY_PREFIX } from "./chatShared";
+import { forgetClearChatNudges } from "./ClearChatNudge";
 
 const fixture = vi.hoisted(() => ({
   mounted: false,
@@ -723,6 +724,7 @@ it("re-engages auto-scroll when clicking the down arrow or manually scrolling ba
 
 const mainTextarea = (node: TestNode) => node.nodeName === "TEXTAREA" && node.attributes.get("class") !== "quick-task-input";
 const byClass = (name: string) => (node: TestNode) => node.attributes.get("class") === name;
+const hasClass = (name: string) => (node: TestNode) => (node.attributes.get("class") ?? "").split(" ").includes(name);
 const byLabel = (label: string) => (node: TestNode) => node.attributes.get("aria-label") === label;
 const byRole = (role: string) => (node: TestNode) => node.attributes.get("role") === role;
 const isImg = (node: TestNode) => node.nodeName === "IMG";
@@ -792,7 +794,7 @@ it("shows a sent image as a thumbnail that opens full size and closes by button,
   expect(chat.dialog()).toBeUndefined();
 });
 
-it("asks in the themed confirm dialog, saying what a new session keeps and what it forgets, before starting one", async () => {
+it("asks in the themed confirm dialog, saying in plain words what clearing keeps and what goes, before clearing", async () => {
   const chat = await mountChat({ mainSession: true });
   const confirmSpy = vi.fn(() => true);
   vi.stubGlobal("confirm", confirmSpy);
@@ -800,18 +802,22 @@ it("asks in the themed confirm dialog, saying what a new session keeps and what 
   vi.mocked(fetch).mockResolvedValue(Response.json({}));
   const newCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/project-chat/new"));
   const ask = () => chat.find((node) => node.attributes.get("role") === "alertdialog");
-  const newButton = chat.find(byClass("project-chat-new-btn"))!;
-  expect(newButton.textContent).toBe("New session");
-  expect(newButton.attributes.get("title")).toBe("Start a new session: archive this conversation and start the CLI with an empty context");
+  const newButton = chat.find(hasClass("project-chat-clear-btn"))!;
+  // "Clear chat" on a desktop; the second word is the part a phone's stylesheet hides, leaving "Clear".
+  expect(newButton.textContent).toBe("Clear chat");
+  expect(newButton.find(byClass("project-chat-new-btn-rest"))!.textContent).toBe(" chat");
+  expect(newButton.attributes.get("aria-label")).toBe("Clear chat");
+  expect(newButton.attributes.get("title")).toBe("Clear chat: keep this conversation to read, and start the assistant fresh");
+  // An eraser, not the plus that opens a new tab.
+  expect(newButton.find((node) => node.nodeName === "PATH")!.attributes.get("d")).not.toBe("M8 3.25v9.5M3.25 8h9.5");
 
   await act(async () => chat.click(newButton));
-  expect(ask()?.find(byClass("meridian-confirm-title"))?.textContent).toBe("Start a new session in Project A?");
+  expect(ask()?.find(byClass("meridian-confirm-title"))?.textContent).toBe("Clear the chat in Project A?");
   const detail = ask()!.find(byClass("meridian-confirm-detail"))!.textContent;
-  expect(detail).toContain("This conversation is archived, not deleted");
-  expect(detail).toContain("earlier session you can open and read");
-  expect(detail).toContain("The CLI starts again with an empty context");
-  expect(detail).toContain("The project's files and its tasks are not touched.");
-  expect(ask()!.find(byClass("meridian-confirm-ok"))!.textContent).toBe("Start new session");
+  expect(detail).toContain("The conversation is kept. It stays at the top of this chat, folded, for you to open and read.");
+  expect(detail).toContain("The assistant starts fresh: it does not remember this chat, and it reads the project's guide and work list again.");
+  expect(detail).toContain("Your tasks and the project's files are not touched.");
+  expect(ask()!.find(byClass("meridian-confirm-ok"))!.textContent).toBe("Clear chat");
   await act(async () => chat.click(ask()!.find(byClass("meridian-confirm-cancel"))!));
   expect(ask()).toBeUndefined();
   expect(newCalls()).toHaveLength(0);
@@ -823,24 +829,29 @@ it("asks in the themed confirm dialog, saying what a new session keeps and what 
   expect(confirmSpy).not.toHaveBeenCalled();
 });
 
-it("keeps New session disabled while a turn is running or waiting for approval, and starts an empty chat unasked", async () => {
+it("keeps Clear chat disabled while a turn is running or waiting for approval, saying on the button when it comes back, and clears an empty chat unasked", async () => {
   const chat = await mountChat({ mainSession: true });
   vi.mocked(fetch).mockResolvedValue(Response.json({ ok: true }));
   const newCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/project-chat/new"));
-  const button = () => chat.find(byClass("project-chat-new-btn"))!;
+  const button = () => chat.find(hasClass("project-chat-clear-btn"))!;
   const said = [{ id: "hello", role: "user" as const, text: "Hello" }];
 
   await chat.emit({ ...snapshot, turnId: "turn-1", messages: said });
   expect(button().disabled).toBe(true);
-  expect(button().attributes.get("title")).toBe("A new session can start once this turn ends");
+  // In view, not only in the tooltip.
+  expect(button().find(byClass("project-chat-clear-btn-when"))!.textContent).toBe("after this reply");
+  expect(button().attributes.get("aria-label")).toBe("Clear chat (available after this reply)");
+  expect(button().attributes.get("title")).toBe("Clear chat is available after this reply");
   await act(async () => chat.click(button()));
   expect(chat.find((node) => node.attributes.get("role") === "alertdialog")).toBeUndefined();
   expect(newCalls()).toHaveLength(0);
 
   await chat.emit({ type: "turn", turnId: "turn-1", state: "finished" });
   expect(button().disabled).toBe(false);
+  expect(button().find(byClass("project-chat-clear-btn-when"))).toBeUndefined();
   await chat.emit({ ...snapshot, turnId: null, messages: said, permission: { id: "p", title: "Allow?", options: [] } });
   expect(button().disabled).toBe(true);
+  expect(button().textContent).toBe("Clear chatafter this reply");
 
   // An empty conversation has nothing to archive: no question is asked.
   await chat.emit({ ...snapshot, turnId: null, messages: [] });
@@ -848,6 +859,124 @@ it("keeps New session disabled while a turn is running or waiting for approval, 
   await act(async () => chat.click(button()));
   expect(chat.find((node) => node.attributes.get("role") === "alertdialog")).toBeUndefined();
   expect(newCalls()).toHaveLength(1);
+});
+
+const contextAt = (percent: number) => ({
+  used: percent * 2_000, window: 200_000, basis: "gauge" as const, model: "codex:gpt", at: "2026-01-01T00:00:00.000Z",
+});
+
+it("runs the one Clear chat action, with its confirmation, from the header, the right-click menu, the ring's detail and the amber line", async () => {
+  forgetClearChatNudges();
+  const chat = await mountMainWorkspace();
+  const said = [{ id: "hello", role: "user" as const, text: "Hello" }];
+  const full = () => chat.emitMain({ ...snapshot, turnId: null, models: [{ id: "codex:gpt", label: "Codex · GPT" }], messages: said, context: contextAt(83) });
+  await full();
+  const newCalls = () => chat.requests.filter(({ url }) => url.endsWith("/project-chat/new"));
+  const ask = () => chat.find((node) => node.attributes.get("role") === "alertdialog");
+  const byTestId = (id: string) => (node: TestNode) => node.attributes.get("data-testid") === id;
+  const isButton = (text: string) => (node: TestNode) => node.nodeName === "BUTTON" && node.textContent === text;
+
+  const entries: Array<() => Promise<unknown> | void> = [
+    () => chat.click(chat.find(hasClass("project-chat-clear-btn"))!),
+    async () => {
+      const shell = chat.find(byClass("project-chat-shell"))!;
+      await chat.fire(shell, "onContextMenu", { target: shell.find(byLabel("Conversation"))!, button: 2, clientX: 10, clientY: 10 });
+      const item = chat.find((node) => node.attributes.get("role") === "menuitem" && node.textContent === "Clear chat…")!;
+      expect(item.attributes.get("aria-disabled")).toBeUndefined();
+      return chat.click(item);
+    },
+    async () => {
+      await chat.click(chat.find(byTestId("context-ring"))!);
+      const inDetail = chat.find(byTestId("context-ring-clear"))!;
+      expect(inDetail.textContent).toBe("Clear chat");
+      expect(chat.find(byTestId("context-ring-headline"))!.textContent).toBe("83% used");
+      await chat.click(inDetail);
+      // The detail steps aside for the question.
+      expect(chat.find(byTestId("context-ring-panel"))).toBeUndefined();
+    },
+    () => chat.click(chat.find(byTestId("clear-chat-nudge"))!.find(isButton("Clear chat"))!),
+  ];
+  for (const [index, enter] of entries.entries()) {
+    await enter();
+    // The same question each time, and nothing is cleared until it is answered.
+    expect(ask()?.find(byClass("meridian-confirm-title"))?.textContent).toBe("Clear the chat in Project A?");
+    expect(newCalls()).toHaveLength(index);
+    await act(async () => chat.click(ask()!.find(byClass("meridian-confirm-ok"))!));
+    expect(ask()).toBeUndefined();
+    expect(newCalls()).toHaveLength(index + 1);
+    expect(newCalls().at(-1)!.body).toMatchObject({ project: "project-a" });
+    // The chat fills again, for the next way in.
+    await chat.tickPoll();
+    await full();
+  }
+
+  // The cleared chat: no reading, so an empty ring, no percent anywhere and no amber line.
+  await chat.emitMain({ ...snapshot, turnId: null, messages: [], context: null, earlier: [{ id: "e-1", endedAt: "2026-03-04T15:42:00.000Z", messageCount: 1 }] });
+  expect(chat.find(byTestId("context-ring"))!.attributes.get("data-level")).toBe("unknown");
+  expect(chat.find(byTestId("context-ring"))!.attributes.get("data-percent")).toBe("");
+  expect(chat.find(byTestId("clear-chat-nudge"))).toBeUndefined();
+});
+
+it("suggests clearing once a Project Chat passes 75%, again at 90% after a dismissal, never while a reply runs, and anew after a clear", async () => {
+  forgetClearChatNudges();
+  const chat = await mountChat({ mainSession: true });
+  vi.mocked(fetch).mockResolvedValue(Response.json({}));
+  const said = [{ id: "hello", role: "user" as const, text: "Hello" }];
+  const line = () => chat.find((node) => node.attributes.get("data-testid") === "clear-chat-nudge");
+  const at = (percent: number, patch: Partial<typeof snapshot> = {}) =>
+    chat.emit({ ...snapshot, turnId: null, messages: said, context: contextAt(percent), ...patch });
+
+  await at(74);
+  expect(line()).toBeUndefined();
+  await at(75);
+  expect(line()!.find((node) => node.nodeName === "SPAN")!.textContent)
+    .toBe("This chat is 75% full. Clear it to start fresh; the conversation is kept.");
+  expect(line()!.attributes.get("role")).toBe("status");
+  await at(78);
+  expect(line()!.textContent).toContain("This chat is 78% full.");
+
+  // Never while a reply is running or an approval is asked; it is back when the reply ends.
+  await at(78, { turnId: "turn-1" });
+  expect(line()).toBeUndefined();
+  await at(78, { permission: { id: "p", title: "Allow?", options: [] } });
+  expect(line()).toBeUndefined();
+  await at(78);
+  expect(line()).toBeDefined();
+
+  // Dismissed: gone for this session of the chat, whatever the reading does below 90%.
+  await chat.click(line()!.find(byLabel("Dismiss"))!);
+  expect(line()).toBeUndefined();
+  await at(60);
+  await at(89);
+  expect(line()).toBeUndefined();
+  // Once more at 90%, and dismissing that is final for the session.
+  await at(90);
+  expect(line()!.textContent).toContain("This chat is 90% full.");
+  await chat.click(line()!.find(byLabel("Dismiss"))!);
+  await at(99);
+  expect(line()).toBeUndefined();
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/project-chat/new"))).toHaveLength(0);
+
+  // A cleared chat is a new session of the chat: it is suggested again when that one fills.
+  const earlier = [{ id: "e-1", endedAt: "2026-03-04T15:42:00.000Z", messageCount: 1 }];
+  await at(40, { earlier });
+  expect(line()).toBeUndefined();
+  await at(76, { earlier });
+  expect(line()!.textContent).toContain("This chat is 76% full.");
+});
+
+it("offers a task no Clear chat anywhere: its ring's detail says in one line how a task gets a fresh session", async () => {
+  forgetClearChatNudges();
+  const chat = await mountChat();
+  await chat.emit({ ...snapshot, turnId: null, messages: [{ id: "hello", role: "user", text: "Hello" }], context: contextAt(83) });
+  const byTestId = (id: string) => (node: TestNode) => node.attributes.get("data-testid") === id;
+  expect(chat.find(hasClass("project-chat-clear-btn"))).toBeUndefined();
+  expect(chat.find(byTestId("clear-chat-nudge"))).toBeUndefined();
+  await chat.click(chat.find(byTestId("context-ring"))!);
+  expect(chat.find(byTestId("context-ring-headline"))!.textContent).toBe("83% used");
+  expect(chat.find(byTestId("context-ring-clear"))).toBeUndefined();
+  expect(chat.find(byTestId("context-ring-task-note"))!.textContent)
+    .toBe("A task keeps one conversation. For a fresh session, change its model.");
 });
 
 it("lists a chat's earlier sessions above the conversation and reads one from the Bridge when it is opened", async () => {
@@ -1394,6 +1523,7 @@ async function mountMainWorkspace(opts: {
     window,
     fire,
     setSessions: (next: Array<Record<string, unknown>>) => { liveSessions = next; },
+    emitMain: (event: object) => act(async () => { writer.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n")); }),
     emitTask: (event: object) => act(async () => { taskWriter.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n")); }),
     emitReview: (event: object) => act(async () => { reviewWriter.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n")); }),
     tickPoll: () => act(async () => { await vi.advanceTimersByTimeAsync(4000); }),
@@ -1661,11 +1791,11 @@ it("keeps PR controls in the right-side Pull Request rail, not above the compose
   expect(badge?.textContent).toBe("!");
   expect(chat.find((node) => node.attributes.get("class") === "project-chat-task-stand" && node.textContent.includes("conflict"))?.textContent).toBe("PR #42 · conflict");
 
-  // Project Chat offers New session; a task does not, because its reviews read its one conversation.
-  expect(chat.find(byClass("project-chat-new-btn"))?.textContent).toBe("New session");
+  // Project Chat offers Clear chat; a task does not, because its reviews read its one conversation.
+  expect(chat.find(hasClass("project-chat-clear-btn"))?.textContent).toBe("Clear chat");
   // Open the task: no Ship & Merge bar above the composer.
   await chat.click(chat.find((node) => node.attributes.get("class") === "project-chat-session" && node.textContent.includes("Fix rail"))!);
-  expect(chat.find(byClass("project-chat-new-btn"))).toBeUndefined();
+  expect(chat.find(hasClass("project-chat-clear-btn"))).toBeUndefined();
   const isButton = (text: string) => (node: TestNode) =>
     node.nodeName === "BUTTON" && node.textContent === text;
   expect(chat.find(isButton("Ship & Merge"))).toBeUndefined();
@@ -4614,7 +4744,7 @@ it("renders merged-but-unlanded tasks as read-only with local-copy note in Lande
   // Composer is hidden and New button is hidden for merged-but-unlanded task.
   const composerForm = chat.find(byClass("project-chat-composer"));
   expect(composerForm?.attributes.has("hidden")).toBe(true);
-  expect(chat.find(byClass("project-chat-new-btn"))).toBeUndefined();
+  expect(chat.find(hasClass("project-chat-clear-btn"))).toBeUndefined();
 
   // LandedFooter shows merged PR link, read-only status, and local-copy removal note.
   const footer = chat.find(byClass("project-chat-landed-footer"));

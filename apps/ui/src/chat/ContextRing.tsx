@@ -2,8 +2,10 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Poin
 import { createPortal } from "react-dom";
 import type { ProjectChatContextUsage, ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import { providerName } from "./ChatModelPicker";
+import { IconClearChat } from "./chatShared";
 import {
-  CONTEXT_POPOVER_WIDTH, contextArc, describeContextUsage, placeContextPopover, type ContextPopoverPlace,
+  CONTEXT_POPOVER_WIDTH, TASK_FRESH_SESSION, contextArc, describeContextUsage, placeContextPopover,
+  type ContextPopoverPlace,
 } from "./contextUsage";
 import { modelRows } from "./modelPicker";
 
@@ -17,8 +19,23 @@ import { modelRows } from "./modelPicker";
  * screen has no hover, so there the tap is the way in.
  *
  * Everything is derived from the props. The ring starts no request and runs no timer.
+ *
+ * The detail is also where a person looks when the chat is full, so it says what can be done about it: in a
+ * Project Chat a Clear chat button beside the figures, which runs the chat's own action; in a task, which
+ * cannot be cleared, one line on how a task gets a fresh session.
  */
-export function ContextRing({ context, model, models, running = false }: {
+export type ContextRingClearing =
+  | {
+    kind: "project";
+    /** The chat's one Clear chat action, confirmation included. */
+    onClear: () => void;
+    disabled: boolean;
+    /** When a disabled button comes back: "after this reply". */
+    when?: string | undefined;
+  }
+  | { kind: "task" };
+
+export function ContextRing({ context, model, models, running = false, clearing }: {
   /** The open session's reading: `null` when its CLI has reported none, `undefined` from an older Bridge. */
   context: ProjectChatContextUsage | null | undefined;
   /** `<provider>:<modelId>` the session is set to. */
@@ -26,6 +43,8 @@ export function ContextRing({ context, model, models, running = false }: {
   models: readonly ProjectChatModel[];
   /** A reply is in progress. */
   running?: boolean;
+  /** What the detail offers for a full chat. Absent: nothing. */
+  clearing?: ContextRingClearing | undefined;
 }) {
   const names = useMemo(() => {
     const byId = new Map<string, string>();
@@ -167,9 +186,28 @@ export function ContextRing({ context, model, models, running = false }: {
         >
           <div className="context-ring-body" style={{ maxHeight: place.maxHeight }}>
             <p className="context-ring-title">Context window</p>
-            <p className="context-ring-headline" data-testid="context-ring-headline">
-              <span className="context-ring-dot" aria-hidden="true" />{view.headline}
-            </p>
+            <div className="context-ring-top">
+              <p className="context-ring-headline" data-testid="context-ring-headline">
+                <span className="context-ring-dot" aria-hidden="true" />{view.headline}
+              </p>
+              {clearing?.kind === "project" && (
+                <button
+                  type="button"
+                  className="project-chat-pill-btn context-ring-clear"
+                  data-testid="context-ring-clear"
+                  disabled={clearing.disabled}
+                  onClick={() => {
+                    // The question that follows takes the screen; the detail steps aside for it.
+                    setPinned(false);
+                    setDismissed(true);
+                    clearing.onClear();
+                  }}
+                >
+                  <IconClearChat />
+                  Clear chat
+                </button>
+              )}
+            </div>
             {view.rows.length > 0 && (
               <dl className="context-ring-rows">
                 {view.rows.map((row) => (
@@ -179,6 +217,12 @@ export function ContextRing({ context, model, models, running = false }: {
                   </div>
                 ))}
               </dl>
+            )}
+            {clearing?.kind === "project" && clearing.disabled && clearing.when && (
+              <p className="context-ring-note" data-testid="context-ring-clear-when">Clear chat is available {clearing.when}.</p>
+            )}
+            {clearing?.kind === "task" && (
+              <p className="context-ring-note" data-testid="context-ring-task-note">{TASK_FRESH_SESSION}</p>
             )}
             {view.notes.map((note) => <p key={note} className="context-ring-note">{note}</p>)}
           </div>
