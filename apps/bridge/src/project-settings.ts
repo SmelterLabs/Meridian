@@ -2,7 +2,6 @@ import { automationInputError, readStoredAutomation } from "../../../shared/auto
 import type { AutomationOverrides } from "../../../shared/contracts/automation.js";
 import type { ProjectLaunchDefaults, ProjectSettings } from "../../../shared/contracts/project-settings.js";
 import type { ProjectChatModel } from "../../../shared/contracts/project-chat.js";
-import type { AccountManager } from "./account-types.js";
 import type { ModelFleet } from "./model-fleet.js";
 import type { ModelFleetSnapshot } from "./model-fleet-types.js";
 import { DEFAULT_CLAUDE_MODEL, effortOptionsForModel, MODEL_DEFAULTS_BASELINE, SELECTABLE_MODELS } from "./model-defaults-policy.js";
@@ -94,25 +93,23 @@ function launch(value: unknown, fleet?: ModelFleetSnapshot, validateSelection = 
   return result;
 }
 
-const keys = ["reviewInstructions", "reviewLane", "task", "projectChat", "accounts", "baseBranch",
+const keys = ["reviewInstructions", "reviewLane", "task", "projectChat", "baseBranch",
   "gateCommand", "previewCommand", "terminalShell", "automation"];
+
+// A project once had its own account per provider. There is one account choice for all of Meridian now
+// (Settings → Accounts), so a saved `accounts` value is never read, whatever its shape, and is left out of
+// the row the next time it is written. A page loaded before the change may still send the key: it is
+// dropped from the request too, so its Reset and its other saves go on working.
+const RETIRED_KEY = "accounts";
 
 function decode(raw: Record<string, unknown>, patch: Record<string, unknown> = {}, fleet?: ModelFleetSnapshot): ProjectSettings {
   const values = merge(raw, patch);
   const result: ProjectSettings = {};
-  for (const field of ["task", "projectChat", "accounts"] as const) {
+  for (const field of ["task", "projectChat"] as const) {
     if (values[field] === undefined) continue;
     const nested = merge(object(raw[field] ?? {}), object(patch[field] ?? {}));
     if (!Object.keys(nested).length) continue;
-    if (field === "accounts") {
-      for (const [provider, id] of Object.entries(nested)) {
-        check(isChatProvider(provider) && typeof id === "string" && id.length > 0 && id.length <= 256,
-          "Invalid account selection.");
-      }
-      result.accounts = nested as Record<string, string>;
-    } else {
-      result[field] = launch(nested, fleet, patch[field] !== undefined);
-    }
+    result[field] = launch(nested, fleet, patch[field] !== undefined);
   }
   if (values.automation !== undefined) {
     // Per key, like the launch defaults: a patch changes the keys it names and null inherits again.
@@ -152,8 +149,8 @@ function decode(raw: Record<string, unknown>, patch: Record<string, unknown> = {
 }
 
 // A corrupt preference must not prevent opening Chat or resetting the project.
-// Recover independent saved fields, including each account separately. Incoming
-// patches still go through strict validation as a single atomic change.
+// Recover independent saved fields. Incoming patches still go through strict
+// validation as a single atomic change.
 function overrides(row: ProjectRegistryRow): ProjectSettings {
   const raw = row.project_settings;
   const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
@@ -178,14 +175,7 @@ function overrides(row: ProjectRegistryRow): ProjectSettings {
   }
   for (const field of keys) {
     const value = fields[field];
-    if (value == null) continue;
-    if (field === "accounts" && typeof value === "object" && !Array.isArray(value)) {
-      for (const [provider, id] of Object.entries(value)) {
-        recover(field, { ...saved.accounts, [provider]: id });
-      }
-    } else {
-      recover(field, value);
-    }
+    if (value != null) recover(field, value);
   }
   return saved;
 }
@@ -195,20 +185,12 @@ export async function readProjectSettings(path: string | undefined, key: string)
 }
 
 export async function patchProjectSettings(
-  writer: RegistryWriter, key: string, body: unknown, accounts: Pick<AccountManager, "getAccounts">,
-  modelFleet?: Pick<ModelFleet, "snapshot"> | null,
+  writer: RegistryWriter, key: string, body: unknown, modelFleet?: Pick<ModelFleet, "snapshot"> | null,
 ): Promise<ProjectSettings> {
-  const patch = object(body, keys);
+  const { [RETIRED_KEY]: _retired, ...sent } = object(body);
+  const patch = object(sent, keys);
   for (const field of ["task", "projectChat"] as const) {
     if (patch[field] != null) object(patch[field], ["cli", "model", "effort"]);
-  }
-  if (patch.accounts != null) {
-    const selections = object(patch.accounts);
-    const inventory = Object.values(selections).some(id => id !== null) ? await accounts.getAccounts() : [];
-    for (const [provider, id] of Object.entries(selections)) {
-      check(isChatProvider(provider) && (id === null || inventory.some(a => a.provider === provider && a.id === id && a.state !== "disabled")),
-        "Choose an available account for this provider.");
-    }
   }
   const fleet = patch.task || patch.projectChat ? await modelFleet?.snapshot() : undefined;
   return writer.rmw(list => {

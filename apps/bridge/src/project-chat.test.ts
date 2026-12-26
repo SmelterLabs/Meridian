@@ -818,7 +818,7 @@ describe("project settings", () => {
 
   it("merges concurrent changes under the registry lock, preserves siblings and resets individual fields", async () => {
     expect(await (await settings()).json()).toEqual({});
-    const first = { task: { cli: "codex", effort: "high" }, accounts: { claude: alternateClaude }, reviewLane: "deep" };
+    const first = { task: { cli: "codex", effort: "high" }, reviewLane: "deep" };
     const second = { gateCommand: "pnpm test", previewCommand: "pnpm dev", terminalShell: "pwsh" };
     const changes = await Promise.all([settings(first), settings(second)]);
     expect(changes.map(r => r.status)).toEqual([200, 200]);
@@ -827,7 +827,7 @@ describe("project settings", () => {
     const rows = JSON.parse(await readFile(join(root, "registry.json"), "utf8"));
     expect(rows[0]).toMatchObject({ preview_command: "pnpm dev", folder: alpha });
     expect(rows[1]).toEqual({ key: "beta", folder: beta });
-    expect(await (await settings({ accounts: { claude: null }, task: { effort: null }, reviewLane: null })).json())
+    expect(await (await settings({ task: { effort: null }, reviewLane: null })).json())
       .toEqual({ task: { cli: "codex" }, ...second });
     expect(await (await settings({ gateCommand: null, previewCommand: null, terminalShell: null, task: null })).json()).toEqual({});
     expect(JSON.parse(await readFile(join(root, "registry.json"), "utf8"))[0]).toEqual({ key: "alpha", folder: alpha });
@@ -843,7 +843,6 @@ describe("project settings", () => {
       { reviewLane: "slow" }, { reviewInstructions: { mode: "append", text: "x".repeat(16001) } },
       { task: { cli: "claude", model: "codex:gpt-6.2-sol" } }, { task: { model: "claude:unknown" } },
       { projectChat: { cli: "unknown" } }, { task: { effort: "extreme" } }, { task: { unknown: null } },
-      { accounts: { claude: "codex_personal" } }, { accounts: { codex: "missing" } },
       { baseBranch: "-b" }, { baseBranch: "bad..name" }, { baseBranch: "main:feature" },
       { previewCommand: "start\nnext" }, { terminalShell: "anything" }, { extra: 1 },
     ]) {
@@ -920,7 +919,7 @@ describe("project settings", () => {
     expect((await post("session/close", { session: session.id })).status).toBe(200);
   }, 15000);
 
-  it("rebinds an idle chat on project account changes without resuming across homes", async () => {
+  it("never reads a project account: saved pins and stale requests leave chat on the global account", async () => {
     const launches: Parameters<ChatSpawnFn>[0][] = [];
     syntheticSpawn = req => {
       launches.push(req);
@@ -930,28 +929,23 @@ describe("project settings", () => {
         emit({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "thread-" + launches.length });
       });
     };
-    await settings({ projectChat: { effort: "low" } });
+    const path = join(root, "registry.json");
+    const rows = JSON.parse(await readFile(path, "utf8"));
+    // Saved by an earlier version: one pin to a real account, one to an account with no home.
+    rows[0].project_settings = { accounts: { claude: alternateClaude, codex: unboundCodex } };
+    await writeFile(path, JSON.stringify(rows));
+    expect(await (await settings()).json()).toEqual({});
     const stream = await connect();
-    for (const [account, home] of [[null, claudeHome], [alternateClaude, join(root, "alternate-home")], [null, claudeHome]] as const) {
-      expect((await settings({ accounts: { claude: account } })).status).toBe(200);
+    for (const stale of [undefined, { accounts: { claude: alternateClaude } }]) {
+      if (stale) expect(await (await settings({ ...stale, projectChat: { effort: "low" } })).json()).toEqual({ projectChat: { effort: "low" } });
       await post("send", { text: "env", attachments: [] });
       await stream.until("turn", ({ state }) => state === "finished");
-      expect(launches.at(-1)?.resumeId).toBeUndefined();
-      expect(launches.at(-1)?.effort).toBe("low");
-      expect(launches.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(home);
-      const index = JSON.parse(await readFile(join(root, "project-chat.json"), "utf8"));
-      expect(index.alpha.accountId).toBe(account ?? "claude_personal");
+      expect(launches.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(claudeHome);
+      expect(JSON.parse(await readFile(join(root, "project-chat.json"), "utf8")).alpha.accountId).toBe("claude_personal");
     }
-    expect(launches).toHaveLength(3);
-  });
-
-  it("refuses a selected account with no home instead of launching the global primary", async () => {
-    expect((await settings({ accounts: { codex: unboundCodex }, projectChat: { cli: "codex" } })).status).toBe(200);
-    const response = await fetch(base + "/stream?project=alpha", { headers });
-    expect(response.status).toBe(409);
-    expect(spawns).toHaveLength(0);
-    await settings({ accounts: { codex: null } });
-    expect((await connect()).first.model).toBe("codex:gpt-6.2-sol");
+    // The same account both times, so the second turn went to the CLI session the first one started.
+    expect(launches).toHaveLength(1);
+    expect(JSON.parse(await readFile(path, "utf8"))[0]).toEqual({ key: "alpha", folder: alpha, project_settings: { projectChat: { effort: "low" } } });
   });
 
   it("resolves review lane, instructions and reviewer account at run time", async () => {
@@ -985,13 +979,12 @@ describe("project settings", () => {
       await vi.waitFor(async () => expect((await snapshot()).latest?.status).toBe("completed"), { timeout: 10000 });
       return (await snapshot()).latest!;
     };
-    expect((await settings({ reviewLane: "deep", reviewInstructions: { mode: "append", text: "Local rule" },
-      accounts: { claude: alternateClaude } })).status).toBe(200);
+    expect((await settings({ reviewLane: "deep", reviewInstructions: { mode: "append", text: "Local rule" } })).status).toBe(200);
     expect(await snapshot()).toMatchObject({ lane: "deep", laneOverride: null });
     expect(await review()).toMatchObject({ lane: "deep", effort: "deep" });
     expect(prompts[0]).toContain("Global rule\\n\\nLocal rule");
-    expect(homes[0]).toBe(join(root, "alternate-home"));
-    await settings({ reviewInstructions: { mode: "override", text: "Only rule" }, accounts: null });
+    expect(homes[0]).toBe(claudeHome);
+    await settings({ reviewInstructions: { mode: "override", text: "Only rule" } });
     await post("review/lane", { session, lane: "standard" });
     expect((await review()).lane).toBe("standard");
     expect(prompts[1]).toContain("Only rule");
@@ -1005,12 +998,10 @@ describe("project settings", () => {
     await review();
     expect(prompts[2]).toContain("Global rule");
     expect(prompts[2]).not.toContain("Only rule");
-    await settings({ accounts: { claude: alternateClaude } });
     const reviewId = (await snapshot()).latest!.id;
     expect((await post("review/reply", { session, reviewId, text: "Explain the verdict." })).status).toBe(200);
     await vi.waitFor(async () => expect((await snapshot()).latest?.followUpRunning).toBeFalsy(), { timeout: 10000 });
-    expect(homes[3]).toBe(join(root, "alternate-home"));
-    expect(resumes[3]).toBeUndefined();
+    expect(homes[3]).toBe(claudeHome);
   }, 45000);
 });
 

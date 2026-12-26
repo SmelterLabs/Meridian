@@ -2138,6 +2138,25 @@ export const SHOTS = [
     },
   },
   {
+    // A project has no account of its own: its settings offer no Accounts category, and say where the one choice is made.
+    file: "38-settings-project-no-accounts.png",
+    async prepare(page) {
+      resetAutomation();
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='projects']");
+      await page.evaluate(`[...document.querySelectorAll(".settings-project-row")].find((el) => el.textContent.includes("Orchard")).querySelector("button, [role='button']")?.click() ?? [...document.querySelectorAll(".settings-project-row")].find((el) => el.textContent.includes("Orchard")).click()`);
+      await page.waitFor(".project-defaults .pd-nav");
+      const categories = await page.evaluate(`[...document.querySelectorAll(".pd-nav button")].map((el) => el.textContent).join(" | ")`);
+      if (categories !== "Review | Automation | Models | Workspace") throw new Error(`A project's settings offer "${categories}".`);
+      await page.evaluate(`[...document.querySelectorAll(".pd-nav button")].find((el) => el.textContent === "Models").click()`);
+      await page.waitFor(".project-defaults .pd-launch");
+      const said = await page.evaluate(`document.querySelector(".project-defaults").textContent`);
+      if (!said.includes("Every project runs on the account chosen in Settings → Accounts.")) throw new Error("The Models category does not say where the account is chosen.");
+    },
+  },
+  {
     // A review that ended while the task was working again: its result is kept and out of date, said once;
     // the chat said beforehand what the review would cover; and every button that is off says why beside it.
     file: "44-review-task-moved-on.png",

@@ -62,7 +62,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Review the full path before confirming **Delete repo from disk…** to permanently delete the entire repository folder and its linked Git worktrees ([confirmation](apps/ui/src/mc/projectActions.tsx)).
 - Start a new installation on an empty workspace: the Bridge creates the empty project list on its first start, and only then ([rule](TECHNICAL-GUIDE.md#architecture), [tests](apps/bridge/src/project-registry.test.ts)).
 - Serialize project registry changes, back up the prior list and report invalid state.
-- Select a row in Settings → Projects to compare inherited and overridden [project defaults](TECHNICAL-GUIDE.md#project-defaults). Choose review instructions and lane, separate task and Project Chat models, CLIs and effort, provider accounts, base branch, verification and preview commands, and terminal shell. Save individual edits or reset the whole project to global defaults in one click ([panel tests](apps/ui/src/settings/ProjectDefaults.test.tsx), [Bridge API](shared/contracts/project-settings.d.ts)).
+- Select a row in Settings → Projects to compare inherited and overridden [project defaults](TECHNICAL-GUIDE.md#project-defaults). Choose review instructions and lane, separate task and Project Chat models, CLIs and effort, base branch, verification and preview commands, and terminal shell. Save individual edits or reset the whole project to global defaults in one click ([panel tests](apps/ui/src/settings/ProjectDefaults.test.tsx), [Bridge API](shared/contracts/project-settings.d.ts)).
 - Set, change or clear a project's [preview command](TECHNICAL-GUIDE.md#architecture) in Settings → Projects ([field test](apps/ui/src/settings/ProjectsSettings.test.tsx), [route test](apps/bridge/src/registry-routes.test.ts)).
 
 ## Chat and steer work
@@ -214,6 +214,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 [Providers](docs/providers.md) · [Accounts](apps/ui/src/settings/AccountSettings.tsx) · [Fleet](apps/ui/src/fleet/FleetPanel.tsx)
 
 - Add, rename, remove, sign in and verify Claude and Codex accounts in **Settings → Accounts**. Removal identifies terminal profiles that must switch accounts first.
+- One account choice per provider serves every project: chats, tasks, plan steps, reviewers and the quick planner all run on the account selected in Settings → Accounts, and a project cannot set its own ([rule](TECHNICAL-GUIDE.md#project-defaults), [tests](apps/bridge/src/project-chat-accounts.test.ts)).
 - Choose a primary and order verified fallbacks for automatic failover at launch. Usage-limit failures on turns and plan steps mark the capped account exhausted and post a switch notice without auto-retrying. Keep other accounts available for manual selection.
 - Check installation and saved sign-ins for OpenCode, Grok, Antigravity and Muse, and see each CLI’s sign-in command.
 - Inspect the GitHub CLI connection under **Accounts → Integrations** and rescan after sign-in.

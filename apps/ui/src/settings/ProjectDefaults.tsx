@@ -10,29 +10,28 @@ import { getReviewSettings } from "../transport/review";
 import { AUTOMATION_DEFAULTS, readGlobalAutomation } from "../../../../shared/automation-settings.js";
 import type { AutomationSettings } from "../../../../shared/contracts/automation";
 import { AutomationCautions, AutomationControls } from "../automation/AutomationControls";
-import { loadAccountServiceTruth, type AccountServiceTruth } from "./accountClient";
 import { effortLabel, supportsChatEffortPicker } from "./effortOptions";
 import { harnessDisplayName } from "./harnessDisplayName";
 import { setSettingsLeaveGuard, type SettingsLeaveGuard } from "./settingsStore";
 import { SHELL_LABELS } from "../mc/projectModel";
 import "./projectDefaults.css";
 
-const sections = ["Review", "Automation", "Models", "Accounts", "Workspace"] as const;
+const sections = ["Review", "Automation", "Models", "Workspace"] as const;
 type Section = typeof sections[number];
 
 const resetAll: ProjectSettingsPatch = {
-  task: null, projectChat: null, accounts: null, automation: null, reviewInstructions: null, reviewLane: null,
+  task: null, projectChat: null, automation: null, reviewInstructions: null, reviewLane: null,
   baseBranch: null, gateCommand: null, previewCommand: null, terminalShell: null,
 };
 
-// Only submit edited fields. Another window may have changed a different provider or launch preference.
+// Only submit edited fields. Another window may have changed a different launch preference.
 function projectChanges(saved: ProjectSettings, draft: ProjectSettings): ProjectSettingsPatch {
   const patch: ProjectSettingsPatch = {};
   for (const key of ["reviewLane", "reviewInstructions", "baseBranch", "gateCommand", "previewCommand", "terminalShell"] as const) {
     const next = key === "gateCommand" || key === "previewCommand" ? draft[key]?.trim() || undefined : draft[key];
     if (JSON.stringify(saved[key]) !== JSON.stringify(next)) Object.assign(patch, { [key]: next ?? null });
   }
-  for (const key of ["task", "projectChat", "accounts", "automation"] as const) {
+  for (const key of ["task", "projectChat", "automation"] as const) {
     const before: Record<string, string | undefined> = { ...saved[key] };
     const after: Record<string, string | undefined> = { ...draft[key] };
     const fields = Object.keys({ ...before, ...after }).filter(name => before[name] !== after[name]);
@@ -123,7 +122,6 @@ export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, on
   const [globalText, setGlobalText] = useState<string>();
   const [globalAutomation, setGlobalAutomation] = useState<AutomationSettings>();
   const [fleet, setFleet] = useState<ModelFleetSnapshot>();
-  const [accounts, setAccounts] = useState<AccountServiceTruth>();
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -151,9 +149,6 @@ export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, on
     void getModelFleet({ signal, baseUrl }).then(data => {
       if (!signal.aborted) setFleet(data);
     }).catch(() => { if (!signal.aborted) setFleet(undefined); });
-    void loadAccountServiceTruth({ signal, baseUrl }).then(data => {
-      if (!signal.aborted) setAccounts(data);
-    }).catch(() => { if (!signal.aborted) setAccounts(undefined); });
     return () => controller.abort();
   }, [projectKey, attempt]);
 
@@ -206,7 +201,6 @@ export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, on
   </p> : <p role="status" className="settings-note">Loading project settings…</p>;
 
   const instructions = draft.reviewInstructions;
-  const providers = new Set([...(accounts?.policy.policies.map(p => p.provider) ?? []), ...Object.keys(draft.accounts ?? {})]);
   const global = globalText === undefined ? "Global instructions unavailable" : globalText || "No global instructions set";
   return <form className="project-defaults" aria-label="Project settings"
     onSubmit={event => { event.preventDefault(); if (dirty) void save(); }}>
@@ -250,25 +244,7 @@ export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, on
         <LaunchFields target="task" value={draft.task} fleet={fleet} onChange={task => edit({ task })} />
         <LaunchFields target="projectChat" value={draft.projectChat} fleet={fleet} onChange={projectChat => edit({ projectChat })} />
         {!fleet && <p className="settings-note">Showing built-in models until the live inventory is available.</p>}
-      </>}
-      {section === "Accounts" && <>
-        <h4>Default accounts</h4>
-        {!accounts && <p className="settings-note">Account list unavailable. Saved accounts can still be reset.</p>}
-        {Array.from(providers, provider => {
-          const rows = accounts?.accounts.filter(a => a.provider === provider && a.state !== "disabled") ?? [];
-          const primary = accounts?.policy.policies.find(p => p.provider === provider)?.primary;
-          const value = draft.accounts?.[provider];
-          return <Choice key={provider} label={harnessDisplayName(provider)} value={value} disabled={!rows.length && !value}
-            inherit={rows.find(a => a.id === primary)?.label ?? "Primary account"}
-            options={Object.fromEntries(rows.map(a => [a.id, a.label]))}
-            onPick={id => {
-              const next = { ...draft.accounts };
-              if (id) next[provider] = id;
-              else delete next[provider];
-              edit({ accounts: next });
-            }} />;
-        })}
-        <p className="settings-note">Inherited accounts follow the primary account in global Accounts settings.</p>
+        <p className="settings-note">Every project runs on the account chosen in Settings → Accounts.</p>
       </>}
       {section === "Workspace" && <>
         <div className="pd-grid">

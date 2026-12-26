@@ -2022,7 +2022,6 @@ export interface TaskReviewRunnerDeps {
   readonly resolveAccountEnv: (
     provider: ChatProvider,
     cwd: string,
-    projectKey: string,
   ) => Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }>;
   readonly spawnCli?: ChatSpawnFn | undefined;
   readonly git?: GitRunner | undefined;
@@ -3796,7 +3795,7 @@ export class TaskReviewRunner {
       if (ctx.shouldVerifyUi) {
         screenshotDir = await mkdtemp(join(tmpdir(), "meridian-review-"));
       }
-      const { env: accountEnv, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
+      const { env: accountEnv, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder);
       const env = { ...accountEnv, ...TRUE_HISTORY_ENV };
       run.cliAccountId = accountId ?? null;
       if (active.canceling || this.disposed) {
@@ -4067,7 +4066,7 @@ export class TaskReviewRunner {
 
     let attemptedResume = false;
     const runAttempt = async (resumeId: string | undefined): Promise<"finished" | "interrupted" | "cut-short"> => {
-      const { env: accountEnv, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
+      const { env: accountEnv, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder);
       const env = { ...accountEnv, ...TRUE_HISTORY_ENV };
       if (active.canceling || this.disposed) return "interrupted";
       // An absent field is a legacy run with unknown ownership. Only an explicit

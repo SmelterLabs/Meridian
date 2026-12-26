@@ -41,7 +41,7 @@ Changing the folder moves nothing: projects you already have stay where they are
 
 ### Set project defaults
 
-In **Settings → Projects**, select a project to see which values it inherits. Choose a task model and effort for new work and a separate pair for new Project Chat tabs. You can also set provider accounts, review lane and instructions, base branch, verification and preview commands, and terminal shell. Reset the project to inherit global settings again.
+In **Settings → Projects**, select a project to see which values it inherits. Choose a task model and effort for new work and a separate pair for new Project Chat tabs. You can also set review lane and instructions, automation, base branch, verification and preview commands, and terminal shell. Reset the project to inherit global settings again. A project has no account of its own: every project runs on the account you chose in **Settings → Accounts**.
 
 In **Settings → Appearance**, try **Compact** for more conversation on screen or **Comfortable** for extra space. Preview a code and terminal font and choose an accent color.
 

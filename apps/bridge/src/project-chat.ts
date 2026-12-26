@@ -1575,8 +1575,8 @@ export class ProjectChat {
     return this.deps.projectSettings?.(key) ?? {};
   }
 
-  async resolveProviderEnv(provider: ChatProvider, cwd: string, projectKey: string) {
-    return this.resolveAccountEnv(provider, cwd, await this.projectSettings(projectKey));
+  async resolveProviderEnv(provider: ChatProvider, cwd: string) {
+    return this.resolveAccountEnv(provider, cwd);
   }
 
   private isReviewRunning(projectKey: string, sessionId: string): boolean {
@@ -2340,18 +2340,18 @@ export class ProjectChat {
   }
 
   private async resolveAccountEnv(
-    provider: ChatProvider, cwd: string, settings: ProjectSettings,
+    provider: ChatProvider, cwd: string,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
-    const resolved = await this.resolveSignedInEnv(provider, cwd, settings);
+    const resolved = await this.resolveSignedInEnv(provider, cwd);
     // Keys and tokens are removed from every tool's environment unless the person chose to pass them.
     return this.deps.toolSettings?.get().passApiKeys ? { ...resolved, env: passApiKeyEnvironment(resolved.env) } : resolved;
   }
 
   private async resolveSignedInEnv(
-    provider: ChatProvider, cwd: string, settings: ProjectSettings,
+    provider: ChatProvider, cwd: string,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
     if (provider === "opencode") return { env: await this.openCodeEnvironmentWithLocalModels(cwd), accountId: undefined };
-    const bound = await this.resolveAccount(provider, settings);
+    const bound = await this.resolveAccount(provider);
     if (!bound) return { env: cliChildEnvironment(process.env, provider === "claude"), accountId: undefined };
     const { home, accountId } = bound;
     return { env: probeChildEnvironment(bound.provider, home, process.env, accountId), accountId };
@@ -2379,33 +2379,16 @@ export class ProjectChat {
     this.trySave();
   }
 
-  private async resolveAccount(provider: ChatProvider, settings: ProjectSettings) {
-    const { accountManager, accountBindings } = this.deps;
-    const selected = settings.accounts?.[provider];
-    if (!selected) return this.activeBinding(provider);
-    try {
-      if (accountManager && accountBindings) {
-        const account = (await accountManager.getAccounts()).find(
-          a => a.provider === provider && a.id === selected && a.state !== "disabled",
-        );
-        if (account) {
-          const bound = bindAccountRuntime(account.id, accountBindings);
-          if (bound.provider === provider) return bound;
-        }
-      }
-    } catch {
-      // A failed lookup must never route an explicit selection to another home.
-    }
-    throw new ProjectChatError(409, "The selected project account is unavailable. Change or clear it in project settings.");
-  }
-
   /** A task's CLI process is told where its screenshots go: the task's drop folder, outside its copy. */
   private withVisualProofDir(env: NodeJS.ProcessEnv, projectKey: string, session: string): NodeJS.ProcessEnv {
     const dir = session ? ensureVisualProofDropDir(this.dataDir, projectKey, session) : null;
     return dir ? { ...env, [VISUAL_PROOF_DIR_ENV]: dir } : env;
   }
 
-  private async activeBinding(provider: ChatProvider) {
+  /** The account a provider's work runs under: the one choice for all of Meridian, made in Settings →
+   *  Accounts (the primary, or the next account in the order when that one cannot serve). Chats, tasks,
+   *  plan steps, reviewers and the quick planner all ask here, and no project has a say in it. */
+  private async resolveAccount(provider: ChatProvider) {
     if ((provider !== "claude" && provider !== "codex") || !this.deps.accountManager || !this.deps.accountBindings) {
       return undefined;
     }
@@ -2435,7 +2418,6 @@ export class ProjectChat {
   private async handleUsageLimitFailure(
     provider: ChatProvider,
     accountId: AccountId | undefined,
-    projectKey: string,
     isPlanStep: boolean,
   ): Promise<string | undefined> {
     if ((provider !== "claude" && provider !== "codex") || !accountId || !this.deps.accountManager) {
@@ -2450,16 +2432,11 @@ export class ProjectChat {
       // Best-effort health update; still surface the notice.
     }
     try {
-      const [policy, accounts, settings] = await Promise.all([
+      const [policy, accounts] = await Promise.all([
         this.deps.accountManager.getPolicy(),
         this.deps.accountManager.getAccounts(),
-        this.projectSettings(projectKey),
       ]);
       const hitLabel = await this.accountLabel(accountId, accounts);
-      const pinned = settings.accounts?.[provider];
-      if (pinned === accountId) {
-        return `Account ${hitLabel} hit its usage limit. This project is set to use ${hitLabel}; change it in Settings → Projects or switch models to continue.`;
-      }
       const row = policy.policies.find((p) => p.provider === provider);
       if (row?.automaticFallback && row.fallbackOrder.length && this.deps.accountBindings) {
         for (const id of [row.primary, ...row.fallbackOrder]) {
@@ -2563,7 +2540,7 @@ export class ProjectChat {
       }
       const current = state.conversation;
       settings = await this.projectSettings(project.key);
-      const desiredAccount = (await this.resolveAccount(current.provider, settings))?.accountId;
+      const desiredAccount = (await this.resolveAccount(current.provider))?.accountId;
       // Re-read after the await in case a concurrent open() started while policy was being read.
       const concurrentOpening = ((): ProjectState["opening"] => state.opening)();
       if (concurrentOpening) {
@@ -2600,7 +2577,7 @@ export class ProjectChat {
           ?? (saved && models.find((m) => parseProviderModel(m.id)?.provider === saved.provider)?.id) ?? defaultModel;
       if (!reset && opts.targetModel && opts.targetModel !== chosenModel) throw new ProjectChatError(400, "Unknown model.");
       const parsed = parseProviderModel(chosenModel)!;
-      const account = await this.resolveAccountEnv(parsed.provider, project.folder, settings);
+      const account = await this.resolveAccountEnv(parsed.provider, project.folder);
       const { accountId } = account;
       const effort = resolveEffort(models, chosenModel, opts.effort,
         store.get(exitKey)?.effort ?? projectEffort(defaults, chosenModel, fleet));
@@ -2608,8 +2585,7 @@ export class ProjectChat {
       const previousAccountId =
         (state.conversation?.provider === parsed.provider ? state.conversation.accountId : undefined)
         ?? (saved?.provider === parsed.provider ? saved.accountId : undefined);
-      const accountChanged = !reset && previousAccountId !== accountId &&
-        (previousAccountId !== undefined || Boolean(settings.accounts?.[parsed.provider] && saved?.sessionId));
+      const accountChanged = !reset && previousAccountId !== accountId && previousAccountId !== undefined;
       const resumeId =
         !reset && !accountChanged && saved?.provider === parsed.provider && saved.sessionId
           ? saved.sessionId
@@ -3172,7 +3148,6 @@ export class ProjectChat {
           const capNotice = await this.handleUsageLimitFailure(
             conversation.provider,
             conversation.accountId,
-            project.key,
             turn.planStepIndex !== undefined,
           );
           if (capNotice) {
@@ -5662,7 +5637,7 @@ export class ProjectChat {
     const target = model ?? projectModel(settings.task, models, fleet);
     const parsed = target && parseProviderModel(target);
     if (!parsed || !models.some(m => m.id === target)) throw new ProjectChatError(400, "Unknown model.");
-    const account = await this.resolveAccount(parsed.provider, settings);
+    const account = await this.resolveAccount(parsed.provider);
     return this.quickBrief(project, prompt, account?.accountId);
   }
 
@@ -5836,7 +5811,7 @@ export class ProjectChat {
         throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
       }
       if (quick && supportsQuickPlanning(parsed.provider) && (draftPrompt.trim() || attachments.length)) {
-        void this.prepareQuickPlan(project, parsed, effort, draftPrompt, attachments, settings, key).then(({ plan }) => {
+        void this.prepareQuickPlan(project, parsed, effort, draftPrompt, attachments, key).then(({ plan }) => {
           if (this.loadStore().get(key) !== row || !row.quickTitle || row.creating || !row.draft || this.closing.has(key)) return;
           this.renameSession(project, id, plan.title, true);
         }).catch(() => {
@@ -5853,7 +5828,7 @@ export class ProjectChat {
       this.requireOpenTaskSlot(this.loadStore(), project.key);
     }
     const planned = context && !hasPlan
-      ? await this.prepareQuickPlan(project, parsed, effort, opening, attachments, settings, undefined, createRequest)
+      ? await this.prepareQuickPlan(project, parsed, effort, opening, attachments, undefined, createRequest)
       : undefined;
     const title = suppliedTitle || planned?.plan.title || NEW_TASK_TITLE;
     // Live creation can carry a short prompt preview for the worktree only. The opening turn still comes via send.
@@ -5913,7 +5888,7 @@ export class ProjectChat {
    * failures leave the saved draft or unsent request available for another attempt. */
   private async prepareQuickPlan(
     project: Project, target: { provider: ChatProvider; modelId: string }, effort: string | undefined,
-    prompt: string, attachments: ProjectChatAttachment[], settings: ProjectSettings, draftKey?: string, request?: string,
+    prompt: string, attachments: ProjectChatAttachment[], draftKey?: string, request?: string,
   ) {
     if (!prompt.trim() && !attachments.length) throw new ProjectChatError(400, "Add a request or attachment before starting.");
     const key = draftKey ?? (request ? project.key + ":" + request : randomUUID());
@@ -5924,14 +5899,14 @@ export class ProjectChat {
       // A provider without an isolated planner gets ranked evidence directly. Never
       // substitute another account or downgrade a failed planning attempt to this path.
       if (!supportsQuickPlanning(target.provider)) {
-        const accountId = (await this.resolveAccount(target.provider, settings))?.accountId;
+        const accountId = (await this.resolveAccount(target.provider))?.accountId;
         const plan = {
           title: taskPreview(prompt, attachments[0]?.name ?? NEW_TASK_TITLE),
           brief: this.quickBrief(project, prompt, accountId),
         };
         return { plan, accountId, model: target.provider + ":" + target.modelId };
       }
-      const { env, accountId } = await this.resolveAccountEnv(target.provider, project.folder, settings);
+      const { env, accountId } = await this.resolveAccountEnv(target.provider, project.folder);
       const evidence = this.quickBrief(project, prompt, accountId);
       const digest = createHash("sha256").update(JSON.stringify([
         project.key, project.folder, accountId, target, effort, prompt, evidence, attachments,
@@ -5953,8 +5928,7 @@ export class ProjectChat {
         }
       };
       const plan = cached?.digest === digest ? cached.plan : await planOnCli();
-      const current = await this.projectSettings(project.key);
-      if ((await this.resolveAccount(target.provider, current))?.accountId !== accountId) {
+      if ((await this.resolveAccount(target.provider))?.accountId !== accountId) {
         throw new ProjectChatError(409, "The account changed during planning. Retry Quick Task.");
       }
       if (this.disposed || controller.signal.aborted) throw new ProjectChatError(409, "Planning was cancelled. Retry Quick Task.");
@@ -6155,7 +6129,7 @@ export class ProjectChat {
     const effort = resolveEffort(models, model, opts.effort, row.effort ?? projectEffort(settings.task, model, fleet));
     const revision = row.quickContext ? JSON.stringify(row) : "";
     const planned = quickFiles
-      ? await this.prepareQuickPlan(project, parsed, effort, finalPrompt, quickFiles, settings, key)
+      ? await this.prepareQuickPlan(project, parsed, effort, finalPrompt, quickFiles, key)
       : undefined;
     const finalTitle = planned && row.quickTitle && opts.title === undefined ? planned.plan.title : suppliedTitle || NEW_TASK_TITLE;
     const { id: _reservedId, ...names } = await reserveSessionNames(
@@ -6586,7 +6560,7 @@ export class ProjectChat {
       });
       const beforeStand = await taskStand(subFolder, this.deps.git);
       resolvedProvider = parsed.provider;
-      const account = await this.resolveAccountEnv(parsed.provider, subFolder, settings);
+      const account = await this.resolveAccountEnv(parsed.provider, subFolder);
       resolvedAccountId = account.accountId;
       const env = this.withVisualProofDir(account.env, project.key, project.session ?? "");
       const fullPrompt = context ? withProjectContext(framed, this.quickBrief({ key: project.key, folder: root }, framed, account.accountId)) : framed;
@@ -6749,7 +6723,7 @@ export class ProjectChat {
       step.error = msg.slice(0, 400);
       this.appendPlanNotice(key, `Parallel Step ${stepNum}/${total} (${step.title}) failed: ${step.error}`, "failed");
       if (resolvedProvider && isAccountUsageLimitFailure(msg)) {
-        const capNotice = await this.handleUsageLimitFailure(resolvedProvider, resolvedAccountId, project.key, true);
+        const capNotice = await this.handleUsageLimitFailure(resolvedProvider, resolvedAccountId, true);
         if (capNotice) this.appendPlanNotice(key, capNotice, "failed");
       }
     } finally {

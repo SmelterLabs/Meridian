@@ -24,7 +24,7 @@ export function createReviewFeature(
     getAvailableModels: () => chat.getAvailableModels(),
     ...(options.toolSettings ? { autoApproves: (provider) => options.toolSettings!.autoApproves(provider) } : {}),
     projectSettings: key => chat.projectSettings(key),
-    resolveAccountEnv: (provider, cwd, key) => chat.resolveProviderEnv(provider, cwd, key),
+    resolveAccountEnv: (provider, cwd) => chat.resolveProviderEnv(provider, cwd),
     spawnCli: options.projectChatSpawn,
     cliUse,
     localTurnGate,

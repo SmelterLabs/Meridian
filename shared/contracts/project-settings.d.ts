@@ -10,14 +10,13 @@ export interface ProjectLaunchDefaults {
   effort?: string;
 }
 
-/** GET and PATCH /projects/settings?project=<registry key> return only saved overrides. */
+/** GET and PATCH /projects/settings?project=<registry key> return only saved overrides. A project has no
+ *  account of its own: the account for each provider is chosen once, in Settings → Accounts. */
 export interface ProjectSettings {
   reviewInstructions?: { mode: "append" | "override"; text: string };
   reviewLane?: "auto" | TaskReviewLane;
   task?: ProjectLaunchDefaults;
   projectChat?: ProjectLaunchDefaults;
-  /** Provider to public account id. Never a credential or home path. */
-  accounts?: Record<string, string>;
   baseBranch?: string;
   gateCommand?: string;
   previewCommand?: string;
@@ -28,9 +27,8 @@ export interface ProjectSettings {
 
 type Resettable<T> = { [K in keyof T]?: T[K] | null };
 /** Missing keys stay unchanged. Null restores inheritance. Instructions are replaced together. */
-export type ProjectSettingsPatch = Resettable<Omit<ProjectSettings, "task" | "projectChat" | "accounts" | "automation">> & {
+export type ProjectSettingsPatch = Resettable<Omit<ProjectSettings, "task" | "projectChat" | "automation">> & {
   automation?: AutomationPatch | null;
   task?: Resettable<ProjectLaunchDefaults> | null;
   projectChat?: Resettable<ProjectLaunchDefaults> | null;
-  accounts?: Record<string, string | null> | null;
 };

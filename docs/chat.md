@@ -623,7 +623,7 @@ The selected model receives the full request, that evidence, screenshots as nati
 UTF-8 files as text. Claude also receives PDFs as documents. Other binary content is identified
 as unreadable and sent intact to the worker. Unsupported binary content alone needs a description.
 
-A bounded one-shot process uses the project account and selected effort in an isolated temporary
+A bounded one-shot process uses the account selected in Settings → Accounts and the selected effort in an isolated temporary
 directory. Claude disables tools, customizations, external MCP and session persistence. Codex uses
 an ephemeral read-only invocation without user configuration, shell, apps, plugins, hooks, web
 search or subagents. Antigravity, Grok, OpenCode and Muse each run an isolated single-turn ACP

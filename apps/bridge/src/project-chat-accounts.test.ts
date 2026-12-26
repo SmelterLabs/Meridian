@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -52,6 +52,10 @@ interface SpawnRecord {
 async function startHarness(opts: {
   initialStore?: Record<string, unknown>;
   gitInit?: boolean;
+  /** What the project's registry row has saved under `project_settings`. */
+  projectSettings?: Record<string, unknown>;
+  /** The model name the fake CLI is started with; absent, the model the Bridge asked for. */
+  fakeModel?: () => string | undefined;
 } = {}) {
   const root = tempDir();
   const appDataDir = join(root, "appdata");
@@ -84,7 +88,10 @@ async function startHarness(opts: {
   const registryPath = join(root, "projects.json");
   writeFileSync(
     registryPath,
-    JSON.stringify([{ key: "demo", name: "Demo", folder: projectDir }]),
+    JSON.stringify([{
+      key: "demo", name: "Demo", folder: projectDir,
+      ...(opts.projectSettings ? { project_settings: opts.projectSettings } : {}),
+    }]),
     "utf8",
   );
 
@@ -118,7 +125,7 @@ async function startHarness(opts: {
       resumeId: req.resumeId,
       env: { ...req.env },
     });
-    return spawn(process.execPath, [FAKE_CLI, req.provider, req.modelId, req.resumeId ?? ""], {
+    return spawn(process.execPath, [FAKE_CLI, req.provider, opts.fakeModel?.() ?? req.modelId, req.resumeId ?? ""], {
       cwd: req.cwd,
       env: req.env,
       shell: false,
@@ -243,6 +250,7 @@ async function startHarness(opts: {
     switchPrimary,
     accountStore,
     spawns,
+    projectRow: () => (JSON.parse(readFileSync(registryPath, "utf8")) as Record<string, unknown>[])[0]!,
     homes: { claudePersonal, claudeWork, codexPersonal, codexWork1 },
   };
 }
@@ -275,6 +283,92 @@ describe("ProjectChat account switching", () => {
       stream.close();
     }
   });
+
+  it("runs a chat, a task, a review and parallel plan steps on the global account, whatever an earlier version saved for the project", async () => {
+    let reviewing = false;
+    // The row an earlier version left: this project pinned to the account that is no longer the primary.
+    const h = await startHarness({
+      gitInit: true,
+      projectSettings: { accounts: { claude: "claude_personal" }, terminalShell: "pwsh" },
+      fakeModel: () => (reviewing ? "fake-reviewer" : undefined),
+    });
+    await h.switchPrimary("claude", "claude_work");
+    const onlyGlobal = (from: number, atLeast: number) => {
+      const homes = h.spawns.slice(from).map((s) => s.env.CLAUDE_CONFIG_DIR);
+      expect(homes.length).toBeGreaterThanOrEqual(atLeast);
+      expect(new Set(homes)).toEqual(new Set([h.homes.claudeWork]));
+    };
+    const turn = async (session?: string) => {
+      const stream = await h.openStream(session);
+      try {
+        const first = await stream.nextEvent();
+        const res = await h.api("/project-chat/send", {
+          method: "POST", body: JSON.stringify({ project: "demo", ...(session ? { session } : {}), text: "env", attachments: [] }),
+        });
+        expect(res.status).toBe(200);
+        await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+        return first;
+      } finally {
+        stream.close();
+      }
+    };
+    const createTask = async (body: Record<string, unknown>) => {
+      const res = await h.api("/project-chat/session/create", { method: "POST", body: JSON.stringify({ project: "demo", ...body }) });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { session: { id: string; folder: string } }).session;
+    };
+
+    // Project Chat.
+    const snapshot = await turn();
+    onlyGlobal(0, 1);
+
+    // A task.
+    const task = await createTask({ title: "Pinned project task" });
+    let mark = h.spawns.length;
+    await turn(task.id);
+    onlyGlobal(mark, 1);
+
+    // Its review.
+    const git = (args: string[]) => execFileSync("git", args, { cwd: task.folder, stdio: "pipe" });
+    writeFileSync(join(task.folder, "README.md"), "# Demo, changed\n", "utf8");
+    git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-am", "change"]);
+    const model = snapshot.type === "snapshot" ? snapshot.models.find((m) => m.id.startsWith("claude:"))?.id : undefined;
+    expect(model).toBeTruthy();
+    mark = h.spawns.length;
+    reviewing = true;
+    const started = await h.api("/project-chat/review/start", {
+      method: "POST", body: JSON.stringify({ project: "demo", session: task.id, model }),
+    });
+    expect(started.status).toBe(200);
+    await expect.poll(async () => {
+      const res = await h.api(`/project-chat/review?project=demo&session=${task.id}`);
+      return ((await res.json()) as { latest?: { status?: string } }).latest?.status;
+    }, { timeout: 15_000 }).toBe("completed");
+    reviewing = false;
+    onlyGlobal(mark, 1);
+
+    // Parallel plan steps, each in its own copy.
+    const plan = await createTask({
+      title: "Pinned project plan",
+      planSteps: ["a", "b"].map((id) => ({ id, title: `Part ${id}`, prompt: `Do part ${id}`, dependsOn: [] })),
+    });
+    mark = h.spawns.length;
+    const startPlan = await h.api("/project-chat/plan/start", { method: "POST", body: JSON.stringify({ project: "demo", session: plan.id }) });
+    expect(startPlan.status).toBe(200);
+    await expect.poll(async () => {
+      const res = await h.api("/project-chat/sessions?project=demo");
+      const { sessions } = (await res.json()) as { sessions: { id: string; plan?: { state: string } }[] };
+      return sessions.find((s) => s.id === plan.id)?.plan?.state;
+    }, { timeout: 20_000 }).toBe("completed");
+    onlyGlobal(mark, 2);
+
+    // Nothing above rewrote the row. Saving an unrelated setting succeeds and leaves the pin out.
+    expect(h.projectRow().project_settings).toEqual({ accounts: { claude: "claude_personal" }, terminalShell: "pwsh" });
+    const saved = await h.api("/projects/settings?project=demo", { method: "PATCH", body: JSON.stringify({ reviewLane: "deep" }) });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ terminalShell: "pwsh", reviewLane: "deep" });
+    expect(h.projectRow().project_settings).toEqual({ terminalShell: "pwsh", reviewLane: "deep" });
+  }, 60_000);
 
   it("switches an open Claude chat to the newly selected account without resuming the old account session", async () => {
     const h = await startHarness();

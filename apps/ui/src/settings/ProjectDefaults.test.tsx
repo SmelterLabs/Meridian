@@ -81,39 +81,21 @@ it("clears incompatible task picks while keeping the independent chat settings",
   });
 });
 
-it("shows the policy primary, filters disabled accounts and sends the chosen public ID", async () => {
-  const policies = ["claude", "codex"].map(provider => ({
-    provider, primary: provider + "_personal", fallbackOrder: [], automaticFallback: false,
-  }));
-  const ui = await mount({}, {
-    policy: { schemaVersion: 1, revision: 1, enabled: true, policies },
-    accounts: [
-      { id: "claude_personal", label: "Primary login", state: "ready" },
-      { id: "claude_work", label: "Team login", state: "ready" },
-      { id: "claude_work_2", label: "Disabled login", state: "disabled" },
-    ].map(row => ({ ...row, provider: "claude", checkedAt: null, resetAt: null, identityVerified: true })),
-  });
-  await ui.click("Accounts");
-  expect(ui.field("Claude").textContent).toContain("Inherit · Primary login");
-  expect(ui.field("Claude").textContent).toContain("Team login");
-  expect(ui.field("Claude").textContent).not.toContain("Disabled login");
-  await ui.change("Claude", "claude_work");
-  await ui.save();
-  expect(ui.patch).toHaveBeenCalledWith({ accounts: { claude: "claude_work" } });
-});
-
-it("can clear a stale provider independently and keeps edits on a refused save", async () => {
-  const ui = await mount({ accounts: { claude: "removed", codex: "another" } });
-  await ui.click("Accounts");
-  expect(ui.container.textContent).toContain("Unavailable · removed");
-  await ui.change("Claude", "");
+it("offers no account for a project and keeps a refused save's edits", async () => {
+  // Settings read from a Bridge of an earlier version may still carry the retired key.
+  const ui = await mount({ accounts: { claude: "removed" }, reviewLane: "deep" } as ProjectSettings);
+  expect(findAll(ui.container, node => node.tagName === "BUTTON").map(node => node.textContent)).not.toContain("Accounts");
+  await ui.click("Models");
+  expect(ui.container.textContent).toContain("Every project runs on the account chosen in Settings → Accounts.");
+  await ui.click("Review");
+  await ui.change("Default review lane", "fast");
   ui.patch.mockRejectedValueOnce(new Error("Write failed"));
   await ui.save();
   expect(ui.container.textContent).toContain("Write failed");
   expect(ui.leaveGuard.current).toBeTruthy();
   expect(ui.onSaved).not.toHaveBeenCalled();
   await ui.save();
-  expect(ui.patch).toHaveBeenLastCalledWith({ accounts: { claude: null } });
+  expect(ui.patch).toHaveBeenLastCalledWith({ reviewLane: "fast" });
 });
 
 it("clears whitespace-only commands without turning a blank inherited command into an override", async () => {
@@ -136,11 +118,11 @@ it("allows Reset even when none of the stored preferences could be recovered", a
 });
 
 it("resets every category immediately and shows the inherited result", async () => {
-  const ui = await mount({ reviewInstructions: { mode: "override", text: "Local" }, accounts: { codex: "old" } });
+  const ui = await mount({ reviewInstructions: { mode: "override", text: "Local" } });
   ui.patch.mockResolvedValueOnce({});
   await ui.click("Reset to global");
   expect(ui.patch).toHaveBeenCalledWith({
-    accounts: null, automation: null, task: null, projectChat: null, reviewLane: null, reviewInstructions: null,
+    automation: null, task: null, projectChat: null, reviewLane: null, reviewInstructions: null,
     baseBranch: null, gateCommand: null, previewCommand: null, terminalShell: null,
   });
   expect(ui.container.textContent).toContain("Check migrations.");
