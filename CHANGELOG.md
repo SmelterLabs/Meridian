@@ -17,6 +17,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Changed
 
+- **Terminals come back sooner after a restart.** After an update, a service restart or a reboot, the part of Meridian that runs your terminals used to wait one to three seconds before it started, checking whether another copy of itself was running. It now starts in a few hundredths of a second. Only one copy can still run at a time.
 - **Merging is no longer the highlighted button over an open blocker.** **Merge PR** and **Ship & Merge** are highlighted only when merging is the recommended step, or the current commit is approved (or on the Fast lane). Pressing either while a blocker from a review of the current commit is open asks first, names the blocker and offers **Go back**; you can still merge. **Ship anyway** on the decision card does not ask twice.
 - **The recommended button is never inside a folded section, on any screen.** Details remembers which sections you folded, for every task. A Pull Request section folded once therefore hid Ship & Merge on every later task. The section that holds the recommended button is now shown open; your fold is kept and applies again when the recommendation moves elsewhere, and folding the section by hand keeps it folded until the recommendation changes.
 - **On a phone, Details starts with the section to act in,** so the recommended button is on screen when you arrive, and the whole of Details scrolls as one page. A decision card no longer cuts its last choices off behind a scroll of its own.
