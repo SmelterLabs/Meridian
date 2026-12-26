@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::Mutex;
-use super::health::{health_body_with, parse_lock_pid, tasklist_output_contains_pid};
+use super::health::{health_body_with, is_pid_alive, locked_daemon_pid_in, parse_lock_pid};
+#[cfg(windows)]
+use super::health::{is_runtime_image, running_process_image};
 use super::admission::{MAX_IN_FLIGHT_REQUESTS, InFlightGuard};
 use super::http::{Route, ROUTE_MAX_BODY_BYTES};
 use super::replay::{truncation_notice_frame, session_backlog_frame, STREAM_RESET};
@@ -56,15 +58,13 @@ fn single_instance_refuses_when_existing_health_is_termhost() {
 }
 
 #[test]
-fn duplicate_refusal_decision_refuses_live_locked_pid_other_than_self() {
-    let decision = single_instance_decision_with_lock(None, true);
-    assert_eq!(decision, SingleInstanceDecision::RefuseHealthyExisting);
-}
-
-#[test]
-fn duplicate_refusal_decision_still_allows_no_health_and_no_live_lock() {
-    let decision = single_instance_decision_with_lock(None, false);
-    assert_eq!(decision, SingleInstanceDecision::Start);
+fn single_instance_starts_when_nothing_or_something_else_answers() {
+    assert_eq!(single_instance_decision(None), SingleInstanceDecision::Start);
+    assert_eq!(single_instance_decision(Some("not json")), SingleInstanceDecision::Start);
+    assert_eq!(
+        single_instance_decision(Some(r#"{"service":"something-else"}"#)),
+        SingleInstanceDecision::Start
+    );
 }
 
 #[test]
@@ -74,22 +74,85 @@ fn parse_lock_pid_accepts_trimmed_positive_pid() {
     assert_eq!(parse_lock_pid("not-a-pid"), None);
 }
 
-#[cfg(windows)]
+/// A lock file in a folder of its own, read the way a starting Runtime reads it.
+fn locked_pid_for(name: &str, lock: Option<&str>) -> Option<u32> {
+    let dir = std::env::temp_dir().join(format!("meridian-lock-test-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("lock test folder");
+    if let Some(lock) = lock {
+        std::fs::write(dir.join(LOCK_FILE), lock).expect("lock file written");
+    }
+    let pid = locked_daemon_pid_in(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    pid
+}
+
+/// A process that has exited. The handle is still held, which keeps the ID from being reused.
+fn exited_child() -> std::process::Child {
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "exit"]);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = std::process::Command::new("true");
+    let mut child = command.spawn().expect("child starts");
+    child.wait().expect("child exits");
+    child
+}
+
 #[test]
-fn tasklist_pid_parser_requires_pid_csv_field() {
-    let output = concat!(
-        "\"notepad.exe\",\"1234\",\"Console\",\"1\",\"10,000 K\"\r\n",
-        "\"meridian-runtime.exe\",\"1234\",\"Console\",\"1\",\"10,000 K\"\r\n"
-    );
-    assert!(tasklist_output_contains_pid(output, 1234));
-    assert!(!tasklist_output_contains_pid(output, 234));
+fn missing_or_corrupt_lock_file_names_no_runtime() {
+    assert_eq!(locked_pid_for("missing", None), None);
+    assert_eq!(locked_pid_for("empty", Some("")), None);
+    assert_eq!(locked_pid_for("corrupt", Some("not-a-pid\0")), None);
+    assert_eq!(locked_pid_for("zero", Some("0")), None);
+}
+
+#[test]
+fn lock_file_naming_an_exited_process_names_no_runtime() {
+    let child = exited_child();
+    assert!(!is_pid_alive(child.id()));
+    assert_eq!(locked_pid_for("exited", Some(&child.id().to_string())), None);
 }
 
 #[cfg(windows)]
 #[test]
-fn tasklist_pid_parser_rejects_recycled_pid_with_wrong_image_name() {
-    let output = "\"notepad.exe\",\"1234\",\"Console\",\"1\",\"10,000 K\"\r\n";
-    assert!(!tasklist_output_contains_pid(output, 1234));
+fn running_process_is_found_with_its_program_file() {
+    let image = running_process_image(std::process::id()).expect("this process is running");
+    let own = std::env::current_exe().expect("own program file");
+    assert_eq!(
+        Path::new(&image).file_name().map(|name| name.to_ascii_lowercase()),
+        own.file_name().map(|name| name.to_ascii_lowercase())
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn exited_process_is_not_running_even_while_its_handle_is_held() {
+    let child = exited_child();
+    assert_eq!(running_process_image(child.id()), None);
+}
+
+/// A recycled process ID: the lock names a live process, but it is another program.
+#[cfg(windows)]
+#[test]
+fn lock_file_naming_a_live_process_that_is_another_program_names_no_runtime() {
+    let own = std::process::id();
+    assert!(running_process_image(own).is_some());
+    assert!(!is_pid_alive(own));
+    assert_eq!(locked_pid_for("recycled", Some(&own.to_string())), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn only_the_runtime_program_file_counts_as_a_runtime() {
+    assert!(is_runtime_image(r"C:\Program Files\Meridian\meridian-runtime.exe"));
+    assert!(is_runtime_image(r"D:\apps\MERIDIAN-RUNTIME.EXE"));
+    assert!(!is_runtime_image(r"C:\Windows\System32\notepad.exe"));
+    assert!(!is_runtime_image(r"C:\tools\not-meridian-runtime.exe"));
+    assert!(!is_runtime_image(r"C:\tools\meridian-runtime.exe.bak"));
+    assert!(!is_runtime_image(""));
 }
 
 #[test]
