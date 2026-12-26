@@ -535,6 +535,19 @@
   font-size: 11px;
   color: var(--text-dim);
 }
+/* The share in use, and beside it what can be done about it. */
+.context-ring-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 1px;
+}
+.context-ring-top .context-ring-headline { margin-top: 0; }
+.context-ring-panel .context-ring-clear { flex: none; height: 26px; }
+@media (pointer: coarse), (max-width: 600px) {
+  .context-ring-panel .context-ring-clear { height: 40px; padding: 0 14px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .context-ring, .context-ring-arc { transition: none; }
 }
@@ -750,6 +763,49 @@
 
 @media (max-width: 600px) {
   .project-chat-new-btn-rest { display: none; }
+}
+
+/* Clear chat in a Project Chat's header. While a reply runs it cannot be pressed, and it says when it can:
+   the words stay at full strength, only the icon and the name are dimmed. */
+.project-chat-clear-btn-when { color: var(--text-dim); font-weight: 400; }
+.project-chat-clear-btn-when::before { content: "· "; }
+.project-chat-clear-btn:disabled { opacity: 1; }
+.project-chat-clear-btn:disabled > svg,
+.project-chat-clear-btn:disabled > .project-chat-clear-btn-label { opacity: 0.5; }
+/* A phone: a finger-sized button, and when it comes back goes on a second line under "Clear", so the
+   header keeps room for the chat's name. */
+@media (max-width: 600px) {
+  .project-chat-new-btn.project-chat-clear-btn {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    align-content: center;
+    justify-content: center;
+    gap: 1px 4px;
+    height: 44px;
+    min-width: 44px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  .project-chat-clear-btn-when { grid-column: 1 / -1; font-size: 10.5px; line-height: 1.1; }
+  .project-chat-clear-btn-when::before { content: none; }
+}
+
+/* The one amber line above a Project Chat's message box when the chat is nearly full. Quiet: an outline
+   and amber words, no filled bar. */
+.project-chat-status.project-chat-clear-nudge {
+  flex-wrap: nowrap;
+  padding: 4px 4px 4px 12px;
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--panel-border));
+  background: transparent;
+  color: var(--warn-text);
+}
+/* One line where there is room. On a phone the words wrap beside the two buttons, which stay on the right. */
+.project-chat-clear-nudge > span:first-child { flex: 1 1 0; min-width: 0; }
+.project-chat-clear-nudge-actions { display: inline-flex; flex: none; align-items: center; gap: 2px; }
+.project-chat-clear-nudge .project-chat-icon-btn { width: 28px; height: 28px; }
+@media (pointer: coarse), (max-width: 600px) {
+  .project-chat-clear-nudge .project-chat-pill-btn { height: 40px; padding: 0 14px; }
+  .project-chat-clear-nudge .project-chat-icon-btn { width: 40px; height: 40px; }
 }
 
 .project-chat-pill-btn {
@@ -2263,6 +2319,187 @@ a.project-chat-pill-btn { text-decoration: none; }
 /* Leave room for the model and effort even with a wide saved sidebar. On a phone
    the task list and conversation otherwise compete for the same few pixels. */
 .project-chat[data-main="true"] .project-chat-sessions { max-width: max(210px, calc(100% - 320px)); }
+
+/* A phone's next step. The bar above the message box says where the open task stands and carries the
+   recommended button; wider screens have Details beside the conversation and never show it. */
+.phone-next-step { display: none; }
+/* Words a phone shows in place of others, for a state only its bar names. */
+.phone-only { display: none; }
+.phone-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 600px) {
+  .phone-only { display: inline; }
+  .phone-hidden { display: none; }
+  .phone-next-step {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--panel-border);
+    border-radius: 14px;
+    background: var(--panel);
+    min-width: 0;
+  }
+  .phone-next-step[data-tone="failed"] { border-color: color-mix(in srgb, var(--err-text) 50%, var(--panel-border)); }
+  /* The mark takes the row's colour roles. Amber is "something to do"; red is kept for a blocker or a real
+     failure, as in Details. */
+  .phone-next-step-mark { color: var(--warn-text); }
+  .phone-next-step[data-tone="failed"] .phone-next-step-mark { color: var(--err-text); }
+  .phone-next-step[data-tone="ready"] .phone-next-step-mark { color: var(--ok-text); }
+  .phone-next-step[data-tone="active"] .phone-next-step-mark { color: var(--indigo); }
+  .phone-next-step[data-tone="rest"] .phone-next-step-mark { color: var(--text-dim); }
+  .phone-next-step-words {
+    margin: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13.5px;
+    line-height: 1.35;
+    color: var(--text);
+  }
+  .phone-next-step-mark { flex: none; margin-top: 5px; }
+  .phone-next-step-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .phone-next-step .project-chat-task-spinner.phone-next-step-mark { margin-top: 3px; }
+  .phone-next-step-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .phone-next-step-state { font-weight: 600; overflow-wrap: anywhere; }
+  .phone-next-step[data-tone="failed"] .phone-next-step-state { color: var(--err-text); }
+  .phone-next-step[data-kind="quiet"] .phone-next-step-state { font-weight: 500; color: var(--text-dim); }
+  .phone-next-step-detail {
+    font-size: 12.5px;
+    color: var(--text-dim);
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  .phone-next-step-buttons { display: flex; gap: 8px; min-width: 0; }
+  .phone-next-step-action,
+  .phone-next-step-details {
+    min-height: 48px;
+    border-radius: 12px;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .phone-next-step-action {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 14px;
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: var(--panel);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The button that only opens Details, and the one that answers in the chat, are not the action itself. */
+  .phone-next-step:is([data-kind="details"], [data-kind="chat"]) .phone-next-step-action {
+    background: transparent;
+    color: var(--text);
+  }
+  .phone-next-step-action:disabled { opacity: 0.5; cursor: default; }
+  .phone-next-step-details {
+    flex: none;
+    min-width: 84px;
+    padding: 0 12px;
+    border: 1px solid var(--panel-border);
+    background: transparent;
+    color: var(--text);
+    font-weight: 500;
+  }
+  .phone-next-step :is(.phone-next-step-action, .phone-next-step-details):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  /* The keyboard is up: one line, so the last message and the message box keep their room. */
+  .phone-next-step[data-compact="true"] {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    padding: 4px 4px 4px 12px;
+  }
+  .phone-next-step[data-compact="true"] .phone-next-step-words { flex: 1 1 0; align-items: center; }
+  .phone-next-step[data-compact="true"] .phone-next-step-mark { margin-top: 0; }
+  .phone-next-step[data-compact="true"] .phone-next-step-state {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .phone-next-step[data-compact="true"] .phone-next-step-detail { display: none; }
+  .phone-next-step[data-compact="true"] .phone-next-step-buttons { flex: none; max-width: 62%; }
+  .phone-next-step[data-compact="true"] :is(.phone-next-step-action, .phone-next-step-details) {
+    min-height: 44px;
+    font-size: 14px;
+  }
+  .phone-next-step[data-compact="true"] .phone-next-step-action { flex: 0 1 auto; padding: 0 12px; }
+  .phone-next-step[data-compact="true"] .phone-next-step-details { min-width: 44px; padding: 0 10px; }
+
+  /* Badges on the bar: how many tasks need the person, and whether the open task's next step is in Details. */
+  .phone-pane-tab-icon { position: relative; display: inline-flex; }
+  .phone-pane-badge {
+    position: absolute;
+    top: -7px;
+    left: calc(100% - 4px);
+    box-sizing: border-box;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--warn-text);
+    color: var(--bg);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
+    /* A number is one piece: without this its second digit wraps out of the badge. */
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+  .phone-pane-badge[data-dot="true"] { top: -3px; min-width: 9px; width: 9px; height: 9px; padding: 0; }
+
+  /* In Details the buttons a finger presses are finger-sized, and the section it arrived at says so. */
+  .project-chat-details :is(.project-chat-pr-actions, .task-review-lifecycle, .task-review-decision-actions, .task-review-advisory-actions) :is(button, a).project-chat-pill-btn,
+  .project-chat-details .task-review-decision-btn,
+  .project-chat-details .task-review-run-btn { min-height: 44px; }
+  .project-chat-details .right-rail-section-toggle { min-height: 44px; }
+  /* Details is one page on a phone, so the whole of it scrolls together: the automation line, a decision
+     card and the sections. The card kept a share of the height and a scroll of its own, which cut its last
+     choices off above the first section. */
+  .project-chat-details .project-chat-details-body { overflow: hidden auto; overscroll-behavior: contain; }
+  .project-chat-details .project-chat-details-body > * { flex: none; }
+  .project-chat-details .right-rail-stack { overflow: visible; }
+  .project-chat-details .project-chat-recommendation-rail-top { max-height: none; overflow: visible; }
+  /* The decision card says it was arrived at the way a section does. */
+  .project-chat-recommendation-arrived .task-review-deadlock {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+}
+
+@media (max-width: 600px) and (prefers-reduced-motion: reduce) {
+  .right-rail-section { transition: none; }
+}
 
 /* The bar a phone moves between its panes with. Wider screens show the panes side by side, without it. */
 .phone-pane-bar { display: none; }

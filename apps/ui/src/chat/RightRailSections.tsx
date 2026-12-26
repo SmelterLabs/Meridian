@@ -26,6 +26,35 @@ export interface RightRailSectionsState {
 export interface RightRailFocusRequest {
   readonly id: string;
   readonly nonce: number;
+  /** An arrival, not a click on the section's own link: it scrolls and highlights, but the section is opened
+   *  by `openFor` and the saved fold is left as the person set it. */
+  readonly arrival?: boolean;
+}
+
+/** The section that holds the task's recommended button, and a key naming the recommendation it is for. */
+export interface RightRailOpenFor {
+  readonly id: string;
+  readonly key: string;
+}
+
+/**
+ * Whether a section is shown folded. A section named by `openFor` is open whatever the saved fold says, so the
+ * recommended button is never inside a folded section. The saved fold is not changed by that: it applies again
+ * when the recommendation moves elsewhere. Folding it by hand (`dismissed` is that recommendation's key) keeps
+ * it folded until the recommendation changes.
+ */
+export function isSectionShownCollapsed(
+  section: Pick<RightRailSectionConfig, "id" | "defaultCollapsed">,
+  state: RightRailSectionsState,
+  openFor: RightRailOpenFor | null | undefined,
+  dismissed: string | null,
+): boolean {
+  if (openFor && openFor.id === section.id) return dismissed === openForKey(openFor);
+  return isSectionCollapsed(section, state);
+}
+
+function openForKey(openFor: RightRailOpenFor): string {
+  return `${openFor.id}\u0000${openFor.key}`;
 }
 
 export function readRightPanelSectionsState(storageKey = RIGHT_PANEL_SECTIONS_KEY): RightRailSectionsState {
@@ -141,19 +170,28 @@ export function RightRailSectionStack({
   sections,
   storageKey = RIGHT_PANEL_SECTIONS_KEY,
   focusRequest = null,
+  openFor = null,
   reducedMotion = false,
   onCollapsedChange,
 }: {
   sections: readonly RightRailSectionConfig[];
   storageKey?: string;
   focusRequest?: RightRailFocusRequest | null;
+  /** The section holding the recommended button: shown open without touching the saved fold. */
+  openFor?: RightRailOpenFor | null;
   reducedMotion?: boolean;
+  /** Told which sections are shown folded, which is the saved fold except for the `openFor` section. */
   onCollapsedChange?: ((collapsed: Record<string, boolean>) => void) | undefined;
 }) {
   const baseId = useId();
   const [state, setState] = useState<RightRailSectionsState>(() => readRightPanelSectionsState(storageKey));
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  // The recommendation the person folded its section under by hand. Kept for this page only: it is about one
+  // recommendation of one task, not a preference.
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const openForRef = useRef(openFor);
+  openForRef.current = openFor;
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -171,6 +209,13 @@ export function RightRailSectionStack({
   }, [storageKey]);
 
   const toggleSection = useCallback((id: string, currentlyCollapsed: boolean) => {
+    const held = openForRef.current?.id === id ? openForRef.current : null;
+    if (held) {
+      setDismissed(currentlyCollapsed ? null : openForKey(held));
+      // Opened for the recommendation over a saved fold: folding it again is only "not now", and the saved
+      // fold already says folded. Nothing is written.
+      if (!currentlyCollapsed && stateRef.current.collapsed[id] === true) return;
+    }
     commitState((prev) => ({
       ...prev,
       collapsed: { ...prev.collapsed, [id]: !currentlyCollapsed },
@@ -236,9 +281,12 @@ export function RightRailSectionStack({
     };
   }, [draggingKey]);
 
+  const shownCollapsed: Record<string, boolean> = {};
+  for (const section of sections) shownCollapsed[section.id] = isSectionShownCollapsed(section, state, openFor, dismissed);
+  const shownCollapsedKey = JSON.stringify(shownCollapsed);
   useEffect(() => {
-    onCollapsedChange?.(state.collapsed);
-  }, [state.collapsed, onCollapsedChange]);
+    onCollapsedChange?.(JSON.parse(shownCollapsedKey) as Record<string, boolean>);
+  }, [shownCollapsedKey, onCollapsedChange]);
 
   useEffect(() => {
     return () => {
@@ -253,7 +301,11 @@ export function RightRailSectionStack({
     const target = sections.find((item) => item.id === focusRequest.id);
     if (!target) return;
 
-    if (isSectionCollapsed(target, stateRef.current)) {
+    const held = openForRef.current?.id === target.id;
+    if (held) {
+      // Arriving at the recommended section shows it, even after a fold by hand; the saved fold stays.
+      setDismissed(null);
+    } else if (!focusRequest.arrival && isSectionCollapsed(target, stateRef.current)) {
       commitState((prev) => ({
         ...prev,
         collapsed: { ...prev.collapsed, [target.id]: false },
@@ -278,7 +330,7 @@ export function RightRailSectionStack({
       data-resizing={draggingKey ? "true" : undefined}
     >
       {sections.map((section, index) => {
-        const collapsed = isSectionCollapsed(section, state);
+        const collapsed = Boolean(shownCollapsed[section.id]);
         const weight = sectionWeight(section, state);
         const bodyId = `${baseId}-body-${section.id}`;
         const prevExpanded = !collapsed ? lastExpandedSection : null;
@@ -388,6 +440,7 @@ export function RightRailSectionStack({
               aria-label={section.ariaLabel ?? section.title}
               data-section-id={section.id}
               data-collapsed={collapsed ? "true" : "false"}
+              data-recommended-section={openFor?.id === section.id ? "true" : undefined}
               data-highlighted={highlightedId === section.id ? "true" : undefined}
               data-testid={`right-rail-section-${section.id}`}
               style={collapsed ? undefined : { flex: `${weight} 1 0px`, minHeight: section.minHeight ?? DEFAULT_MIN_SECTION_HEIGHT_PX }}

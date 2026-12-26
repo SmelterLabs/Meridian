@@ -228,7 +228,7 @@ const initialState = {
   // `reconnecting`: the stream dropped and is being reopened; the transcript stays as it was.
   connection: "loading" as "loading" | "connected" | "reconnecting" | "disconnected",
   messages: [] as ProjectChatMessage[],
-  /** The chat's earlier sessions, oldest first: conversations New session set aside, read on demand. */
+  /** The chat's earlier sessions, oldest first: conversations Clear chat set aside, read on demand. */
   earlier: [] as ProjectChatEarlierSession[],
   models: [] as ProjectChatModel[],
   model: "",

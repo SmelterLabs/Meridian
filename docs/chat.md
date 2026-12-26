@@ -304,11 +304,17 @@ launches a restart (§11).
 `dispose()` clears the timer. A resumed row reports `running` in `listSessions` and its stream like any
 other turn, so the sidebar and task view need nothing extra.
 
-### 5.4 New session (`edit` with no model, `POST /project-chat/new`)
+### 5.4 Clear chat (`edit` with no model, `POST /project-chat/new`)
 
-New session starts a Project Chat over in place: the same tab, title, model and effort, with a CLI session
+Clear chat starts a Project Chat over in place: the same tab, title, model and effort, with a CLI session
 that knows nothing of what was said. It exists because a long planning conversation fills the CLI's context,
-and the only other way to an empty one was a new tab, which leaves the old tab to be closed by hand.
+and the only other way to an empty one was a new tab, which leaves the old tab to be closed by hand. The
+page calls it Clear chat everywhere a person reads it; the route keeps its name.
+
+The page has one function for it (`clearChat` in `ProjectChat.tsx`), which asks the question and posts the
+route. Four controls call it and nothing else posts the route: the header button, the last item of the
+right-click menu, the button in the context ring's detail, and the button of the amber line shown from 75%
+of the context window (`ClearChatNudge.tsx`). A control added later calls the same function.
 
 1. Refused with 409 while a turn or another edit is running (`Project chat is busy.`), for a merged task,
    and for a task. A task keeps one conversation because its reviews read it: the request shown to the
@@ -325,9 +331,14 @@ and the only other way to an empty one was a new tab, which leaves the old tab t
    is copy, then empty, so no failure leaves the conversation in neither place.
 4. The open stream gets a snapshot with no messages and the new `earlier` list.
 5. The next message is the new session's first, so it carries Project Chat's briefing again (`briefed`
-   does not match the new id) and no handoff of the earlier conversation.
+   does not match the new id) and no handoff of the earlier conversation. This holds on every chat
+   transport: Claude Code names its session with its first reply, so the row's id is empty until then and
+   the mark cannot match; Codex and the Agent Client Protocol CLIs (Antigravity, Grok, OpenCode, Muse)
+   name a new thread or session when the driver starts. The briefing names the project's guide and work
+   list by full path (`AGENTS.md`, `CLAUDE.md`, `TECHNICAL-GUIDE.md`, `current-work.md`, whichever the
+   folder has) and says to read them first, which is what the confirmation promises.
 
-Nothing is deleted by New session, and nothing but the chat's own row and files is written: the project
+Nothing is deleted by Clear chat, and nothing but the chat's own row and files is written: the project
 folder, its tasks and their copies are not read or touched. Earlier sessions are read-only: they are not
 searched by Quick Task's project knowledge, cannot be resumed, and go when the chat itself is closed.
 
@@ -942,7 +953,10 @@ flight holds a restart whoever started it.
 (the person's Stop) or `failed`. `waiting` is the reason from a closing `MERIDIAN-TASK-WAITING:` line
 (`parseTaskWaiting`; the line is removed from the reply; never read from a pull request or
 conflict-resolution turn). `usageLimit` is the account notice of a turn that hit a usage limit. A turn
-that never reached its commit overwrites an earlier `finished` with `failed`. The task briefing carries
+that never reached its commit overwrites an earlier `finished` with `failed`. The session list carries
+the waiting reason as `waitingFor` on a task's row while no turn is running, so a screen can ask the
+person for the answer (the phone's next-step bar does); a running turn is the answer being worked on,
+and the next turn's outcome replaces it. The task briefing carries
 the instruction for the line (`TASK_WAITING_INSTRUCTION`), and its wording version was raised so
 sessions already at work are told once.
 
@@ -1048,7 +1062,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
     and never marks a pull request turn or a Project Chat tab (§5.3).
 15. What a Bridge restart waits for and what is marked to resume come from `restartMarkFor` alone. Work
     is either marked, and cut off by a restart, or unmarked, and waited for; never neither.
-16. New session copies a conversation before it empties it, and never applies to a task (§5.4).
+16. Clear chat copies a conversation before it empties it, and never applies to a task (§5.4).
 
 ## 13. Tests
 

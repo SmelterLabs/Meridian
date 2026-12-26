@@ -66,11 +66,11 @@ export interface ProjectChatMessage {
   images?: ProjectChatAttachment[];
   files?: ProjectChatFileRef[];
 }
-/** One earlier session of a Project Chat: the conversation New session set aside. A snapshot lists them
+/** One earlier session of a Project Chat: the conversation Clear chat set aside. A snapshot lists them
  *  oldest first; GET /project-chat/earlier?project=KEY[&session=ID]&id=ID returns { ok, messages } for one. */
 export interface ProjectChatEarlierSession {
   id: string;
-  /** When New session ended it. */
+  /** When Clear chat ended it. */
   endedAt: string;
   messageCount: number;
   /** The model it last ran on. */
@@ -267,6 +267,9 @@ export interface ProjectChatSessionSummary {
   merging?: boolean;
   /** True while this session's active turn is paused waiting for a user permission/approval response. */
   needsAttention?: boolean;
+  /** The reason the task's last reply gave for waiting for the person (its closing `MERIDIAN-TASK-WAITING`
+   *  line), while no turn has run since. Absent when the last reply finished the work or a turn is running. */
+  waitingFor?: string;
   /** Commits on the task's branch since it started; 0 for the project chat. */
   commits: number;
   pr: ProjectChatPullRequest | null;
@@ -475,6 +478,6 @@ export interface TaskCommitFailure {
    *  { ok, diff }: what the task changed in it. Refused (409) when `stamp` is no longer the current one. */
   checks?: { files: string[]; lines?: string[]; stamp: string };
 }
-/** POST /project-chat/new takes { project } and an optional Project Chat tab `session`: New session. The
+/** POST /project-chat/new takes { project } and an optional Project Chat tab `session`: Clear chat. The
  *  conversation is archived as an earlier session and the CLI starts with an empty context, followed by a
  *  fresh snapshot on the open stream. Refused (409) during a turn and for a task. */

@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProjectChatContextUsage } from "../../../../shared/contracts/project-chat";
-import { ContextRing } from "./ContextRing";
+import { ContextRing, type ContextRingClearing } from "./ContextRing";
 import { TestDocument, TestNode, findOne, findOptional, installTestDom } from "./testDom";
 
 const models = [
@@ -24,10 +24,13 @@ const ring = () => findOne(container, byTestId("context-ring"));
 const panel = () => findOptional(doc.body, byTestId("context-ring-panel"));
 const arc = () => findOne(ring(), (node) => node.getAttribute("class") === "context-ring-arc");
 
-function mount(context: ProjectChatContextUsage | null | undefined, props: { model?: string; running?: boolean } = {}) {
+function mount(
+  context: ProjectChatContextUsage | null | undefined,
+  props: { model?: string; running?: boolean; clearing?: ContextRingClearing } = {},
+) {
   root ??= createRoot(container as unknown as Element);
   act(() => root!.render(
-    <ContextRing context={context} model={props.model ?? "claude:claude-opus-5-5"} models={models} running={props.running} />,
+    <ContextRing context={context} model={props.model ?? "claude:claude-opus-5-5"} models={models} running={props.running} clearing={props.clearing} />,
   ));
 }
 
@@ -105,6 +108,44 @@ it("has no popover until asked, then pins it open on a click with the detail", (
   expect(shown.textContent).toContain("Updating during this reply.");
   // The exact figures sit behind the shortened ones.
   expect(findOne(shown, (node) => node.tagName === "DD").getAttribute("title")).toBe("76,800 of 200,000 tokens");
+});
+
+it("offers Clear chat beside the figures in a Project Chat, and closes for the question it asks", () => {
+  const onClear = vi.fn();
+  mount(reading({ used: 166_000 }), { clearing: { kind: "project", onClear, disabled: false } });
+  fire(ring(), "click");
+  const button = findOne(panel()!, byTestId("context-ring-clear"));
+  expect(button.textContent).toBe("Clear chat");
+  expect(button.hasAttribute("disabled")).toBe(false);
+  // Beside the number: the two share one row.
+  expect(button.parentNode).toBe(findOne(panel()!, byTestId("context-ring-headline")).parentNode);
+  expect(findOptional(panel()!, byTestId("context-ring-clear-when"))).toBeUndefined();
+  expect(findOptional(panel()!, byTestId("context-ring-task-note"))).toBeUndefined();
+  // A press inside the pinned detail does not close it before the click lands.
+  fire(button, "pointerdown");
+  expect(panel()).toBeDefined();
+  fire(button, "click");
+  expect(onClear).toHaveBeenCalledTimes(1);
+  expect(panel()).toBeUndefined();
+});
+
+it("says when Clear chat comes back while a reply runs, on the detail itself", () => {
+  const onClear = vi.fn();
+  mount(reading(), { running: true, clearing: { kind: "project", onClear, disabled: true, when: "after this reply" } });
+  fire(ring(), "click");
+  expect(findOne(panel()!, byTestId("context-ring-clear")).hasAttribute("disabled")).toBe(true);
+  expect(findOne(panel()!, byTestId("context-ring-clear-when")).textContent).toBe("Clear chat is available after this reply.");
+});
+
+it("has no Clear chat in a task: one line says how a task gets a fresh session", () => {
+  mount(reading({ used: 166_000 }), { clearing: { kind: "task" } });
+  fire(ring(), "click");
+  expect(findOptional(panel()!, byTestId("context-ring-clear"))).toBeUndefined();
+  expect(findOne(panel()!, byTestId("context-ring-task-note")).textContent)
+    .toBe("A task keeps one conversation. For a fresh session, change its model.");
+  // Without the prop (a caller that offers nothing) the detail is the figures alone.
+  mount(reading({ used: 166_000 }));
+  expect(findOptional(panel()!, byTestId("context-ring-task-note"))).toBeUndefined();
 });
 
 it("closes a pinned popover on a second click, on Escape and on a press outside", () => {

@@ -204,6 +204,30 @@ export function describeContextUsage(input: ContextUsageInput): ContextUsageView
   };
 }
 
+/** From the first share a Project Chat suggests clearing it; from the second it suggests it once more. */
+export const CONTEXT_NUDGE_PERCENTS = [75, 90] as const;
+export type ContextNudgeStep = 0 | (typeof CONTEXT_NUDGE_PERCENTS)[number];
+
+/** The highest step a share has reached: 0 below the first one, or when the share is not known. */
+export function contextNudgeStep(percent: number | null): ContextNudgeStep {
+  let step: ContextNudgeStep = 0;
+  if (percent !== null) for (const at of CONTEXT_NUDGE_PERCENTS) if (percent >= at) step = at;
+  return step;
+}
+
+/** The share a session's reading stands at, as the ring draws it; null when it cannot be drawn. */
+export function readingPercent(context: ProjectChatContextUsage | null | undefined): number | null {
+  return context && context.window !== null ? contextPercent(context.used, context.window) : null;
+}
+
+export const contextNudgeText = (percent: number) =>
+  `This chat is ${percent}% full. Clear it to start fresh; the conversation is kept.`;
+
+/** What a task's ring says in place of Clear chat, which a task does not have. */
+export const TASK_FRESH_SESSION = "A task keeps one conversation. For a fresh session, change its model.";
+/** Why Clear chat cannot be pressed yet, said beside every place it is offered. */
+export const CLEAR_AFTER_REPLY = "after this reply";
+
 /** A share above zero is drawn at least this long, so 1% is told apart from an empty ring. */
 export const CONTEXT_MIN_ARC = 4;
 
