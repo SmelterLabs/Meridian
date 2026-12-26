@@ -1810,10 +1810,19 @@ export const SHOTS = [
       await press(page, ".project-chat-add-project-btn");
       await page.waitFor(".project-chat-project-dialog");
       const tabs = await page.evaluate(`document.querySelectorAll(".project-chat-project-dialog [role='tab']").length`);
-      for (let index = tabs; index >= 1; index -= 1) {
-        await press(page, `.project-chat-project-dialog [role='tab']:nth-of-type(${index})`);
-        await phoneOk(page, `Add project, tab ${index}`, `05r-add-project-${index}`);
+      const seen = [];
+      for (let index = tabs - 1; index >= 0; index -= 1) {
+        // Each tab by its place among the tabs, marked for the press, and confirmed to be the one showing.
+        await page.evaluate(`(() => {
+          document.querySelector("[data-review-press]")?.removeAttribute("data-review-press");
+          document.querySelectorAll(".project-chat-project-dialog [role='tab']")[${index}].setAttribute("data-review-press", "");
+        })()`);
+        await press(page, "[data-review-press]");
+        await page.settle();
+        seen.push(await page.evaluate(`document.querySelector(".project-chat-project-dialog [role='tab'][aria-selected='true']")?.textContent.trim() ?? ""`));
+        await phoneOk(page, `Add project, ${seen.at(-1)}`, `05r-add-project-${index + 1}`);
       }
+      if (new Set(seen).size !== tabs) throw new Error(`Add project showed ${seen.join(", ")}: not each of its ${tabs} tabs.`);
     },
   },
   {

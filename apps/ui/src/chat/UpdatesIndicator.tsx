@@ -404,9 +404,13 @@ export function UpdatesIndicator({
     return (cliSnapshot?.rows ?? []).filter((row) => isCliRowListed(row, updatedHere));
   }, [cliSnapshot, recentActionIds]);
 
-  // What was updated "here" belongs to one opening of the pop-up, however it was closed.
+  // What was updated "here", and what the last press said or failed with, belong to one opening of the
+  // pop-up, however it was closed: the X, Escape and a press outside included.
   useEffect(() => {
-    if (!open) setRecentActionIds([]);
+    if (open) return;
+    setRecentActionIds([]);
+    setActionError(null);
+    setNotice(null);
   }, [open]);
 
   const updatableOutdatedIds = useMemo(

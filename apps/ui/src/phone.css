@@ -197,7 +197,8 @@
 }
 /* With the keyboard up on an upright phone, the bar along the bottom gives its room to what is being
    typed into, and comes back with the keyboard down. A phone on its side keeps the bar: it is how the
-   panes are reached. */
-@media (max-width: 600px) and (max-height: 520px) {
+   panes are reached. Only where the pointer is a finger: a short, narrow desktop window has no keyboard
+   to wait for, and the bar is its only way between the panes. */
+@media (max-width: 600px) and (max-height: 520px) and (pointer: coarse) {
   :root .phone-pane-bar { display: none; }
 }

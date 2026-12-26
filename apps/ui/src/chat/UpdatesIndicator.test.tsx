@@ -686,6 +686,59 @@ describe("UpdatesIndicator", () => {
     expect(findByRole(doc.body, "dialog")!.textContent).toContain("Updated to 2.2.0");
   });
 
+  it("forgets the last notice and error when the list is closed, whichever way it was closed", async () => {
+    const available = makeCliSnapshot({ claude: { version: "2.1.0", latestVersion: "2.2.0", updateAvailable: true } });
+    const refreshCliUpdates = vi.fn<UpdatesIndicatorClient["refreshCliUpdates"]>()
+      .mockResolvedValueOnce(available)
+      .mockRejectedValueOnce(new Error("Registry offline"))
+      .mockResolvedValueOnce(available);
+    const client = makeClient({ getCliUpdates: vi.fn(async () => available), refreshCliUpdates });
+    await act(async () => {
+      root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
+    });
+    await flushMicrotasks();
+    const open = async () => {
+      await act(async () => {
+        clickElement(findButton(doc.body, "1 update available")!);
+      });
+    };
+    const recheck = async () => {
+      await act(async () => {
+        clickElement(findButton(doc.body, "Recheck")!);
+      });
+      await flushMicrotasks();
+    };
+
+    // A notice, then closed with the X.
+    await open();
+    await recheck();
+    expect(findByRole(doc.body, "status")).toBeDefined();
+    await act(async () => {
+      clickElement(findButton(doc.body, "Close updates")!);
+    });
+    await open();
+    expect(findByRole(doc.body, "status")).toBeUndefined();
+
+    // An error, then closed with Escape.
+    await recheck();
+    expect(findByRole(doc.body, "alert")!.textContent).toBe("Registry offline");
+    await act(async () => {
+      doc.dispatchEvent({ type: "keydown", key: "Escape", stopPropagation: () => {} });
+    });
+    await open();
+    expect(findByRole(doc.body, "alert")).toBeUndefined();
+
+    // A notice, then closed by a press outside.
+    await recheck();
+    expect(findByRole(doc.body, "status")).toBeDefined();
+    await act(async () => {
+      doc.dispatchEvent({ type: "mousedown", target: doc.body });
+    });
+    await open();
+    expect(findByRole(doc.body, "status")).toBeUndefined();
+    expect(findByRole(doc.body, "alert")).toBeUndefined();
+  });
+
   it("says why an update cannot run, also when the Bridge gave no reason", async () => {
     const row = makeCliSnapshot({
       claude: { updateAvailable: true, latestVersion: "2.2.0", canUpdate: false, state: "busy", detail: "" },
