@@ -363,6 +363,8 @@ describe("automation, end to end", () => {
       expect((await s.row(id)).commits).toBe(1);
       expect(s.saved(id).lastTurn).toMatchObject({ outcome: "finished", waiting: "Which currency should totals use?" });
       expect(s.reviewsRun()).toBe(0);
+      // The task's row says what it is waiting for, so a screen can ask the person for the answer.
+      expect((await s.row(id)).waitingFor).toBe("Which currency should totals use?");
       // The line is the machine's: the transcript shows the reply without it.
       const reply = s.transcript(id).filter((message) => message.role === "assistant").at(-1)!.text;
       expect(reply).toBe("I need to know one thing first.");
@@ -374,6 +376,8 @@ describe("automation, end to end", () => {
       await s.settle(id);
       expect((await s.row(id)).commits).toBe(2);
       expect((await s.row(id)).automationPaused?.reason).toBe("You sent the task a message.");
+      // The answer was given and the next reply finished the work: nothing is waited for.
+      expect((await s.row(id)).waitingFor).toBeUndefined();
       // The person paused it: that is not automation stopping itself.
       expect((await s.row(id)).automationPaused?.by).toBeUndefined();
       expect(s.transcript(id).some((message) => message.text.startsWith("Automation paused for this task: You sent the task a message."))).toBe(true);

@@ -267,6 +267,9 @@ export interface ProjectChatSessionSummary {
   merging?: boolean;
   /** True while this session's active turn is paused waiting for a user permission/approval response. */
   needsAttention?: boolean;
+  /** The reason the task's last reply gave for waiting for the person (its closing `MERIDIAN-TASK-WAITING`
+   *  line), while no turn has run since. Absent when the last reply finished the work or a turn is running. */
+  waitingFor?: string;
   /** Commits on the task's branch since it started; 0 for the project chat. */
   commits: number;
   pr: ProjectChatPullRequest | null;

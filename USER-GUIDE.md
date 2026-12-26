@@ -155,7 +155,7 @@ Right-clicking in Meridian opens a menu in Meridian's own style. Everything in i
 
 ## Inspect a task
 
-Open **Details** and expand the sections you need. **Refresh details** rechecks the current task and project. Drag a divider to resize a panel or the space between sections. Double-click a divider to reset it. With a divider focused, use the corresponding arrows, Home or End; Enter or Space resets the size.
+Open **Details** and expand the sections you need. The section that holds the recommended button (**Pull Request** for Ship & Merge, Merge PR, Resolve conflicts and a commit that needs your OK; **Review** for Run Review, Re-review and Send findings) is always shown open, even if you folded it on an earlier task; your own fold is remembered and applies again when the recommendation moves elsewhere. Fold it by hand and it stays folded until the recommendation changes. **Refresh details** rechecks the current task and project. Drag a divider to resize a panel or the space between sections. Double-click a divider to reset it. With a divider focused, use the corresponding arrows, Home or End; Enter or Space resets the size.
 
 - **Subagents** shows detected delegated work, not every process running on the computer. Check the parent reply for the final result.
 - **Pull Request** shows the task's branch, copy, commits and changes. Copy the path when you need to open the exact working copy. Expand **Commits**, **Changed files** or **Uncommitted in copy** to inspect them. Lists longer than eight entries start folded; your choices are remembered separately for each task.
@@ -442,7 +442,21 @@ A code works once, and there is a new one after every start of Meridian. After t
 
 Use your private HTTPS address while the host and its services are available. Install the page from the browser's home-screen menu for a standalone window. This is not offline access. On small or touch screens the terminal workspace waits until you open it. A tablet has everything the desktop has: the open task's tick box and X, each tab's X and each reply's Copy are always on screen. On a tablet, if the layout is cramped, close Details or rotate the device.
 
-A phone shows one screen at a time. The bar along the bottom moves between **Tasks** (the project and task list), **Chat** (the open conversation) and **Details** (pull request, review and Ship & Merge). Tapping a task opens its conversation. **Quick Task** in the bar slides the Quick Task composer up from the bottom; it is not docked above the list on a phone.
+A phone shows one screen at a time. The bar along the bottom moves between **Tasks** (the project and task list), **Chat** (the open conversation) and **Details** (pull request, review and Ship & Merge). **Quick Task** in the bar slides the Quick Task composer up from the bottom; it is not docked above the list on a phone.
+
+**The next step on a phone.** When the open task needs you, a bar directly above the message box says where it stands in a few words and has one large button with the recommended action: **Not reviewed · 2 commits** with **Run Review**, **Changes requested** with **Send findings to task**, **Approved · ready to merge** with **Ship & Merge**, **PR #12 · conflict** with **Resolve conflicts**. The words are the same as on the task's row in the list.
+
+- **The button is the button in Details.** It asks the same questions first and is off for the same reasons, which the bar then says. **Details** beside it opens the rest: the findings, the reviewer model, the lane.
+- **A step with a choice opens Details where the choice is.** A decision after the third review, a commit that needs your OK, a failed review and a copy off its branch are not one tap, so the button takes you to that section.
+- **A task that is waiting for your answer says so.** The button is **Reply** (the cursor goes to the message box), **Answer** for an approval prompt, or **Show plan** for a plan step that failed, is blocked or is paused.
+- **While a review, a merge or a conflict fix runs** the bar says so quietly and has no button. When nothing is needed there is no bar. Red is only for a blocker or a real failure.
+- **With the keyboard up** the bar is one line, so the last message and the message box keep their room.
+
+**Which screen opens.** Tapping a task opens Details, at the recommended button, when its next step is there; otherwise its conversation. When a review finishes, or a pull request becomes conflicted or cannot be merged, while you are looking at that task's conversation, Meridian shows Details at the result, because the chat has nothing new to read. It never does this while you are typing, have unsent text or files, have the keyboard open, are scrolling or selecting text, have a sheet, menu or dialog open, or are on the task list or another task: then only the bar and the badge tell you. It happens once for each event, and not when a reply finishes, which is what you were waiting to read. **Chat** in the bottom bar is one tap back.
+
+**Badges.** The **Tasks** tab shows how many tasks are in **Needs you**, the same number as the list's own filter. The **Details** tab shows a dot when the open task's next step is there. No badge means nothing is waiting.
+
+In Details on a phone the section with the recommended button comes first, so it is on screen when you arrive.
 
 On a phone or tablet, **Attach files** asks where the file comes from: **Gallery** opens your photos, **Camera** takes one photo, and **Files** opens the file browser for anything else. The limit is still six files and 4 MB in total, so a full-size camera photo can be too large; pick a smaller one or a screenshot.
 

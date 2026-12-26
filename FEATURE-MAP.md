@@ -12,6 +12,9 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Switch between Tasks and Terminals without ending host processes.
 - Delay loading terminal workspaces on small or touch screens.
 - On a phone, show the task list, the conversation or Details one at a time, moved between with a bar along the bottom; Quick Task opens from the bar as a sheet ([rule](TECHNICAL-GUIDE.md#browser-behavior), [bar](apps/ui/src/chat/PhonePaneBar.test.tsx), checked by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui`).
+- On a phone, say the open task's next step in a bar above the message box, with the recommended button itself, a Details control, and words for a task that waits for an answer or has something running ([rules](TECHNICAL-GUIDE.md#a-phones-next-step), [words and action per state](apps/ui/src/chat/phoneNextStep.test.ts), [the button is the Details button](apps/ui/src/chat/PhoneNextStepBar.test.tsx), checked by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui phone-step`).
+- On a phone, open a task on the pane its next step is in, switch to Details when a review finishes or a pull request conflicts while its conversation is in view, and badge the Tasks and Details tabs ([when it switches and when not](apps/ui/src/chat/ProjectChat.test.tsx), [events once](apps/ui/src/chat/phoneNextStep.test.ts)).
+- Keep the Details section that holds the recommended button open on every screen size, without changing the saved fold ([rule](TECHNICAL-GUIDE.md#browser-behavior), [tests](apps/ui/src/chat/PhoneNextStepBar.test.tsx), `pnpm review:ui recommended-section`).
 - Show on a touch screen, at rest, the controls a desktop reveals under the pointer ([rule](TECHNICAL-GUIDE.md#browser-behavior), checked by `MERIDIAN_REVIEW_DEVICE=tablet pnpm review:ui`).
 - Recover visible conversations after backgrounding, sleep or a network interruption.
 - Restore browser-local selections, drafts and panel choices across reloads.
