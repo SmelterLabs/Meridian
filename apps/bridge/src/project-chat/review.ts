@@ -83,7 +83,13 @@ const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;
 const MAX_TASK_REVIEW_BYTES = 16 * 1024 * 1024;
 const MAX_LEGACY_REVIEW_READ_BYTES = 128 * 1024 * 1024;
 const MAX_CACHED_TASK_HISTORIES = 16;
-const MAX_SUMMARY_CACHE_ENTRIES = 512;
+/**
+ * Ceiling for the small per-task memos the task list is built from (latest-review summary, lane, freshness).
+ * It must stay far above any real number of tasks: the list asks for every task in the same order on every
+ * poll, so a ceiling below the task count evicts each entry just before it is asked for again, and every poll
+ * then re-reads every review file (or runs git again for every open task). An entry is a few hundred bytes.
+ */
+const MAX_PER_TASK_CACHE_ENTRIES = 50_000;
 const MAX_MESSAGE_CHARS = 64 * 1024;
 const MAX_TOOL_TEXT_CHARS = 16 * 1024;
 const MAX_MESSAGES = 400;
@@ -2345,7 +2351,7 @@ export class TaskReviewRunner {
   private setCachedSummary(key: string, summary: CachedReviewSummary | null): void {
     this.summaryCache.delete(key);
     this.summaryCache.set(key, summary);
-    while (this.summaryCache.size > MAX_SUMMARY_CACHE_ENTRIES) {
+    while (this.summaryCache.size > MAX_PER_TASK_CACHE_ENTRIES) {
       const oldest = this.summaryCache.keys().next().value;
       if (oldest === undefined) break;
       this.summaryCache.delete(oldest);
@@ -2355,7 +2361,7 @@ export class TaskReviewRunner {
   private setReadFailure(key: string, entry: { mtimeMs: number; size: number; kind: "corrupt" | "io" }): void {
     this.readFailureCache.delete(key);
     this.readFailureCache.set(key, entry);
-    while (this.readFailureCache.size > MAX_SUMMARY_CACHE_ENTRIES) {
+    while (this.readFailureCache.size > MAX_PER_TASK_CACHE_ENTRIES) {
       const oldest = this.readFailureCache.keys().next().value;
       if (oldest === undefined) break;
       this.readFailureCache.delete(oldest);
@@ -2707,7 +2713,7 @@ export class TaskReviewRunner {
   ): void {
     this.freshnessCache.delete(key);
     this.freshnessCache.set(key, entry);
-    if (this.freshnessCache.size > 256) {
+    if (this.freshnessCache.size > MAX_PER_TASK_CACHE_ENTRIES) {
       const oldest = this.freshnessCache.keys().next().value;
       if (oldest !== undefined) this.freshnessCache.delete(oldest);
     }
@@ -2725,7 +2731,7 @@ export class TaskReviewRunner {
   private setComparisonCache(key: string, entry: { reviewId: string; mergeBase: string; holds: boolean }): void {
     this.comparisonCache.delete(key);
     this.comparisonCache.set(key, entry);
-    if (this.comparisonCache.size > 256) this.comparisonCache.delete(this.comparisonCache.keys().next().value!);
+    if (this.comparisonCache.size > MAX_PER_TASK_CACHE_ENTRIES) this.comparisonCache.delete(this.comparisonCache.keys().next().value!);
   }
 
   private async mergeBase(task: TaskReviewInfo, base: ReviewBase, commit: string): Promise<string> {
@@ -2774,7 +2780,7 @@ export class TaskReviewRunner {
   private setHeadCache(key: string, entry: { reviewId: string; headSha: string; mergeBase: string; holds: boolean }): void {
     this.headCache.delete(key);
     this.headCache.set(key, entry);
-    if (this.headCache.size > 256) this.headCache.delete(this.headCache.keys().next().value!);
+    if (this.headCache.size > MAX_PER_TASK_CACHE_ENTRIES) this.headCache.delete(this.headCache.keys().next().value!);
   }
 
   private freshness(key: string, latest: CachedReviewSummary, head: string | null | undefined) {
@@ -2853,7 +2859,7 @@ export class TaskReviewRunner {
     }
     const state = await this.readGitState(task);
     if (state.headSha !== head) return;
-    if (this.laneCache.size >= 256) this.laneCache.delete(this.laneCache.keys().next().value!);
+    if (this.laneCache.size >= MAX_PER_TASK_CACHE_ENTRIES) this.laneCache.delete(this.laneCache.keys().next().value!);
     this.laneCache.set(key, { head, lane: state.suggestedLane });
     return state.suggestedLane;
   }
