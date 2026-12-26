@@ -628,6 +628,28 @@ describe("AccountSettings", () => {
     expect(byAttr(container, "aria-label", "Remove Codex Work1").disabled).toBe(true);
   });
 
+  it("names a refused payment, and lets a signed-in account that was refused be chosen again", async () => {
+    const initial = truth();
+    const load = vi.fn(async () => ({ ...initial, accounts: accounts.map((row) => row.id === "claude_work"
+      ? { ...row, state: "payment_required" as const, identityVerified: true } : row) }));
+    const service = services(load);
+    const { container } = await mount({ services: service });
+    const row = byTestId(container, "account-row-claude_work");
+    expect(row.textContent).toContain("Payment problem");
+    const role = byAttr(container, "aria-label", "Claude Work role");
+    expect(role.disabled).toBe(false);
+    // The person's choice is always tried once: the account is offered as primary and as a fallback.
+    expect(walk(role, (el) => el.tagName === "OPTION").map((el) => [el.textContent, Boolean(el.disabled)])).toEqual([
+      ["Make primary", false], ["Use as fallback", false], ["Manual only", false],
+    ]);
+    // One that is signed out still is not.
+    expect(byAttr(container, "aria-label", "Claude Work 2 role").disabled).toBe(true);
+    await changeValue(role, "primary");
+    expect(service.save).toHaveBeenLastCalledWith(expect.objectContaining({
+      policy: expect.objectContaining({ policies: expect.arrayContaining([expect.objectContaining({ provider: "claude", primary: "claude_work" })]) }),
+    }));
+  });
+
   it.each([
     [new AccountRevisionConflictError(policy(12)), "changed elsewhere", 2],
     [new AccountClientError("internal", "request_failed", 409), "Verify the primary", 1],

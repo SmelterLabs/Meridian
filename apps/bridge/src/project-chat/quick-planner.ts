@@ -1,3 +1,4 @@
+import { classifyAccountFailure, classifyAccountReply, type AccountFailure } from "./account-failure.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,6 +30,14 @@ export interface QuickPlanRunners {
 }
 
 export class PlanningError extends Error {}
+
+/** The planner's account could not serve the request (a usage limit, a refused payment, an expired login).
+ *  The same plan can be asked of another account; nothing else about the failure is passed on. */
+export class PlannerAccountError extends Error {
+  constructor(readonly failure: AccountFailure) {
+    super("Planner account unavailable");
+  }
+}
 
 const ACP_PROVIDERS = new Set<string>(["antigravity", "grok", "opencode", "muse"]);
 const PLAN_TIMEOUT_MS = 120_000;
@@ -377,14 +386,31 @@ export async function planQuickTask(input: {
       }
       const result = await run(exe, args, { env, cwd, signal, stdin, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES });
       if (result.timedOut) throw new PlanningError("Planning timed out. Retry Quick Task. No worker started.");
-      if (result.exitCode !== 0 || signal.aborted || result.aborted) throw new Error("Planner unavailable");
+      if (signal.aborted || result.aborted) throw new Error("Planner unavailable");
+      if (result.exitCode !== 0) {
+        // A run that failed wrote no plan: what it printed last is the CLI's own account of why.
+        const failure = classifyAccountFailure(`${result.stdout.slice(-2000)}\n${result.stderr.slice(-2000)}`);
+        if (failure) throw new PlannerAccountError(failure);
+        throw new Error("Planner unavailable");
+      }
       output = result.stdout;
       if (stream) {
         const events = output.trim().split("\n").map(line => fields(JSON.parse(line)));
         const final = events.find(event => event?.type === "result");
+        if (final?.is_error) {
+          const failure = classifyAccountFailure(typeof final.result === "string" ? final.result : "", {
+            status: typeof final.api_error_status === "number" ? final.api_error_status : undefined,
+            code: typeof final.api_error_code === "string" ? final.api_error_code : undefined,
+            type: typeof final.api_error_type === "string" ? final.api_error_type : undefined,
+          });
+          if (failure) throw new PlannerAccountError(failure);
+        }
         if (final?.is_error || typeof final?.result !== "string") throw new Error("No result");
         output = final.result;
       }
+      // A CLI can print its account sentence as the whole answer and still exit cleanly.
+      const refusal = classifyAccountReply([output]);
+      if (refusal) throw new PlannerAccountError(refusal);
     }
     const plan = parsePlan(output);
     if (binary.length) plan.brief += "\nFile check — The planner could not decode all binary content. Inspect the original attachments.";

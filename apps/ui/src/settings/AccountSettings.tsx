@@ -39,7 +39,7 @@ const DEFAULT_SERVICES: AccountSettingsServices = {
 };
 
 const STATE_LABELS: Record<AccountState, string> = {
-  ready: "Verified", exhausted: "Limit reached", login_required: "Signed out",
+  ready: "Verified", exhausted: "Limit reached", payment_required: "Payment problem", login_required: "Signed out",
   temporary_failure: "Check failed", unknown: "Not verified", disabled: "Unavailable",
 };
 
@@ -94,6 +94,13 @@ function SingleLogins({ rows, loading, refresh }: {
 
 function ready(account: PublicAccount) {
   return account.identityVerified && account.state === "ready";
+}
+
+/** Whether the person may give the account a role. One that is signed in and was refused a request (its
+ *  limit, its payment) can still be chosen: their choice is tried once, and the request itself finds out. */
+function choosable(account: PublicAccount) {
+  return account.identityVerified &&
+    (account.state === "ready" || account.state === "exhausted" || account.state === "payment_required");
 }
 
 function timestamp(value: string) {
@@ -214,10 +221,10 @@ function ProviderLogins({ policy, accounts, busy, editor, setEditor, edit, save,
               </div>
               <div className="login-order">
                 {role === "primary" ? <strong className="login-primary">Primary</strong> :
-                  <select aria-label={title + " role"} value={role} disabled={blocked || (!verified && index < 0)}
+                  <select aria-label={title + " role"} value={role} disabled={blocked || (!choosable(account) && index < 0)}
                     onChange={(event) => changeRole(id, event.currentTarget.value)}>
-                    <option value="primary" disabled={!verified}>Make primary</option>
-                    <option value="fallback" disabled={!verified}>{index >= 0 ? `Fallback ${index + 1}` : "Use as fallback"}</option>
+                    <option value="primary" disabled={!choosable(account)}>Make primary</option>
+                    <option value="fallback" disabled={!choosable(account)}>{index >= 0 ? `Fallback ${index + 1}` : "Use as fallback"}</option>
                     <option value="manual">Manual only</option>
                   </select>}
                 {index >= 0 && fallbacks.length > 1 && <>
@@ -229,7 +236,8 @@ function ProviderLogins({ policy, accounts, busy, editor, setEditor, edit, save,
               </div>
               <div className="login-actions">
                 <button type="button" disabled={blocked} onClick={() => check("verify", id)}>Verify</button>
-                {!verified && <button type="button" className="login-accent" disabled={blocked}
+                {/* Signing in again does nothing for a limit or a payment: only an account that is not signed in is offered it. */}
+                {!choosable(account) && <button type="button" className="login-accent" disabled={blocked}
                   onClick={() => check("sign-in", id)}>Sign in</button>}
                 <button type="button" title="Rename" disabled={blocked} aria-label={`Rename ${title}`}
                   onClick={() => setEditor({ action: "rename", id, provider, label })}>
@@ -378,7 +386,7 @@ export function AccountSettingsBody({ services = DEFAULT_SERVICES }: { services?
     <div className="account-settings-body">
       <section className="login-section">
         <h3>Multiple logins per provider</h3>
-        <p>Use several accounts with the same CLI. For automatic failover, choose “Use as fallback”. If the primary is unavailable, new sessions use the first verified fallback in order.</p>
+        <p>Use several accounts with the same CLI. For automatic failover, choose “Use as fallback”. When the account in use cannot serve a request (its usage limit, a payment problem, an expired login), the work moves to the next fallback in order by itself and carries on. An account set to “Manual only” is never used automatically.</p>
         {(busy || notice || error) && <div className="login-feedback" role={error ? "alert" : "status"}>
           {busy || error || notice}
           {error && !busy && <button type="button" data-testid="account-settings-retry" onClick={() => void refresh()}>Retry</button>}

@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatAttachment, ProjectChatMessage } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
+import { DEFAULT_ACCOUNT_POLICY } from "./account-types.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import { transcriptFileName, TRANSCRIPTS_DIR_NAME } from "./project-chat/store.js";
@@ -1142,6 +1143,79 @@ describe("quick task create", () => {
       await chat.dispose();
     }
   });
+});
+
+describe("quick planner account rollover", () => {
+  const REFUSED = "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due";
+  async function planner(order: string[]) {
+    const root = tempDir("quick-rollover-");
+    const homes = { claude_personal: join(root, ".claude"), claude_work: join(root, ".claude-work") };
+    for (const home of Object.values(homes)) mkdirSync(home, { recursive: true });
+    const store = new AccountStore(root);
+    mkdirSync(join(root, "accounts"));
+    writeFileSync(store.policyFilePath, JSON.stringify({ ...DEFAULT_ACCOUNT_POLICY, enabled: false }));
+    const manager = new DurableAccountManager(store);
+    const policy = await manager.getPolicy();
+    const claude = policy.policies.find((p) => p.provider === "claude")!;
+    claude.automaticFallback = true;
+    claude.fallbackOrder = order as typeof claude.fallbackOrder;
+    await manager.savePolicy(policy, policy.revision);
+    for (const id of ["claude_personal", "claude_work"] as const) {
+      await manager.updateAccountHealth(id, { state: "ready", identityVerified: true });
+    }
+    const asked: string[] = [];
+    // The planner's CLI answers as the real one does for a lapsed subscription, on the first account only.
+    const runner: ProcessRunner = async (exe, args, options) => {
+      const home = String(options?.env?.CLAUDE_CONFIG_DIR ?? "");
+      asked.push(home);
+      if (home === homes.claude_personal) {
+        // Printed and exited non-zero in plain mode; a failed result frame in stream mode.
+        if (!args.includes("stream-json")) return { ...result, exitCode: 1, stdout: REFUSED };
+        return { ...result, stdout: JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error_status: 403,
+          api_error_code: "oauth_not_allowed_for_organization", api_error_type: "permission_error", result: REFUSED }) };
+      }
+      return quickPlanRunner(exe, args, options);
+    };
+    const project = { key: "shop", folder: tempDir("quick-project-") };
+    initGitRepo(project.folder);
+    const chat = new ProjectChat(tempDir("quick-data-"), {
+      taskHome: tempDir("quick-home-"), quickPlanRunner: runner, accountManager: manager,
+      accountBindings: createAccountBindingRegistry(
+        Object.entries(homes).map(([accountId, home]) => ({ accountId: accountId as "claude_personal", home })), { allowlistedRoots: [root] }),
+      spawnCli: recordingSpawn([]), prepare: async () => ({ copied: [], linked: [] }),
+    });
+    return { chat, project, manager, asked, homes };
+  }
+  const quick = { title: "", context: true, draft: true, prompt: "Add CSV export to reports." };
+
+  it("plans on the next available account when the planner's account is refused", async () => {
+    const { chat, project, manager, asked, homes } = await planner(["claude_work"]);
+    try {
+      const saved = await chat.createSession(project, quick);
+      await vi.waitFor(async () => expect((await chat.listSessions(project.key)).find((row) => row.id === saved.id)?.title)
+        .toBe("Add CSV export to reports"), { timeout: 8000 });
+      // Each account was asked once.
+      expect(asked).toEqual([homes.claude_personal, homes.claude_work]);
+      const accounts = await manager.getAccounts();
+      expect(accounts.find((a) => a.id === "claude_personal")?.state).toBe("payment_required");
+      expect(accounts.find((a) => a.id === "claude_work")?.state).toBe("ready");
+    } finally {
+      await chat.dispose();
+    }
+  }, 15000);
+
+  it("does not plan on an account that is set to Manual only", async () => {
+    const { chat, project, asked, homes } = await planner([]);
+    try {
+      const saved = await chat.createSession(project, quick);
+      await vi.waitFor(() => expect(asked).toEqual([homes.claude_personal]), { timeout: 8000 });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(asked).toEqual([homes.claude_personal]);
+      expect((await chat.listSessions(project.key)).find((row) => row.id === saved.id)?.draft).toBe(true);
+    } finally {
+      await chat.dispose();
+    }
+  }, 15000);
 });
 
 describe("quick task routes", () => {

@@ -18,6 +18,7 @@ import {
   type ProviderPolicy,
   type PublicAccount,
   type AccountDirectorySelector,
+  accountAvailable,
   CLAUDE_DIRECTORY_SELECTOR,
   CODEX_DIRECTORY_SELECTOR,
   getProviderForAccountId,
@@ -42,16 +43,28 @@ export interface AccountBindingRegistry {
   rediscover?(): readonly AccountId[];
 }
 
-/** Fail over before launching a session. Never replay a turn or rewrite the preferred order. */
+/** The accounts work may move between by itself, in order: the primary, then the fallback order when
+ *  automatic fallback is on. An account outside this list ("Manual only") is never used automatically. */
+export function automaticAccountOrder(policy: ProviderPolicy): AccountId[] {
+  return policy.automaticFallback ? [policy.primary, ...policy.fallbackOrder] : [policy.primary];
+}
+
+/**
+ * The account a new session starts on: the first in the automatic order that is available, so work goes
+ * back to the primary as soon as it can serve again. The preferred order is never rewritten. A session
+ * that is already running keeps its account until its turn ends or the account fails it (see
+ * `rollOverAccount` in project-chat.ts, which moves the same turn on).
+ */
 export function launchAccountId(
   policy: ProviderPolicy,
   accounts: readonly PublicAccount[],
   registry?: AccountBindingRegistry,
+  now: number = Date.now(),
 ): AccountId {
   if (!policy.automaticFallback || !policy.fallbackOrder.length || !registry) return policy.primary;
-  for (const id of [policy.primary, ...policy.fallbackOrder]) {
+  for (const id of automaticAccountOrder(policy)) {
     const account = accounts.find((row) => row.id === id && row.provider === policy.provider);
-    if (!account?.identityVerified || account.state !== "ready") continue;
+    if (!accountAvailable(account, now)) continue;
     if (registry.resolve(id)) return id;
   }
   // With no verified alternative, keep the original selection and let the CLI report its status.

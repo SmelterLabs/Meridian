@@ -1,4 +1,9 @@
-import { planQuickTask, plannedOpening, PlanningError, supportsQuickPlanning, type QuickPlan, type QuickPlanAcpSpawn } from "./project-chat/quick-planner.js";
+import { planQuickTask, plannedOpening, PlannerAccountError, PlanningError, supportsQuickPlanning, type QuickPlan, type QuickPlanAcpSpawn } from "./project-chat/quick-planner.js";
+import {
+  ACCOUNT_FAILURE_WORDS, ACCOUNT_RETRY_AFTER_MS, NO_ACCOUNT_LEFT, accountFailureOfError, classifyAccountFailure, classifyAccountReply,
+  type AccountFailure,
+} from "./project-chat/account-failure.js";
+import { carryClaudeSession } from "./project-chat/session-carry.js";
 import type { ProcessRunner } from "./bounded-spawn.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -19,8 +24,8 @@ import { REVIEW_RUNNING_NOTICE } from "../../../shared/review-coverage.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 import { MAX_AUTOMATION_ACTED, type TaskLastTurn } from "./project-chat/store.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
-import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
-import type { AccountId, AccountManager, AccountPolicyDocument, PublicAccount } from "./account-types.js";
+import { automaticAccountOrder, bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
+import { accountAvailable, type AccountId, type AccountManager, type AccountPolicyDocument, type PublicAccount } from "./account-types.js";
 import { cliChildEnvironment, opencodeHome, passApiKeyEnvironment } from "./child-env.js";
 import { cleanOpencodeTerminalConfig, ensureOpencodeProviders } from "./opencode-terminal-config.js";
 import type { ToolSettingsStore } from "./tool-settings.js";
@@ -143,8 +148,9 @@ type Turn = {
   planStepIndex?: number;
   /** Why the turn failed, as said to the person: a plan step that fails this way keeps the reason. */
   failure?: string;
-  /** Account usage-limit notice prepared when a turn fails because the active account hit its limit. */
-  accountCapNotice?: string;
+  /** The turn failed on its account and no account was left to move it to: the one message that names each
+   *  account and why it is unavailable. */
+  accountsOut?: string;
 };
 /** Whether a turn the Bridge cut off may be started again without a person: never one that opens, merges
  *  or repairs a pull request, which a second run could publish twice. */
@@ -177,6 +183,8 @@ type Conversation = {
   /** True when the CLI session about to be prompted has not seen this transcript (another provider or
    *  account, or a session the CLI would not resume), so its first prompt carries the prior transcript. */
   needsHandoff?: boolean;
+  /** This session was copied across from another account's home and resumed: it already holds the conversation. */
+  carried?: boolean;
   /** The chat's earlier sessions as its row lists them, oldest first; sent with every snapshot. */
   earlier: readonly ProjectChatEarlierSession[];
   /** The last turn failed with an error. Reconnect starts such a chat's CLI again instead of keeping it. */
@@ -544,22 +552,22 @@ function modelSwitchLabel(models: readonly ProjectChatModel[], modelId: string):
   return formatProviderModelLabel(SHARED_MODELS, modelId, { preferredLabel: match?.label });
 }
 
-const ACCOUNT_USAGE_LIMIT_PATTERN =
-  /you(?:'ve| have) hit your\b[^.\n]{0,80}\blimit\b|\b(?:usage|credit|spending|weekly|daily)[\s-]+limit(?:\s+reached|\s+exceeded)?\b|\bout of credits\b|\binsufficient[\s-]+credits\b/i;
-const SOLE_USAGE_LIMIT_REPLY_PATTERN =
-  /^you(?:'ve| have) hit your\b[^.\n]{0,80}\blimit\b/i;
+/** What a session is told first when it takes over a turn whose account stopped serving it. Work already
+ *  done is kept and not redone: the session looks at what is on disk before it goes on. */
+const ROLLOVER_CARRIED_NOTE =
+  "[Meridian] The account this session was running on stopped serving requests partway through the request below, " +
+  "and the session was moved to another account. This is the same session and the same request, not a new one. " +
+  "What you had already done is above and on disk: check the state on disk first (in a repository, `git status` and " +
+  "`git diff`), do not redo finished work, and carry on from where you stopped.\n\n";
+const ROLLOVER_HANDOFF_NOTE =
+  "[Meridian] The session before you was working on the request below when its account stopped serving requests, " +
+  "so it stopped partway. What it said and did before stopping is at the end of the messages above, and its file " +
+  "changes are on disk. Check the state on disk first (in a repository, `git status` and `git diff`), do not redo " +
+  "finished work, and carry on with the request.\n\n";
 
-/** Returns true when a CLI turn failure message indicates the active account hit its usage or rate limit. */
-export function isAccountUsageLimitFailure(reason: string | undefined): boolean {
-  if (!reason || !reason.trim()) return false;
-  return ACCOUNT_USAGE_LIMIT_PATTERN.test(reason);
-}
-
-function soleUsageLimitReply(turn: Turn): string | undefined {
-  if (turn.replies.size !== 1) return undefined;
-  const reply = [...turn.replies.values()][0]?.raw.trim() ?? "";
-  if (!reply || reply.length > 500) return undefined;
-  return SOLE_USAGE_LIMIT_REPLY_PATTERN.test(reply) ? reply : undefined;
+/** A time a provider gave, as a person reads it. */
+function shortTime(iso: string): string {
+  return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 /** Records a model switch inline in a non-empty transcript. Consecutive switches before another message
@@ -1575,8 +1583,19 @@ export class ProjectChat {
     return this.deps.projectSettings?.(key) ?? {};
   }
 
-  async resolveProviderEnv(provider: ChatProvider, cwd: string) {
-    return this.resolveAccountEnv(provider, cwd);
+  /** `account` names the account to use, for work that has just been moved to it; absent, the global selection. */
+  async resolveProviderEnv(provider: ChatProvider, cwd: string, account?: AccountId) {
+    return this.resolveAccountEnv(provider, cwd, account);
+  }
+
+  /** See `noteAccountServed`: the same, for the reviewer. */
+  accountServed(accountId: AccountId | undefined, since: number) {
+    return this.noteAccountServed(accountId, since);
+  }
+
+  /** See `rollOverAccount`: the same step, for the reviewer, which runs its own CLI sessions. */
+  accountRollover(provider: ChatProvider, accountId: AccountId | undefined, failure: AccountFailure, tried: Set<AccountId>) {
+    return this.rollOverAccount(provider, accountId, failure, tried);
   }
 
   private isReviewRunning(projectKey: string, sessionId: string): boolean {
@@ -2340,18 +2359,18 @@ export class ProjectChat {
   }
 
   private async resolveAccountEnv(
-    provider: ChatProvider, cwd: string,
+    provider: ChatProvider, cwd: string, account?: AccountId,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
-    const resolved = await this.resolveSignedInEnv(provider, cwd);
+    const resolved = await this.resolveSignedInEnv(provider, cwd, account);
     // Keys and tokens are removed from every tool's environment unless the person chose to pass them.
     return this.deps.toolSettings?.get().passApiKeys ? { ...resolved, env: passApiKeyEnvironment(resolved.env) } : resolved;
   }
 
   private async resolveSignedInEnv(
-    provider: ChatProvider, cwd: string,
+    provider: ChatProvider, cwd: string, account?: AccountId,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
     if (provider === "opencode") return { env: await this.openCodeEnvironmentWithLocalModels(cwd), accountId: undefined };
-    const bound = await this.resolveAccount(provider);
+    const bound = await this.resolveAccount(provider, account);
     if (!bound) return { env: cliChildEnvironment(process.env, provider === "claude"), accountId: undefined };
     const { home, accountId } = bound;
     return { env: probeChildEnvironment(bound.provider, home, process.env, accountId), accountId };
@@ -2387,11 +2406,14 @@ export class ProjectChat {
 
   /** The account a provider's work runs under: the one choice for all of Meridian, made in Settings →
    *  Accounts (the primary, or the next account in the order when that one cannot serve). Chats, tasks,
-   *  plan steps, reviewers and the quick planner all ask here, and no project has a say in it. */
-  private async resolveAccount(provider: ChatProvider) {
+   *  plan steps, reviewers and the quick planner all ask here, and no project has a say in it.
+   *  `moved` is the account a turn was just moved to by `rollOverAccount`: that one, and no other. */
+  private async resolveAccount(provider: ChatProvider, moved?: AccountId) {
     if ((provider !== "claude" && provider !== "codex") || !this.deps.accountManager || !this.deps.accountBindings) {
       return undefined;
     }
+    // A turn that was moved must not land anywhere else, so a binding that fails here fails the turn.
+    if (moved) return bindAccountRuntime(moved, this.deps.accountBindings);
     try {
       const policy = await this.deps.accountManager.getPolicy();
       const row = policy.policies.find((p) => p.provider === provider);
@@ -2413,46 +2435,102 @@ export class ProjectChat {
     }
   }
 
-  /** Marks an account as exhausted after a usage-limit failure and builds a notice naming the capped
-   *  account and any ready fallback (never auto-retrying the turn). */
-  private async handleUsageLimitFailure(
-    provider: ChatProvider,
-    accountId: AccountId | undefined,
-    isPlanStep: boolean,
-  ): Promise<string | undefined> {
-    if ((provider !== "claude" && provider !== "codex") || !accountId || !this.deps.accountManager) {
-      return undefined;
-    }
+  /**
+   * An account could not serve a request. Records that on the account and names the next one the same piece
+   * of work continues on: the first account in the automatic order (the primary, then the fallback order)
+   * that is available, signed in on this computer and not yet tried for this piece of work. `tried` is that
+   * piece of work's own list, so each account is asked at most once and the move cannot loop.
+   *
+   * The account marked is the one the failed request ran on, never "the current one": several turns can
+   * fail on one account at once and each marks only its own. The health file is written through the
+   * account store's queue, so those writes do not race.
+   *
+   * Returns null for a provider whose account Meridian does not manage (nothing to move to). `next` is null
+   * when no account is left; `notice` then names each account and why it is unavailable, and is said once.
+   */
+  private async rollOverAccount(
+    provider: ChatProvider, accountId: AccountId | undefined, failure: AccountFailure, tried: Set<AccountId>,
+  ): Promise<{ next: AccountId | null; notice: string } | null> {
+    const { accountManager, accountBindings } = this.deps;
+    if ((provider !== "claude" && provider !== "codex") || !accountId || !accountManager || !accountBindings) return null;
+    tried.add(accountId);
+    const now = new Date();
+    const state = failure.kind === "usage_limit" ? "exhausted" : failure.kind === "payment" ? "payment_required" : "login_required";
     try {
-      await this.deps.accountManager.updateAccountHealth(accountId, {
-        state: "exhausted",
-        checkedAt: new Date().toISOString(),
+      await accountManager.updateAccountHealth(accountId, {
+        state,
+        checkedAt: now.toISOString(),
+        resetAt: failure.resetAt,
+        // Until the provider's own reset time, else a retry interval: no request is spent to find out sooner.
+        heldUntil: failure.resetAt ?? new Date(now.getTime() + ACCOUNT_RETRY_AFTER_MS[failure.kind]).toISOString(),
+        ...(failure.kind === "signed_out" ? { identityVerified: false } : {}),
       });
     } catch {
-      // Best-effort health update; still surface the notice.
+      // The move goes on from what this turn knows: the account it just failed on is in `tried`.
     }
+    const reset = (at: string | null | undefined) => (at ? `, and resets ${shortTime(at)}` : "");
+    let accounts: PublicAccount[] = [];
+    let order: AccountId[] = [accountId];
     try {
-      const [policy, accounts] = await Promise.all([
-        this.deps.accountManager.getPolicy(),
-        this.deps.accountManager.getAccounts(),
-      ]);
-      const hitLabel = await this.accountLabel(accountId, accounts);
+      const [policy, listed] = await Promise.all([accountManager.getPolicy(), accountManager.getAccounts()]);
+      accounts = listed;
       const row = policy.policies.find((p) => p.provider === provider);
-      if (row?.automaticFallback && row.fallbackOrder.length && this.deps.accountBindings) {
-        for (const id of [row.primary, ...row.fallbackOrder]) {
-          if (id === accountId) continue;
-          const candidate = accounts.find((a) => a.id === id && a.provider === provider);
-          if (!candidate?.identityVerified || candidate.state !== "ready") continue;
-          if (!this.deps.accountBindings.resolve(id)) continue;
-          const fallbackLabel = candidate.label || id;
-          return isPlanStep
-            ? `Account ${hitLabel} hit its usage limit. Retry step to switch to ${fallbackLabel} with a handoff brief, or change accounts in Settings → Accounts.`
-            : `Account ${hitLabel} hit its usage limit. Send or retry to switch to ${fallbackLabel} with a handoff brief, or change accounts in Settings → Accounts.`;
-        }
-      }
-      return `Account ${hitLabel} hit its usage limit. Switch accounts in Settings → Accounts or switch models to continue.`;
+      if (row) order = automaticAccountOrder(row);
     } catch {
-      return `Account ${accountId} hit its usage limit. Switch accounts in Settings → Accounts or switch models to continue.`;
+      // No account can be chosen without the policy; the message below says what is known.
+    }
+    const find = (id: AccountId) => accounts.find((a) => a.id === id && a.provider === provider);
+    const label = (id: AccountId) => find(id)?.label || id;
+    const bound = (id: AccountId) => {
+      try { return Boolean(accountBindings.resolve(id)); } catch { return false; }
+    };
+    const failed = `${label(accountId)} ${ACCOUNT_FAILURE_WORDS[failure.kind]}${reset(failure.resetAt)}`;
+    const next = order.find((id) => !tried.has(id) && accountAvailable(find(id), now.getTime()) && bound(id)) ?? null;
+    if (next) return { next, notice: `Account ${failed}. Carrying on with account ${label(next)}.` };
+    const why = (id: AccountId): string => {
+      if (id === accountId) return failed;
+      const account = find(id);
+      const words = !account || !bound(id) ? "is not signed in on this computer"
+        : account.state === "exhausted" ? ACCOUNT_FAILURE_WORDS.usage_limit
+        : account.state === "payment_required" ? ACCOUNT_FAILURE_WORDS.payment
+        : account.state === "login_required" ? ACCOUNT_FAILURE_WORDS.signed_out
+        : !account.identityVerified ? "is not verified"
+        : "could not serve this request";
+      return `${label(id)} ${words}${reset(account?.resetAt)}`;
+    };
+    const listed = [...new Set([...order, accountId])].map((id) => `${why(id)}.`).join(" ");
+    return { next: null, notice: `${NO_ACCOUNT_LEFT} ${listed} Fix one in Settings → Accounts, or change the model.` };
+  }
+
+  /** A real request succeeded on an account: whatever an earlier failed request left on it is over. `since`
+   *  is when the request began; a failure recorded after that is newer than this success and stands. */
+  private async noteAccountServed(accountId: AccountId | undefined, since: number): Promise<void> {
+    const manager = this.deps.accountManager;
+    if (!accountId || !manager) return;
+    try {
+      const account = (await manager.getAccounts()).find((a) => a.id === accountId);
+      if (!account || !(account.heldUntil || account.state === "exhausted" || account.state === "payment_required")) return;
+      const marked = account.checkedAt ? Date.parse(account.checkedAt) : Number.NaN;
+      if (Number.isFinite(marked) && marked > since) return;
+      await manager.updateAccountHealth(accountId, {
+        state: "ready", identityVerified: true, checkedAt: new Date().toISOString(), resetAt: null, heldUntil: null,
+      });
+    } catch {
+      // The hold ends by its own time.
+    }
+  }
+
+  /** Copies a Claude session to the home of the account its turn moves to, so that account's CLI can resume
+   *  it with everything the session knew. False: nothing was carried, and a new session is handed the conversation. */
+  private carryCliSession(provider: ChatProvider, sessionId: string, from: AccountId | undefined, to: AccountId, cwd: string): boolean {
+    const bindings = this.deps.accountBindings;
+    if (provider !== "claude" || !sessionId || !from || !bindings) return false;
+    try {
+      const source = bindings.resolve(from);
+      const target = bindings.resolve(to);
+      return Boolean(source && target && carryClaudeSession(sessionId, source, target, cwd));
+    } catch {
+      return false;
     }
   }
 
@@ -2522,7 +2600,8 @@ export class ProjectChat {
   private async open(
     project: Project,
     state: ProjectState,
-    opts: { reset?: boolean | undefined; targetModel?: string | undefined; effort?: string | undefined } = {},
+    /** `account`: the account a running turn was just moved to. The CLI is started on it, whatever is selected. */
+    opts: { reset?: boolean | undefined; targetModel?: string | undefined; effort?: string | undefined; account?: AccountId | undefined } = {},
   ): Promise<Conversation> {
     if (state.opening) {
       if (state.opening.folder !== project.folder) throw new ProjectChatError(409, "The project folder changed during session setup.");
@@ -2531,7 +2610,7 @@ export class ProjectChat {
     const reset = Boolean(opts.reset);
     let settings: ProjectSettings | undefined;
     const parsedTarget = opts.targetModel ? parseProviderModel(opts.targetModel) : null;
-    if (!reset && state.conversation && state.conversation.folder === project.folder &&
+    if (!reset && !opts.account && state.conversation && state.conversation.folder === project.folder &&
         (!parsedTarget || parsedTarget.provider === state.conversation.provider)) {
       // Never interrupt an in-flight turn's driver; otherwise verify the active account for this provider has not changed.
       if (state.turn?.driver) {
@@ -2577,7 +2656,7 @@ export class ProjectChat {
           ?? (saved && models.find((m) => parseProviderModel(m.id)?.provider === saved.provider)?.id) ?? defaultModel;
       if (!reset && opts.targetModel && opts.targetModel !== chosenModel) throw new ProjectChatError(400, "Unknown model.");
       const parsed = parseProviderModel(chosenModel)!;
-      const account = await this.resolveAccountEnv(parsed.provider, project.folder);
+      const account = await this.resolveAccountEnv(parsed.provider, project.folder, opts.account);
       const { accountId } = account;
       const effort = resolveEffort(models, chosenModel, opts.effort,
         store.get(exitKey)?.effort ?? projectEffort(defaults, chosenModel, fleet));
@@ -2586,8 +2665,13 @@ export class ProjectChat {
         (state.conversation?.provider === parsed.provider ? state.conversation.accountId : undefined)
         ?? (saved?.provider === parsed.provider ? saved.accountId : undefined);
       const accountChanged = !reset && previousAccountId !== accountId && previousAccountId !== undefined;
+      // A session is kept in its account's own home, so another account's CLI cannot see it. Where the CLI
+      // can resume a session file that was copied across (Claude can), the conversation goes on as the same
+      // session under the new account; otherwise a new session is handed the conversation.
+      const carried = Boolean(accountChanged && accountId && saved?.provider === parsed.provider && saved.sessionId &&
+        this.carryCliSession(parsed.provider, saved.sessionId, previousAccountId, accountId, project.folder));
       const resumeId =
-        !reset && !accountChanged && saved?.provider === parsed.provider && saved.sessionId
+        !reset && (!accountChanged || carried) && saved?.provider === parsed.provider && saved.sessionId
           ? saved.sessionId
           : undefined;
 
@@ -2605,7 +2689,8 @@ export class ProjectChat {
         model: chosenModel,
         effort,
         tools: new Map(),
-        briefed: accountChanged ? undefined : saved?.briefed,
+        briefed: accountChanged && !carried ? undefined : saved?.briefed,
+        ...(carried ? { carried: true } : {}),
         // Read from the row itself: a reset opens without the saved conversation, and keeps what it set aside.
         earlier: store.get(exitKey)?.earlier ?? [],
         // Only a session that is being resumed still holds what the reading measured.
@@ -2633,20 +2718,22 @@ export class ProjectChat {
             if (imageOrder !== undefined) conversation.imageOrder.set(restored, imageOrder);
           }
         }
-        if ((saved.provider !== parsed.provider || accountChanged || saved.needsHandoff) && conversation.messages.length > 0) {
+        if ((saved.provider !== parsed.provider || (accountChanged && !carried) || saved.needsHandoff) && conversation.messages.length > 0) {
           conversation.needsHandoff = true;
         }
-        if (accountChanged && conversation.messages.length > 0) {
+        // A turn that was moved has already said so, with the reason.
+        if (accountChanged && !opts.account && conversation.messages.length > 0) {
           const accounts = await this.deps.accountManager?.getAccounts().catch(() => undefined);
           const prevLabel = previousAccountId ? await this.accountLabel(previousAccountId, accounts) : undefined;
           const nextLabel = accountId ? await this.accountLabel(accountId, accounts) : undefined;
+          const how = carried ? "The session carries on there." : "Starting a new CLI session with a handoff brief.";
           const text = prevLabel && nextLabel
-            ? `Switched account from ${prevLabel} to ${nextLabel}. Starting a new CLI session with a handoff brief.`
+            ? `Switched account from ${prevLabel} to ${nextLabel}. ${how}`
             : nextLabel
-              ? `Switched to account ${nextLabel}. Starting a new CLI session with a handoff brief.`
+              ? `Switched to account ${nextLabel}. ${how}`
               : prevLabel
-                ? `Switched account from ${prevLabel}. Starting a new CLI session with a handoff brief.`
-                : "Switched account. Starting a new CLI session with a handoff brief.";
+                ? `Switched account from ${prevLabel}. ${how}`
+                : `Switched account. ${how}`;
           conversation.messages.push({ id: randomUUID(), role: "notice", text });
         }
         if (opts.targetModel && saved.model !== chosenModel) {
@@ -3048,8 +3135,11 @@ export class ProjectChat {
       const said = opts.instruction ?? text;
       const asked = turn.pr && before ? pullRequestBrief(before.task) + said : said;
       /** Puts the message to a conversation's CLI, with whatever that CLI session has not been told yet. */
+      let planned = opts.planned;
+      /** The account this turn was moved to, once its own stopped serving it. */
+      let moved: AccountId | undefined;
       const ask = async (live: Conversation) => {
-        if (opts.planned && (live.accountId !== opts.planned.accountId || live.model !== opts.planned.model)) {
+        if (planned && (live.accountId !== planned.accountId || live.model !== planned.model)) {
           throw new Error("The Quick Task account or model changed. Restore the selection before sending the request.");
         }
         turn.driver = live.driver;
@@ -3070,53 +3160,112 @@ export class ProjectChat {
           ? this.loadStore().get(turnKey)?.lastCommitFailure : undefined;
         // A commit that waits for the person's OK is not the task's to fix, so it is told nothing about it.
         const prefix = opening + handoff + (refused && !isCommitHold(refused) ? commitFailureNote(refused) : "") + (shouldAutoTitle ? autoTitleInstruction() : "");
-        const ended = await live.driver.send(prefix + asked, prepared);
+        // A turn that was moved says so to the session that takes it over. A session carried across whole
+        // already holds the request and its attachments; a new one is given them again.
+        const carried = Boolean(moved && live.carried);
+        const body = !moved ? asked : carried ? ROLLOVER_CARRIED_NOTE.trimEnd() : ROLLOVER_HANDOFF_NOTE + asked;
+        const ended = await live.driver.send(prefix + body, carried ? [] : prepared);
+        live.carried = false;
         this.flushPendingAutoTitle(state, live, turn);
         // Only a turn that ran to its end is counted as told; after anything else the note goes again.
         if (brief && ended !== "interrupted") live.briefed = mark(live.id);
         if (handoff && ended !== "interrupted") live.needsHandoff = false;
         return ended;
       };
-      let ended: Awaited<ReturnType<typeof ask>>;
-      try {
-        ended = await ask(conversation);
-      } catch (error) {
-        // A CLI that would not resume its saved session fails the same way on every message until the id is
-        // let go. So it is let go here, and the same message goes once to a new session, which is handed the
-        // transcript: the person's message is answered instead of failing on each retry.
-        if (!(error instanceof ChatExitError && error.resumeRefused) || turn.interrupting || this.disposed ||
-            this.closing.has(turnKey)) throw error;
-        const refused = conversation;
-        turn.driver = null;
-        this.dropCliSession(turnKey, state, refused);
+      /** One attempt on the account the conversation is on. A CLI that would not resume its saved session
+       *  fails the same way on every message until the id is let go. So it is let go here, and the same
+       *  message goes once to a new session, which is handed the transcript: the person's message is
+       *  answered instead of failing on each retry. */
+      const attempt = async () => {
         try {
-          conversation = await this.open(project, state);
-        } catch (reopenError) {
-          // The turn's close-out still saves the conversation it has.
-          conversation = refused;
-          throw reopenError;
+          return await ask(conversation!);
+        } catch (error) {
+          if (!(error instanceof ChatExitError && error.resumeRefused) || turn.interrupting || this.disposed ||
+              this.closing.has(turnKey)) throw error;
+          const refused = conversation!;
+          turn.driver = null;
+          this.dropCliSession(turnKey, state, refused);
+          try {
+            conversation = await this.open(project, state, moved ? { account: moved } : {});
+          } catch (reopenError) {
+            // The turn's close-out still saves the conversation it has.
+            conversation = refused;
+            throw reopenError;
+          }
+          if (turn.interrupting) return "interrupted" as const;
+          const notice: ProjectChatMessage = {
+            id: randomUUID(), role: "notice",
+            text: `The CLI could not resume its saved session (${failureReason(error) || "no reason given"}). Meridian started a new session${conversation.needsHandoff ? " and handed it this conversation" : ""}.`,
+          };
+          conversation.messages.push(notice);
+          publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: notice, mode: "replace" });
+          this.persistConversation(turnKey, conversation);
+          return ask(conversation);
         }
+      };
+      // An account that cannot serve the request (its limit, its payment, its login) does not end the turn:
+      // the same turn goes on with the next available account. Each account is asked at most once.
+      const tried = new Set<AccountId>();
+      let ended: Awaited<ReturnType<typeof ask>>;
+      for (;;) {
+        const began = Date.now();
+        let failure: AccountFailure | null = null;
+        let thrown: unknown;
+        try {
+          ended = await attempt();
+        } catch (error) {
+          if (turn.interrupting || this.disposed || this.closing.has(turnKey)) throw error;
+          failure = accountFailureOfError(error);
+          if (!failure) throw error;
+          thrown = error;
+          ended = "finished";
+        }
+        // Some CLIs end the turn cleanly and say the account's failure as the reply.
+        if (!thrown && ended === "finished") failure = classifyAccountReply([...turn.replies.values()].map(({ raw }) => raw));
+        const live: Conversation = conversation;
+        if (!failure) {
+          if (ended !== "interrupted") await this.noteAccountServed(live.accountId, began);
+          break;
+        }
+        const failedOn = live.accountId;
+        const step = await this.rollOverAccount(live.provider, failedOn, failure, tried);
+        // The account's sentence is not the model's reply: the notice below says it once.
+        const sentences = new Set([...turn.replies.values()]
+          .filter(({ raw }) => raw.trim() === failure.said.trim() || classifyAccountReply([raw])).map(({ id }) => id));
+        if (sentences.size) {
+          live.messages = live.messages.filter(({ id }) => !sentences.has(id));
+          publish(state, snapshot(state));
+        }
+        if (!step) throw thrown ?? new ChatBackendError(failure.said);
+        if (!step.next) {
+          turn.accountsOut = step.notice;
+          throw new ChatBackendError(NO_ACCOUNT_LEFT);
+        }
+        // What the turn already said and did stays in the transcript; the next session starts its own replies.
+        turn.replies.clear();
+        while (turn.steers.size) await Promise.all(turn.steers);
+        turn.driver = null;
         if (turn.interrupting) { terminal = "interrupted"; return; }
-        const notice: ProjectChatMessage = {
-          id: randomUUID(), role: "notice",
-          text: `The CLI could not resume its saved session (${failureReason(error) || "no reason given"}). Meridian started a new session${conversation.needsHandoff ? " and handed it this conversation" : ""}.`,
-        };
-        conversation.messages.push(notice);
-        publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: notice, mode: "replace" });
-        this.persistConversation(turnKey, conversation);
-        ended = await ask(conversation);
+        const notice: ProjectChatMessage = { id: randomUUID(), role: "notice", text: step.notice };
+        live.messages.push(notice);
+        publish(state, trimHistory(live) ? snapshot(state) : { type: "message", message: notice, mode: "replace" });
+        this.mirrorPlanStepRow(turnKey, turn, notice, "replace");
+        this.persistConversation(turnKey, live);
+        this.keepTranscript(turnKey, live);
+        moved = step.next;
+        if (planned) planned = { ...planned, accountId: moved };
+        try {
+          conversation = await this.open(project, state, { account: moved });
+        } catch (error) {
+          if (error instanceof CliHoldAbortedError && turn.interrupting) { terminal = "interrupted"; return; }
+          throw error;
+        }
+        // Stop pressed while the turn was changing accounts stops it there.
+        if (turn.interrupting) { terminal = "interrupted"; return; }
       }
       cutShort = ended === "cut-short";
       terminal = ended === "cut-short" ? "finished" : ended;
-      const limitReply = terminal === "finished" && !cutShort ? soleUsageLimitReply(turn) : undefined;
-      if (limitReply) {
-        terminal = "failed";
-        conversation.faulted = true;
-        turn.failure = limitReply;
-        publish(state, { type: "error", message: `Could not complete the turn: ${limitReply}` });
-      } else {
-        conversation.faulted = false;
-      }
+      conversation.faulted = false;
       while (turn.steers.size) await Promise.all(turn.steers);
       if (turn.interrupting && terminal === "finished") {
         publish(state, { type: "error", message: "The reply finished before it was stopped." });
@@ -3144,21 +3293,11 @@ export class ProjectChat {
           pendingHandoff.reject(handoffError ?? new ProjectChatError(409, "The task stopped before receiving the findings."));
           return;
         }
-        if (terminal === "failed" && conversation && isAccountUsageLimitFailure(turn.failure)) {
-          const capNotice = await this.handleUsageLimitFailure(
-            conversation.provider,
-            conversation.accountId,
-            turn.planStepIndex !== undefined,
-          );
-          if (capNotice) {
-            if (turn.planStepIndex !== undefined) {
-              turn.accountCapNotice = capNotice;
-            } else {
-              const notice: ProjectChatMessage = { id: randomUUID(), role: "notice", status: "failed", text: capNotice };
-              conversation.messages.push(notice);
-              publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: notice, mode: "replace" });
-            }
-          }
+        // No account was left for the turn: said once, here in the chat or (for a plan step) by its plan.
+        if (terminal === "failed" && conversation && turn.accountsOut && turn.planStepIndex === undefined) {
+          const notice: ProjectChatMessage = { id: randomUUID(), role: "notice", status: "failed", text: turn.accountsOut };
+          conversation.messages.push(notice);
+          publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: notice, mode: "replace" });
         }
         // A first turn can fail or stop before the CLI opens or the user message is saved. Settle the
         // name before committing, but never replace a streamed title or a rename made during the turn.
@@ -3459,7 +3598,7 @@ export class ProjectChat {
                   : terminal === "finished" && !cutShort && !turn.failure && !commitFailed ? "finished" : "failed",
                 at: new Date().toISOString(),
                 ...(taskWaiting ? { waiting: taskWaiting } : {}),
-                ...(turn.accountCapNotice ? { usageLimit: turn.accountCapNotice.replace(/\s+/g, " ").slice(0, 1000) } : {}),
+                ...(turn.accountsOut ? { usageLimit: turn.accountsOut.replace(/\s+/g, " ").slice(0, 1000) } : {}),
               };
               changed = true;
             }
@@ -3528,7 +3667,7 @@ export class ProjectChat {
                 commitSha: commitShaAfter,
                 blocked: stepBlocked,
                 failure: turn.failure,
-                accountCapNotice: turn.accountCapNotice,
+                accountsOut: turn.accountsOut,
               });
             }
             // A step whose plan could not be settled (the task merged or is closing, the Bridge is stopping)
@@ -5906,37 +6045,52 @@ export class ProjectChat {
         };
         return { plan, accountId, model: target.provider + ":" + target.modelId };
       }
-      const { env, accountId } = await this.resolveAccountEnv(target.provider, project.folder);
-      const evidence = this.quickBrief(project, prompt, accountId);
-      const digest = createHash("sha256").update(JSON.stringify([
-        project.key, project.folder, accountId, target, effort, prompt, evidence, attachments,
-      ])).digest("hex");
-      const cached = draftKey ? this.draftPlans.get(draftKey) : undefined;
-      // Planning starts the CLI too: it waits like any other start while that CLI is updated, and counts
-      // as work an update waits for while it runs.
-      const planOnCli = async () => {
-        const use = await this.cliUse.begin(target.provider, {
-          kind: "plan-step", signal: AbortSignal.any([controller.signal, this.disposing.signal]),
-        });
+      // A planner whose account cannot serve the request is asked again on the next available account.
+      const tried = new Set<AccountId>();
+      let moved: AccountId | undefined;
+      for (;;) {
+        const { env, accountId } = await this.resolveAccountEnv(target.provider, project.folder, moved);
+        const evidence = this.quickBrief(project, prompt, accountId);
+        const digest = createHash("sha256").update(JSON.stringify([
+          project.key, project.folder, accountId, target, effort, prompt, evidence, attachments,
+        ])).digest("hex");
+        const cached = draftKey ? this.draftPlans.get(draftKey) : undefined;
+        // Planning starts the CLI too: it waits like any other start while that CLI is updated, and counts
+        // as work an update waits for while it runs.
+        const planOnCli = async () => {
+          const use = await this.cliUse.begin(target.provider, {
+            kind: "plan-step", signal: AbortSignal.any([controller.signal, this.disposing.signal]),
+          });
+          try {
+            return await this.onLocalModel(target, `Quick Task in ${project.key}`, controller.signal,
+              () => planQuickTask({
+                ...target, effort, prompt, attachments, evidence, env, signal: controller.signal,
+              }, { run: this.deps.quickPlanRunner, spawnAcp: this.deps.quickPlanAcpSpawn }));
+          } finally {
+            use.end();
+          }
+        };
+        let plan: QuickPlan;
         try {
-          return await this.onLocalModel(target, `Quick Task in ${project.key}`, controller.signal,
-            () => planQuickTask({
-              ...target, effort, prompt, attachments, evidence, env, signal: controller.signal,
-            }, { run: this.deps.quickPlanRunner, spawnAcp: this.deps.quickPlanAcpSpawn }));
-        } finally {
-          use.end();
+          plan = cached?.digest === digest ? cached.plan : await planOnCli();
+        } catch (error) {
+          if (!(error instanceof PlannerAccountError) || this.disposed || controller.signal.aborted) throw error;
+          const rolled = await this.rollOverAccount(target.provider, accountId, error.failure, tried);
+          if (!rolled) throw new PlanningError(error.failure.said.slice(0, 300));
+          if (!rolled.next) throw new ProjectChatError(503, rolled.notice);
+          moved = rolled.next;
+          continue;
         }
-      };
-      const plan = cached?.digest === digest ? cached.plan : await planOnCli();
-      if ((await this.resolveAccount(target.provider))?.accountId !== accountId) {
-        throw new ProjectChatError(409, "The account changed during planning. Retry Quick Task.");
+        if ((await this.resolveAccount(target.provider))?.accountId !== accountId) {
+          throw new ProjectChatError(409, "The account changed during planning. Retry Quick Task.");
+        }
+        if (this.disposed || controller.signal.aborted) throw new ProjectChatError(409, "Planning was cancelled. Retry Quick Task.");
+        if (draftKey) {
+          if (this.draftPlans.size >= 32) this.draftPlans.delete(this.draftPlans.keys().next().value!);
+          this.draftPlans.set(draftKey, { digest, plan });
+        }
+        return { plan, accountId, model: target.provider + ":" + target.modelId };
       }
-      if (this.disposed || controller.signal.aborted) throw new ProjectChatError(409, "Planning was cancelled. Retry Quick Task.");
-      if (draftKey) {
-        if (this.draftPlans.size >= 32) this.draftPlans.delete(this.draftPlans.keys().next().value!);
-        this.draftPlans.set(draftKey, { digest, plan });
-      }
-      return { plan, accountId, model: target.provider + ":" + target.modelId };
     } catch (error) {
       if (error instanceof ProjectChatError) throw error;
       throw new ProjectChatError(503, error instanceof PlanningError ? error.message :
@@ -6532,8 +6686,8 @@ export class ProjectChat {
     this.beginCopyWork(key);
 
     let worktreeCreated = false;
-    let resolvedProvider: ChatProvider | undefined;
-    let resolvedAccountId: AccountId | undefined;
+    /** No account was left for the step: the message naming each account and why. */
+    let accountsOut: string | undefined;
     const tools = new Map<string, ToolRow>();
     const framed = formatPlanStepPrompt(plan, stepIndex, { parallel: true });
     this.beginPlanStepLog(key, stepIndex, framed, true);
@@ -6559,84 +6713,136 @@ export class ProjectChat {
         this.deps.log?.(`[project-chat] parallel step ${subBranch}: prepare failed: ${said.slice(0, 200)}`);
       });
       const beforeStand = await taskStand(subFolder, this.deps.git);
-      resolvedProvider = parsed.provider;
-      const account = await this.resolveAccountEnv(parsed.provider, subFolder);
-      resolvedAccountId = account.accountId;
-      const env = this.withVisualProofDir(account.env, project.key, project.session ?? "");
-      const fullPrompt = context ? withProjectContext(framed, this.quickBrief({ key: project.key, folder: root }, framed, account.accountId)) : framed;
-      // A step's CLI waits like any other start while that CLI is waiting to update or updating.
-      const use = await this.cliUse.begin(parsed.provider, {
-        kind: "plan-step",
-        signal: this.disposing.signal,
-        onHeld: (reason) => this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert({
-          id: CLI_HOLD_NOTICE_ID, role: "notice",
-          text: `${heldText(CLI_DISPLAY_NAMES[parsed.provider], reason)}. This step starts when the update is done.`,
-        }, "replace")),
-      });
-      const spawnTracked: ChatSpawnFn = (req) => {
-        const child = this.spawnCli(req);
-        this.trackChild(key, child);
-        use.track(child);
-        return child;
-      };
-      let declinedNotice = false;
-      this.recordToolAccess(key, parsed.provider, subFolder, env);
-      const driver = gateLocalTurns(await startedOrEnded(use, createChatDriver(
-        { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId, effort: resolveEffort(models, chosenModel, undefined, row.effort ?? projectEffort(settings.task, chosenModel, fleet)), autoApprove: this.autoApproves(parsed.provider) },
-        spawnTracked,
-        {
-          onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, chosenModel, counts, this.deps.log),
-          onMessageDelta: (replyKey, text, mode) => {
-            this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.delta(replyKey, text, mode, chosenModel));
+      // An account that cannot serve the step does not fail it: the step goes on with the next available
+      // account, in the same copy, where the work it already did is on disk.
+      const tried = new Set<AccountId>();
+      let moved: AccountId | undefined;
+      /** The step's CLI session, and whether the next attempt resumes it (copied to the next account's home). */
+      let sessionId = "";
+      let carriedId: string | undefined;
+      let attemptNo = 0;
+      let terminal: Awaited<ReturnType<ChatDriver["send"]>>;
+      for (;;) {
+        attemptNo += 1;
+        const replies = new Map<string, string>();
+        const account = await this.resolveAccountEnv(parsed.provider, subFolder, moved);
+        const env = this.withVisualProofDir(account.env, project.key, project.session ?? "");
+        const fullPrompt = context ? withProjectContext(framed, this.quickBrief({ key: project.key, folder: root }, framed, account.accountId)) : framed;
+        // A step's CLI waits like any other start while that CLI is waiting to update or updating.
+        const use = await this.cliUse.begin(parsed.provider, {
+          kind: "plan-step",
+          signal: this.disposing.signal,
+          onHeld: (reason) => this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert({
+            id: CLI_HOLD_NOTICE_ID, role: "notice",
+            text: `${heldText(CLI_DISPLAY_NAMES[parsed.provider], reason)}. This step starts when the update is done.`,
+          }, "replace")),
+        });
+        const spawnTracked: ChatSpawnFn = (req) => {
+          const child = this.spawnCli(req);
+          this.trackChild(key, child);
+          use.track(child);
+          return child;
+        };
+        let declinedNotice = false;
+        this.recordToolAccess(key, parsed.provider, subFolder, env);
+        const driver = gateLocalTurns(await startedOrEnded(use, createChatDriver(
+          { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId, effort: resolveEffort(models, chosenModel, undefined, row.effort ?? projectEffort(settings.task, chosenModel, fleet)), autoApprove: this.autoApproves(parsed.provider), ...(carriedId ? { resumeId: carriedId } : {}) },
+          spawnTracked,
+          {
+            onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, chosenModel, counts, this.deps.log),
+            onMessageDelta: (replyKey, text, mode) => {
+              replies.set(replyKey, mode === "replace" ? text : (replies.get(replyKey) ?? "") + text);
+              // Each attempt's replies are its own rows: a second session may reuse the first one's keys.
+              this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.delta(attemptNo > 1 ? `${attemptNo}:${replyKey}` : replyKey, text, mode, chosenModel));
+            },
+            onToolCall: (toolId, title, status, text, toolOpts) => {
+              const applied = applyToolCall(tools, subFolder, toolId, title, status, text, toolOpts);
+              if (!applied || applied.silent) return;
+              const { message, appended } = applied;
+              this.recordPlanStepRow(key, stepIndex, (recorder) => appended !== undefined
+                ? recorder.upsert({ ...message, text: appended }, "append")
+                : recorder.upsert(message, "replace"));
+              void applied.diffed?.then(() => this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert(message, "replace")));
+            },
+            onPermission: (req) => {
+              if (this.autoApproves(parsed.provider)) {
+                const allow = req.options.find((o) => o.kind === "allow_once" || o.kind === "allow_always") ?? req.options[0];
+                req.respond(allow?.id ?? null);
+                return;
+              }
+              // A parallel step has no conversation a person could answer in, so with approval prompts on
+              // the request is declined, and the step's log says why once.
+              const deny = req.options.find((o) => o.kind === "reject_once" || o.kind === "reject_always");
+              req.respond(deny?.id ?? null);
+              if (!declinedNotice) {
+                declinedNotice = true;
+                this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert({
+                  id: randomUUID(), role: "notice", status: "failed",
+                  text: `Declined: ${req.title.slice(0, 200)}. A step that runs in parallel cannot ask for approval. ` +
+                    `Turn on automatic approval for ${TOOL_NAMES[parsed.provider]} in Settings → Permissions, or run this step on its own.`,
+                }, "replace"));
+              }
+            },
+            onSessionId: (sid) => { sessionId = sid; },
+            onClose: () => {},
           },
-          onToolCall: (toolId, title, status, text, toolOpts) => {
-            const applied = applyToolCall(tools, subFolder, toolId, title, status, text, toolOpts);
-            if (!applied || applied.silent) return;
-            const { message, appended } = applied;
-            this.recordPlanStepRow(key, stepIndex, (recorder) => appended !== undefined
-              ? recorder.upsert({ ...message, text: appended }, "append")
-              : recorder.upsert(message, "replace"));
-            void applied.diffed?.then(() => this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert(message, "replace")));
-          },
-          onPermission: (req) => {
-            if (this.autoApproves(parsed.provider)) {
-              const allow = req.options.find((o) => o.kind === "allow_once" || o.kind === "allow_always") ?? req.options[0];
-              req.respond(allow?.id ?? null);
-              return;
-            }
-            // A parallel step has no conversation a person could answer in, so with approval prompts on
-            // the request is declined, and the step's log says why once.
-            const deny = req.options.find((o) => o.kind === "reject_once" || o.kind === "reject_always");
-            req.respond(deny?.id ?? null);
-            if (!declinedNotice) {
-              declinedNotice = true;
-              this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert({
-                id: randomUUID(), role: "notice", status: "failed",
-                text: `Declined: ${req.title.slice(0, 200)}. A step that runs in parallel cannot ask for approval. ` +
-                  `Turn on automatic approval for ${TOOL_NAMES[parsed.provider]} in Settings → Permissions, or run this step on its own.`,
-              }, "replace"));
-            }
-          },
-          onSessionId: () => {},
-          onClose: () => {},
-        },
-      )), this.deps.localTurnGate, {
-        modelId: parsed.modelId,
-        label: () => `Step ${stepNum} of ${row.title || "a task"}`,
-        notice: ({ id, text, failed }) => this.recordPlanStepRow(key, stepIndex, (recorder) =>
-          recorder.upsert({ id, role: "notice", text, ...(failed ? { status: "failed" } : {}) }, "replace")),
-      });
-      void driver.exited.then(() => use.end(), () => use.end());
-      worker.driver = driver;
-      if (worker.cancelled || this.disposed) {
+        )), this.deps.localTurnGate, {
+          modelId: parsed.modelId,
+          label: () => `Step ${stepNum} of ${row.title || "a task"}`,
+          notice: ({ id, text, failed }) => this.recordPlanStepRow(key, stepIndex, (recorder) =>
+            recorder.upsert({ id, role: "notice", text, ...(failed ? { status: "failed" } : {}) }, "replace")),
+        });
+        void driver.exited.then(() => use.end(), () => use.end());
+        worker.driver = driver;
+        if (worker.cancelled || this.disposed) {
+          driver.close();
+          step.status = "pending";
+          plan.state = "paused";
+          return;
+        }
+        const request = [verificationInstruction(settings.gateCommand), fullPrompt].filter(Boolean).join("\n\n");
+        const said = moved && !carriedId
+          ? conversationHandoff(this.planStepRecorders.get(key)?.get(stepIndex)?.log.messages ?? []) : "";
+        const began = Date.now();
+        let failure: AccountFailure | null = null;
+        let thrown: unknown;
+        try {
+          terminal = await driver.send(!moved ? request : carriedId ? ROLLOVER_CARRIED_NOTE.trimEnd() : said + ROLLOVER_HANDOFF_NOTE + request, []);
+        } catch (error) {
+          driver.close();
+          await driver.exited.catch(() => {});
+          if (worker.cancelled || this.disposed) throw error;
+          // The next account's CLI would not resume the copied session: a new session is handed the work instead.
+          if (carriedId && error instanceof ChatExitError && error.resumeRefused) { carriedId = undefined; continue; }
+          failure = accountFailureOfError(error);
+          if (!failure) throw error;
+          thrown = error;
+          terminal = "finished";
+        }
         driver.close();
-        step.status = "pending";
-        plan.state = "paused";
-        return;
+        await driver.exited.catch(() => {});
+        if (!thrown && terminal === "finished") failure = classifyAccountReply([...replies.values()]);
+        if (!failure) {
+          if (terminal !== "interrupted") await this.noteAccountServed(account.accountId, began);
+          break;
+        }
+        const rolled = await this.rollOverAccount(parsed.provider, account.accountId, failure, tried);
+        if (!rolled) throw thrown ?? new Error(failure.said);
+        if (!rolled.next) {
+          accountsOut = rolled.notice;
+          throw new Error(NO_ACCOUNT_LEFT);
+        }
+        if (worker.cancelled || this.disposed) {
+          step.status = "pending";
+          plan.state = "paused";
+          this.appendPlanNotice(key, `Parallel Step ${stepNum}/${total} (${step.title}) was interrupted.`);
+          return;
+        }
+        this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert({ id: randomUUID(), role: "notice", text: rolled.notice }, "replace"));
+        this.appendPlanNotice(key, `Parallel Step ${stepNum}/${total} (${step.title}): ${rolled.notice}`);
+        carriedId = this.carryCliSession(parsed.provider, sessionId, account.accountId, rolled.next, subFolder) ? sessionId : undefined;
+        moved = rolled.next;
       }
-      const terminal = await driver.send([verificationInstruction(settings.gateCommand), fullPrompt].filter(Boolean).join("\n\n"), []);
-      driver.close();
-      await driver.exited.catch(() => {});
 
       if (worker.cancelled || this.disposed || terminal === "interrupted") {
         step.status = "pending";
@@ -6722,10 +6928,7 @@ export class ProjectChat {
       step.status = "failed";
       step.error = msg.slice(0, 400);
       this.appendPlanNotice(key, `Parallel Step ${stepNum}/${total} (${step.title}) failed: ${step.error}`, "failed");
-      if (resolvedProvider && isAccountUsageLimitFailure(msg)) {
-        const capNotice = await this.handleUsageLimitFailure(resolvedProvider, resolvedAccountId, true);
-        if (capNotice) this.appendPlanNotice(key, capNotice, "failed");
-      }
+      if (accountsOut) this.appendPlanNotice(key, accountsOut, "failed");
     } finally {
       if (worker.driver) {
         worker.driver.close();
@@ -6815,8 +7018,8 @@ export class ProjectChat {
       blocked?: string | undefined;
       /** Why the turn failed, when the CLI or the Bridge said. */
       failure?: string | undefined;
-      /** Account usage-limit notice prepared when the active account hit its limit. */
-      accountCapNotice?: string | undefined;
+      /** No account was left for the step's turn: the message naming each account and why. */
+      accountsOut?: string | undefined;
     },
   ): void {
     const row = this.loadStore().get(key);
@@ -6855,7 +7058,7 @@ export class ProjectChat {
       this.trySave();
       this.settlePlanStepLog(key, stepIndex);
       this.appendPlanNotice(key, `Plan stopped on Step ${stepNum}/${total} (${step.title}): ${step.error}`, "failed");
-      if (outcome.accountCapNotice) this.appendPlanNotice(key, outcome.accountCapNotice, "failed");
+      if (outcome.accountsOut) this.appendPlanNotice(key, outcome.accountsOut, "failed");
       return;
     }
 

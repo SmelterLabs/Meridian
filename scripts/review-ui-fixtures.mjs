@@ -134,7 +134,10 @@ const AUTOMATION_ALL = { ...AUTOMATION_OFF, autoReview: "on", autoSendFindings: 
 /** What a write in a capture run changed: the install's values, the project's overrides, and each task's
  *  overrides and pause. Put back by `resetAutomation` before every state that reads it. */
 const automationState = { global: { ...AUTOMATION_OFF }, project: {}, tasks: {}, paused: {} };
+/** Whether the Accounts page is shown with a primary whose payment was refused. Off except in its own state. */
+const accountsState = { refused: false };
 export function resetAutomation() {
+  accountsState.refused = false;
   Object.assign(automationState, { global: { ...AUTOMATION_OFF }, project: {}, tasks: {}, paused: {} });
 }
 /** A task's settings as the Bridge resolves them: its own, then the project's, then the install's. */
@@ -923,13 +926,22 @@ export function answerRequest(method, url, postData) {
     }
     case "/accounts": {
       const policies = ["claude", "codex"].map(provider => ({
-        provider, primary: provider + "_personal", automaticFallback: false, fallbackOrder: [],
+        provider, primary: provider + "_personal",
+        ...(accountsState.refused && provider === "claude"
+          ? { automaticFallback: true, fallbackOrder: ["claude_work"] } : { automaticFallback: false, fallbackOrder: [] }),
       }));
+      const accounts = policies.map(({ provider, primary }) => ({
+        id: primary, provider, label: "Personal", state: "ready", checkedAt: null, resetAt: null, identityVerified: true,
+      }));
+      if (accountsState.refused) {
+        // The primary's payment was refused on a real request; work has moved to the fallback.
+        Object.assign(accounts[0], { state: "payment_required", checkedAt: "2026-12-07T09:00:00.000Z" });
+        accounts.push({ id: "claude_work", provider: "claude", label: "Work", state: "ready", checkedAt: "2026-12-07T09:00:00.000Z", resetAt: null, identityVerified: true });
+      }
       return { body: {
         policy: { schemaVersion: 1, revision: 1, enabled: true, policies },
-        accounts: policies.map(({ provider, primary }) => ({
-          id: primary, provider, label: "Personal", state: "ready", checkedAt: null, resetAt: null, identityVerified: true,
-        })),
+        accounts,
+        ...(accountsState.refused ? { launchAccounts: { claude: "claude_work", codex: "codex_personal" } } : {}),
       } };
     }
     case "/pty/list_sessions": return { body: [] };
@@ -2154,6 +2166,23 @@ export const SHOTS = [
       await page.waitFor(".project-defaults .pd-launch");
       const said = await page.evaluate(`document.querySelector(".project-defaults").textContent`);
       if (!said.includes("Every project runs on the account chosen in Settings → Accounts.")) throw new Error("The Models category does not say where the account is chosen.");
+    },
+  },
+  {
+    // An account a request was refused on says so, can still be chosen, and the page says work moves on by itself.
+    file: "39-settings-accounts-payment-problem.png",
+    async prepare(page) {
+      resetAutomation();
+      accountsState.refused = true;
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='accounts']");
+      await page.waitFor("[data-testid='account-row-claude_work']");
+      const row = await page.evaluate(`document.querySelector("[data-testid='account-row-claude_personal']").textContent`);
+      if (!row.includes("Payment problem")) throw new Error(`The refused account's row reads "${row}".`);
+      const said = await page.evaluate(`document.querySelector(".account-settings-body").textContent`);
+      if (!said.includes("moves to the next fallback in order by itself and carries on")) throw new Error("The Accounts page does not say work moves on by itself.");
     },
   },
   {

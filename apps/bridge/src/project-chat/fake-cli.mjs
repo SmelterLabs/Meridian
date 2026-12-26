@@ -1,10 +1,48 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 
 const mode = process.argv[2] || "claude";
 const modelArg = process.argv[3] || "default";
 const resumeArg = process.argv[4] || "";
 const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
+/**
+ * Account failures, asked for by a marker anywhere in the prompt:
+ *   [fake:acct-payment]      the subscription was refused (what the real CLI answers with HTTP 403)
+ *   [fake:acct-limit]        the account's usage limit
+ *   [fake:acct-login]        an expired login (HTTP 401)
+ *   [fake:acct-limit-reply]  the limit said as an ordinary reply of a turn that ends cleanly
+ *   [fake:acct-overloaded]   a busy server (HTTP 529): a failure that is NOT the account's
+ * The failure happens on every account home except the one named "*-work" / "*-work1", or on every home
+ * with [fake:acct-all]. [fake:acct-edit] writes `rollover-edit.txt` and says a line before failing, and
+ * [fake:acct-session] saves the session where the real Claude CLI keeps one.
+ */
+const ACCOUNT_FAILURES = {
+  payment: {
+    said: "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew in your account settings (if you just paid, try again shortly)",
+    frame: { subtype: "success", terminal_reason: "api_error", api_error_status: 403, api_error_code: "oauth_not_allowed_for_organization", api_error_type: "permission_error" },
+    assistant: { error: "oauth_org_not_allowed", is_api_error_message: true },
+  },
+  limit: {
+    said: "You've hit your Fable limit · resets Dec 19, 1pm (UTC). Switch to another model, or manage usage credits, to continue.",
+    frame: { subtype: "error_during_execution" },
+  },
+  login: {
+    said: "Failed to authenticate. API Error: 401 OAuth token has expired. Please run /login",
+    frame: { subtype: "success", terminal_reason: "api_error", api_error_status: 401, api_error_type: "authentication_error" },
+  },
+  overloaded: {
+    said: "API Error: 529 Overloaded",
+    frame: { subtype: "success", terminal_reason: "api_error", api_error_status: 529, api_error_type: "overloaded_error" },
+  },
+};
+const accountFailureKind = (text) => text.match(/\[fake:acct-(payment|limit-reply|limit|login|overloaded)\]/)?.[1];
+const failsOnThisHome = (text, home) => text.includes("[fake:acct-all]") || !/-work1?$/.test(home || "");
+const editBeforeFailing = (text) => {
+  if (!text.includes("[fake:acct-edit]") || existsSync("rollover-edit.txt")) return false;
+  writeFileSync("rollover-edit.txt", `made-by:${basename(process.env.CLAUDE_CONFIG_DIR || process.env.CODEX_HOME || "none")}\n`);
+  return true;
+};
 const stripProjectBriefing = (s) => (s.startsWith("[Meridian] You are Project Chat ") ? s.slice(s.indexOf("\n\n") + 2) : s);
 
 if (mode === "claude") {
@@ -44,6 +82,35 @@ if (mode === "claude") {
     }
     activeTurn = true;
     writeLine({ type: "system", subtype: "init", session_id: sessionId, cwd: process.cwd() });
+    const home = process.env.CLAUDE_CONFIG_DIR || "";
+    if (rawText.includes("[fake:acct-session]") && home) {
+      const dir = join(home, "projects", process.cwd().replace(/[^A-Za-z0-9]/g, "-"));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify({ type: "user", text: rawText }) + "\n");
+    }
+    // A session that was carried across to another account's home and resumed there.
+    if (rawText.includes("[Meridian] The account this session was running on")) {
+      const kept = existsSync(join(home, "projects", process.cwd().replace(/[^A-Za-z0-9]/g, "-"), `${resumeArg}.jsonl`));
+      writeLine({ type: "assistant", message: { id: "carried-msg", content: [{ type: "text", text: `CARRIED RESUME=${resumeArg} FILE=${kept ? "yes" : "no"} HOME=${home}\nPROMPT=${rawText}` }] } });
+      emitResult();
+      return;
+    }
+    const failing = accountFailureKind(rawText);
+    if (failing && failsOnThisHome(rawText, home)) {
+      if (editBeforeFailing(rawText)) {
+        writeLine({ type: "assistant", message: { id: "acct-work", content: [{ type: "text", text: "Started the work: wrote rollover-edit.txt." }] } });
+      }
+      if (failing === "limit-reply") {
+        writeLine({ type: "assistant", message: { id: "acct-msg", content: [{ type: "text", text: "You've hit your Fable limit · resets Dec 19, 1pm (UTC)." }] } });
+        emitResult();
+        return;
+      }
+      const { said, frame, assistant } = ACCOUNT_FAILURES[failing];
+      writeLine({ type: "assistant", message: { id: "acct-msg", model: "<synthetic>", content: [{ type: "text", text: said }] }, ...assistant });
+      activeTurn = false;
+      writeLine({ type: "result", is_error: true, result: said, session_id: sessionId, ...frame });
+      return;
+    }
     if (modelArg === "fake-reviewer") {
       const text = ['```meridian-review', JSON.stringify({ verdict: "approve", summary: "Clean.", findings: [] }), '```'].join("\n");
       writeLine({ type: "assistant", message: { id: "review", content: [{ type: "text", text }] } });
@@ -165,6 +232,18 @@ if (mode === "claude") {
       }
       if (txt === "approval") {
         send({ id: 99, method: "item/commandExecution/requestApproval", params: { threadId, turnId: activeTurnId, itemId: "cmd-1", command: "echo approve" } });
+        return;
+      }
+      if (txt.includes("[fake:acct-limit]") && failsOnThisHome(txt, process.env.CODEX_HOME)) {
+        if (editBeforeFailing(txt)) send({ method: "item/agentMessage/delta", params: { itemId: "c0", delta: "Started the work: wrote rollover-edit.txt." } });
+        send({ method: "turn/completed", params: { threadId, turn: { id: activeTurnId, status: "failed", error: { message: "You've hit your usage limit. Try again in 3 hours.", codexErrorInfo: "usageLimitExceeded" } } } });
+        activeTurnId = "";
+        return;
+      }
+      if (txt.includes("[fake:echo-prompt]")) {
+        send({ method: "item/agentMessage/delta", params: { itemId: "c1", delta: `HOME=${process.env.CODEX_HOME || "none"}\nPROMPT=${txt}` } });
+        send({ method: "turn/completed", params: { threadId, turn: { id: activeTurnId, status: "completed" } } });
+        activeTurnId = "";
         return;
       }
       if (txt === "fail") {

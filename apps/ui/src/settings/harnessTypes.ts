@@ -59,6 +59,7 @@ export interface SingleLoginStatus {
 export type AccountState =
   | "ready"
   | "exhausted"
+  | "payment_required"
   | "login_required"
   | "temporary_failure"
   | "unknown"

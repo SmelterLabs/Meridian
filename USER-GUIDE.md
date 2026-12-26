@@ -222,7 +222,8 @@ Automation runs reviews and task replies on your own accounts, and they count ag
 | Checks still running after 30 minutes, or unreadable | Stopped, saying so. |
 | GitHub refused the merge | Stopped, with GitHub's reason. That commit is not tried again. |
 | The pull request still conflicts after two automatic attempts | Stopped. Resolve it yourself or ask the task. |
-| An account reached its usage limit | Stopped, naming the account. |
+| The account in use reached its limit, was refused for payment, or was signed out | The work moves to your next fallback account and carries on. Nothing stops. |
+| No account is left | Stopped, naming each account, why it is unavailable and when it resets if known. |
 | Uncommitted files, a copy off its branch, a refused commit, a failed or blocked plan step | Nothing automatic happens. The task already says what is wrong. |
 
 **A good way to start.** Turn on **Review automatically** and **Send findings automatically** first, for one project, and watch a few tasks go through review and fixes on their own. When you trust that, add **Resolve conflicts automatically**. Turn on **Merge automatically** last, and leave both holds on until you have seen it merge the kind of change you are comfortable not looking at.
@@ -237,7 +238,7 @@ Meridian only ever presses the button the task's **Recommended** line names, so 
 - **Warnings do not go round for ever.** With **Blockers and warnings**, warnings are sent back after the first and second review. After the third, an approval with warnings stands as approved.
 - **A failed review is never a pass.** It is run again once, on your next ranked reviewer model when there is one. If that fails too, automation pauses for the task and says why.
 - **Conflicts get two attempts.** If the pull request still conflicts after two automatic attempts, automation pauses for the task.
-- **A usage limit pauses it.** The line names the account. Meridian does not switch account or model for you beyond the reviewer ranking you set.
+- **An account running out does not pause it.** The work moves to your next fallback account and carries on. Automation pauses only when no account is left, and the line names each account and why. Meridian does not change the model for you beyond the reviewer ranking you set.
 - **Sending a message or pressing Stop pauses it.** That is you taking the task over. Automation for that task stays paused, and says so, until you resume it or press one of the task's own buttons yourself (**Run Review**, **Send findings to task**, a pull request button).
 - **Nothing happens twice.** A review, a send-back, a conflict attempt and a merge are each done once for a given commit or review, however many windows are open and whether or not Meridian restarted in between.
 
@@ -327,7 +328,8 @@ If you updated from an earlier version, your settings start as that version beha
 Open **Settings → Accounts** to manage sign-ins. Changes save immediately.
 
 - **Multiple logins per provider.** Under Claude or Codex, choose **Add account**, name it, then choose **Sign in**. Use **Verify** to check an existing sign-in. The pencil renames an account. The trash button removes it from Meridian and leaves its files on the host. Choose another primary before removing the current one. If a terminal profile uses the account, change or clear its account selection before trying again.
-- **Automatic failover.** Choose **Make primary** for your preferred login. Choose **Use as fallback** on other verified logins and use the arrows to set their order. If the primary is unavailable, Meridian selects the first available verified fallback for a new launch. **Manual only** keeps an account out of automatic selection. A specific terminal choice overrides this order. Running terminals and turns keep their account.
+- **Automatic failover.** Choose **Make primary** for your preferred login. Choose **Use as fallback** on other verified logins and use the arrows to set their order. **Manual only** keeps an account out of automatic selection, always. A specific terminal choice overrides this order, and a running terminal keeps its account.
+- **When an account cannot serve a request.** If the account in use reaches its usage limit, has its subscription or payment refused, or is signed out, Meridian moves to the next available fallback by itself and the same piece of work carries on: a chat reply, a task, a plan step, a review. You do not resend anything or press Retry, your message appears once, and one line in the conversation says which account stopped, why, and which took over. Work already done is kept. The account shows **Limit reached**, **Payment problem** or **Signed out** in the list, with its reset time when the provider gave one, and is left alone until that time, or about an hour (six for a payment problem) when none was given. It is tried again sooner when you press **Verify** or choose it as primary again. When your primary is available again, later messages go back to it; a reply that is running is never moved back. If no account is left, the work stops once with one message naming each account and why.
 - **Single-login providers.** Check whether OpenCode, Grok, Antigravity or Muse is installed and has saved credentials. Expand the sign-in steps, run the command on the host and choose **Check again**. A saved sign-in can still expire.
 - **Integrations.** Check the GitHub CLI connection and choose **Rescan** after signing in.
 

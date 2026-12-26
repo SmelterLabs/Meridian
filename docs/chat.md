@@ -195,7 +195,9 @@ reports through the stream.
      set only after a turn that was not interrupted. Bump the number when existing sessions must hear a
      changed briefing.
    * handoff: `conversationHandoff` (≤16 000 chars, newest first, skips tools, model notices and
-     reviewer notices) while `needsHandoff` is set (provider or account switch, refused resume). For
+     reviewer notices) while `needsHandoff` is set (provider switch, an account switch whose session
+     could not be carried across, refused resume). A turn moved to another account mid-way adds a
+     note that the earlier session stopped partway and to check the state on disk first. For
      task sessions it prepends a structured `## Handoff Brief` with the task goal, branch/PR state,
      commits, changed files, uncommitted edits, open review blockers (or latest completed review
      summary), and recent key decisions ahead of the bounded transcript excerpt.
@@ -801,7 +803,10 @@ the Review controls or jump straight there via the lane badge pill.
   A run with `changedDuring` is out of date at every commit, the one it names included (§9.5), is never
   sendable, and is not something a later round builds on. With no change at all, paths that were already
   uncommitted before the review add the quiet note `dirtyWarning`: `The task has uncommitted changes (…).
-  This review covers only <commit>.` A failure classified by `isFallbackEligibleReviewError` gets
+  This review covers only <commit>.` A reviewer whose account cannot serve it is asked again with the
+  same model on the next available account (`onAvailableAccount`), and its answers to questions likewise.
+  A failure classified by `isFallbackEligibleReviewError` (no account left, a provider or CLI that could
+  not be reached or started, no answer) gets
   `nextFallbackModel` (ranked ladder minus models tried for this commit). A missing Git snapshot limits
   detection: a look that failed proves nothing and changes nothing.
 * `finally` always closes drivers, persists, publishes, calls `onReviewFinished` (schedules prune) and,
@@ -919,7 +924,7 @@ for a reason other than a conflict, are skipped as the cockpit skips them.
 
 `claimAutomationAction` appends the key to `automationActed` on the row (the newest 60) and saves before
 the call is made; a key already there, or a failed save, is no action. A `stop` (review failed twice or
-cancelled, no verdict, an answer without a commit, a usage limit, a refused call) sets
+cancelled, no verdict, an answer without a commit, no account left for a turn, a refused call) sets
 `automationPaused` with one line and is itself keyed `stop:<head>:<reason>`.
 
 **The merge.** `chooseAutomaticAction` answers `merge` or, when the merge is left to a person (a hold,
@@ -952,7 +957,8 @@ flight holds a restart whoever started it.
 `lastTurn: { outcome, at, waiting?, usageLimit? }`: `finished` (ended by itself, committed), `stopped`
 (the person's Stop) or `failed`. `waiting` is the reason from a closing `MERIDIAN-TASK-WAITING:` line
 (`parseTaskWaiting`; the line is removed from the reply; never read from a pull request or
-conflict-resolution turn). `usageLimit` is the account notice of a turn that hit a usage limit. A turn
+conflict-resolution turn). `usageLimit` is the message of a turn that no account was left to serve (each account and why); a
+turn that carried on with another account does not set it. A turn
 that never reached its commit overwrites an earlier `finished` with `failed`. The session list carries
 the waiting reason as `waitingFor` on a task's row while no turn is running, so a screen can ask the
 person for the answer (the phone's next-step bar does); a running turn is the answer being worked on,

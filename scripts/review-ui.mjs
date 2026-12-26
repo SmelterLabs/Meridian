@@ -208,10 +208,10 @@ async function openPage(port, appOrigin) {
     const { requestId, request, resourceType } = event;
     const url = new URL(request.url);
     const own = url.origin === appOrigin;
-    // A page on this computer asks the Bridge at its own address for CLI updates, not the page's. Those
-    // requests are answered from the fixtures too, as the Bridge would answer another origin; no other
-    // request to that address is, and none of them leaves the browser.
-    const bridgeData = BRIDGE_ORIGINS.has(url.origin) && /^\/cli-updates(?:\/|$)/.test(url.pathname);
+    // A page on this computer asks the Bridge at its own address for CLI updates and for accounts, not the
+    // page's. Those requests are answered from the fixtures too, as the Bridge would answer another origin;
+    // no other request to that address is, and none of them leaves the browser.
+    const bridgeData = BRIDGE_ORIGINS.has(url.origin) && /^\/(?:cli-updates|accounts)(?:\/|$)/.test(url.pathname);
     const cors = bridgeData ? [
       { name: "Access-Control-Allow-Origin", value: appOrigin },
       { name: "Access-Control-Allow-Credentials", value: "true" },

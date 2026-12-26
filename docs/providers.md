@@ -96,19 +96,43 @@ the last active fallback turns it off. Accounts outside the active order are ava
 
 `launchAccounts` maps each provider to its effective default. With automatic failover on, the Bridge
 checks the primary and then each fallback against the current health and home bindings, choosing the
-first verified, ready account with a binding. If none qualifies or failover is off, it keeps the primary.
-This selection happens before launch. A failed turn is never retried automatically under a different account.
+first available account with a binding (`accountAvailable` in
+[`account-types.ts`](../apps/bridge/src/account-types.ts): verified, and either `ready` or held for a
+limit or a payment until a time that has passed). If none qualifies or failover is off, it keeps the
+primary. Saving a policy whose primary changed to an account that is held clears the hold: the person's
+choice is tried once.
 
-When the effective launch account changes (via a policy save or a health change), an open task or
-Project Chat never interrupts a running turn; on the next turn (normal send, Grouped Plan Run retry,
-or model change), `ProjectChat.open()` starts a fresh CLI session under the new account's credential
-home with a Handoff Brief (never resuming the old account's CLI session id) and posts a transcript
-notice naming both accounts. When a turn or plan step fails with an explicit provider usage-limit
-message (such as `"You've hit your ... limit"`), the Bridge marks that account `exhausted` (`Limit
-reached`) and posts a failure notice naming the capped account and any ready fallback so the user can
-retry or switch by hand. Passive identity refresh preserves `exhausted` while fresh (within the
-five-minute staleness window, or until `resetAt` if recorded) and re-probes once stale so a recovered
-primary becomes eligible again.
+**Account health.** `state` is `ready`, `exhausted` (usage limit), `payment_required` (subscription ended
+or payment refused), `login_required`, `temporary_failure`, `unknown` or `disabled`. `resetAt` is the reset
+time the provider stated, when it stated one. `heldUntil` is the time until which a failed real request
+keeps the account out: `resetAt`, or a retry interval when there is none (`ACCOUNT_RETRY_AFTER_MS`). While
+it runs, the background identity refresh skips the account and a passing sign-in check leaves the record
+as it is (a check that finds the account signed out is still recorded). **Verify** and **Sign in**
+(`/accounts/verify`, `/accounts/sign-in`) clear it, as does a real request that succeeds on the account.
+
+**Account rollover.** When the account in use cannot serve a request, the same turn, plan step, quick
+plan or review continues on the next available account in `[primary, ...fallbackOrder]`; the rule, its
+reasons and where it applies are in the [technical guide](../TECHNICAL-GUIDE.md). The failure is
+recognised by [`account-failure.ts`](../apps/bridge/src/project-chat/account-failure.ts) from the CLI's
+structured error first and its sentence second:
+
+| Kind | Structured | Sentence (examples) | Recorded as |
+|---|---|---|---|
+| Usage limit | Codex `codexErrorInfo: usageLimitExceeded` | `You've hit your … limit`, `usage limit reached`, `out of credits` | `exhausted` |
+| Payment | Claude `api_error_code: oauth_not_allowed_for_organization`, `api_error_type: billing_error`, HTTP 402 | `Claude Code can't use your Claude subscription…`, `credit balance is too low`, `check your plan and billing details` | `payment_required` |
+| Signed out | Claude `api_error_type: authentication_error`, HTTP 401; Codex `unauthorized` | `Please run /login`, `OAuth token has expired`, `Not logged in` | `login_required` |
+
+Not account failures: HTTP 5xx, `overloaded_error`, `api_error`, Codex server and stream codes, rate
+limits (429), network errors, a CLI that could not start, a safety refusal. The notice reads
+`Account <label> <reason>[, and resets <time>]. Carrying on with account <label>.`; with no account left
+it begins `No account is left for this request.` and lists each account with its reason.
+
+When the effective launch account changes between turns (a policy save, or the primary becoming
+available again), an open task or Project Chat never interrupts a running turn; on the next turn
+`ProjectChat.open()` starts the CLI under the new account's credential home and posts a transcript
+notice naming both accounts. A Claude session whose file can be copied to the new home
+([`session-carry.ts`](../apps/bridge/src/project-chat/session-carry.ts)) is resumed there; otherwise,
+and for Codex, a fresh session gets a Handoff Brief.
 
 **Where the account is applied.**
 

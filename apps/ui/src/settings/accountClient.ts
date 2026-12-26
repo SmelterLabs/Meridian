@@ -76,6 +76,7 @@ export type IdentityAction = "verify" | "sign-in";
 const ACCOUNT_STATES: readonly AccountState[] = [
   "ready",
   "exhausted",
+  "payment_required",
   "login_required",
   "temporary_failure",
   "unknown",
