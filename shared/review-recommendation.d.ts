@@ -20,6 +20,10 @@ export declare const DEFAULT_MAX_REVIEW_ROUNDS: number;
 export declare const REVIEW_SEND_BACK_PREFIX: string;
 export declare const REVIEW_REPEAT_NOTE: string;
 export declare const REVIEW_REPEAT_TAG: string;
+export declare const MAX_SEND_BACK_CAUSE_LENGTH: number;
+export declare const SEND_BACK_IDLE_REASON: string;
+/** Why the task stopped before it worked on the findings, as one sentence. */
+export declare function sendBackStoppedReason(standing: { how?: "failed" | "stopped" | undefined; cause?: string | undefined } | null | undefined): string;
 export declare function verdictLabel(verdict: string | null): string;
 export declare function reviewSendBackHeader(run: { verdict: string | null; commitSha: string }): string;
 export declare function sentReviewHeader(text: string): string | undefined;
@@ -40,6 +44,8 @@ export interface ReviewRecommendation {
   source: "reviewer" | "rule";
   /** True when the recommended rail button is unavailable or disabled and the user must unblock it first. */
   blocked?: boolean;
+  /** `send_findings` for findings that were sent before: the task stopped before it worked on them. */
+  resend?: boolean;
 }
 
 /** The latest review round, as far as the recommendation needs it. */
@@ -57,6 +63,8 @@ export interface RecommendationReviewState {
   changedDuring?: "task" | "files" | undefined;
   /** The findings of this round were sent back to the task. */
   sentBack?: boolean;
+  /** How that hand-off stands, as the Bridge recorded it. Absent from a Bridge that does not say. */
+  sendBack?: import("./contracts/review.js").TaskSendBackStanding;
   /** This round, on changed work, raises a point the round before raised. Below the round cap the
    *  findings are sent back once more; at the cap it is a decision. */
   repeatedFindings?: boolean;

@@ -77,11 +77,15 @@ export function recommendationSection(action: ReviewNextAction, offBranch = fals
   return action === "ship_merge" || action === "resolve_conflicts" ? "pr" : "review";
 }
 
+/** The send button of findings that were sent before, when the task stopped before it worked on them. */
+export const SEND_AGAIN_LABEL = "Send findings again";
+
 /** The label of the button an action points at, in the state the rail is showing. */
 export function recommendedButtonLabel(
   action: ReviewNextAction,
   input: TaskRecommendationInput,
   blocked = false,
+  resend = false,
 ): string {
   if (blocked) {
     if (action === "run_review" || action === "re_review") return "Add a reviewer model";
@@ -103,7 +107,7 @@ export function recommendedButtonLabel(
       return !review?.stale || review.changedDuring ? "Re-review" : reviewComparedElsewhere(review) ? "Review again" : "Review updates";
     }
     case "send_findings":
-      return "Send findings to task";
+      return resend ? SEND_AGAIN_LABEL : "Send findings to task";
     case "ship_merge":
       if (input.queued) return input.pr?.state === "open" ? "Queue merge PR" : "Queue ship & merge";
       return input.pr?.state === "open" ? "Merge PR" : "Ship & Merge";
@@ -119,9 +123,12 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
   const review = input.review ?? null;
   const recommendation = recommendNextAction(recommendationStateForTask(input));
   if (!recommendation) return null;
-  const label = recommendedButtonLabel(recommendation.action, input, Boolean(recommendation.blocked));
-  const severity = recommendation.action === "decide" || recommendation.action === "send_findings"
+  const label = recommendedButtonLabel(recommendation.action, input, Boolean(recommendation.blocked), Boolean(recommendation.resend));
+  const open = recommendation.action === "decide" || recommendation.action === "send_findings"
     ? reviewSeverity(review) : "none";
+  // Findings that were sent and not worked on are amber: the blocker is said in words, and red is kept
+  // for findings nobody has sent yet.
+  const severity = recommendation.resend && open === "blocker" ? "warning" : open;
   return { ...recommendation, label, text: `Recommended: ${label}. ${recommendation.reason}`, severity };
 }
 

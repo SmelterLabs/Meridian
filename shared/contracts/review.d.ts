@@ -139,12 +139,34 @@ export interface TaskReviewRun {
   sentBackCommit?: string | null;
 }
 
+/**
+ * How the hand-off of a round's findings stands, read by the Bridge from recorded facts only: the message
+ * that carried the findings (linked to the round by `sentBackMessageId`), that message's status, how the
+ * task's last turn ended and whether a turn is running. Never from the words of a reply or from elapsed time.
+ * - `working`: a turn of the task is running, or a turn a restart cut off is about to be resumed.
+ * - `answered`: a finished reply follows the findings.
+ * - `stopped`: the turn that carried the findings failed or was stopped, and no turn has finished since.
+ *   The findings may be sent again.
+ * - `idle`: the task is at rest and none of the above can be shown.
+ */
+export interface TaskSendBackStanding {
+  state: "working" | "answered" | "stopped" | "idle";
+  /** The `sentBackAt` this was read for: a standing for an earlier send says nothing about a later one. */
+  at: string;
+  /** `stopped` only: the person pressed Stop, or the turn failed. */
+  how?: "failed" | "stopped";
+  /** `stopped` only: why the turn failed, when that was recorded. One line. */
+  cause?: string;
+}
+
 /** Compact advisory summary embedded in `ProjectChatSessionSummary.latestReview`. */
 export interface TaskReviewSummary {
   /** Actual worktree HEAD used for this comparison. */
   headSha?: string | null;
   sameCommitRereview?: boolean;
   repliedAfterSendBack?: boolean;
+  /** Present while the latest round's findings are sent back. */
+  sendBack?: TaskSendBackStanding;
   revision?: number;
   id: string;
   commitSha: string;
@@ -182,6 +204,8 @@ export interface TaskReviewSnapshot {
   historyUnavailable?: boolean;
   /** Whether a completed coder reply matches the latest round's sent message. */
   repliedAfterSendBack?: boolean;
+  /** Present while the latest round's findings are sent back. */
+  sendBack?: TaskSendBackStanding;
   latest: TaskReviewRun | null;
   history: TaskReviewRun[];
   suggestedModel: string | null;

@@ -19,6 +19,8 @@ export type ReviewStatusKind =
   | "issues"
   | "warnings"
   | "sent_back"
+  /** Sent back, the task is at rest, and the findings are still open: not worked on, or no fix committed. */
+  | "unworked"
   | "fixes_ready"
   | "comment"
   | "stale"
@@ -96,6 +98,15 @@ export function describeReviewStatus(
     return { kind: "canceled", pillLabel: "Review canceled", shortLabel: "Canceled" };
   }
   if (!opts.merged && summary.sentBackAt && (summary.verdict !== "approve" || summary.blockerCount)) {
+    const standing = opts.taskRunning || (opts.repliedAfterSendBack ?? summary.repliedAfterSendBack) ? undefined : summary.sendBack?.state;
+    if (standing === "stopped" || standing === "idle") {
+      // Amber, and the blocker is still named: the findings are open and nobody is working on them.
+      const blockers = reviewFindingCounts(summary).blockerCount;
+      const open = blockers ? ` · ${countNoun(blockers, "blocker")} open` : "";
+      return standing === "stopped"
+        ? { kind: "unworked", pillLabel: `Findings not worked on${open}`, shortLabel: blockers ? `${countNoun(blockers, "blocker")} open` : "Not worked on" }
+        : { kind: "unworked", pillLabel: `No fix committed${open}`, shortLabel: blockers ? `${countNoun(blockers, "blocker")} open` : "No fix committed" };
+    }
     return { kind: "sent_back", pillLabel: "Sent back to task", shortLabel: "Sent back" };
   }
 

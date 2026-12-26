@@ -114,7 +114,9 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
           kind: "stop",
           reason: snapshot.repliedAfterSendBack
             ? "The task answered the findings without a new commit."
-            : "The review ended without a verdict.",
+            : review?.sentBack
+              ? "The task stopped working on the findings without a new commit."
+              : "The review ended without a verdict.",
         };
       }
       // The copy changed while the review ran and the task is still on the commit it covered: nothing new is
@@ -127,6 +129,10 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
     }
     case "send_findings": {
       if (settings.autoSendFindings === "off" || !latest) return null;
+      // Guard: the rule tells a person to send the findings again when the turn that carried them failed or
+      // was stopped. Sent again unasked, a turn that fails the same way would be sent to for ever, so the
+      // findings go once per review (the `send:` record) and this is a stop with the rule's own reason.
+      if (recommendation.resend) return { kind: "stop", reason: recommendation.reason };
       const blocking = (review?.blockerCount ?? 0) > 0 || review?.verdict === "changes_requested";
       if (settings.autoSendFindings === "blockers" && !blocking) return null;
       return { kind: "send", key: `send:${latest.id}`, reviewId: latest.id };
