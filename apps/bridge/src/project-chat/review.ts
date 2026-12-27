@@ -2969,7 +2969,8 @@ export class TaskReviewRunner {
   private persistVerifiedHeadSha(key: string, reviewId: string, headSha: string): void {
     const existing = this.loadTaskHistory(key);
     const target = existing.find((entry) => entry.id === reviewId);
-    if (!target || target.status !== "completed" || target.changedDuring || (target.cleanMergeVerified && target.verifiedHeadSha === headSha)) return;
+    // Never stamp a running review (whose changedDuring check has not run yet) or one whose copy changed mid-review.
+    if (!target || target.status === "running" || target.changedDuring || (target.cleanMergeVerified && target.verifiedHeadSha === headSha)) return;
     target.cleanMergeVerified = true;
     target.verifiedHeadSha = headSha;
     this.updatePersistedRun(key, target);
@@ -3080,7 +3081,7 @@ export class TaskReviewRunner {
     // Not remembered as stale on a base that could not be confirmed: the next look may have a better one.
     if (!this.disposed && (matched || base?.confirmed)) {
       this.setFreshnessCache(key, result);
-      if (matched && base?.confirmed && latest.status === "completed") this.persistVerifiedHeadSha(key, latest.id, head);
+      if (matched && base?.confirmed && latest.status !== "running") this.persistVerifiedHeadSha(key, latest.id, head);
     }
     return result;
   }

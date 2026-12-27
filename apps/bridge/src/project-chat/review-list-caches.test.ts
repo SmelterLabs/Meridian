@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ReviewSettingsStore } from "../review-settings.js";
-import { reviewFileName, REVIEWS_DIR_NAME, SUMMARY_SIDECAR_FILE, TaskReviewRunner, type TaskReviewInfo } from "./review.js";
+import { normalizeDiffForFingerprint, reviewFileName, REVIEWS_DIR_NAME, SUMMARY_SIDECAR_FILE, TaskReviewRunner, type TaskReviewInfo } from "./review.js";
 
 // The task list asks about every task, in the same order, on every poll. What it is answered from must
 // outlast one pass over an account with many hundreds of tasks, or every poll starts from nothing.
@@ -174,5 +175,112 @@ describe("what the task list remembers per task, with more tasks than the old ce
 
     const sidecar = JSON.parse(readFileSync(join(dataDir, SUMMARY_SIDECAR_FILE), "utf8")) as { entries: Record<string, unknown> };
     expect(Object.keys(sidecar.entries)).toEqual(["proj\u0000t-keep"]);
+  });
+
+  it("does not let an in-flight warmSummaries overwrite a concurrent save or delete", async () => {
+    const batch = ["t-save", "t-delete", ...Array.from({ length: 24 }, (_, i) => `t-fill-${i}`)];
+    for (const session of batch) {
+      saveReview(session, session === "t-save" ? {
+        verdict: "changes_requested",
+        findings: [{ severity: "blocker", title: "Fix race", detail: "Keep newer state." }],
+      } : {});
+    }
+
+    // Start warming without awaiting, then concurrently save (markSentBack) and delete before the warm finishes.
+    const warming = runner.warmSummaries("proj", batch);
+    runner.deleteTaskReviews("proj", "t-delete");
+    const sent = await runner.markSentBack("proj", "t-save", "review-t-save");
+    await warming;
+
+    expect(runner.latestSummary("proj", "t-save", "head-1")).toMatchObject({
+      id: "review-t-save",
+      revision: sent.revision,
+      sentBackAt: sent.sentBackAt,
+      sentBackCommit: "head-1",
+    });
+    expect(runner.latestSummary("proj", "t-delete", "head-1")).toBeNull();
+
+    await runner.dispose();
+    const sidecar = JSON.parse(readFileSync(join(dataDir, SUMMARY_SIDECAR_FILE), "utf8")) as {
+      entries: Record<string, { summary?: { sentBackAt?: string; revision?: number } | null }>;
+    };
+    expect(sidecar.entries["proj\u0000t-delete"]).toBeUndefined();
+    expect(sidecar.entries["proj\u0000t-save"]?.summary).toMatchObject({
+      revision: sent.revision,
+      sentBackAt: sent.sentBackAt,
+    });
+  });
+
+  it("deduplicates concurrent warmSummaries calls and settles waiters cleanly if disposed mid-warm", async () => {
+    const batch = Array.from({ length: 30 }, (_, i) => `t-conc-${i}`);
+    for (const session of batch) saveReview(session);
+
+    await Promise.all([
+      runner.warmSummaries("proj", batch),
+      runner.warmSummaries("proj", batch),
+    ]);
+    for (const session of batch) {
+      expect(runner.latestSummary("proj", session, "head-1")?.verdict).toBe("approve");
+    }
+    await runner.dispose();
+
+    // Dispose while a cold warmSummaries is in flight: the warm promise must settle rather than hang.
+    runner = makeRunner();
+    const midWarm = runner.warmSummaries("proj", batch);
+    await runner.dispose();
+    await expect(midWarm).resolves.toBeUndefined();
+  });
+
+  it("still persists verifiedHeadSha for a failed review after a clean base merge, but never for changedDuring", async () => {
+    const baseSha = "a".repeat(40);
+    const reviewedHead = "b".repeat(40);
+    const syncedHead = "c".repeat(40);
+    const treeSha = "d".repeat(40);
+    const diffText = "diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-old\n+new\n";
+    const diffHash = createHash("sha256").update(normalizeDiffForFingerprint(diffText)).digest("hex");
+
+    saveReview("t-failed", { status: "failed", verdict: null, commitSha: reviewedHead, diffHash, error: "timed out" });
+    saveReview("t-changed", { status: "completed", verdict: "approve", commitSha: reviewedHead, diffHash, changedDuring: "task" });
+
+    let syncGitCalls = 0;
+    const makeSyncRunner = () => new TaskReviewRunner(dataDir, new ReviewSettingsStore(dataDir), {
+      getTask: () => task,
+      getAvailableModels: async () => [],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      git: async (args) => {
+        syncGitCalls++;
+        if (args[0] === "remote" && args[1] === "get-url") return { code: 0, stdout: "https://example.invalid/o/r.git\n", stderr: "" };
+        if (args[0] === "ls-remote") return { code: 0, stdout: `ref: refs/heads/main\tHEAD\n${baseSha}\tHEAD\n`, stderr: "" };
+        if (args[0] === "cat-file") return { code: 0, stdout: "", stderr: "" };
+        if (args[0] === "rev-list") return { code: 0, stdout: "", stderr: "" };
+        if (args[0] === "show" && args[2] === "--format=%T %P") return { code: 0, stdout: `${treeSha} ${reviewedHead} ${baseSha}\n`, stderr: "" };
+        if (args[0] === "merge-base" && args[1] === "--is-ancestor") return { code: 0, stdout: "", stderr: "" };
+        if (args[0] === "merge-tree") return { code: 0, stdout: `${treeSha}\n`, stderr: "" };
+        if (args[0] === "diff") return { code: 0, stdout: diffText, stderr: "" };
+        return { code: 1, stdout: "", stderr: "" };
+      },
+    });
+
+    await runner.dispose();
+    runner = makeSyncRunner();
+    await runner.prepareSession("proj", "t-failed", syncedHead);
+    await runner.prepareSession("proj", "t-changed", syncedHead);
+    expect(runner.latestSummary("proj", "t-failed", syncedHead)).toMatchObject({ stale: false, syncedWithBase: true });
+    expect(runner.latestSummary("proj", "t-changed", syncedHead)).toMatchObject({ stale: true });
+    await runner.dispose();
+
+    // After a restart, the failed review reuses its persisted verifiedHeadSha without re-running git proof,
+    // while the changedDuring review never persisted cleanMergeVerified.
+    const failedOnDisk = JSON.parse(readFileSync(join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000t-failed")), "utf8")) as Array<{ cleanMergeVerified?: boolean; verifiedHeadSha?: string }>;
+    const changedOnDisk = JSON.parse(readFileSync(join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000t-changed")), "utf8")) as Array<{ cleanMergeVerified?: boolean }>;
+    expect(failedOnDisk[0]).toMatchObject({ cleanMergeVerified: true, verifiedHeadSha: syncedHead });
+    expect(changedOnDisk[0]?.cleanMergeVerified).toBeUndefined();
+
+    syncGitCalls = 0;
+    runner = makeSyncRunner();
+    await runner.warmSummaries("proj", ["t-failed", "t-changed"]);
+    await runner.prepareSession("proj", "t-failed", syncedHead);
+    expect(syncGitCalls).toBe(0);
+    expect(runner.latestSummary("proj", "t-failed", syncedHead)).toMatchObject({ stale: false, syncedWithBase: true });
   });
 });
