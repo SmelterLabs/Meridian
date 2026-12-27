@@ -120,6 +120,17 @@ export type ProjectChatEvent =
 export interface ProjectChatInterrupt { project: string; turnId: string }
 export interface ProjectChatPermissionChoice { project: string; id: string; optionId: string | null }
 export interface ProjectChatModelChoice { project: string; model: string; effort?: string | undefined }
+/** What GitHub's checks said of an open pull request's head commit at the last status read. Absent from a
+ *  pull request means not read or not readable, which is never "passed". */
+export interface ProjectChatPullRequestChecks {
+  /** `none`: no check has reported. `pending`: at least one has not finished. `failed`: all finished and at
+   *  least one did not succeed. */
+  state: "none" | "passed" | "pending" | "failed";
+  /** The commit the checks ran on: the pull request's head as GitHub had it. */
+  headSha: string;
+  /** Names of the checks that did not succeed. */
+  failed: string[];
+}
 /** A task's pull request. `conflicted` is set when GitHub reports it cannot merge into its base (a refused
  *  merge, or `mergeable: CONFLICTING`); a push to it or a clean merge clears it. `mergeError` is the last refusal. */
 export interface ProjectChatPullRequest {
@@ -131,6 +142,7 @@ export interface ProjectChatPullRequest {
   mergeableHead?: string;
   conflicted?: boolean;
   mergeError?: string;
+  checks?: ProjectChatPullRequestChecks;
   /** When it merged: GitHub's merge time, or when the merge was first seen. Absent on tasks merged before
    *  the field existed. */
   mergedAt?: string;

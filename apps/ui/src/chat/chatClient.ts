@@ -948,6 +948,8 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
       ...(review.state === "unworked" && recommendation?.reason ? { detail: recommendation.reason } : {}),
     };
     if (open) {
+      // The work is ready and its checks are not: the row says so in place of "approved".
+      if (action === "inspect_checks") return { kind: "pr", label: `PR #${open.number} · checks failed`, detail: recommendation?.reason };
       const head = latestReview?.headSha ?? latestReview?.commitSha;
       if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
         return { kind: "pr", label: `PR #${open.number} · approved · check PR`, review: "check" };

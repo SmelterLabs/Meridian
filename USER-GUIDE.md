@@ -232,6 +232,8 @@ Automation runs reviews and task replies on your own accounts, and they count ag
 
 Meridian only ever presses the button the task's **Recommended** line names, so what happens automatically is what you would have been told to do next.
 
+**When automation stops for failed checks.** The line reads **Stopped: Checks failed on pull request #…** with the names of the checks, and the Pull Request section recommends **View failed checks**, which opens the pull request's checks on GitHub. Ask the task for a fix, or run the checks again there. Automation stays stopped until you press **Resume automation**; once the checks are running again or have passed, the line under the reason says so.
+
 **How it behaves.**
 
 - **It says what it did.** Every automatic step adds a line to the task's conversation, such as `Automation: started a review of 4be1c07 (“Review automatically” is on for this project).`
@@ -262,6 +264,7 @@ In **Pull Request**, review the branch and uncommitted files first. Check the st
 
 - **Open PR** pushes the branch and opens a GitHub pull request without merging. **View PR** opens it on GitHub. Use this route when you need discussion, checks or approvals before landing.
 - **Ship & Merge** attempts to publish and squash-merge in one operation. **Merge PR** acts on an existing request. If another merge is in progress, a queue action may be offered. Queued does not mean merged. A running-review warning can be overridden; doing so skips waiting for the result, not repository protections.
+- **Recommended: View failed checks** appears in place of the merge when GitHub reports that the pull request's checks failed. The checks are named, and the button opens them on GitHub. **Merge PR** is still there if you decide to merge anyway; GitHub may refuse when the repository requires those checks. Checks that are still running, or that Meridian could not read, are not shown as failed or as passed.
 - If the branch is behind, Meridian attempts to bring in base changes. On a conflict, inspect the paths and choose **Resolve conflicts** where offered, or ask the task to resolve them. While it works the panel shows what the task is doing and the files still in conflict. It says the conflicts are resolved only once the merge is confirmed in the task’s copy, then shows the commit and push as they happen; a failed attempt brings the conflict notice back so you can retry. Verify the new changes and checks before merging.
 - **Review out of date** with **The task changed while this review ran, so it covers …, not the latest work** means the review finished, but the task was working again before it ended, for example because you sent it a message. The review is kept: open it to read what it found. It is a review of the older commit, so it does not count as an approval of the new work, its findings are not sent to the task, and automation does not merge on it. Choose **Re-review**. When you send a message to a task whose review is running, the chat says so first: **A review is running. It will cover the work before this message.**
 - **The files changed while the review ran** is the same, when the files in the task's folder were changed by something Meridian did not start, such as an editor or a script. Meridian does not know what changed them and does not say the reviewer did.
