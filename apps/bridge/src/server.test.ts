@@ -291,6 +291,18 @@ describe("Bridge server", () => {
     expect(missing.headers.get("cache-control")).toBe("no-store");
   });
 
+  it("keeps image authentication and the live stream upgrade path ahead of static validation", async () => {
+    const shell = await fetch(`${base}/`);
+    const headers = { "if-none-match": shell.headers.get("etag")!, "accept-encoding": "br, gzip" };
+    for (const [path, status] of [["/project-chat/image", 401], ["/live-ws", 404]] as const) {
+      const response = await fetch(base + path, { headers });
+      expect(response.status, path).toBe(status);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(response.headers.has("etag")).toBe(false);
+      expect(response.headers.has("content-encoding")).toBe(false);
+    }
+  });
+
   it("gives the token only for the code, once, to a page of its own", async () => {
     const page = { origin: "http://127.0.0.1:8740", "content-type": "application/json" };
     // What a browser would send is no proof: any program can send it.

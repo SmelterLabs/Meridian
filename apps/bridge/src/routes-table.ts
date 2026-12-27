@@ -4,6 +4,9 @@
  * static-UI reserved API path list so adding a route happens in one place.
  */
 
+/** The upgrade listener owns this path. A plain GET must never get the SPA shell. */
+export const LIVE_STREAM_WS_PATH = "/live-ws";
+
 export interface BridgeRouteSpec {
   readonly path: string;
   readonly methods: readonly string[];
@@ -26,7 +29,7 @@ export const PROJECT_MUTATION_PATHS = [
 
 export const PROJECT_CHAT_PATHS = [
   "/project-chat/stream", "/project-chat/send", "/project-chat/permission",
-  "/project-chat/model", "/project-chat/cancel", "/project-chat/new", "/project-chat/earlier",
+  "/project-chat/model", "/project-chat/cancel", "/project-chat/new", "/project-chat/earlier", "/project-chat/image",
   "/project-chat/sessions", "/project-chat/status", "/project-chat/context", "/project-chat/session/create",
   "/project-chat/session/draft", "/project-chat/session/start",
   "/project-chat/session/rename", "/project-chat/session/done", "/project-chat/session/close",
@@ -35,7 +38,7 @@ export const PROJECT_CHAT_PATHS = [
   "/project-chat/pr", "/project-chat/pr/revert", "/project-chat/branch/return", "/project-chat/checks/allow", "/project-chat/checks/diff",
   "/project-chat/automation", "/project-chat/automation/pause",
 ] as const;
-const PROJECT_CHAT_GET_PATHS: readonly string[] = ["/project-chat/stream", "/project-chat/sessions", "/project-chat/status", "/project-chat/context", "/project-chat/plan/step", "/project-chat/earlier"];
+const PROJECT_CHAT_GET_PATHS: readonly string[] = ["/project-chat/stream", "/project-chat/sessions", "/project-chat/status", "/project-chat/context", "/project-chat/plan/step", "/project-chat/earlier", "/project-chat/image"];
 
 export const DEPLOY_PATHS = [
   "/deploy/status", "/deploy/restart-bridge", "/deploy/restart-runtime", "/deploy/ui-loaded", "/deploy/clear",
@@ -55,6 +58,7 @@ export const REVIEW_PATHS = [
   "/review/settings",
   "/project-chat/review",
   "/project-chat/review/stream",
+  "/project-chat/review/transcript",
   "/project-chat/review/start",
   "/project-chat/review/cancel",
   "/project-chat/review/reply",
@@ -133,6 +137,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/review/settings", methods: ["GET", "PUT"] },
   { path: "/project-chat/review", methods: ["GET"] },
   { path: "/project-chat/review/stream", methods: ["GET"] },
+  { path: "/project-chat/review/transcript", methods: ["GET"] },
   { path: "/project-chat/review/start", methods: ["POST"] },
   { path: "/project-chat/review/cancel", methods: ["POST"] },
   { path: "/project-chat/review/reply", methods: ["POST"] },
@@ -192,6 +197,7 @@ export function allowedMethodsFor(path: string): string {
  * subpaths under any native API namespace), plus every termhost-proxied prefix.
  */
 export function isBridgeApiPath(path: string): boolean {
+  if (path === LIVE_STREAM_WS_PATH) return true;
   if (path === "/project-chat" || path.startsWith("/project-chat/")) return true;
   for (const route of BRIDGE_NATIVE_ROUTES) {
     if (path === route.path || path.startsWith(route.path + "/")) {

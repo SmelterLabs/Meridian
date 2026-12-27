@@ -35,6 +35,39 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
     reader: &mut R,
     ctx: &ReaderContext<'_>,
 ) -> ReaderStop {
+    read_pty_output_with(reader, ctx, ctx.ack_rx)
+}
+
+/// How the reader waits for an ack: its clock and its wake-up. The product
+/// waits on the session's ack channel in real time. Tests step time by hand,
+/// so what they assert does not depend on how busy the machine is.
+pub(super) trait AckWait {
+    fn now(&self) -> std::time::Instant;
+    /// Drop wake-ups left over from acks that were already counted.
+    fn clear(&self);
+    /// Wait up to `timeout` for a wake-up.
+    fn wait(&self, timeout: Duration) -> Result<(), RecvTimeoutError>;
+}
+
+impl AckWait for Receiver<()> {
+    fn now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    fn clear(&self) {
+        while self.try_recv().is_ok() {}
+    }
+
+    fn wait(&self, timeout: Duration) -> Result<(), RecvTimeoutError> {
+        self.recv_timeout(timeout)
+    }
+}
+
+pub(super) fn read_pty_output_with<R: Read + ?Sized>(
+    reader: &mut R,
+    ctx: &ReaderContext<'_>,
+    acks: &dyn AckWait,
+) -> ReaderStop {
     let ReaderContext {
         id,
         buffer,
@@ -42,7 +75,7 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
         highest_acked,
         last_output_ms,
         sink,
-        ack_rx,
+        ack_rx: _,
         ack_wait_max,
         gate,
         drain_requested,
@@ -51,6 +84,7 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
     } = *ctx;
     let mut buf = [0u8; READ_CHUNK_BYTES];
     let mut window = AckWindow::default();
+    let mut stall = AckStall::default();
     // A query can arrive split across reads. The parser keeps only a short prefix.
     let mut startup_queries = StartupQueryParser::default();
     loop {
@@ -101,21 +135,29 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
                 // Sliding window: read on until the viewer is a bounded amount
                 // behind, then wait for it. The viewer acks after it has drawn.
                 let target = window.push(end, highest_acked.load(Ordering::Acquire));
-                if sink.should_wait_for_ack(id) && highest_acked.load(Ordering::Acquire) < target {
-                    while ack_rx.try_recv().is_ok() {}
+                let acked = highest_acked.load(Ordering::Acquire);
+                // A viewer that has gone silent (a frozen page that still holds its
+                // connection) is not waited for again until its cursor moves.
+                if sink.should_wait_for_ack(id) && acked < target && !stall.is_stalled_at(acked) {
+                    acks.clear();
                     if highest_acked.load(Ordering::Acquire) < target
                         && !wait_for_output_ack(
                             id,
                             sink,
                             highest_acked,
                             target,
-                            ack_rx,
+                            acks,
                             ack_wait_max,
                             drain_requested,
                         )
                     {
                         return ReaderStop::AckDisconnected;
                     }
+                    // Under a subscribed viewer the cursor stays put only when the
+                    // wait ran to its timeout. A wait cut short by a drain or by the
+                    // viewer leaving says nothing about the viewer.
+                    let timed_out = sink.should_wait_for_ack(id) && !drain_requested.load(Ordering::Acquire);
+                    stall.waited(acked, highest_acked.load(Ordering::Acquire), timed_out);
                 }
             }
         }
@@ -150,6 +192,37 @@ impl AckWindow {
     }
 }
 
+/// Tells a viewer that has stopped from one that is slow. A viewer whose ack
+/// cursor has not moved at all through `ACK_STALL_WAITS` whole waits in a row
+/// is stalled, and stays so until the cursor moves. The reader does not wait
+/// for a stalled viewer: the program runs as it would with no viewer, and the
+/// viewer catches up from the replay ring when it comes back.
+#[derive(Default)]
+pub(super) struct AckStall {
+    /// The ack cursor the silent waits were counted at.
+    cursor: u64,
+    silent_waits: u32,
+}
+
+impl AckStall {
+    pub(super) fn is_stalled_at(&self, acked: u64) -> bool {
+        self.silent_waits >= ACK_STALL_WAITS && self.cursor == acked
+    }
+
+    /// Record one wait: the cursor `before` and `after` it, and whether it ran
+    /// to its timeout with a viewer there to ack.
+    pub(super) fn waited(&mut self, before: u64, after: u64, timed_out: bool) {
+        if after != before || !timed_out {
+            self.silent_waits = 0;
+        } else if self.cursor == before {
+            self.silent_waits = self.silent_waits.saturating_add(1);
+        } else {
+            self.silent_waits = 1;
+        }
+        self.cursor = after;
+    }
+}
+
 pub(super) fn push_capped(buf: &mut Vec<u8>, chunk: &[u8], cap: usize) {
     buf.extend_from_slice(chunk);
     if buf.len() > cap {
@@ -176,11 +249,11 @@ pub(super) fn wait_for_output_ack(
     sink: &dyn EventSink,
     highest_acked: &AtomicU64,
     end: u64,
-    ack_rx: &Receiver<()>,
+    acks: &dyn AckWait,
     ack_wait_max: Duration,
     drain_requested: &AtomicBool,
 ) -> bool {
-    let deadline = std::time::Instant::now() + ack_wait_max;
+    let deadline = acks.now() + ack_wait_max;
     loop {
         if drain_requested.load(Ordering::Acquire) {
             return true;
@@ -191,12 +264,12 @@ pub(super) fn wait_for_output_ack(
         if highest_acked.load(Ordering::Acquire) >= end {
             return true;
         }
-        let now = std::time::Instant::now();
+        let now = acks.now();
         if now >= deadline {
             return true;
         }
         let slice = (deadline - now).min(Duration::from_millis(20));
-        match ack_rx.recv_timeout(slice) {
+        match acks.wait(slice) {
             Ok(()) => {
                 if drain_requested.load(Ordering::Acquire)
                     || !sink.should_wait_for_ack(id)

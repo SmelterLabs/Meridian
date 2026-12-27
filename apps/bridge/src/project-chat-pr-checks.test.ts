@@ -1,0 +1,180 @@
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { ProjectChat } from "./project-chat.js";
+import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
+import type { GitRunner } from "./sessions/worktree.js";
+
+/** What a task's pull request is recorded as when GitHub's checks fail, when a merge is refused in words
+ *  that sound like a conflict, and when a later read says otherwise. GitHub is a stand-in the test steers. */
+
+const tempDirs: string[] = [];
+const noProcesses = async () => ({ status: "ok" as const, processes: [] });
+const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+
+afterEach(() => {
+  while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+});
+
+const URL = "https://github.com/o/r/pull/21";
+const run = (name: string, conclusion: string | null) => ({ __typename: "CheckRun", name, status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion });
+
+async function setUp() {
+  const root = mkdtempSync(join(tmpdir(), "meridian-pr-checks-"));
+  tempDirs.push(root);
+  const [dataDir, repo, origin] = [join(root, "data"), join(root, "repo"), join(root, "origin.git")];
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  git(["init", "-q", "-b", "main"], repo);
+  git(["config", "user.name", "t"], repo);
+  git(["config", "user.email", "t@t"], repo);
+  writeFileSync(join(repo, "shared.txt"), "base\n");
+  git(["add", "-A"], repo);
+  git(["commit", "-q", "-m", "initial"], repo);
+  git(["init", "-q", "--bare", "-b", "main", origin], root);
+  git(["remote", "add", "origin", origin], repo);
+  git(["push", "-q", "origin", "main"], repo);
+
+  const script = join(root, "fake-cli.mjs");
+  writeFileSync(script, `
+import { createInterface } from "node:readline";
+const say = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (JSON.parse(line).type !== "user") return;
+  say({ type: "system", subtype: "init", session_id: "sess-pr", cwd: process.cwd() });
+  say({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Cart totals\\n\\nAdds the totals." }] } });
+  say({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "sess-pr" });
+});
+`, "utf8");
+  const spawnCli: ChatSpawnFn = ({ cwd, env }) => spawn(process.execPath, [script], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+
+  /** What the stand-in GitHub answers, changed by each test as it goes. */
+  const github = {
+    mergeable: "MERGEABLE" as "MERGEABLE" | "CONFLICTING" | "UNKNOWN",
+    rollup: [] as unknown,
+    readable: true,
+    refuse: "" as string,
+    merges: 0,
+    views: [] as string[],
+  };
+  const head = () => git(["for-each-ref", "--format=%(objectname)", "refs/heads/task/"], origin).split(/\r?\n/).filter(Boolean)[0] ?? "";
+  const gh: GitRunner = async (args) => {
+    if (args[0] === "pr" && args[1] === "create") return { code: 0, stdout: `${URL}\n`, stderr: "" };
+    if (args[0] === "pr" && args[1] === "view") {
+      github.views.push(args[4] ?? "");
+      if (!github.readable) return { code: 1, stdout: "", stderr: "gh: could not reach GitHub" };
+      return { code: 0, stdout: JSON.stringify({ number: 21, url: URL, state: "OPEN", baseRefName: "main", mergeable: github.mergeable, headRefOid: head(), statusCheckRollup: github.rollup }), stderr: "" };
+    }
+    if (args[0] === "pr" && args[1] === "merge") {
+      github.merges += 1;
+      return github.refuse ? { code: 1, stdout: "", stderr: github.refuse } : { code: 0, stdout: "", stderr: "" };
+    }
+    return { code: 1, stdout: "", stderr: `unexpected gh ${args.join(" ")}` };
+  };
+  const start = () => new ProjectChat(dataDir, { spawnCli, gh, mergeRetryDelayMs: 0, findProcessesInFolder: noProcesses, closeRetryDelayMs: 0 });
+  const chat = start();
+  const task = await chat.createSession({ key: "proj", folder: repo }, { title: "Cart totals" });
+  writeFileSync(join(task.folder!, "cart.txt"), "totals\n");
+  git(["add", "-A"], task.folder!);
+  git(["commit", "-q", "-m", "totals"], task.folder!);
+  const target = { key: "proj", folder: task.folder!, session: task.id };
+  const row = async () => (await chat.listSessions("proj")).find((s) => s.id === task.id);
+  await chat.openPr(target, { merge: false });
+  for (let i = 0; i < 100; i++) {
+    const seen = await row();
+    if (seen && !seen.running && seen.pr?.state === "open") break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  const status = async () => (await chat.projectStatus({ key: "proj", folder: repo }, task.id)).task!;
+  return { chat, github, target, row, status, head, start, id: task.id };
+}
+
+describe("an open pull request's checks, as the status read records them", () => {
+  it("records failed checks by name for the head they ran on, keeps them over an unreadable read, and follows them when they pass", async () => {
+    const { chat, github, row, status, head, start, id } = await setUp();
+    let restarted: ProjectChat | undefined;
+    try {
+      github.rollup = [run("semgrep", "FAILURE"), run("unit tests", "SUCCESS"), run("gitleaks", "CANCELLED")];
+      const failed = { state: "failed", headSha: head(), failed: ["semgrep", "gitleaks"] };
+      expect((await status()).pr).toMatchObject({ state: "open", conflicted: false, mergeableHead: head(), checks: failed });
+      // One question to GitHub carries both answers, and the list's row has what the status read found.
+      expect(github.views.at(-1)).toBe("number,url,state,baseRefName,mergeable,headRefOid,mergedAt,mergeCommit,statusCheckRollup");
+      expect((await row())?.pr?.checks).toEqual(failed);
+      // It is saved with the task: a Bridge started again knows it before it has asked GitHub anything.
+      restarted = start();
+      expect((await restarted.listSessions("proj")).find((s) => s.id === id)?.pr?.checks).toEqual(failed);
+      await restarted.dispose();
+      restarted = undefined;
+
+      // GitHub cannot be read: a known failure is not forgotten, and is not turned into a pass.
+      github.readable = false;
+      expect((await status()).pr?.checks).toEqual(failed);
+      github.readable = true;
+      github.rollup = "not a list";
+      expect((await status()).pr?.checks).toEqual(failed);
+
+      // Run again: still going, then passed.
+      github.rollup = [run("semgrep", null), run("unit tests", "SUCCESS")];
+      expect((await status()).pr?.checks).toEqual({ state: "pending", headSha: head(), failed: [] });
+      github.rollup = [run("semgrep", "SUCCESS"), run("unit tests", "SUCCESS")];
+      expect((await status()).pr?.checks).toEqual({ state: "passed", headSha: head(), failed: [] });
+      expect((await row())?.pr?.checks?.state).toBe("passed");
+    } finally {
+      await restarted?.dispose();
+      await chat.dispose();
+    }
+  }, 60_000);
+});
+
+describe("a merge GitHub refuses in words that sound like a conflict", () => {
+  const POLICY = "Pull request #21 is not mergeable: the base branch policy prohibits the merge.";
+
+  it("is not called a conflict when GitHub says the pull request is mergeable", async () => {
+    const { chat, github, target, row, status } = await setUp();
+    try {
+      github.rollup = [run("semgrep", "FAILURE")];
+      github.refuse = POLICY;
+      await expect(chat.openPr(target, { merge: true })).rejects.toMatchObject({ status: 409, message: `Could not merge pull request #21: ${POLICY}` });
+      expect(github.merges).toBe(1);
+      expect((await row())?.pr).toMatchObject({ state: "open", conflicted: false, mergeError: POLICY });
+      // The refusal stays on record with the checks beside it: nothing tells the person to resolve a conflict.
+      const seen = (await status()).pr;
+      expect(seen).toMatchObject({ conflicted: false, mergeError: POLICY, checks: { state: "failed", failed: ["semgrep"] } });
+      expect(JSON.stringify(seen)).not.toMatch(/merge conflicts|Resolve conflicts/i);
+    } finally {
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it.each([["says it conflicts", "CONFLICTING" as const], ["is still working it out", "UNKNOWN" as const]])(
+    "stays a conflict while GitHub %s, and the mark goes only when GitHub says mergeable", async (_name, mergeable) => {
+      const { chat, github, target, row, status } = await setUp();
+      try {
+        // The status read before the press saw a mergeable pull request; the merge is refused after it.
+        expect((await status()).pr?.conflicted).toBe(false);
+        github.refuse = "Pull request #21 is not mergeable: the merge commit cannot be cleanly created.";
+        const press = chat.openPr(target, { merge: true });
+        github.mergeable = mergeable;
+        await expect(press).rejects.toMatchObject({ status: 409, message: "Pull request #21 has merge conflicts. Use Resolve conflicts to fix them." });
+        expect((await row())?.pr).toMatchObject({ conflicted: true });
+        // Unknown is not success: a read that cannot say leaves the conflict and its message in place.
+        github.mergeable = "UNKNOWN";
+        expect((await status()).pr).toMatchObject({ conflicted: true, mergeError: expect.any(String) });
+        github.readable = false;
+        expect((await status()).pr).toMatchObject({ conflicted: true });
+        github.readable = true;
+        github.mergeable = "CONFLICTING";
+        expect((await status()).pr).toMatchObject({ conflicted: true });
+        // GitHub now says it can merge: the conflict and its message both go.
+        github.mergeable = "MERGEABLE";
+        const recovered = (await status()).pr;
+        expect(recovered?.conflicted).toBe(false);
+        expect(recovered?.mergeError).toBeUndefined();
+        expect((await row())?.pr?.mergeError).toBeUndefined();
+      } finally {
+        await chat.dispose();
+      }
+    }, 60_000);
+});

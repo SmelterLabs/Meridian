@@ -6,7 +6,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use portable_pty::{Child, MasterPty};
+use portable_pty::{Child, MasterPty, PtySize};
 
 use super::close::CloseAttempt;
 
@@ -29,20 +29,41 @@ pub(super) const READ_CHUNK_BYTES: usize = 65_536;
 /// on a slow link the whole window is in flight ahead of the next key echo.
 pub(super) const ACK_WINDOW_BYTES: u64 = 65_536;
 /// Smallest read when the window is nearly full. It is also what a viewer that
-/// stopped acking lets through per `ACK_WAIT_MAX`.
+/// stopped acking lets through per `ACK_WAIT_MAX` until it counts as stalled,
+/// and the size of every read while it is stalled, which bounds what the
+/// broadcast queue holds for it at 1,024 of these.
 pub(super) const MIN_READ_BYTES: usize = 16_384;
+/// A viewer whose ack cursor has not moved at all through this many whole
+/// `ACK_WAIT_MAX` waits in a row (10 s) has stopped: a frozen page or a
+/// sleeping device that still holds its connection. The reader stops waiting
+/// for it until the cursor moves, because holding a program to a viewer nobody
+/// is looking at slowed the program to one smallest read per wait for as long
+/// as the connection lasted. The rule is any progress, not a speed, and the
+/// count is set by the longest a living viewer goes between two acks that
+/// reach the reader: 1.2 s for a hidden tab on throttled timers, 2 s for the
+/// largest frame (64 KiB, 88 KiB on the wire) on a 0.35 Mbit/s link, the
+/// slowest that one smallest read per wait does not outrun. Four waits left
+/// too little room above those. Ten seconds once is nothing against a program
+/// held for as long as a page stays frozen.
+pub(super) const ACK_STALL_WAITS: u32 = 20;
 /// The window also ends at this many unacked chunks, so a run of tiny reads
 /// stays well inside a viewer's 1,024-frame broadcast queue.
 pub(super) const ACK_WINDOW_FRAMES: usize = 768;
 // A viewer at the edge of the window, plus the read that follows, must still
 // be inside the ring: that is what lets a lagging viewer catch up losslessly.
 const _: () = assert!(ACK_WINDOW_BYTES as usize + READ_CHUNK_BYTES < REPLAY_RING_BYTES);
-/// Bound on a reader that never reaches EOF after the child exits (Windows
-/// ConPTY often does not). This is not an ack timeout. The reader leaves its
-/// ack wait when drain is requested, so bytes it can still read are emitted
-/// before this bound. If the reader is still blocked when the bound elapses,
-/// that generation is sealed with an explicit truncated-stream notice. Later
-/// live bytes are not emitted and are not stored as a normal completion.
+/// Longest wait between two looks at a child the exit watcher cannot wait on.
+/// Where it can wait on the process itself, the wait ends when the child does.
+pub(super) const EXIT_POLL: Duration = Duration::from_millis(200);
+/// Bound on a reader that has not reached EOF after the child exited. A
+/// Windows pseudoconsole sends EOF only when it is closed, and it is closed at
+/// exit only once no other program is using it, so a program that outlives the
+/// shell keeps the console and this bound is what ends the wait. This is not
+/// an ack timeout. The reader leaves its ack wait when drain is requested, so
+/// bytes it can still read are emitted before this bound. If the reader is
+/// still blocked when the bound elapses, that generation is sealed with an
+/// explicit truncated-stream notice. Later live bytes are not emitted and are
+/// not stored as a normal completion.
 pub(super) const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(400);
 /// Live notice when the drain bound expires before the reader finishes.
 /// A data frame with no byte cursor: clients write it and do not move replay.
@@ -244,10 +265,48 @@ pub(super) type SharedChild = Arc<Mutex<Box<dyn Child + Send + Sync>>>;
 /// folder, last-output clock, terminal role, explicit close in flight.
 pub(super) type TileSnapshot = (String, SharedChild, String, String, Arc<AtomicU64>, Option<String>, bool);
 
+/// A session's pseudoconsole. It is closed once its program has ended and no
+/// other program uses it: closing is what makes the reader see the end of the
+/// output. The session stays queryable afterwards, so the last size is kept and
+/// a resize of a closed console succeeds without doing anything.
+pub(super) struct Console {
+    pty: Option<Box<dyn MasterPty + Send>>,
+    size: PtySize,
+}
+
+impl Console {
+    pub(super) fn new(pty: Box<dyn MasterPty + Send>) -> Self {
+        let size = pty.get_size().unwrap_or_default();
+        Self { pty: Some(pty), size }
+    }
+
+    pub(super) fn resize(&mut self, size: PtySize) -> Result<(), String> {
+        if let Some(pty) = &self.pty {
+            pty.resize(size).map_err(|e| e.to_string())?;
+        }
+        self.size = size;
+        Ok(())
+    }
+
+    pub(super) fn size(&self) -> PtySize {
+        self.size
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_open(&self) -> bool {
+        self.pty.is_some()
+    }
+
+    /// Hand the pseudoconsole to the caller, who closes it by dropping it.
+    pub(super) fn take(&mut self) -> Option<Box<dyn MasterPty + Send>> {
+        self.pty.take()
+    }
+}
+
 pub(super) struct PtySession {
     // Lock order: sessions (released after cloning) -> writer -> master (resize) -> ownership.
     // Ownership is never held while acquiring sessions or writer, so there is no lock cycle.
-    pub(super) master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    pub(super) master: Arc<Mutex<Console>>,
     pub(super) writer: Arc<Mutex<Box<dyn Write + Send>>>,
     pub(super) child: SharedChild,
     pub(super) ack_tx: SyncSender<()>,

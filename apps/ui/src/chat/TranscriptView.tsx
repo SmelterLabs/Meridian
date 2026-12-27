@@ -5,10 +5,11 @@ import {
 import { createPortal } from "react-dom";
 import Markdown, { type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { ProjectChatAttachment, ProjectChatFileRef, ProjectChatMessage } from "../../../../shared/contracts/project-chat";
+import type { ProjectChatAttachment, ProjectChatFileRef, ProjectChatImageRef, ProjectChatMessage, ProjectChatShownImage } from "../../../../shared/contracts/project-chat";
 import { useModalFocus } from "../components/useModalFocus";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import type { ChatSession, ChatSessionSummary } from "./chatClient";
+import { useChatImage } from "./chatImages";
 import { ProviderIcon, providerName } from "./ChatModelPicker";
 import {
   IconCheck, IconClose, IconCopy, IconError, IconFile, IconInterrupted, IconMerge,
@@ -63,12 +64,45 @@ export function groupTranscript(messages: ProjectChatMessage[]): TranscriptItem[
   return items;
 }
 
+/** An image the chat sent by reference: a thumbnail once its bytes are here, and until then, or when they
+ *  cannot be had, a box of about a thumbnail's size that says which. */
+export function ReferencedImage({ image, openImage }: {
+  image: ProjectChatImageRef;
+  openImage?: ((image: ShownImage) => void) | undefined;
+}) {
+  const view = useChatImage(image);
+  if (view.state === "shown") {
+    return (
+      <button type="button" className="project-chat-thumb" title={image.name} onClick={() => openImage?.({ src: view.src, name: image.name })}>
+        <img src={view.src} alt={image.name} />
+      </button>
+    );
+  }
+  if (view.state === "failed") {
+    return (
+      <button type="button" className="project-chat-thumb project-chat-thumb-missing" data-state="failed" title={`Couldn’t load ${image.name}. Try again.`} onClick={view.retry}>
+        <span>Couldn’t load image</span>
+        <span className="project-chat-thumb-retry">Try again</span>
+      </button>
+    );
+  }
+  return view.state === "gone" ? (
+    <span className="project-chat-thumb project-chat-thumb-missing" data-state="gone" title={`${image.name} is no longer kept in this conversation.`}>
+      <span>Image no longer kept</span>
+    </span>
+  ) : (
+    <span className="project-chat-thumb project-chat-thumb-missing" data-state="loading" role="status" aria-label={`Loading ${image.name}`} title={image.name}>
+      <span aria-hidden="true">Loading image…</span>
+    </span>
+  );
+}
+
 function UserAttachments({
   images,
   files,
   openImage,
 }: {
-  images?: ProjectChatAttachment[] | undefined;
+  images?: ProjectChatShownImage[] | undefined;
   files?: ProjectChatFileRef[] | undefined;
   openImage?: ((image: ShownImage) => void) | undefined;
 }) {
@@ -77,6 +111,7 @@ function UserAttachments({
       {!!images?.length && (
         <div className="project-chat-images">
           {images.map((image, index) => {
+            if (!("base64" in image)) return <ReferencedImage key={index} image={image} openImage={openImage} />;
             const src = `data:${image.mediaType};base64,${image.base64}`;
             return (
               <button

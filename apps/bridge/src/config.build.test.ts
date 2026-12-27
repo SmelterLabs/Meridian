@@ -8,9 +8,10 @@ import { expect, it } from "vitest";
 it("stamps the compiled Bridge artifact at build time without runtime git", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "meridian-rg1-build-"));
   try {
-    execFileSync(process.execPath, [resolve("node_modules/typescript/lib/tsc.js"), "-p", "tsconfig.build.json", "--outDir", scratch], { windowsHide: true });
+    // The compiler step of the build script itself, so the stamp is tested on what `pnpm build` compiles with.
     const pkg = JSON.parse(await readFile("package.json", "utf8"));
-    expect(pkg.scripts.build).toContain("node scripts/stamp-build.mjs");
+    expect(pkg.scripts.build).toBe("node ../../scripts/tsc.mjs -p tsconfig.build.json && node scripts/stamp-build.mjs");
+    execFileSync(process.execPath, [resolve("../../scripts/tsc.mjs"), "-p", "tsconfig.build.json", "--outDir", scratch], { windowsHide: true });
     execFileSync(process.execPath, [resolve("scripts/stamp-build.mjs"), join(scratch, "config.js")], { windowsHide: true });
     const identity = (await import(pathToFileURL(join(scratch, "config.js")).href)).BUILD_IDENTITY;
     expect(identity.buildSha).toMatch(/^[0-9a-f]{12}$/);

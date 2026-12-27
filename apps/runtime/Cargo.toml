@@ -20,6 +20,10 @@ futures-util = "0.3.32"
 uuid = { version = "1", features = ["v4"] }
 getrandom = "0.2"
 
+[dev-dependencies]
+# The error type in the terminal library's traits, for a stand-in console in the exit tests.
+anyhow = "1"
+
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.61"
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }

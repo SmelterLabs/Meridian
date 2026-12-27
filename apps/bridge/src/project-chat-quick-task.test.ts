@@ -704,7 +704,7 @@ describe("quick task create", () => {
           expect(worker.mock.calls[0]![0]).toMatchObject({ provider, modelId });
           const path = join(data, TRANSCRIPTS_DIR_NAME, transcriptFileName(project.key + "\0" + saved.id));
           const messages = JSON.parse(readFileSync(path, "utf8")) as ProjectChatMessage[];
-          expect(messages.find(m => m.role === "user")?.images?.[0]?.base64).toBe(image.base64);
+          expect(messages.find(m => m.role === "user")?.images?.[0]).toHaveProperty("base64", image.base64);
           const echoed = messages.find(m => m.role === "assistant")?.text;
           expect(echoed).toContain(original + "\n\n" + BRIEF);
           expect(echoed).toContain(request.draft ? "Preserve export toolbar shortcuts" : "native export toolbar controls");
