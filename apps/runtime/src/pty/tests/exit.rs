@@ -22,6 +22,17 @@ impl EventSink for SilentViewerSink {
     }
 }
 
+/// The tests here that start real shells take turns, also when the rest of the
+/// suite runs at once. Several of them leave a program starting with its
+/// creator gone, which is exactly what makes another session's console count
+/// as in use for a moment, and would turn that session's clean exit into the
+/// drain-bound exit these tests tell apart.
+static ONE_SHELL_TEST_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn my_turn() -> std::sync::MutexGuard<'static, ()> {
+    ONE_SHELL_TEST_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 type Events = Arc<Mutex<Vec<(String, String, String)>>>;
 
 fn start_cmd(sup: &PtySupervisor, id: &str) {
@@ -88,8 +99,21 @@ fn wait_for_exit(events: &Events, id: &str, limit: Duration) {
     }
 }
 
+/// Wait for `cmd`'s prompt (the folder it was started in, then `>`), and then a
+/// moment more, as a person would before typing. The console sends other text
+/// with a `>` in it before the shell has connected, and a line typed then, or
+/// in the same millisecond as the prompt, is run at once: the shell is gone
+/// within milliseconds of connecting, possibly before the exit watcher has
+/// seen it attached. That exit is "unknown", not the one these tests are about.
 fn wait_for_prompt(events: &Events, id: &str) {
-    assert!(wait_until(Duration::from_secs(20), || printed(events, id).contains('>')), "cmd never showed a prompt");
+    let folder = std::env::temp_dir().to_string_lossy().trim_end_matches('\\').to_lowercase();
+    let prompt = format!("{folder}>");
+    assert!(
+        wait_until(Duration::from_secs(30), || printed(events, id).to_lowercase().contains(&prompt)),
+        "cmd never showed its prompt {prompt:?}; it printed {:?}",
+        printed(events, id)
+    );
+    std::thread::sleep(Duration::from_millis(250));
 }
 
 /// `text` without the window-title sequences (`ESC ] … BEL`) the console
@@ -142,6 +166,7 @@ fn console_open(sup: &PtySupervisor, id: &str) -> bool {
 
 #[test]
 fn a_shell_that_exits_ends_on_the_real_end_of_its_output() {
+    let _turn = my_turn();
     let sink = Arc::new(CaptureSink::default());
     let events = Arc::clone(&sink.events);
     let sup = PtySupervisor::with_event_sink(sink);
@@ -178,6 +203,7 @@ fn a_shell_that_exits_ends_on_the_real_end_of_its_output() {
 
 #[test]
 fn a_large_last_burst_arrives_whole_before_the_exit() {
+    let _turn = my_turn();
     let sink = Arc::new(CaptureSink::default());
     let events = Arc::clone(&sink.events);
     let sup = PtySupervisor::with_event_sink(sink);
@@ -196,6 +222,7 @@ fn a_large_last_burst_arrives_whole_before_the_exit() {
 
 #[test]
 fn a_viewer_that_never_acknowledges_still_gets_everything_at_exit() {
+    let _turn = my_turn();
     let sink = Arc::new(SilentViewerSink::default());
     let events = Arc::clone(&sink.0.events);
     let sup = PtySupervisor::with_event_sink(sink);
@@ -218,6 +245,7 @@ fn a_viewer_that_never_acknowledges_still_gets_everything_at_exit() {
 
 #[test]
 fn a_program_that_outlives_the_shell_keeps_the_console_for_the_drain_bound() {
+    let _turn = my_turn();
     let sink = Arc::new(CaptureSink::default());
     let events = Arc::clone(&sink.events);
     let sup = PtySupervisor::with_event_sink(sink);
@@ -239,6 +267,7 @@ fn a_program_that_outlives_the_shell_keeps_the_console_for_the_drain_bound() {
 
 #[test]
 fn the_exit_signal_ends_with_the_child_and_sees_its_running_children() {
+    let _turn = my_turn();
     let sink = Arc::new(CaptureSink::default());
     let events = Arc::clone(&sink.events);
     let sup = PtySupervisor::with_event_sink(sink);
@@ -304,6 +333,7 @@ fn a_child_that_cannot_be_waited_on_keeps_the_polling_path() {
 
 #[test]
 fn a_program_started_through_a_wrapper_that_exited_still_keeps_the_console() {
+    let _turn = my_turn();
     let sink = Arc::new(CaptureSink::default());
     let events = Arc::clone(&sink.events);
     let sup = PtySupervisor::with_event_sink(sink);
@@ -567,6 +597,7 @@ fn the_host_changes(process: *mut std::ffi::c_void) -> HostAnswer {
 
 #[test]
 fn a_call_that_fails_or_is_missing_leaves_the_exit_as_it_was() {
+    let _turn = my_turn();
     let this_process = unsafe { windows::Win32::System::Threading::GetCurrentProcess() }.0;
     assert_eq!(the_call_is_missing(this_process), HostAnswer::Failed, "this Windows answers a class it should not have");
     exit_is_the_one_from_before("exit-call-fails", the_call_fails);
@@ -576,6 +607,7 @@ fn a_call_that_fails_or_is_missing_leaves_the_exit_as_it_was() {
 
 #[test]
 fn an_answer_that_is_not_the_expected_one_leaves_the_exit_as_it_was() {
+    let _turn = my_turn();
     exit_is_the_one_from_before("exit-answer-shape", the_answer_has_no_known_shape);
     exit_is_the_one_from_before("exit-answer-never", nothing_is_ever_attached);
     exit_is_the_one_from_before("exit-answer-self", the_host_is_this_process);
@@ -616,6 +648,7 @@ fn nobody_may_be_asked(_process: *mut std::ffi::c_void) -> HostAnswer {
 
 #[test]
 fn a_session_with_a_job_is_answered_from_the_job_and_asks_no_process_for_its_console_host() {
+    let _turn = my_turn();
     use std::os::windows::io::AsHandle;
     let sink = Arc::new(CaptureSink::default());
     let events = Arc::clone(&sink.events);
@@ -649,6 +682,7 @@ fn a_session_with_a_job_is_answered_from_the_job_and_asks_no_process_for_its_con
 
 #[test]
 fn a_program_started_before_the_job_was_attached_still_holds_the_console() {
+    let _turn = my_turn();
     use std::os::windows::io::AsHandle;
     let sink = Arc::new(CaptureSink::default());
     let events = Arc::clone(&sink.events);
@@ -672,6 +706,7 @@ fn a_program_started_before_the_job_was_attached_still_holds_the_console() {
 
 #[test]
 fn a_job_that_cannot_be_asked_leaves_the_console_alone() {
+    let _turn = my_turn();
     use std::os::windows::io::{AsHandle, BorrowedHandle};
     let sink = Arc::new(CaptureSink::default());
     let events = Arc::clone(&sink.events);

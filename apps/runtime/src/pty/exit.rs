@@ -35,9 +35,15 @@ use super::types::{Console, SharedChild};
 /// during the drain bound.
 const CONSOLE_RECHECK: Duration = Duration::from_millis(20);
 
-/// How soon a child that has not connected to its console yet is asked again.
+/// How soon a new child that has not connected to its console yet is asked
+/// again. A program that fails as it starts is gone within milliseconds of
+/// connecting, and only an answer given while it ran is used.
 #[cfg(windows)]
-const HOST_ASK_AGAIN: Duration = Duration::from_millis(25);
+const HOST_ASK_AGAIN: Duration = Duration::from_millis(5);
+/// How long a child counts as new for that. One that has still said nothing
+/// after this is asked on every poll tick instead.
+#[cfg(windows)]
+const HOST_ASK_OFTEN_FOR: Duration = Duration::from_secs(2);
 
 /// Whether a program other than the child still uses the child's console.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +237,8 @@ pub(super) struct ExitSignal {
     ask: HostQuery,
     #[cfg(windows)]
     host: Mutex<HostSeen>,
+    #[cfg(windows)]
+    since: Instant,
 }
 
 impl ExitSignal {
@@ -249,6 +257,7 @@ impl ExitSignal {
                 job: SessionJob::None,
                 ask: host_query_for_new_signals(),
                 host: Mutex::new(HostSeen::NotYet),
+                since: Instant::now(),
             }
         }
         #[cfg(not(windows))]
@@ -292,10 +301,13 @@ impl ExitSignal {
             use windows::Win32::System::Threading::WaitForSingleObject;
             let started = Instant::now();
             loop {
-                // A child that has not said yet is asked again soon, so one that ends
+                // A new child that has not said yet is asked again soon, so one that ends
                 // within its first poll tick has still been asked while it ran.
                 let left = max.saturating_sub(started.elapsed());
-                let slice = if self.note_console_host() == HostSeen::NotYet { left.min(HOST_ASK_AGAIN) } else { left };
+                let waiting_for_host = self.note_console_host() == HostSeen::NotYet
+                    && matches!(self.job, SessionJob::None)
+                    && self.since.elapsed() < HOST_ASK_OFTEN_FOR;
+                let slice = if waiting_for_host { left.min(HOST_ASK_AGAIN) } else { left };
                 let millis = u32::try_from(slice.as_millis()).unwrap_or(u32::MAX - 1);
                 let outcome = unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), millis) };
                 if outcome == WAIT_FAILED {
