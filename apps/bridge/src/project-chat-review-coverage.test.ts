@@ -266,10 +266,14 @@ describe("a task's copy that changes while its review runs", () => {
       expect(s.working()).toBe(false);
       expect(s.chat.workInCopy("shop", s.task.id)!.started).toBeGreaterThan(before.started);
 
-      // Polling while the review is still running after the sync must not stamp cleanMergeVerified onto it.
+      // Polled while the review is still running on the older commit, the clean sync neither carries it
+      // forward nor stamps cleanMergeVerified onto the unfinished run.
       await s.runner.prepareSession("shop", s.task.id, synced);
-      expect((await s.runner.snapshot("shop", s.task.id)).latest).toMatchObject({ status: "running", commitSha: reviewed });
-      expect((await s.runner.snapshot("shop", s.task.id)).latest?.cleanMergeVerified).toBeUndefined();
+      const whileRunning = await s.runner.snapshot("shop", s.task.id);
+      expect(whileRunning).toMatchObject({ headSha: synced, stale: true, comparisonConfirmed: false });
+      expect(whileRunning.syncedWithBase).toBeUndefined();
+      expect(whileRunning.latest).toMatchObject({ status: "running", commitSha: reviewed });
+      expect(whileRunning.latest?.cleanMergeVerified).toBeUndefined();
 
       const { run, snapshot } = await s.finishReview("approve");
       expect(run).toMatchObject({ status: "completed", verdict: "approve", commitSha: reviewed, changedDuring: "task" });
@@ -279,7 +283,9 @@ describe("a task's copy that changes while its review runs", () => {
       expect(snapshot.syncedWithBase).toBeUndefined();
       expect(snapshot.comparisonConfirmed).toBe(false);
       expect(s.runner.latestSummary("shop", s.task.id, synced)).toMatchObject({ stale: true });
-      expect((await s.runner.snapshot("shop", s.task.id)).latest?.cleanMergeVerified).toBeUndefined();
+      const settled = (await s.runner.snapshot("shop", s.task.id)).latest;
+      expect(settled?.cleanMergeVerified).toBeUndefined();
+      expect(settled?.verifiedHeadSha).toBeUndefined();
 
       // The next review is a whole review of the task, not a check of "what changed since the approval".
       await s.startReview();

@@ -167,6 +167,8 @@ type Conversation = {
   id: string;
   folder: string;
   messages: ProjectChatMessage[];
+  /** Messages cut from `messages` by the low-water trim that still fit in the saved 200-message transcript. */
+  savedCarry: ProjectChatMessage[];
   imageOrder: WeakMap<ProjectChatMessage, number>;
   models: ProjectChatModel[];
   model: string;
@@ -365,6 +367,8 @@ const MAX_HISTORY = 2 * 1024 * 1024;
 // Leave room for transcript text and JSON in the stream's backpressure budget.
 const MAX_HISTORY_IMAGE_CHARS = 8 * 1024 * 1024;
 const MAX_MESSAGES = 800;
+/** How much of each ceiling a live history is cut back to once it passes one (see `trimHistory`). */
+const HISTORY_TRIM_TO = 0.75;
 const IN_FLIGHT_SAVE_MS = 2_000;
 /** Wait 2 minutes of idle time before auto-pruning so rapid follow-ups and background post-commit autopush finish first. */
 const DEFAULT_IDLE_PRUNE_DELAY_MS = 2 * 60_000;
@@ -848,16 +852,46 @@ function publish(state: ProjectState, event: ProjectChatStreamEvent, only?: Weak
   }
 }
 
-function trimHistory(conversation: Conversation): boolean {
-  const { messages } = conversation;
+/** The index of the oldest message that fits when the newest `maxMessages` messages and `maxChars`
+ *  characters of text are kept. */
+function historyStart(messages: readonly ProjectChatMessage[], maxMessages: number, maxChars: number): number {
   let chars = 0;
   let keepFrom = messages.length;
-  while (keepFrom > 0 && messages.length - keepFrom < MAX_MESSAGES) {
+  while (keepFrom > 0 && messages.length - keepFrom < maxMessages) {
     chars += messages[keepFrom - 1]!.text.length;
-    if (chars > MAX_HISTORY) break;
+    if (chars > maxChars) break;
     keepFrom--;
   }
-  if (keepFrom) messages.splice(0, keepFrom);
+  return keepFrom;
+}
+
+/** Drops what a live history may no longer hold; true when it did, and every open page then needs the
+ *  whole transcript again, because the stream has no event that removes a message. So a history over a
+ *  ceiling is cut to `HISTORY_TRIM_TO` of both ceilings, not to the ceiling: cut to the ceiling, the very
+ *  next message is over it again, and every message and tool call of a long chat sends the transcript. */
+function trimHistory(conversation: Conversation): boolean {
+  const { messages } = conversation;
+  const savedCarry = (conversation.savedCarry ??= []);
+  let keepFrom = historyStart(messages, MAX_MESSAGES, MAX_HISTORY);
+  if (keepFrom) {
+    keepFrom = historyStart(messages, MAX_MESSAGES * HISTORY_TRIM_TO, MAX_HISTORY * HISTORY_TRIM_TO);
+    const cut = messages.splice(0, keepFrom);
+    if (conversation.tools.size) {
+      const dropped = new Set(cut);
+      for (const [toolId, tool] of conversation.tools) {
+        if (dropped.has(tool.message) && (tool.message.status === "completed" || tool.message.status === "failed")) {
+          conversation.tools.delete(toolId);
+        }
+      }
+    }
+    savedCarry.push(...cut);
+  }
+  if (savedCarry.length) {
+    const combined = [...savedCarry, ...messages];
+    const saveFrom = historyStart(combined, MAX_PERSISTED_MESSAGES, MAX_HISTORY);
+    if (saveFrom >= savedCarry.length) savedCarry.length = 0;
+    else if (saveFrom > 0) savedCarry.splice(0, saveFrom);
+  }
 
   let imageChars = 0;
   let changed = keepFrom > 0;
@@ -870,7 +904,28 @@ function trimHistory(conversation: Conversation): boolean {
     delete message.images;
     changed = true;
   }
+  for (let i = savedCarry.length - 1; i >= 0; i--) {
+    const message = savedCarry[i]!;
+    if (!message.images) continue;
+    imageChars += message.images.reduce((total, image) => total + image.base64.length, 0);
+    if (imageChars <= MAX_HISTORY_IMAGE_CHARS) continue;
+    conversation.imageOrder.delete(message);
+    delete message.images;
+  }
   return changed;
+}
+
+function messagesToSave(
+  conversation: Pick<Conversation, "messages" | "savedCarry" | "imageOrder">,
+): PersistedMessage[] {
+  const carry = conversation.savedCarry ?? [];
+  const all = carry.length
+    ? [...carry, ...conversation.messages]
+    : conversation.messages;
+  return all.slice(-MAX_PERSISTED_MESSAGES).map((message) => {
+    const imageOrder = conversation.imageOrder.get(message);
+    return imageOrder === undefined ? { ...message } : { ...message, imageOrder };
+  });
 }
 
 /** Applies one tool-call update from a CLI driver to the rows held for it, the same way for a chat's own
@@ -1089,7 +1144,7 @@ export class ProjectChat {
   private contextWindowsSeeded = false;
   /** In-memory transcripts preserved across idle driver eviction so long chats (> MAX_PERSISTED_MESSAGES)
    *  do not visibly truncate to the 200 persisted messages when their idle CLI is closed and later reopened. */
-  private readonly evictedTranscripts = new Map<string, { messages: ProjectChatMessage[]; imageOrder: WeakMap<ProjectChatMessage, number> }>();
+  private readonly evictedTranscripts = new Map<string, { messages: ProjectChatMessage[]; savedCarry: ProjectChatMessage[]; imageOrder: WeakMap<ProjectChatMessage, number> }>();
   /** Monotonic activity counter for deterministic LRU ordering of idle live CLI drivers. */
   private useSeq = 0;
   /** In-flight build-cache prunes (both automatic and manual sweeps) keyed by storeKey so send(), closeSession(), and dispose() wait cleanly. */
@@ -1510,7 +1565,11 @@ export class ProjectChat {
     const row = this.loadStore().get(key);
     if (!this.isTask(key, row, projectKey)) return null;
     const live = this.projects.get(key);
-    const messages = live?.conversation?.messages ?? this.chatStore.getMessages(key);
+    const messages = live?.conversation?.messages
+      ? (live.conversation.savedCarry?.length
+        ? [...live.conversation.savedCarry, ...live.conversation.messages]
+        : live.conversation.messages)
+      : this.chatStore.getMessages(key);
     const requests: string[] = [];
     let latestAssistantReply: string | undefined;
     for (const msg of messages) {
@@ -1669,6 +1728,7 @@ export class ProjectChat {
     this.evictedTranscripts.delete(key);
     this.evictedTranscripts.set(key, {
       messages: conversation.messages,
+      savedCarry: conversation.savedCarry ?? [],
       imageOrder: conversation.imageOrder,
     });
     if (this.evictedTranscripts.size > MAX_PROJECTS) {
@@ -1684,7 +1744,8 @@ export class ProjectChat {
     conversation.id = "";
     conversation.briefed = undefined;
     conversation.context = undefined;
-    conversation.needsHandoff = conversation.messages.some(({ role }) => role !== "tool");
+    conversation.needsHandoff = conversation.messages.some(({ role }) => role !== "tool") ||
+      Boolean(conversation.savedCarry?.some(({ role }) => role !== "tool"));
     this.persistConversation(key, conversation);
     this.keepTranscript(key, conversation);
     if (state.conversation === conversation) {
@@ -2026,10 +2087,7 @@ export class ProjectChat {
     const row = this.loadStore().get(key);
     // A chat that has never been saved has no row yet; its message is kept by the turn that is waiting.
     if (!row) return;
-    const messages: PersistedMessage[] = conversation.messages.slice(-MAX_PERSISTED_MESSAGES).map((item) => {
-      const imageOrder = conversation.imageOrder.get(item);
-      return imageOrder === undefined ? { ...item } : { ...item, imageOrder };
-    });
+    const messages = messagesToSave(conversation);
     const stats = summarizeMessages(messages);
     row.messageCount = stats.messageCount;
     row.lastAssistantMessageId = stats.lastAssistantMessageId;
@@ -2141,13 +2199,23 @@ export class ProjectChat {
     if (state?.opening) await state.opening.result.catch(() => {});
     if (state?.conversation) {
       // An open chat saves its own transcript over the row's: the line goes in there.
+      if (state.conversation.savedCarry?.length) {
+        const ids = new Set(notices.map((item) => item.id));
+        state.conversation.savedCarry = state.conversation.savedCarry.filter((item) => !ids.has(item.id));
+      }
       upsert(state.conversation.messages);
       const trimmed = trimHistory(state.conversation);
       this.persistConversation(key, state.conversation, preserveUpdatedAt);
       if (trimmed) return publish(state, snapshot(state));
     } else {
       const cached = this.evictedTranscripts.get(key);
-      if (cached) upsert(cached.messages);
+      if (cached) {
+        if (cached.savedCarry?.length) {
+          const ids = new Set(notices.map((item) => item.id));
+          cached.savedCarry = cached.savedCarry.filter((item) => !ids.has(item.id));
+        }
+        upsert(cached.messages);
+      }
       const row = this.loadStore().get(key);
       if (!row) return;
       const messages = this.chatStore.getMessages(key);
@@ -2237,10 +2305,7 @@ export class ProjectChat {
     const previous = store.get(projectKey);
     // A task row exists only while the task does: a late turn of a closed task must not bring it back.
     if (!previous && projectKey.includes("\u0000")) return;
-    const messages: PersistedMessage[] = conversation.messages.slice(-MAX_PERSISTED_MESSAGES).map((message) => {
-      const imageOrder = conversation.imageOrder.get(message);
-      return imageOrder === undefined ? { ...message } : { ...message, imageOrder };
-    });
+    const messages = messagesToSave(conversation);
     const stats = summarizeMessages(messages);
     // A save never moves the row in the task list: only a turn starting or ending does (`stampTurn`). A row
     // first written by this save takes the stamp of the turn that is writing it.
@@ -2634,6 +2699,7 @@ export class ProjectChat {
         id: resumeId ?? "",
         folder: project.folder,
         messages: [],
+        savedCarry: [],
         imageOrder: new WeakMap(),
         models,
         model: chosenModel,
@@ -2654,6 +2720,7 @@ export class ProjectChat {
         const cached = this.evictedTranscripts.get(exitKey);
         if (cached) {
           conversation.messages = [...cached.messages];
+          conversation.savedCarry = [...(cached.savedCarry ?? [])];
           conversation.imageOrder = cached.imageOrder;
         } else {
           const savedMessages = this.chatStore.getMessages(exitKey);
@@ -2927,7 +2994,9 @@ export class ProjectChat {
           // Marked in the transcript too, so the refusal is there for a client that was not watching.
           message.status = "refused";
           this.scheduleSave(key, state, conversation);
-          publish(state, { type: "message", message, mode: "replace" });
+          if (conversation.messages.lastIndexOf(message) >= 0) {
+            publish(state, { type: "message", message, mode: "replace" });
+          }
           publish(state, { type: "error", message: "Could not send mid-turn message." });
         })
         .finally(() => running.steers.delete(steer));
@@ -3091,7 +3160,9 @@ export class ProjectChat {
         const handoffContext = live.needsHandoff && before && project.session
           ? await this.gatherTaskHandoffContext(project.key, project.session, before.task)
           : undefined;
-        const handoff = live.needsHandoff ? conversationHandoff(live.messages.filter(({ id }) => id !== message.id), handoffContext) : "";
+        const handoff = live.needsHandoff
+          ? conversationHandoff([...(live.savedCarry ?? []), ...live.messages].filter(({ id }) => id !== message.id), handoffContext)
+          : "";
         const opening = brief
           ? (before
             ? taskBriefing(project.key, before.task, project.session ? ensureVisualProofDropDir(this.dataDir, project.key, project.session) : null, live.gateCommand)
@@ -3173,6 +3244,7 @@ export class ProjectChat {
         // answered Stop still reaches the CLI; from then on the turn takes nothing more.
         while (turn.steers.size) await Promise.all(turn.steers);
         turn.driver = null;
+        conversation?.tools.clear();
         if (pendingHandoff) {
           // No user message was appended. In particular, do not commit pre-existing changes.
           pendingHandoff.reject(handoffError ?? new ProjectChatError(409, "The task stopped before receiving the findings."));
@@ -4059,10 +4131,7 @@ export class ProjectChat {
   private archiveSession(key: string, state: ProjectState): ProjectChatEarlierSession | undefined {
     const live = state.conversation ?? this.evictedTranscripts.get(key);
     const messages: PersistedMessage[] = live
-      ? live.messages.map((message) => {
-        const imageOrder = live.imageOrder.get(message);
-        return imageOrder === undefined ? { ...message } : { ...message, imageOrder };
-      })
+      ? messagesToSave(live)
       : this.chatStore.getMessages(key);
     const row = this.loadStore().get(key);
     if (!messages.length || !row) return undefined;
@@ -4129,7 +4198,13 @@ export class ProjectChat {
           return;
         }
         if (parsed.provider === conversation.provider) {
-          const next = { ...conversation, messages: [...conversation.messages], model, effort };
+          const next = {
+            ...conversation,
+            messages: [...conversation.messages],
+            savedCarry: [...(conversation.savedCarry ?? [])],
+            model,
+            effort,
+          };
           const last = next.messages.at(-1);
           if (last?.status === "model") next.messages[next.messages.length - 1] = { ...last };
           const notice = recordModelSwitch(next, model, conversation.model);
@@ -4155,6 +4230,7 @@ export class ProjectChat {
           conversation.model = model;
           conversation.effort = effort;
           conversation.messages = next.messages;
+          conversation.savedCarry = next.savedCarry;
           if (notice) publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: notice, mode: "replace" });
           publish(state, { type: "model", model, effort });
         } else {
@@ -4286,12 +4362,20 @@ export class ProjectChat {
     if (applied.silent) return;
     const shown = applied.appended !== undefined ? { ...applied.message, text: applied.appended } : applied.message;
     const mode = applied.appended !== undefined ? "append" : "replace";
-    publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: shown, mode });
+    const trimmed = trimHistory(conversation);
+    const live = conversation.messages.lastIndexOf(applied.message) >= 0;
+    if (!live && (applied.message.status === "completed" || applied.message.status === "failed")) {
+      conversation.tools.delete(toolId);
+    }
+    if (trimmed) publish(state, snapshot(state));
+    else if (live) publish(state, { type: "message", message: shown, mode });
     this.mirrorPlanStepRow(key, turn, shown, mode);
     this.scheduleSave(key, state, conversation);
     void applied.diffed?.then(() => {
       if (this.disposed || state.conversation !== conversation) return;
-      publish(state, { type: "message", message: applied.message, mode: "replace" });
+      if (conversation.messages.lastIndexOf(applied.message) >= 0) {
+        publish(state, { type: "message", message: applied.message, mode: "replace" });
+      }
       if (state.turn === turn) this.mirrorPlanStepRow(key, turn, applied.message, "replace");
       this.scheduleSave(key, state, conversation);
     });
@@ -4343,7 +4427,11 @@ export class ProjectChat {
     const live = this.projects.get(key);
     const merging = this.isMerging(key);
     const needsAttention = Boolean(live?.turn?.permission);
-    const liveMessages = live?.conversation?.messages;
+    const liveMessages = live?.conversation?.messages
+      ? (live.conversation.savedCarry?.length
+        ? [...live.conversation.savedCarry, ...live.conversation.messages]
+        : live.conversation.messages)
+      : undefined;
     const stats = liveMessages
       ? summarizeMessages(liveMessages)
       : {
@@ -4899,8 +4987,11 @@ export class ProjectChat {
   private compactLandedTranscript(key: string): void {
     this.evictedTranscripts.delete(key);
     const state = this.projects.get(key);
-    if (state?.conversation) {
+    if (state?.conversation?.messages) {
       state.conversation.messages = compactLandedMessages(state.conversation.messages);
+      if (state.conversation.savedCarry?.length) {
+        state.conversation.savedCarry = compactLandedMessages(state.conversation.savedCarry);
+      }
     }
     const stored = this.chatStore.getMessages(key);
     if (stored.length === 0) return;
@@ -7619,8 +7710,8 @@ export class ProjectChat {
     for (const key of [...this.idlePruneTimers.keys()]) this.cancelIdlePruneTimer(key);
     for (const key of [...this.idleDriverTimers.keys()]) this.cancelIdleDriverTimer(key);
     for (const [key, state] of this.projects) {
-      if (state.turn && state.conversation) {
-        for (const msg of state.conversation.messages) {
+      if (state.turn && state.conversation?.messages) {
+        for (const msg of [...(state.conversation.savedCarry ?? []), ...state.conversation.messages]) {
           if (msg.role === "tool" && (msg.status === "running" || msg.status === "pending" || !msg.status)) {
             msg.status = "interrupted";
           }
