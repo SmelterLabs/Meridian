@@ -1,6 +1,8 @@
 
+import { join } from "node:path";
+
 import { createDiscoveringAccountBindingRegistry } from "./account-auth.js";
-import { defaultAccountHomeBindings, refreshAccountIdentities } from "./account-enrollment.js";
+import { defaultAccountHomeBindings, refreshAccountIdentities, shareInFlight } from "./account-enrollment.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { loadDaemonToken } from "./auth.js";
 import { ClaudeModelsLoader } from "./claude-models.js";
@@ -28,7 +30,7 @@ import { RegistryWriter } from "./registry-writer.js";
 import { createBridgeServer } from "./server.js";
 import { isUiServed } from "./static-ui.js";
 import { resolveTermhostOrigin } from "./termhost-proxy.js";
-import { UsageRosterService } from "./usage/roster.js";
+import { USAGE_READING_FILE, UsageRosterService } from "./usage/roster.js";
 
 const IDENTITY_STALE_AFTER_MS = 5 * 60_000;
 
@@ -58,14 +60,15 @@ async function main(): Promise<void> {
     discover: () => discover().bindings,
     allowlistedRoots: [config.appDataDir, ...discover().allowlistedRoots],
   });
-  const refreshIdentities = (): Promise<void> =>
+  // Tabs and dialogs read the accounts at the same moments: they share one round of checks.
+  const refreshIdentities = shareInFlight(() =>
     refreshAccountIdentities({
       manager: accountManager,
       bindings: accountBindings,
       env: process.env,
       now: new Date(),
       staleAfterMs: IDENTITY_STALE_AFTER_MS,
-    });
+    }));
 
   const claudeModels = new ClaudeModelsLoader({
     accountManager,
@@ -89,6 +92,7 @@ async function main(): Promise<void> {
     loadPolicy: () => accountManager.getPolicy(),
     loadAccounts: () => accountStore.registeredAccounts,
     loadProfiles: async () => (await profilesStore.getDocument()).profiles,
+    storePath: join(config.appDataDir, USAGE_READING_FILE),
   });
   const termhostOrigin = resolveTermhostOrigin();
   const modelsCatalog = new ModelsCatalog(config.appDataDir, {

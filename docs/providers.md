@@ -55,6 +55,13 @@ six legacy ids with their original home mappings, health, revision, primary and 
 The former `enabled` flag is ignored. For compatibility the wire policy retains `schemaVersion: 1` and
 returns `enabled: true`. A client can omit `enabled` on save.
 
+The read first checks the sign-in of every account whose last check no longer stands, side by side, and
+answers when the checks have ended. A passing check stands for five minutes and a failed one (signed out,
+or no answer from the CLI) for one minute. Callers that arrive during a round share it. Up to six
+automatic checks run at once. Before routing new work to a fallback, the Bridge retries a failed
+primary sign-in check even within that minute. Launches share a two-second wait for that retry.
+The accounts read still waits for the full result. A hold from a refused request still takes precedence.
+
 **Account actions.** Send JSON to these authenticated POST routes. Roster edits return
 `{ok, id, policy}`. Refresh the roster on success or a revision conflict. Sign-in and verification
 return `{ok, account}`. Use the returned `identityVerified` to determine sign-in status.
@@ -84,7 +91,8 @@ a restart.
 
 **Identity.** `GET /accounts` first refreshes identities: for each bound account not verified in the last
 five minutes it runs `claude auth status` or `codex login status` with that home (20-second timeout) and
-records `ready`, `login_required` or `temporary_failure`. The CLI is `MERIDIAN_CLAUDE_CLI` /
+records `ready`, `login_required` or `temporary_failure`. On Windows a timed-out command shim gets up to
+two additional seconds for process-tree cleanup. The CLI is `MERIDIAN_CLAUDE_CLI` /
 `MERIDIAN_CODEX_CLI`, else the npm shim in `%APPDATA%\npm`, else `~\.local\bin\<cli>.exe`, else `PATH`.
 The refresh is skipped silently while a CLI update runs. The response is audited for secrets and paths
 before it is sent (`auditSecretFree`).
@@ -167,8 +175,30 @@ and for Codex, a fresh session gets a Handoff Brief.
 home's `.credentials.json` and calls the provider's OAuth usage endpoint; Codex reads `auth.json` and calls
 the ChatGPT usage endpoint. Each call has a 10-second timeout; Claude calls are spaced two seconds apart.
 
-- Results are cached five minutes or until the account revision changes. `POST /usage/refresh` bypasses the cache; concurrent refreshes share one
+- A reading is current for five minutes. `POST /usage/refresh` always asks the providers and waits for them; concurrent refreshes share one
   run, but there is no minimum interval.
+- **`GET /usage` answers with the last reading at once, however old, and refreshes behind the answer.** A full
+  reading asks every account in turn with the two-second spacing, so it takes several seconds at best and
+  minutes with slow providers and many accounts; waiting for it left the strip empty after every restart
+  and on every timed read. The answer carries `refreshedAt`, the time the figures were read, beside `at`, the
+  time of the answer, so an old reading is always dated. A reading older than five minutes starts one
+  refresh that every caller shares: no more provider calls than waiting did, and several tabs cost one run.
+  The spacing between Claude calls is unchanged.
+- **Two cases still wait for the providers:** no reading at all (first start, or a kept file that is missing
+  or unreadable), and a reading taken under another account revision, which may describe accounts or
+  primaries that no longer apply.
+- **The last reading is kept in `usage-reading.json`** in the Bridge's data folder, written through the
+  shared atomic-file helper after each refresh, so the first request after a restart has one. It holds the
+  meters and profile rows only, never a token. It is read once per start and checked field by field: a file
+  that is cut short, edited, from another version or dated in the future is ignored and the request waits
+  for the providers as if nothing was kept. Accounts removed since are dropped and labels follow the current
+  roster. A failed write is ignored; the next refresh writes again.
+- Each meter carries `readAt`, the time its provider last answered. A `stale` meter keeps the `readAt` of its
+  last good answer, so figures carried through a restart with no network still say how old they are even
+  though the roster's `refreshedAt` is the time of the failed attempt.
+- Nothing but the quota strip reads the roster. Account choice, rollover and the `exhausted` state come from
+  the account store and from a provider's own refusal of a turn, never from these figures, so an old reading
+  cannot move work to another account or hold one back.
 - A failed fetch keeps the last good reading as `stale` with a note; with no earlier reading the status is
   `unknown` or `needs_login`. A window the provider did not report is listed in `unknownWindows`: absent is
   never 0%.
@@ -178,8 +208,26 @@ the ChatGPT usage endpoint. Each call has a 10-second timeout; Claude calls are 
   policy primary. A profile on a [local model](#local-models) has no account and no window: it is never near
   cap and reports no unknown windows. What makes it local is its provider id, never the model's name.
 
-The quota strip loads on mount and every five minutes while the Terminals screen is active. Chip states are
+The quota strip loads on mount and every five minutes and five seconds while Terminals is active.
+The extra five seconds let the Bridge's cache expire even when one request arrives a little faster
+than the previous one. Chip states are
 words, not glyphs: `ok`, `near cap`, `capped`, `stale`, `error`, `login required`, `unknown`.
+
+- **An old reading is never shown as current.** The strip works out a reading's age from the answer's own
+  `at` and `refreshedAt` (the Bridge's clock on both ends, so a wrong clock on the device cannot hide it).
+  Past six minutes, the refresh period plus a minute's grace for the routine read, it shows an amber
+  **Last updated 12 min ago** line in front of the chips (`min`, `h` up to 48 hours, then `d`).
+- **The task tiles only receive current rosters.** While a roster older than six minutes is on the
+  strip, the tiles keep the last current one or stay empty. A new roster still updates the tiles
+  after a provider failure so the affected chips change to `stale` and other accounts keep updating.
+- **The strip reads again after an old answer.** An answer five minutes old or more means a refresh is running
+  behind it, so the strip reads again every two seconds for ten seconds, then after 5, 10, 20 and 40 more,
+  and stops at the first reading inside the period. The waits add up to 85 seconds, less than one period,
+  and the next timed read starts over, so a Bridge that cannot refresh is never polled without end. A
+  re-read is answered from memory and costs no provider call.
+- **A failed attempt advances `refreshedAt`.** The strip uses the oldest valid `readAt` among stale
+  meters for the amber **Some figures last read 2 d ago** line. Each stale account shows its own
+  age in the detail row and chip description. Only the roster's age triggers another request.
 
 ## Profiles
 

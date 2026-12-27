@@ -47,6 +47,19 @@ export const TASK_SIDEBAR_WIDTH_KEY = "meridian.taskSidebarWidth";
 export const TASK_COLLAPSED_KEY = "meridian.taskCollapsed";
 export const SESSION_POLL_MS = 4000;
 export const DETAILS_POLL_MS = 2500;
+/** How soon Details reads a task's status again while the Bridge is still asking GitHub about its pull
+ *  request, and how many such reads in a row it makes before going back to its usual pace. */
+export const DETAILS_GITHUB_POLL_MS = 1000;
+export const DETAILS_GITHUB_QUICK_READS = 10;
+
+/** When Details reads a task's status next. The status read does not wait for GitHub: it says GitHub is
+ *  still being asked (`githubPending`), and the answer is on the next read. So that read is made a second
+ *  later instead of a poll period later, for as many reads as a slow GitHub may reasonably take; a GitHub
+ *  that never answers falls back to the usual pace. */
+export function detailsPollDelay(working: boolean, githubPending: boolean, quickReads: number): number {
+  if (githubPending && quickReads < DETAILS_GITHUB_QUICK_READS) return DETAILS_GITHUB_POLL_MS;
+  return working ? DETAILS_POLL_MS : 15_000;
+}
 export const MAX_CONFLICT_FILES = 6;
 /** Unsent text and attachments per task, so switching tasks does not lose a half-written message. The text
  *  also survives a reload or a cold start (`DraftStore`); attachments live only as long as the page. */
