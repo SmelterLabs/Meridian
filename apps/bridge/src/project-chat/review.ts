@@ -2061,7 +2061,7 @@ export interface TaskReviewRunnerDeps {
 
 interface ActiveReview {
   readonly run: TaskReviewRun;
-  readonly replies: Map<string, { id: string; raw: string }>;
+  readonly replies: Map<string, { id: string; raw: string; synthetic?: boolean | undefined }>;
   readonly tools: Map<string, ProjectChatMessage>;
   /** When each tool row was first seen, for the duration its row records. */
   readonly toolStarts: WeakMap<ProjectChatMessage, number>;
@@ -3612,7 +3612,7 @@ export class TaskReviewRunner {
     const { run } = active;
     return {
       onUsage: (counts) => recordTokenUsage(this.dataDir, key.split("\u0000")[0]!, run.model, counts, this.deps.log),
-      onMessageDelta: (replyKey, chunk, mode) => {
+      onMessageDelta: (replyKey, chunk, mode, deltaOpts) => {
         if (this.active.get(key) !== active) return;
         const bounded = chunk.slice(0, MAX_MESSAGE_CHARS);
         let reply = active.replies.get(replyKey);
@@ -3634,6 +3634,7 @@ export class TaskReviewRunner {
           reply = { id: randomUUID(), raw: "" };
           active.replies.set(replyKey, reply);
         }
+        if (deltaOpts?.synthetic) reply.synthetic = true;
         const previous = run.messages.find((m) => m.id === reply.id);
         reply.raw = (mode === "replace" ? bounded : reply.raw + bounded).slice(0, MAX_MESSAGE_CHARS);
         const text = reply.raw;
@@ -3794,8 +3795,12 @@ export class TaskReviewRunner {
       }
       if (outcome === "finished") {
         // Some CLIs end the turn cleanly and say the account's failure as the reply.
-        failure = classifyAccountReply(run.messages.slice(kept)
-          .filter((message) => message.role === "assistant" && message.text.trim()).map((message) => message.text));
+        failure = classifyAccountReply(
+          [...active.replies.values()]
+            .filter(({ raw }) => raw.trim())
+            .map(({ raw, synthetic }) => ({ text: raw, synthetic })),
+          { requireSynthetic: provider === "claude" },
+        );
       }
       if (!failure) {
         if (outcome !== "interrupted") await this.deps.accountServed?.(account.accountId, began).catch(() => {});

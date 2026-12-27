@@ -14,7 +14,7 @@ import { DEFAULT_ACCOUNT_POLICY } from "./account-types.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import { transcriptFileName, TRANSCRIPTS_DIR_NAME } from "./project-chat/store.js";
-import { planQuickTask, supportsQuickPlanning, type QuickPlanAcpSpawn } from "./project-chat/quick-planner.js";
+import { classifyFailedPlannerRun, planQuickTask, supportsQuickPlanning, type QuickPlanAcpSpawn } from "./project-chat/quick-planner.js";
 import { ProjectChat, conversationHandoff } from "./project-chat.js";
 import { LocalModelLifecycleError } from "./local-models/lifecycle.js";
 import type { LocalTurnGate } from "./local-models/turn-gate.js";
@@ -1216,6 +1216,28 @@ describe("quick planner account rollover", () => {
       await chat.dispose();
     }
   }, 15000);
+
+  it("classifies a failed planner run only from its final error line or structured error, never echoed prompt evidence", () => {
+    const echoedEvidence = [
+      "user prompt: check why the billing page says 'payment required', 'not logged in', 'invalid api key', or 'usage limit'",
+      "ERROR: 503 Service Unavailable",
+    ].join("\n");
+    expect(classifyFailedPlannerRun("", echoedEvidence, false)).toBeNull();
+    expect(classifyFailedPlannerRun("draft text mentioning not logged in", "ERROR: stream disconnected", false)).toBeNull();
+    expect(classifyFailedPlannerRun("", "prompt mentioning nothing\nERROR: You've hit your usage limit.", false)?.kind).toBe("usage_limit");
+    expect(classifyFailedPlannerRun(REFUSED, "", false)?.kind).toBe("payment");
+    // Stream mode reads only the structured result error frame, ignoring raw non-error lines.
+    expect(classifyFailedPlannerRun(
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "not logged in" }] } }),
+      "payment required",
+      true,
+    )).toBeNull();
+    expect(classifyFailedPlannerRun(
+      JSON.stringify({ type: "result", is_error: true, api_error_status: 403, api_error_code: "oauth_not_allowed_for_organization", result: REFUSED }),
+      "",
+      true,
+    )?.kind).toBe("payment");
+  });
 });
 
 describe("quick task routes", () => {

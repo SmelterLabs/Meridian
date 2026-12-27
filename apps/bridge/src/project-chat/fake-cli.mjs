@@ -101,7 +101,11 @@ if (mode === "claude") {
         writeLine({ type: "assistant", message: { id: "acct-work", content: [{ type: "text", text: "Started the work: wrote rollover-edit.txt." }] } });
       }
       if (failing === "limit-reply") {
-        writeLine({ type: "assistant", message: { id: "acct-msg", content: [{ type: "text", text: "You've hit your Fable limit · resets Dec 19, 1pm (UTC)." }] } });
+        writeLine({
+          type: "assistant",
+          message: { id: "acct-msg", model: "<synthetic>", content: [{ type: "text", text: "You've hit your Fable limit · resets Dec 19, 1pm (UTC)." }] },
+          is_api_error_message: true,
+        });
         emitResult();
         return;
       }
@@ -163,6 +167,11 @@ if (mode === "claude") {
       writeLine({ type: "assistant", message: { id: "limit-msg", content: [{ type: "text", text: limitMsg }] } });
       activeTurn = false;
       writeLine({ type: "result", subtype: "error_during_execution", is_error: true, result: limitMsg, session_id: sessionId });
+      return;
+    }
+    if (text.startsWith("[fake:say] ")) {
+      writeLine({ type: "assistant", message: { id: "say-1", model: modelArg, content: [{ type: "text", text: text.slice(11) }] } });
+      emitResult();
       return;
     }
     if (text.includes("[fake:echo-prompt]")) {

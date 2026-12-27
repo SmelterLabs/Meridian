@@ -48,6 +48,8 @@ describe("classifyAccountFailure", () => {
     ["API Error: 529 Overloaded", { status: 529, type: "overloaded_error" }],
     ["API Error: 500 Internal server error", { status: 500, type: "api_error" }],
     ["The server is overloaded, usage limit checks are unavailable", { status: 503 }],
+    ["503 Service Unavailable: payment required check failed", undefined],
+    ["502 Bad Gateway while checking not logged in state", undefined],
     ["stream disconnected", { code: "responseStreamDisconnected" }],
     ["HTTP 429 Too Many Requests", undefined],
     ["Transient rate limit error", undefined],
@@ -94,10 +96,12 @@ describe("classifyAccountReply", () => {
       .toMatchObject({ kind: "usage_limit", resetAt: "2026-12-19T13:00:00.000Z" });
     expect(classifyAccountReply([REFUSED])?.kind).toBe("payment");
     expect(classifyAccountReply(["Invalid API key · Please run /login"])?.kind).toBe("signed_out");
+    expect(classifyAccountReply([{ text: "Please run /login to sign in again.", synthetic: true }], { requireSynthetic: true, now: NOW })?.kind).toBe("signed_out");
   });
 
   it("never takes a model's reply that only talks about limits, billing or logins", () => {
     for (const reply of [
+      "Please run /login to sign in again.",
       "Here is how the billing page works: when a subscription has expired, the user sees a payment required banner.",
       "I added a check so that when you've hit your usage limit the app shows the reset time.",
       "The test asserts the message \"You've hit your Fable limit\" is rendered.",
@@ -107,6 +111,10 @@ describe("classifyAccountReply", () => {
     ]) {
       expect(classifyAccountReply([reply]), reply).toBeNull();
     }
+    // When the CLI marks its own error frames as synthetic (Claude), an unmarked reply never triggers rollover.
+    expect(classifyAccountReply([{ text: "Usage limit reached." }], { requireSynthetic: true, now: NOW })).toBeNull();
+    expect(classifyAccountReply([{ text: "Credit balance is too low." }], { requireSynthetic: true, now: NOW })).toBeNull();
+    expect(classifyAccountReply([{ text: "Please run /login to sign in again." }], { requireSynthetic: true, now: NOW })).toBeNull();
     // Nor when the turn said anything else as well: work was done, and this is part of a reply.
     expect(classifyAccountReply(["I edited the file.", "You've hit your Fable limit · resets 1pm."])).toBeNull();
     expect(classifyAccountReply([])).toBeNull();

@@ -60,10 +60,14 @@ const SIGNED_OUT =
   /\bplease run \/login\b|\binvalid api key\b|\boauth token (?:has )?(?:expired|been revoked|revoked)\b|\bnot logged in\b|\brefresh token (?:has |was |is )?(?:expired|revoked|invalid|already used|been used)\b|\brefresh_token_reused\b|\btoken_expired\b|\blog out and sign in again\b|\bsign in again\b|\b401 unauthorized\b|\binvalid authentication credentials\b|\bauthentication_error\b/i;
 
 /** A whole reply that is nothing but the CLI's own account sentence. Anchored at the start, so a model
- *  that talks about limits or billing further in is never read as one. */
+ *  that talks about limits or billing further in is never read as one. Bare "Please run /login" is left out
+ *  because a model answering a login question can start with those words; for CLIs that mark synthetic
+ *  frames (Claude), callers pass `{ requireSynthetic: true }` so only CLI-emitted error frames match. */
 const SOLE_REPLY =
-  /^(?:you(?:'ve| have) (?:hit|reached) your\b[^.\n]{0,80}\blimit\b|claude code can't use your claude subscription\b|(?:claude )?usage limit reached\b|credit balance is too low\b|(?:invalid api key|oauth token (?:has )?(?:expired|been revoked|revoked)|not logged in)\b[^\n]{0,80}\/login\b|please run \/login\b)/i;
+  /^(?:you(?:'ve| have) (?:hit|reached) your\b[^.\n]{0,80}\blimit\b|claude code can't use your claude subscription\b|(?:claude )?usage limit reached\b|credit balance is too low\b|(?:invalid api key|oauth token (?:has )?(?:expired|been revoked|revoked)|not logged in)\b[^\n]{0,80}\/login\b)/i;
 const MAX_SOLE_REPLY_CHARS = 600;
+
+export type ReplyCandidate = string | { text: string; synthetic?: boolean | undefined };
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
@@ -128,9 +132,10 @@ function kindOf(said: string, detail: CliErrorDetail | undefined): AccountFailur
   // A server that is failing or overloaded says nothing about the account, whatever else its message holds.
   if ((status !== undefined && status >= 500) || type === "overloaded_error" || type === "api_error" ||
       /^(?:serverOverloaded|internalServerError|httpConnectionFailed|responseStreamConnectionFailed|responseStreamDisconnected|sandboxError|contextWindowExceeded)$/i.test(code)) return null;
+  if (SERVER_SIDE.test(text)) return null;
   if (PAYMENT.test(text)) return "payment";
   if (SIGNED_OUT.test(text)) return "signed_out";
-  if (USAGE_LIMIT.test(text)) return SERVER_SIDE.test(text) ? null : "usage_limit";
+  if (USAGE_LIMIT.test(text)) return "usage_limit";
   return null;
 }
 
@@ -146,11 +151,23 @@ export function classifyAccountFailure(
 }
 
 /** A CLI that answers an account failure as an ordinary reply: the turn "finished" and its only reply is
- *  the account sentence. `replies` are the turn's replies, whole. */
-export function classifyAccountReply(replies: readonly string[], now: Date = new Date()): AccountFailure | null {
+ *  the account sentence. `replies` are the turn's replies, whole. When `requireSynthetic` is true (for CLIs
+ *  like Claude that mark their own error frames as synthetic / API-error messages), an ordinary model reply
+ *  is never classified on wording alone. */
+export function classifyAccountReply(
+  replies: readonly ReplyCandidate[],
+  optsOrNow: Date | { requireSynthetic?: boolean | undefined; now?: Date | undefined } = new Date(),
+): AccountFailure | null {
   if (replies.length !== 1) return null;
-  const reply = plain(replies[0]!.trim());
-  if (!reply || reply.length > MAX_SOLE_REPLY_CHARS || !SOLE_REPLY.test(reply)) return null;
+  const now = optsOrNow instanceof Date ? optsOrNow : (optsOrNow.now ?? new Date());
+  const requireSynthetic = optsOrNow instanceof Date ? false : Boolean(optsOrNow.requireSynthetic);
+  const entry = replies[0]!;
+  const raw = typeof entry === "string" ? entry : entry.text;
+  const synthetic = typeof entry === "string" ? false : Boolean(entry.synthetic);
+  if (requireSynthetic && !synthetic) return null;
+  const reply = plain(raw.trim());
+  if (!reply || reply.length > MAX_SOLE_REPLY_CHARS) return null;
+  if (!synthetic && !SOLE_REPLY.test(reply)) return null;
   return classifyAccountFailure(reply, undefined, now);
 }
 

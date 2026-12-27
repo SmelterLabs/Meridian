@@ -40,7 +40,7 @@ export interface ChatDriverCallbacks {
   /** What the CLI last said about this session's context window (`usage/context-usage.ts`). It can arrive
    *  several times in a turn, once per model request, and outside one. */
   onContext?(reading: ContextReading): void;
-  onMessageDelta(replyKey: string, text: string, mode: "append" | "replace"): void;
+  onMessageDelta(replyKey: string, text: string, mode: "append" | "replace", opts?: { synthetic?: boolean | undefined }): void;
   onToolCall(toolId: string, title: string, status: string, text: string, opts?: { append?: boolean | undefined; editPath?: string | undefined }): void;
   onPermission(req: {
     /** A short label for logs and the review's checks. It can be cut, so a person never decides on it when
@@ -376,6 +376,11 @@ export class ClaudeDriver implements ChatDriver {
       const msg = fields(frame.message);
       const content = Array.isArray(msg?.content) ? msg.content : [];
       const msgId = limitedString(msg?.id, 256) ? msg.id : randomUUID();
+      const synthetic =
+        msg?.model === "<synthetic>" ||
+        frame.is_api_error_message === true ||
+        frame.isApiErrorMessage === true ||
+        typeof frame.error === "string";
       // A subagent's request (`parent_tool_use_id`) fills the subagent's window, not this session's.
       if (frame.parent_tool_use_id === null || frame.parent_tool_use_id === undefined) {
         const reading = claudeRequestContext(msg?.usage, this.contextWindow);
@@ -400,7 +405,7 @@ export class ClaudeDriver implements ChatDriver {
           const editPath = isEdit && limitedString(input.file_path, 4096) ? input.file_path : undefined;
           this.cb.onToolCall(block.id, title, "running", start, { editPath });
         } else if (block.type === "text" && typeof block.text === "string" && block.text && !this.streamedReplies.has(msgId)) {
-          this.cb.onMessageDelta(msgId, block.text, "replace");
+          this.cb.onMessageDelta(msgId, block.text, "replace", synthetic ? { synthetic: true } : undefined);
         }
       }
       return;

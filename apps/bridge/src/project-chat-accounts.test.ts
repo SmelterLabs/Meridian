@@ -1081,4 +1081,16 @@ describe("account rollover in the middle of work", () => {
     expect(status2.launchAccounts.claude).toBe("claude_work");
     expect(status2.accounts.find((a) => a.id === "claude_personal")?.state).toBe("payment_required");
   }, 40_000);
+
+  it("keeps a short non-synthetic model reply about /login or limits and does not roll over", async () => {
+    const h = await startHarness();
+    await allowFallback(h);
+    const { state } = await turn(h, "[fake:say] Please run /login to sign in again.");
+    expect(state).toBe("finished");
+    expect(homesOf(h)).toEqual([h.homes.claudePersonal]);
+    expect(await stateOf(h, "claude_personal")).toBe("ready");
+    const messages = await messagesOf(h);
+    expect(messages.some((m) => m.role === "assistant" && m.text === "Please run /login to sign in again.")).toBe(true);
+    expect(messages.some((m) => m.role === "notice" && /Carrying on/.test(m.text))).toBe(false);
+  }, 20_000);
 });

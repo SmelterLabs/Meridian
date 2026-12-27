@@ -114,7 +114,7 @@ type Turn = {
   interrupting: boolean;
   driver: ChatDriver | null;
   permission: PendingPermission | null;
-  replies: Map<string, { id: string; raw: string }>;
+  replies: Map<string, { id: string; raw: string; synthetic?: boolean | undefined }>;
   steers: Set<Promise<void>>;
   /** What the turn was sent, as the transcript shows it. A turn that has to wait for a CLI update puts it
    *  in the transcript at once, so it is on screen and saved while it waits. */
@@ -2775,7 +2775,7 @@ export class ProjectChat {
         {
           onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, conversation.model, counts, this.deps.log),
           onContext: (reading) => this.handleContext(exitKey, state, conversation, reading),
-          onMessageDelta: (replyKey, text, mode) => this.handleMessageDelta(exitKey, state, conversation, replyKey, text, mode),
+          onMessageDelta: (replyKey, text, mode, deltaOpts) => this.handleMessageDelta(exitKey, state, conversation, replyKey, text, mode, deltaOpts),
           onToolCall: (toolId, title, status, text, toolOpts) => this.handleToolCall(exitKey, state, conversation, toolId, title, status, text, toolOpts),
           onPermission: (req) => this.handlePermission(state, conversation, req),
           autoApproves: () => this.autoApproves(parsed.provider),
@@ -3221,7 +3221,12 @@ export class ProjectChat {
           ended = "finished";
         }
         // Some CLIs end the turn cleanly and say the account's failure as the reply.
-        if (!thrown && ended === "finished") failure = classifyAccountReply([...turn.replies.values()].map(({ raw }) => raw));
+        if (!thrown && ended === "finished") {
+          failure = classifyAccountReply(
+            [...turn.replies.values()].map(({ raw, synthetic }) => ({ text: raw, synthetic })),
+            { requireSynthetic: conversation.provider === "claude" },
+          );
+        }
         const live: Conversation = conversation;
         if (!failure) {
           if (ended !== "interrupted") await this.noteAccountServed(live.accountId, began);
@@ -3231,7 +3236,9 @@ export class ProjectChat {
         const step = await this.rollOverAccount(live.provider, failedOn, failure, tried);
         // The account's sentence is not the model's reply: the notice below says it once.
         const sentences = new Set([...turn.replies.values()]
-          .filter(({ raw }) => raw.trim() === failure.said.trim() || classifyAccountReply([raw])).map(({ id }) => id));
+          .filter(({ raw, synthetic }) => raw.trim() === failure.said.trim() ||
+            classifyAccountReply([{ text: raw, synthetic }], { requireSynthetic: live.provider === "claude" }))
+          .map(({ id }) => id));
         if (sentences.size) {
           live.messages = live.messages.filter(({ id }) => !sentences.has(id));
           publish(state, snapshot(state));
@@ -4311,6 +4318,7 @@ export class ProjectChat {
     replyKey: string,
     chunk: string,
     mode: "append" | "replace",
+    deltaOpts?: { synthetic?: boolean | undefined },
   ): void {
     const turn = state.turn;
     if (state.conversation !== conversation || !turn?.driver) return;
@@ -4321,6 +4329,7 @@ export class ProjectChat {
       reply = { id: randomUUID(), raw: "" };
       turn.replies.set(replyKey, reply);
     }
+    if (deltaOpts?.synthetic) reply.synthetic = true;
     const previous = conversation.messages.find((message) => message.id === reply.id);
     reply.raw = (mode === "replace" ? bounded : reply.raw + bounded).slice(0, MAX_MESSAGE);
     let text = reply.raw;
@@ -6724,7 +6733,7 @@ export class ProjectChat {
       let terminal: Awaited<ReturnType<ChatDriver["send"]>>;
       for (;;) {
         attemptNo += 1;
-        const replies = new Map<string, string>();
+        const replies = new Map<string, { text: string; synthetic?: boolean | undefined }>();
         const account = await this.resolveAccountEnv(parsed.provider, subFolder, moved);
         const env = this.withVisualProofDir(account.env, project.key, project.session ?? "");
         const fullPrompt = context ? withProjectContext(framed, this.quickBrief({ key: project.key, folder: root }, framed, account.accountId)) : framed;
@@ -6750,8 +6759,12 @@ export class ProjectChat {
           spawnTracked,
           {
             onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, chosenModel, counts, this.deps.log),
-            onMessageDelta: (replyKey, text, mode) => {
-              replies.set(replyKey, mode === "replace" ? text : (replies.get(replyKey) ?? "") + text);
+            onMessageDelta: (replyKey, text, mode, deltaOpts) => {
+              const prev = replies.get(replyKey);
+              replies.set(replyKey, {
+                text: mode === "replace" ? text : (prev?.text ?? "") + text,
+                synthetic: prev?.synthetic || deltaOpts?.synthetic,
+              });
               // Each attempt's replies are its own rows: a second session may reuse the first one's keys.
               this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.delta(attemptNo > 1 ? `${attemptNo}:${replyKey}` : replyKey, text, mode, chosenModel));
             },
@@ -6821,7 +6834,9 @@ export class ProjectChat {
         }
         driver.close();
         await driver.exited.catch(() => {});
-        if (!thrown && terminal === "finished") failure = classifyAccountReply([...replies.values()]);
+        if (!thrown && terminal === "finished") {
+          failure = classifyAccountReply([...replies.values()], { requireSynthetic: parsed.provider === "claude" });
+        }
         if (!failure) {
           if (terminal !== "interrupted") await this.noteAccountServed(account.accountId, began);
           break;

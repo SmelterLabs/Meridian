@@ -310,6 +310,42 @@ const defaultSpawnAcp: QuickPlanAcpSpawn = (exe, args, options) =>
   spawnAcpProcess(exe, args, options.cwd, options.env);
 
 /** No project cwd, shared driver, tool RPC or credentials in the prompt. Files are data, never command arguments. */
+function finalErrorLine(text: string): string {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return lines.length ? lines[lines.length - 1]!.slice(0, 500) : "";
+}
+
+/**
+ * Classifies a failed (non-zero exit) planner run without scanning raw multi-line output that may contain
+ * echoed request text or repository evidence (such as `codex exec` stderr). In stream-json mode, only the
+ * structured `result` error frame is classified; otherwise only the CLI's final error line is inspected.
+ */
+export function classifyFailedPlannerRun(stdout: string, stderr: string, stream: boolean): AccountFailure | null {
+  if (stream) {
+    for (const line of stdout.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("{")) continue;
+      try {
+        const event = fields(JSON.parse(trimmed));
+        if (event?.type === "result" && event.is_error) {
+          return classifyAccountFailure(typeof event.result === "string" ? event.result : "", {
+            status: typeof event.api_error_status === "number" ? event.api_error_status : undefined,
+            code: typeof event.api_error_code === "string" ? event.api_error_code : undefined,
+            type: typeof event.api_error_type === "string" ? event.api_error_type : undefined,
+          });
+        }
+      } catch { /* Ignore non-JSON lines. */ }
+    }
+    return null;
+  }
+  // Prefer stderr's final error line when stderr is non-empty; only inspect stdout's final line when
+  // stderr is empty (e.g. `claude -p` printing its refusal to stdout with no stderr).
+  const errLine = finalErrorLine(stderr);
+  if (errLine) return classifyAccountFailure(errLine);
+  const outLine = finalErrorLine(stdout);
+  return outLine ? classifyAccountFailure(outLine) : null;
+}
+
 export async function planQuickTask(input: {
   provider: string;
   modelId: string;
@@ -388,12 +424,12 @@ export async function planQuickTask(input: {
       if (result.timedOut) throw new PlanningError("Planning timed out. Retry Quick Task. No worker started.");
       if (signal.aborted || result.aborted) throw new Error("Planner unavailable");
       if (result.exitCode !== 0) {
-        // A run that failed wrote no plan: what it printed last is the CLI's own account of why.
-        const failure = classifyAccountFailure(`${result.stdout.slice(-2000)}\n${result.stderr.slice(-2000)}`);
+        const failure = classifyFailedPlannerRun(result.stdout, result.stderr, stream);
         if (failure) throw new PlannerAccountError(failure);
         throw new Error("Planner unavailable");
       }
       output = result.stdout;
+      let syntheticReply = false;
       if (stream) {
         const events = output.trim().split("\n").map(line => fields(JSON.parse(line)));
         const final = events.find(event => event?.type === "result");
@@ -406,10 +442,19 @@ export async function planQuickTask(input: {
           if (failure) throw new PlannerAccountError(failure);
         }
         if (final?.is_error || typeof final?.result !== "string") throw new Error("No result");
+        syntheticReply = events.some(event => {
+          if (event?.type !== "assistant") return false;
+          const msg = fields(event.message);
+          return msg?.model === "<synthetic>" || event.is_api_error_message === true ||
+            event.isApiErrorMessage === true || typeof event.error === "string";
+        });
         output = final.result;
       }
       // A CLI can print its account sentence as the whole answer and still exit cleanly.
-      const refusal = classifyAccountReply([output]);
+      const refusal = classifyAccountReply(
+        [{ text: output, synthetic: syntheticReply }],
+        { requireSynthetic: stream },
+      );
       if (refusal) throw new PlannerAccountError(refusal);
     }
     const plan = parsePlan(output);
