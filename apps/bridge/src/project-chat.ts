@@ -4,7 +4,7 @@ import {
   type AccountFailure,
 } from "./project-chat/account-failure.js";
 import { carryClaudeSession } from "./project-chat/session-carry.js";
-import type { ProcessRunner } from "./bounded-spawn.js";
+import { killProcessTreeAndWait, type ProcessRunner } from "./bounded-spawn.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -1258,6 +1258,7 @@ export class ProjectChat {
   private readonly counted = new Set<string>();
   /** Every CLI child still alive per chat, including ones already replaced or evicted: a close waits for
    *  all of them, so none can write into the folder after it is checked. */
+  private readonly liveClis = new Set<ChildProcessWithoutNullStreams>();
   private readonly exits = new Map<string, Set<Promise<void>>>();
   /** Per-project promise chain serializing plan worktree changes, PR merges and post-merge cleanup so concurrent Ship & Merge
    *  calls on the same project cannot collide on its shared `.git` directory. */
@@ -2228,7 +2229,11 @@ export class ProjectChat {
     private readonly dataDir: string,
     private readonly deps: ProjectChatDeps = {},
   ) {
-    this.spawnCli = deps.spawnCli ?? defaultSpawnCli;
+    const spawnCli = deps.spawnCli ?? defaultSpawnCli;
+    this.spawnCli = (req) => {
+      if (this.disposed) throw new ProjectChatError(503, "The Bridge is closing.");
+      return spawnCli(req);
+    };
     this.taskHome = deps.taskHome ?? join(dataDir, "tasks");
     this.chatStore = new ProjectChatStore(dataDir, { log: deps.log });
     this.cliUse = deps.cliUse ?? new CliUseRegistry();
@@ -4945,6 +4950,8 @@ export class ProjectChat {
       // An error is the end only for a child that never started; a started one still closes.
       child.once("error", () => { if (child.pid === undefined) resolve(); });
     });
+    this.liveClis.add(child);
+    void gone.then(() => this.liveClis.delete(child));
     this.trackExit(key, gone);
   }
 
@@ -8363,6 +8370,25 @@ export class ProjectChat {
         await removePlanStepWorktree(row.root, stepFolder, branch, git);
       }
     });
+  }
+
+  /** A slow or failed close must not let the next Bridge resume beside a still-running CLI.
+   *  Only target children we spawned, and never a PID whose child has already exited. */
+  async stopRemainingClis(): Promise<void> {
+    this.disposed = true;
+    await Promise.all([...this.liveClis].map(async (child) => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      await killProcessTreeAndWait(child.pid);
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      // Tree termination can time out. Wait for the actual process exit before handing off.
+      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        this.deps.log?.(`[project-chat] could not stop CLI ${child.pid}, waiting for exit before restart`);
+      }
+      await exited;
+    }));
   }
 
   async dispose(): Promise<void> {

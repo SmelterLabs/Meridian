@@ -30,7 +30,7 @@ export interface DeployStatus {
   readonly pending: { ui: number; bridge: number; runtime: number };
   /** True when the compiled Bridge on disk differs from the running Bridge process. */
   readonly bridgeStale: boolean;
-  /** True once a Bridge restart is queued for idle or handed off to restart-service.ps1 and has not failed. */
+  /** True once a Bridge restart is queued for idle or handed off (to the launcher or restart-service.ps1) and has not failed. */
   readonly bridgeRestartPending: boolean;
   /** The commit the latest successful UI build was made from, or null. */
   readonly uiSha: string | null;
@@ -92,6 +92,9 @@ export interface PostMergeDeployDeps {
   /** Runs just before the restart is handed off: saves the resume marks of the tasks it cuts off. False
    *  holds the restart, because that work would not resume. */
   readonly prepareRestart?: () => boolean;
+  /** Restarts the Bridge through the launcher that started it: closes it and exits with the code the
+   *  launcher starts it again on. False when no such launcher is running, and the restart script is used. */
+  readonly launcherRestart?: () => boolean;
   /** The running Bridge's build stamp. Defaults to `BUILD_IDENTITY`. */
   readonly runningBuild?: BridgeBuildStamp | null;
   /** Reads the compiled Bridge's build stamp from disk for `servedRepo`. */
@@ -285,6 +288,7 @@ export class PostMergeDeploy {
   private readonly storePath: string | null;
   private readonly restartBlocking: (() => number) | null;
   private readonly prepareRestart: (() => boolean) | null;
+  private readonly launcherRestart: (() => boolean) | null;
   private readonly runningBuild: BridgeBuildStamp | null;
   private readonly readDiskBuild: (servedRepo: string) => BridgeBuildStamp | null;
   private readonly log: (message: string) => void;
@@ -299,6 +303,8 @@ export class PostMergeDeploy {
   private autoRestartLaunched = false;
   private bridgeRestartPending = false;
   private manualRestartQueued = false;
+  /** True once this Bridge is closing to be started again by its launcher: nothing can be asked of it now. */
+  private exitingForRestart = false;
 
   constructor(deps: PostMergeDeployDeps = {}) {
     this.git = deps.git ?? runGit;
@@ -308,6 +314,7 @@ export class PostMergeDeploy {
     this.storePath = deps.storePath ?? null;
     this.restartBlocking = deps.restartBlocking ?? null;
     this.prepareRestart = deps.prepareRestart ?? null;
+    this.launcherRestart = deps.launcherRestart ?? null;
     this.runningBuild = deps.runningBuild === undefined ? BUILD_IDENTITY : deps.runningBuild;
     this.readDiskBuild = deps.readDiskBuild ?? readDiskBridgeBuild;
     this.log = deps.log ?? (() => {});
@@ -358,10 +365,18 @@ export class PostMergeDeploy {
     this.maybeAutoRestartBridge();
   };
 
+  /** Reports a Bridge restart that failed before this Bridge started: shown as the deploy error. */
+  restartFailed(message: string): void {
+    this.fail("bridge", message);
+  }
+
   /** Queues a Bridge restart while work that would not resume is in flight (Project Chat, reviews, pull
    *  request turns), or hands it off at once. Running tasks and plan steps do not hold it: their resume
-   *  marks are saved first, and the next Bridge starts them again. */
+   *  marks are saved first, and the next Bridge starts them again. The hand-off is to the launcher that
+   *  started this Bridge when one is running, otherwise to the restart script. */
   restartBridge(): void {
+    // A second request while the Bridge is already closing for its restart is that same restart.
+    if (this.exitingForRestart) return;
     if (this.building.bridge) throw new DeployBusyError("A Bridge build is running. Restart when it finishes.", "bridge_building");
     if (this.busy) throw new DeployBusyError("A build is running. Restart the Bridge when it finishes.", "build_running");
     const repo = this.requireRepo();
@@ -383,6 +398,11 @@ export class PostMergeDeploy {
     this.manualRestartQueued = false;
     this.autoRestartLaunched = true;
     this.bridgeRestartPending = true;
+    if (this.restartsThroughLauncher()) {
+      this.exitingForRestart = true;
+      this.log("deploy: Bridge is closing for its launcher to start the new build");
+      return;
+    }
     this.launch(
       windowsPowerShell(),
       ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", script, "bridge"],
@@ -455,6 +475,17 @@ export class PostMergeDeploy {
     try {
       return this.prepareRestart();
     } catch {
+      return false;
+    }
+  }
+
+  /** True when the launcher took the restart. Any failure of that path leaves it to the script. */
+  private restartsThroughLauncher(): boolean {
+    if (!this.launcherRestart) return false;
+    try {
+      return this.launcherRestart();
+    } catch (error) {
+      this.log(`deploy: the launcher could not restart the Bridge (${error instanceof Error ? error.message : String(error)}); using restart-service.ps1`);
       return false;
     }
   }
