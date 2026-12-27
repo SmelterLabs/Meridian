@@ -15,7 +15,7 @@ import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFinding
 import { isDocumentVisible } from "../visibility";
 import { COMMIT_BLOCKED_LABEL, COMMIT_HOLD_LABEL, isCommitFailure, isCommitHold } from "./commitBlocked";
 import { OFF_BRANCH_LABEL, blockedStepLabel } from "../../../../shared/task-branch.js";
-import { PERIODIC_READ_TIMEOUT_MS, STATUS_READ_TIMEOUT_MS, requestBridge } from "../transport/http";
+import { STATUS_READ_TIMEOUT_MS, requestBridge } from "../transport/http";
 import { openLiveStream } from "../transport/liveStreamSocket";
 import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
 import { HttpTransportError } from "../transport/types";
@@ -1009,11 +1009,11 @@ async function postSession(route: string, body: Record<string, unknown>, fallbac
   }
 }
 
-export async function listChatSessions(project: string, signal?: AbortSignal): Promise<ChatSessionSummary[]> {
+export async function listChatSessions(project: string, signal?: AbortSignal, options: { timeoutMs?: number } = {}): Promise<ChatSessionSummary[]> {
   const response = await requestBridge(
     `${meridianPath("/project-chat/sessions")}?${new URLSearchParams({ project })}`,
     signal ? { signal } : {},
-    { timeoutMs: PERIODIC_READ_TIMEOUT_MS },
+    options,
   );
   const body: unknown = await response.json();
   if (!object(body) || !Array.isArray(body.sessions) || !body.sessions.every(sessionSummary)) {

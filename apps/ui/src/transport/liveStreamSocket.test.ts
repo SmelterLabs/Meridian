@@ -4,6 +4,7 @@ import {
   LIVE_STREAM_WS_PATH,
   SOCKET_FAILURES_BEFORE_DOUBT,
   SOCKET_OPEN_TIMEOUT_MS,
+  SOCKET_RECONNECT_TIMEOUT_MS,
   SOCKET_RECHECK_DELAYS_MS,
   openLiveStream,
   resetLiveStreamSocket,
@@ -138,10 +139,11 @@ describe("a live stream carried over a WebSocket", () => {
     last().end(false);
     expect(await readAll((await opening).body!)).toBe("fetched\n");
     expect(request).toHaveBeenCalledTimes(1);
-    expect(request).toHaveBeenCalledWith(URL_, expect.objectContaining({ headers: { Accept: "application/x-ndjson" } }));
+    expect(request).toHaveBeenCalledWith(URL_, expect.objectContaining({ cache: "no-store", headers: { Accept: "application/x-ndjson" } }));
     // No further stream is tried on a socket that something between the page and the Bridge does not carry.
     await openLiveStream(URL_, signal(), e);
     expect(FakeSocket.opened).toHaveLength(2);
+    expect(request).toHaveBeenLastCalledWith(URL_, expect.objectContaining({ cache: "no-store" }));
   });
 
   describe("a stream fetched in place of a socket", () => {
@@ -344,7 +346,7 @@ describe("a live stream carried over a WebSocket", () => {
     expect(FakeSocket.opened).toHaveLength(2);
   });
 
-  it("on a page where the socket has worked, takes the first failed opens as the Bridge being away without asking", async () => {
+  it("checks credentials but keeps trusting a working socket through the first failed opens", async () => {
     const e = env();
     await openOnce(e);
     for (let i = 0; i < SOCKET_FAILURES_BEFORE_DOUBT; i++) {
@@ -352,13 +354,13 @@ describe("a live stream carried over a WebSocket", () => {
       last().end(false);
       await expect(opening).rejects.toBeInstanceOf(TypeError);
     }
-    expect(e.bridge.asked).toBe(0);
+    expect(e.bridge.asked).toBe(SOCKET_FAILURES_BEFORE_DOUBT);
     expect(request).not.toHaveBeenCalled();
-    // It keeps failing: now the Bridge is asked, and a Bridge that answers while the socket fails is believed.
+    // It keeps failing despite a valid token, so try once more before fetching.
     const opening = openLiveStream(URL_, signal(), e);
     last().end(false);
     await settle();
-    expect(e.bridge.asked).toBe(1);
+    expect(e.bridge.asked).toBe(SOCKET_FAILURES_BEFORE_DOUBT + 1);
     last().end(false);
     expect(await readAll((await opening).body!)).toBe("fetched\n");
   });
@@ -374,7 +376,7 @@ describe("a live stream carried over a WebSocket", () => {
       }
       await openOnce(e);
     }
-    expect(e.bridge.asked).toBe(0);
+    expect(e.bridge.asked).toBe(3 * SOCKET_FAILURES_BEFORE_DOUBT);
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -387,6 +389,32 @@ describe("a live stream carried over a WebSocket", () => {
     await vi.advanceTimersByTimeAsync(SOCKET_OPEN_TIMEOUT_MS);
     expect(await readAll((await opening).body!)).toBe("fetched\n");
     expect(last().closed).toBe(true);
+  });
+
+  it.each([true, false])("allows a throttled final reconnect, with a bound (opens: %s)", async (opens) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const e = env();
+    await openOnce(e);
+    for (let i = 0; i < SOCKET_FAILURES_BEFORE_DOUBT; i++) {
+      const failure = expect(openLiveStream(URL_, signal(), e)).rejects.toBeInstanceOf(TypeError);
+      await vi.advanceTimersByTimeAsync(SOCKET_OPEN_TIMEOUT_MS);
+      await failure;
+    }
+    const opening = openLiveStream(URL_, signal(), e);
+    await vi.advanceTimersByTimeAsync(SOCKET_OPEN_TIMEOUT_MS);
+    const retry = last();
+    await vi.advanceTimersByTimeAsync(SOCKET_RECONNECT_TIMEOUT_MS - 1);
+    expect(retry.closed).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    if (opens) {
+      retry.open(); retry.head(200);
+      await (await opening).body!.cancel();
+      expect(request).not.toHaveBeenCalled();
+    } else {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(retry.closed).toBe(true);
+      expect(await readAll((await opening).body!)).toBe("fetched\n");
+    }
   });
 
   it("does not wait on a slow Bridge once the WebSocket is open", async () => {
@@ -409,7 +437,7 @@ describe("a live stream carried over a WebSocket", () => {
     expect(FakeSocket.opened).toHaveLength(2);
   });
 
-  it("leaves a token the Bridge no longer takes to the fetch, which renews it", async () => {
+  it("leaves a 401 status frame after upgrade to the fetch", async () => {
     const opening = openLiveStream(URL_, signal(), env());
     last().open(); last().head(401, '{"error":"Unauthorized"}');
     expect(await readAll((await opening).body!)).toBe("fetched\n");
@@ -473,6 +501,7 @@ describe("a live stream carried over a WebSocket", () => {
     expect(FakeSocket.opened).toHaveLength(0);
     expect(e.bridge.asked).toBe(0);
     expect(request).toHaveBeenCalledWith(url, expect.objectContaining({ headers: { Accept: "application/x-ndjson" } }));
+    expect(request.mock.calls[0]![1].cache).toBeUndefined();
   });
 
   it("returns the fetch's own promise where the stream is fetched as before", () => {
@@ -515,7 +544,66 @@ describe("a live stream carried over a WebSocket", () => {
     expect(await opens()).toBe(false);
   });
 
-  it("asks the Bridge's open health route whether it is answering", async () => {
+  it("retries a refused handshake immediately with a refreshed token, without fetching the stream", async () => {
+    vi.restoreAllMocks();
+    vi.stubGlobal("performance", { getEntriesByType: () => [{ nextHopProtocol: "http/1.1" }] });
+    vi.stubGlobal("WebSocket", FakeSocket);
+    let token: string | null = "old";
+    vi.stubGlobal("localStorage", {
+      getItem: () => token, removeItem: () => { token = null; },
+      setItem: (_key: string, value: string) => { token = value; },
+    });
+    const calls: [string, string | null][] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const path = new URL(url, location.href).pathname;
+      const auth = new Headers(init.headers).get("Authorization");
+      calls.push([path, auth]);
+      if (path === "/token-bootstrap") return Response.json({ token: "fresh" });
+      return Response.json({}, { status: auth === "Bearer fresh" ? 200 : 401 });
+    });
+    await openOnce(env());
+    const opening = openLiveStream(URL_, signal());
+    expect(new URL(last().url).searchParams.get("token")).toBe("old");
+    last().end(false); // No open event or status frame when the handshake itself is refused.
+    await settle();
+    expect(calls).toEqual([["/health", "Bearer old"], ["/token-bootstrap", null], ["/health", "Bearer fresh"]]);
+    expect(new URL(last().url).searchParams.get("token")).toBe("fresh");
+    last().open(); last().head(200);
+    await (await opening).body!.cancel();
+    await openOnce(env());
+    expect(calls).toHaveLength(3);
+  });
+
+  it("keeps the socket available if the first handshake with the new token also fails", async () => {
+    const e = env({ bridgeAnswers: async () => {
+      vi.stubGlobal("localStorage", { getItem: () => "replacement" });
+      return true;
+    } });
+    const opening = openLiveStream(URL_, signal(), e);
+    last().end(false);
+    await settle();
+    expect(new URL(last().url).searchParams.get("token")).toBe("replacement");
+    last().end(false);
+    await expect(opening).rejects.toBeInstanceOf(TypeError);
+    await openOnce(e);
+    expect(FakeSocket.opened).toHaveLength(3);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("passes through a health check that still requires sign-in without blocking sockets", async () => {
+    vi.stubGlobal("performance", { getEntriesByType: () => [{ nextHopProtocol: "http/1.1" }] });
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const refusal = new HttpTransportError("Unauthorized", 401, { error: "Unauthorized" });
+    request.mockRejectedValueOnce(refusal);
+    const opening = openLiveStream(URL_, signal());
+    last().end(false);
+    await expect(opening).rejects.toBe(refusal);
+    expect(FakeSocket.opened).toHaveLength(1);
+    await openOnce(env());
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the Bridge's health route with the current token", async () => {
     vi.stubGlobal("performance", { getEntriesByType: () => [{ nextHopProtocol: "http/1.1" }] });
     vi.stubGlobal("WebSocket", FakeSocket);
     request.mockImplementation(async (url) => {
@@ -525,9 +613,8 @@ describe("a live stream carried over a WebSocket", () => {
     const opening = openLiveStream(URL_, signal());
     last().end(false);
     await expect(opening).rejects.toBeInstanceOf(TypeError);
-    // Asked through the Bridge seam with no token, so a refusal cannot start a token renewal; the stream is not fetched.
     expect(request).toHaveBeenCalledTimes(1);
-    expect(request).toHaveBeenCalledWith("/health", expect.objectContaining({ cache: "no-store" }), { token: null, timeoutMs: http.PERIODIC_READ_TIMEOUT_MS });
+    expect(request).toHaveBeenCalledWith("/health", expect.objectContaining({ cache: "no-store" }), { timeoutMs: http.PERIODIC_READ_TIMEOUT_MS });
 
     // A Bridge that answers: the socket is tried once more.
     request.mockImplementation(async () => fetched());

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as chatClient from "../chat/chatClient";
 import { loadAccountServiceTruth } from "../settings/accountClient";
 import { requestBridge } from "./http";
+import { getProfiles } from "./profiles";
 import { PERIODIC_READ_TIMEOUT_MS, STATUS_READ_TIMEOUT_MS, readDeadline } from "./readDeadline";
 
 /** A fetch that never answers, as a request on a connection that has silently stopped carrying data. */
@@ -80,11 +81,21 @@ describe("a read with a time limit", () => {
 
   it("turns an account read the Bridge never answers into the usual could-not-reach failure", async () => {
     const { fetchImpl, signals } = hung();
-    const failure = loadAccountServiceTruth({ fetchImpl, baseUrl: "http://127.0.0.1:8740" }).catch((error: unknown) => error);
+    const failure = loadAccountServiceTruth({ fetchImpl, baseUrl: "http://127.0.0.1:8740", timeoutMs: PERIODIC_READ_TIMEOUT_MS }).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(PERIODIC_READ_TIMEOUT_MS);
     expect(signals[0]!.aborted).toBe(true);
     expect(await failure).toMatchObject({ code: "connection_failed" });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("leaves the Settings account read under the caller's control beyond the poll deadline", async () => {
+    const { fetchImpl, signals } = hung();
+    const caller = new AbortController();
+    const failure = loadAccountServiceTruth({ fetchImpl, baseUrl: "http://127.0.0.1:8740", signal: caller.signal }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(PERIODIC_READ_TIMEOUT_MS * 2);
+    expect(signals[0]!.aborted).toBe(false);
+    caller.abort();
+    expect(await failure).toMatchObject({ name: "AbortError" });
   });
 
   it("has no limit unless one is asked for", async () => {
@@ -113,7 +124,7 @@ describe("a read with a time limit", () => {
 describe("which requests have a time limit", () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-  it("the task list and a task's status do; requests that change something do not", async () => {
+  it("limits task list and profile polls while leaving one-off reads and writes untimed", async () => {
     const calls: { url: string; method: string; timeoutMs: number | undefined }[] = [];
     const http = await import("./http");
     vi.spyOn(http, "requestBridge").mockImplementation(async (url, init, options) => {
@@ -121,10 +132,15 @@ describe("which requests have a time limit", () => {
       return new Response(JSON.stringify(String(url).includes("/sessions") ? { ok: true, sessions: [] } : { ok: true, project: {} }));
     });
     await chatClient.listChatSessions("demo");
+    await chatClient.listChatSessions("demo", undefined, { timeoutMs: PERIODIC_READ_TIMEOUT_MS });
+    await getProfiles({ baseUrl: "http://127.0.0.1:8740" });
+    await getProfiles({ baseUrl: "http://127.0.0.1:8740", timeoutMs: PERIODIC_READ_TIMEOUT_MS });
     await chatClient.fetchChatStatus("demo", "s1");
     await chatClient.shipChatPullRequest("demo", "s1").catch(() => {});
     await chatClient.createChatSession("demo", "A task", "claude:fixture").catch(() => {});
-    expect(calls.find((call) => call.url.endsWith("/sessions"))?.timeoutMs).toBe(PERIODIC_READ_TIMEOUT_MS);
+    for (const path of ["/sessions", "/profiles"]) {
+      expect(calls.filter((call) => call.url.endsWith(path)).map((call) => call.timeoutMs)).toEqual([undefined, PERIODIC_READ_TIMEOUT_MS]);
+    }
     expect(calls.find((call) => call.url.endsWith("/status"))?.timeoutMs).toBe(STATUS_READ_TIMEOUT_MS);
     const posts = calls.filter((call) => call.method === "POST");
     expect(posts.length).toBeGreaterThan(0);

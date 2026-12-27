@@ -101,8 +101,6 @@ describe("accountClient", () => {
       {
         method: "GET",
         headers: { Authorization: "Bearer daemon-token" },
-        // The read's time limit: it is given up when the Bridge does not answer.
-        signal: expect.any(AbortSignal),
       },
     );
     expect(storageSet).not.toHaveBeenCalled();
@@ -124,7 +122,7 @@ describe("accountClient", () => {
 
     expect(fetchSpy).toHaveBeenCalledWith(
       "https://cockpit.example.ts.net/chat/accounts",
-      { method: "GET", headers: {}, signal: expect.any(AbortSignal) },
+      { method: "GET", headers: {} },
     );
     expect(storageSet).not.toHaveBeenCalled();
   });

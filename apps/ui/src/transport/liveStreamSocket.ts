@@ -1,17 +1,19 @@
 import { meridianPath, resolveMeridianBasePath } from "../appPath";
 import { isDocumentVisible } from "../visibility";
 import * as http from "./http";
+import { HttpTransportError } from "./types";
 
 /**
  * Path of the Bridge's WebSocket carrier for a live stream (`LIVE_STREAM_WS_PATH` in the Bridge's
  * `live-stream-ws.ts`, and the dev proxy key in `vite.config.ts`).
  */
 export const LIVE_STREAM_WS_PATH = "/live-ws";
-/** A WebSocket that has not opened in this long is given up. Longer than the few seconds a browser may hold
- *  back a new socket after several failed ones (a Bridge that was away). */
+/** How long to wait for an initial socket or background probe to open. */
 export const SOCKET_OPEN_TIMEOUT_MS = 8_000;
-/** On a page where the WebSocket has worked, this many failed opens in a row are taken as the Bridge being
- *  away, with no further question: the stream reopens on its usual timer, as a failed fetch always has. */
+/** Firefox can hold simultaneous reconnects for over 30 seconds after a restart. Give the final
+ *  retry on a previously working connection time to open before falling back on all six connections. */
+export const SOCKET_RECONNECT_TIMEOUT_MS = 35_000;
+/** With unchanged credentials, trust a previously working socket through this many failed opens. */
 export const SOCKET_FAILURES_BEFORE_DOUBT = 2;
 /**
  * While a stream is being fetched in place of a socket, the socket is tried again in the background after
@@ -53,17 +55,17 @@ function pageIsOnHttp1(): boolean {
   return globalThis.location?.protocol === "http:";
 }
 
-/** `/health` is answered to anybody who can reach the Bridge, so it is asked with no token and renews none. */
+/** A browser hides the upgrade's HTTP status. With a token, /health checks it through normal 401 handling. */
 async function bridgeAnswers(signal: AbortSignal): Promise<boolean> {
   try {
-    const response = await http.requestBridge(
+    await http.requestBridge(
       meridianPath("/health", globalThis.location?.pathname),
       { signal, cache: "no-store" },
-      { token: null, timeoutMs: http.PERIODIC_READ_TIMEOUT_MS },
+      { timeoutMs: http.PERIODIC_READ_TIMEOUT_MS },
     );
-    void response.body?.cancel().catch(() => {});
     return true;
-  } catch {
+  } catch (error) {
+    if (error instanceof HttpTransportError && error.status === 401) throw error;
     return false;
   }
 }
@@ -135,7 +137,9 @@ function aborted(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
 }
 
-function openOverSocket(wsUrl: string, signal: AbortSignal, env: LiveStreamSocketEnv): Promise<SocketOutcome> {
+function openOverSocket(
+  wsUrl: string, signal: AbortSignal, env: LiveStreamSocketEnv, timeoutMs = SOCKET_OPEN_TIMEOUT_MS,
+): Promise<SocketOutcome> {
   return new Promise<SocketOutcome>((resolve, reject) => {
     if (signal.aborted) {
       reject(aborted(signal));
@@ -173,7 +177,7 @@ function openOverSocket(wsUrl: string, signal: AbortSignal, env: LiveStreamSocke
       settle();
       closeSocket();
       resolve("unavailable");
-    }, SOCKET_OPEN_TIMEOUT_MS);
+    }, timeoutMs);
     function onAbort(): void {
       if (phase === "done") return;
       const was = settle();
@@ -377,11 +381,12 @@ export function openLiveStream(
   signal: AbortSignal,
   env: LiveStreamSocketEnv = browserEnv,
 ): Promise<LiveStreamResponse> {
-  const fetchStream = () => http.requestBridge(url, { signal, headers: { Accept: "application/x-ndjson" } });
+  const init = { signal, headers: { Accept: "application/x-ndjson" } };
   // Where the stream is fetched as before, the fetch's own promise is returned: nothing is added around it.
-  if (!env.WebSocket || !env.onHttp1()) return fetchStream();
-  const wsUrl = socketUrl(url);
-  if (!wsUrl) return fetchStream();
+  const wsUrl = env.WebSocket && env.onHttp1() ? socketUrl(url) : null;
+  if (!wsUrl) return http.requestBridge(url, init);
+  // Otherwise Firefox can queue a second window's identical GET behind a stream that never finishes.
+  const fetchStream = () => http.requestBridge(url, { ...init, cache: "no-store" });
   if (socketBlocked) return fetchInPlace(fetchStream, env);
   if (signal.aborted) return Promise.reject(aborted(signal));
   const unreachable = () => new TypeError("Failed to fetch");
@@ -390,15 +395,21 @@ export function openLiveStream(
     // The socket is carried; the Bridge ended it before answering, or wants the token renewed.
     if (outcome === "dropped") return fetchInPlace(fetchStream, env);
     socketFailures++;
-    if (socketWorked && socketFailures <= SOCKET_FAILURES_BEFORE_DOUBT) throw unreachable();
     if (!await env.bridgeAnswers(signal)) {
       signal.throwIfAborted();
       throw unreachable();
     }
-    // The Bridge answers now, so one more try tells the socket not being carried from a Bridge that was
-    // only just coming back.
-    const again = await openOverSocket(socketUrl(url) ?? wsUrl, signal, env);
+    // Retry a renewed token immediately. A failed handshake with the old token says nothing about
+    // whether this connection carries WebSockets, even if the first try with the new one fails too.
+    const retryUrl = socketUrl(url);
+    if (!retryUrl) throw unreachable();
+    const renewed = retryUrl !== wsUrl;
+    if (renewed) socketFailures = 0;
+    else if (socketWorked && socketFailures <= SOCKET_FAILURES_BEFORE_DOUBT) throw unreachable();
+    const timeoutMs = socketWorked && !renewed ? SOCKET_RECONNECT_TIMEOUT_MS : SOCKET_OPEN_TIMEOUT_MS;
+    const again = await openOverSocket(retryUrl, signal, env, timeoutMs);
     if (typeof again !== "string") return again;
+    if (again === "unavailable" && (renewed || socketUrl(url) !== retryUrl)) throw unreachable();
     if (again === "unavailable") socketBlocked = true;
     return fetchInPlace(fetchStream, env);
   });

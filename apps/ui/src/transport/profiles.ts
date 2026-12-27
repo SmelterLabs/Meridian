@@ -1,11 +1,12 @@
 import { resolveBridgeUrl, type BridgeLocation } from "../settings/bridgeClient";
-import { PERIODIC_READ_TIMEOUT_MS, requestBridge } from "./http";
+import { requestBridge } from "./http";
 import { HttpTransportError } from "./types";
 import { setLiveHarnessModels } from "../mc/modelDisplayName";
 
 /** Options for the lightweight profile-list fetch the rail, roster dialog and
  *  spawn popover use (the full editor lives in AccountSettings). */
 export interface ProfilesFetchOptions {
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
   readonly token?: string | null;
   readonly baseUrl?: string;
@@ -35,7 +36,7 @@ export async function getProfiles(
   options: ProfilesFetchOptions = {},
 ): Promise<{ revision?: number; profiles: ProfileListItem[] }> {
   const url = `${resolveBridgeUrl(options.baseUrl, options.location).replace(/\/+$/, "")}/profiles`;
-  const res = await requestBridge(url, { method: "GET" }, { ...options, timeoutMs: PERIODIC_READ_TIMEOUT_MS }).catch((error: unknown) => {
+  const res = await requestBridge(url, { method: "GET" }, options).catch((error: unknown) => {
     if (error instanceof HttpTransportError) throw new ProfilesFetchError(error.message, error.status);
     if (error instanceof Error && error.message === "No fetch implementation available") throw new ProfilesFetchError(error.message);
     throw error;
