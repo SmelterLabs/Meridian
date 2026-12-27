@@ -582,7 +582,7 @@ Live tasks, in order:
 6. `settleClosedFolder` asks git what is left: `worktree` → task restored (`closing` removed);
    `unknown` → mark stays, next read retries; `gone` → `forgetTask` (prune only if still registered,
    `branch -D`, verify, remove empty sibling folders not held by a task).
-7. Once Git releases the worktree and local branch, starts `deleteRemoteBranch` in the background (`deleteRemoteBranchSoon`, tracked in `operations` so `dispose()` awaits it, logging any thrown failure). Landing keeps the row (read-only); a normal close deletes the row, the transcript
+7. Once Git releases the worktree and local branch, starts `deleteRemoteBranch` in the background (`deleteRemoteBranchSoon`, tracked in `operations` so `dispose()` awaits it, logging any failure). Landing keeps the row (read-only); a normal close deletes the row, the transcript
    and the review file.
 
 ### 8.4 Settling interrupted state

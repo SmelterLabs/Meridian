@@ -232,8 +232,25 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
 
   it("logs a remote branch delete that fails, after the close has answered", async () => {
     const logged: string[] = [];
+    const outcomes = new Map<string, "refused" | "timed-out" | "threw">();
     const runner: GitRunner = async (args, cwd, timeout) => {
-      if (args[0] === "push" && args.includes("--delete")) throw new Error("origin went away");
+      if (args[0] === "push" && args.includes("--delete")) {
+        const branch = args.at(-1) ?? "";
+        const outcome = outcomes.get(branch);
+        if (outcome === "refused") {
+          return {
+            code: 1,
+            stdout: "",
+            stderr: `remote: error: GH006: Protected branch update failed.\n ! [remote rejected] ${branch} (protected branch hook declined)\nerror: failed to push some refs to 'origin'\n`,
+          };
+        }
+        if (outcome === "timed-out") {
+          return { code: 1, stdout: "", stderr: "git did not answer in time." };
+        }
+        if (outcome === "threw") {
+          throw new Error("origin went away");
+        }
+      }
       return runGit(args, cwd, timeout);
     };
     const project = { key: "demo", folder: projectRoot };
@@ -241,14 +258,33 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
       taskHome, git: runner, log: (message) => logged.push(message),
       findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
     });
-    const task = await chat.createSession(project, { title: "Origin fails" });
+    const unpushed = await chat.createSession(project, { title: "Never pushed" });
+    const refused = await chat.createSession(project, { title: "Origin refuses" });
+    const timedOut = await chat.createSession(project, { title: "Origin times out" });
+    const threw = await chat.createSession(project, { title: "Runner throws" });
+    outcomes.set(refused.branch!, "refused");
+    outcomes.set(timedOut.branch!, "timed-out");
+    outcomes.set(threw.branch!, "threw");
     try {
-      await chat.closeSession(project, task.id);
-      expect(existsSync(task.folder!)).toBe(false);
+      // Closing an unpushed branch (`remote ref does not exist`, code 1) is normal and logs no error,
+      // while non-zero `git push --delete` failures and thrown runner errors are all logged.
+      for (const task of [unpushed, refused, timedOut, threw]) {
+        await chat.closeSession(project, task.id);
+        expect(existsSync(task.folder!)).toBe(false);
+      }
     } finally {
       await chat.dispose();
     }
-    expect(logged).toContain(`[project-chat] closed ${task.branch}, but its branch on origin could not be deleted: origin went away`);
+    expect(logged.filter((line) => line.includes(unpushed.branch!))).toEqual([]);
+    expect(logged).toContain(
+      `[project-chat] closed ${refused.branch}, but its branch on origin could not be deleted: error: GH006: Protected branch update failed. / [remote rejected] ${refused.branch} (protected branch hook declined)`,
+    );
+    expect(logged).toContain(
+      `[project-chat] closed ${timedOut.branch}, but its branch on origin could not be deleted: git did not answer in time.`,
+    );
+    expect(logged).toContain(
+      `[project-chat] closed ${threw.branch}, but its branch on origin could not be deleted: origin went away`,
+    );
   });
 
   it("keeps a real git cleanup failure visible until a successful retry", async () => {

@@ -7357,9 +7357,13 @@ export class ProjectChat {
    *  branch are already gone, and origin can take seconds to answer or never answer. It always runs, because
    *  for a merged task nothing asks again, and it is tracked, so a Bridge that is stopping waits for it. */
   private deleteRemoteBranchSoon(place: TaskPlace): void {
-    const operation: Promise<void> = deleteRemoteBranch(place, this.deps.git).catch((error: unknown) => {
-      this.deps.log?.(`[project-chat] closed ${place.branch}, but its branch on origin could not be deleted: ${error instanceof Error ? error.message : String(error)}`);
-    }).finally(() => { this.operations.delete(operation); });
+    const fail = (reason: string) => {
+      this.deps.log?.(`[project-chat] closed ${place.branch}, but its branch on origin could not be deleted: ${reason}`);
+    };
+    const operation: Promise<void> = deleteRemoteBranch(place, this.deps.git).then(
+      (reason) => { if (reason) fail(reason); },
+      (error: unknown) => { fail(error instanceof Error ? error.message : String(error)); },
+    ).finally(() => { this.operations.delete(operation); });
     this.operations.add(operation);
   }
 

@@ -266,6 +266,11 @@ describe("a task's copy that changes while its review runs", () => {
       expect(s.working()).toBe(false);
       expect(s.chat.workInCopy("shop", s.task.id)!.started).toBeGreaterThan(before.started);
 
+      // Polling while the review is still running after the sync must not stamp cleanMergeVerified onto it.
+      await s.runner.prepareSession("shop", s.task.id, synced);
+      expect((await s.runner.snapshot("shop", s.task.id)).latest).toMatchObject({ status: "running", commitSha: reviewed });
+      expect((await s.runner.snapshot("shop", s.task.id)).latest?.cleanMergeVerified).toBeUndefined();
+
       const { run, snapshot } = await s.finishReview("approve");
       expect(run).toMatchObject({ status: "completed", verdict: "approve", commitSha: reviewed, changedDuring: "task" });
       // An ordinary approval would have been carried over this merge as a clean sync. This one is not.

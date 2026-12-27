@@ -750,13 +750,18 @@ export async function mergePullRequest(root: string, url: string, gh: GitRunner 
 }
 
 /** Best-effort deletion of a task's branch on `origin` and its local remote-tracking ref. Used when closing
- *  an unmerged task or as a fallback after a merge. */
+ *  an unmerged task or as a fallback after a merge. Null when `origin` no longer has the branch (or there is
+ *  no `origin`); git's reason otherwise. */
 export async function deleteRemoteBranch(
   { root, branch }: Pick<TaskPlace, "root" | "branch">, git: GitRunner = runGit,
-): Promise<void> {
-  if ((await git(["remote", "get-url", "origin"], root)).code !== 0) return;
-  await git(["push", "--no-verify", "origin", "--delete", branch], root, 120_000);
+): Promise<string | null> {
+  if ((await git(["remote", "get-url", "origin"], root)).code !== 0) return null;
+  const pushed = await git(["push", "--no-verify", "origin", "--delete", branch], root, 120_000);
+  if (pushed.code !== 0 && !/remote ref does not exist/i.test(pushed.stderr)) {
+    return pushReason(pushed.stderr || pushed.stdout);
+  }
   await git(["update-ref", "-d", `refs/remotes/origin/${branch}`], root);
+  return null;
 }
 
 /** Brings the project's own folder up to the merged branch with `git pull --ff-only`, only when the folder
@@ -1588,9 +1593,10 @@ function readRuntimeProcessList(body: unknown): ProcessInFolder[] | string {
  *  calls in a fraction of a second; the OS query on Windows starts PowerShell and asks WMI, which takes
  *  seconds and, on a loaded computer, can run out its time and refuse a close. The Runtime's answer is used
  *  only when it can be trusted to be this computer's list as this Bridge would see it: it came in time, it is
- *  a well-formed list, and it holds this very process under its own executable path. Anything else (no
- *  Runtime, an older one without the route, an error, a late or empty answer, another computer's list) falls
- *  back to the OS query, whose own failure is still "unknown", so the check stays fail-closed. */
+ *  a well-formed list, and it holds this very process under its own executable path (as launched or resolved
+ *  through links). Anything else (no Runtime, an older one without the route, an error, a late or empty
+ *  answer, another computer's list) falls back to the OS query, whose own failure is still "unknown", so the
+ *  check stays fail-closed. */
 export function runtimeFirstProcessSnapshot(
   runtime: { readonly origin: string; readonly token: string },
   deps: {
@@ -1604,6 +1610,15 @@ export function runtimeFirstProcessSnapshot(
   const ask = deps.fetch ?? fetch;
   const fallback = deps.fallback ?? snapshotRunningProcesses;
   const self = deps.self ?? { pid: process.pid, execPath: process.execPath };
+  // `process.execPath` keeps the link Node was started through (such as an nvm-windows junction), while
+  // Windows' `QueryFullProcessImageNameW` reports the target binary. Either names this Bridge.
+  const selfPaths = [self.execPath];
+  try {
+    const resolved = realpathSync.native(self.execPath);
+    if (resolved && !samePath(resolved, self.execPath)) selfPaths.push(resolved);
+  } catch {
+    // A synthetic path in a test, or an unreadable link, keeps `self.execPath` alone.
+  }
   // The reason is logged when it changes, not at every close: an older Runtime gives the same one each time.
   let said = "";
   return async (timeoutMs = 10_000) => {
@@ -1618,7 +1633,7 @@ export function runtimeFirstProcessSnapshot(
       } else {
         const procs = readRuntimeProcessList(await response.json());
         if (typeof procs === "string") reason = procs;
-        else if (!procs.some((proc) => proc.pid === self.pid && samePath(proc.executablePath, self.execPath))) {
+        else if (!procs.some((proc) => proc.pid === self.pid && selfPaths.some((path) => samePath(proc.executablePath, path)))) {
           reason = "the list does not hold this Bridge";
         } else {
           said = "";

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -517,11 +517,15 @@ it("updates a project's folder only by a fast-forward to the merge, on the merge
     expect(await pushTaskBranch(place)).toBeNull();
     const remote = () => here(["ls-remote", "origin", "refs/heads/task/t8"]).split(/\s/)[0] ?? "";
     expect(remote()).not.toBe("");
-    await deleteRemoteBranch(place);
+    expect(await deleteRemoteBranch(place)).toBeNull();
     expect(remote()).toBe("");
     expect(here(["branch", "-r", "--list", "origin/task/t8"]).trim()).toBe("");
     // Already-deleted remote branch is not an error.
-    await deleteRemoteBranch(place);
+    expect(await deleteRemoteBranch(place)).toBeNull();
+    // A real refusal or timeout from `git push --delete` is returned rather than swallowed.
+    expect(await deleteRemoteBranch(place, async (args) => args[0] === "push"
+      ? { code: 1, stdout: "", stderr: "remote: permission denied\n ! [remote rejected] task/t8 (permission denied)\nerror: failed to push some refs to 'origin'\n" }
+      : { code: 0, stdout: "https://example.test/o/r.git\n", stderr: "" })).toBe("permission denied / [remote rejected] task/t8 (permission denied)");
 
     // forgetTask prunes the worktree record and deletes the local branch.
     rmSync(place.folder, { recursive: true, force: true });
@@ -1252,12 +1256,30 @@ it("takes the process list from the Runtime, and from the system whenever the Ru
   const json = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
 
   // A list that holds this Bridge under its own executable path is this computer's list: it is used as it is,
-  // including when Windows prefixes the path with `\\?\` and never through a browser-proxied route prefix.
+  // including when Windows prefixes the path with `\\?\`, when Node sits behind a junction or symlink while the
+  // Runtime reports the resolved image path, and never through a browser-proxied route prefix.
   expect(isTermhostProxyPath("/host/processes")).toBe(false);
   const fast = snapshotWith(json({ processes: [me, other] }));
   expect(await fast()).toEqual({ status: "ok", processes: [me, other] });
   const verbatimMe = { ...me, executablePath: "\\\\?\\C:\\Program Files\\nodejs\\node.exe" };
   expect(await snapshotWith(json({ processes: [verbatimMe, other] }))()).toEqual({ status: "ok", processes: [verbatimMe, other] });
+  const realBinDir = join(root, "nvm", "v22.14.0");
+  const linkBinDir = join(root, "nodejs-link");
+  mkdirSync(realBinDir, { recursive: true });
+  writeFileSync(join(realBinDir, "node.exe"), "");
+  symlinkSync(realBinDir, linkBinDir, process.platform === "win32" ? "junction" : "dir");
+  const resolvedMe = { pid: 4321, name: "node.exe", executablePath: realpathSync.native(join(linkBinDir, "node.exe")), commandLine: "node bridge" };
+  const linkedSnapshot = runtimeFirstProcessSnapshot(
+    { origin: "http://127.0.0.1:1", token: "secret" },
+    {
+      self: { pid: 4321, execPath: join(linkBinDir, "node.exe") },
+      timeoutMs: 40,
+      log: (message) => logged.push(message),
+      fallback: async () => { systemAsked++; return system; },
+      fetch: json({ processes: [resolvedMe, other] }) as never,
+    },
+  );
+  expect(await linkedSnapshot()).toEqual({ status: "ok", processes: [resolvedMe, other] });
   expect(systemAsked).toBe(0);
   expect(asked[0]).toMatchObject({ url: "http://127.0.0.1:1/host/processes", headers: { Authorization: "Bearer secret" } });
   expect(logged).toEqual([]);
