@@ -53,6 +53,7 @@ export function createReviewFeature(
   chat.setLatestReviewProvider((projectKey, sessionId, headSha) =>
     runner.latestSummary(projectKey, sessionId, headSha),
     (project, session, head) => runner.prepareSession(project, session, head),
+    (project, sessions) => runner.warmSummaries(project, sessions),
   );
   chat.setReviewHandoffContextProvider((projectKey, sessionId) =>
     runner.handoffReviewContext(projectKey, sessionId),
