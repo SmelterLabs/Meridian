@@ -3779,10 +3779,11 @@ export class ProjectChat {
             }
             if (row && !opened && row.pr?.state === "open") {
               // A push supersedes what GitHub said before it: the next status read asks again.
-              if (pushedOpen && (row.pr.conflicted || row.pr.mergeError || row.pr.mergeableHead)) {
+              if (pushedOpen && (row.pr.conflicted || row.pr.mergeError || row.pr.mergeableHead || row.pr.checks)) {
                 row.pr = { ...row.pr, conflicted: false };
                 delete row.pr.mergeError;
                 delete row.pr.mergeableHead;
+                delete row.pr.checks;
                 changed = true;
               } else if (!pushedOpen && conflicting && !row.pr.conflicted) {
                 row.pr = { ...row.pr, conflicted: true };
@@ -4262,25 +4263,39 @@ export class ProjectChat {
       const afterRetry = await pullRequestState(root, url, this.deps.gh);
       return { refused, conflicted: afterRetry?.mergeable === "CONFLICTING" };
     }
-    return { refused, conflicted: !synced && isMergeConflict(refused) };
+    if (synced || !isMergeConflict(refused)) return { refused, conflicted: false };
+    // GitHub words a merge it refuses for failed checks or a branch rule much as it words a conflict ("not
+    // mergeable"), so the wording is held against what GitHub says of the pull request now. Only a clear
+    // "mergeable" overrules it: when GitHub is still working it out, or cannot be asked, it stays a conflict.
+    const now = await pullRequestState(root, url, this.deps.gh).catch(() => null);
+    return { refused, conflicted: !(now?.state === "open" && now.mergeable === "MERGEABLE") };
   }
 
   /** Records what is known of an open pull request's mergeability on the task's row and saves it at once,
    *  so the task list and the status rail both show it. Does nothing when nothing changes. */
   /** `headSha`: the pull request's head as GitHub just reported it. It is recorded with the mark, so the mark
    *  and the known head never name different commits. */
-  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined; mergeableHead?: string | undefined; headSha?: string | undefined }): boolean {
+  /** `checks`: what a read of the checks answered. One that could not be read changes nothing, so a known
+   *  failure is not forgotten over a hiccup; and checks of another commit than the known head are dropped. */
+  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined; mergeableHead?: string | undefined; headSha?: string | undefined; checks?: PullRequestChecks | undefined }): boolean {
     const row = this.loadStore().get(key);
     if (!row?.pr || row.pr.state !== "open") return false;
     const error = seen.conflicted ? seen.mergeError ?? row.pr.mergeError : seen.mergeError;
     const head = seen.headSha ?? row.pr.headSha;
     // A mark for another commit than the known head says nothing about the pull request as it is.
     const mergeableHead = seen.mergeableHead && (!head || head === seen.mergeableHead) ? seen.mergeableHead : undefined;
-    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head) return false;
+    const read = seen.checks && seen.checks.state !== "unreadable"
+      ? { state: seen.checks.state, headSha: seen.checks.headSha, failed: seen.checks.failed.slice(0, 100) }
+      : row.pr.checks;
+    const checks = read && (!head || head === read.headSha) ? read : undefined;
+    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head &&
+        JSON.stringify(row.pr.checks ?? null) === JSON.stringify(checks ?? null)) return false;
     const becameConflicted = seen.conflicted && !row.pr.conflicted;
     row.pr = { ...row.pr, conflicted: seen.conflicted, ...(head ? { headSha: head } : {}) };
     if (mergeableHead) row.pr.mergeableHead = mergeableHead;
     else delete row.pr.mergeableHead;
+    if (checks) row.pr.checks = checks;
+    else delete row.pr.checks;
     if (error) row.pr.mergeError = error;
     else delete row.pr.mergeError;
     this.trySave();
@@ -5136,9 +5151,13 @@ export class ProjectChat {
         // shows it too. Not while a turn runs, which may be resolving it; UNKNOWN cannot certify a mergeable head.
         if (!row.landed && row.pr?.state === "open" && !this.projects.get(key)?.turn) {
           const url = row.pr.url;
-          const seen = await pullRequestState(row.root, url, this.deps.gh);
+          // The checks come with the same question: the recommendation never advises a merge over a known failure.
+          const seen = await pullRequestState(row.root, url, this.deps.gh, { checks: true });
           // Report an external close or merge to the open inspector without initiating cleanup.
-          if (seen && seen.state !== "open" && seen.number === row.pr?.number) observedPr = seen;
+          if (seen && seen.state !== "open" && seen.number === row.pr?.number) {
+            const { checks: _checks, ...closed } = seen;
+            observedPr = closed;
+          }
           if (row.pr?.url === url && !seen && row.pr.mergeableHead) {
             this.markPullRequest(key, { conflicted: Boolean(row.pr.conflicted), mergeError: row.pr.mergeError });
           }
@@ -5149,6 +5168,7 @@ export class ProjectChat {
               mergeableHead: seen.mergeable === "MERGEABLE" ? seen.headSha : undefined,
               headSha: seen.headSha || undefined,
               mergeError: unknown || !row.pr.conflicted ? row.pr.mergeError : undefined,
+              checks: seen.checks,
             });
           }
         }

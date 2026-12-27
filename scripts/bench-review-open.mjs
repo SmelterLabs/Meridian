@@ -51,6 +51,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { Cdp } from "../apps/ui/tools/rendererCpu/cdp.mjs";
+import { indexWithInit, INIT_PATH, initScript } from "./bench-review-init.mjs";
 import { answerRequest, FIXTURE_STORAGE, PHONE_TAB } from "./review-ui-fixtures.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -257,15 +258,7 @@ async function answeredBytes(urls, port) {
 const STORAGE = opts.bridge
   ? { "meridian.daemon.token": TOKEN, "meridian.theme": "celestial", "meridian.selectedTask": JSON.stringify({ projectKey: PROJECT, sessionId: OTHER }), "meridian.taskDetailsOpen": "1", "meridian.projectChat.detailsWidth": "480" }
   : FIXTURE_STORAGE;
-const INIT = `(() => {
-  class Inert extends EventTarget { constructor(url) { super(); this.url = String(url); this.readyState = 0; this.bufferedAmount = 0; this.binaryType = "blob"; this.protocol = ""; this.extensions = ""; } send() {} close() { this.readyState = 3; } }
-  window.WebSocket = function (url) { return new Inert(url); };
-  Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
-  window.__errors = [];
-  window.addEventListener("error", (event) => window.__errors.push(String(event.message)));
-  window.addEventListener("unhandledrejection", (event) => window.__errors.push(String(event.reason)));
-  try { if (!sessionStorage.getItem("bench")) { localStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify(STORAGE)})) localStorage.setItem(k, v); sessionStorage.setItem("bench", "1"); } } catch {}
-})();`;
+const INIT = initScript(STORAGE);
 
 // ---- the stand-in Bridge -------------------------------------------------------------------------------
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
@@ -280,12 +273,15 @@ function dropHalfway(res, text) {
   res.write(text.slice(0, text.length >> 1));
   setTimeout(() => res.destroy(), 50);
 }
+// Opened by hand there is no harness to set the page up, so the build's index page loads the set-up itself,
+// ahead of the app (bench-review-init.mjs). Only that one file is changed, and it is read here, once.
+const INDEX_FILE = join(opts.dist, "index.html");
+const handIndex = opts.serve ? Buffer.from(indexWithInit(readFileSync(INDEX_FILE, "utf8"))) : null;
 function staticFile(path, req, res) {
   const file = join(opts.dist, path === "/" ? "index.html" : path);
   if (!file.startsWith(opts.dist) || !existsSync(file) || !statSync(file).isFile()) return false;
   if (!files.has(file)) {
-    // Opened by hand there is no harness to set the page up, so the page does it itself.
-    const raw = opts.serve && file.endsWith("index.html") ? Buffer.from(readFileSync(file, "utf8").replace("<head>", `<head><script>${INIT}</script>`)) : readFileSync(file);
+    const raw = file === INDEX_FILE && handIndex ? handIndex : readFileSync(file);
     files.set(file, { raw, gz: /\.(js|css|html|json|svg)$/.test(file) ? gzipSync(raw) : null });
   }
   const entry = files.get(file);
@@ -306,6 +302,10 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${HOST}`);
   const path = url.pathname.replace(/^\/chat(?=\/)/, "");
   if (path.endsWith("/sw.js")) { res.writeHead(404); return res.end(); }
+  if (handIndex && req.method === "GET" && path === INIT_PATH) {
+    res.writeHead(200, { "Content-Type": TYPES[".js"], "Cache-Control": "no-store" });
+    return void res.end(INIT);
+  }
   if (req.method === "GET" && staticFile(path, req, res)) return;
   let body = "";
   for await (const chunk of req) body += chunk;
