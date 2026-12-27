@@ -37,18 +37,38 @@ export class ReviewBaseReader {
   private readonly lastKnown = new Map<string, { branch: string; sha: string }>();
   /** Task heads whose merges were already looked up on a fresh answer. */
   private readonly mergesSeen = new Map<string, string>();
+  /** The copies each answer's commit was seen in: it is looked for once per answer, not once per read. */
+  private readonly seenIn = new WeakMap<object, Set<string>>();
+  /** Per copy, the newest merge between a base commit and a head commit. Both are commits, so it holds for
+   *  as long as they are the two asked about. */
+  private readonly newestMerge = new Map<string, { range: string; merge: string }>();
 
   constructor(private readonly git: () => GitRunner = () => runGit, private readonly now: () => number = Date.now) {}
 
-  /** The base of a task's review; null when nothing is known to compare with. */
-  async read(task: TaskReviewInfo, opts: { fresh?: boolean } = {}): Promise<ReviewBase | null> {
+  /** The base of a task's review; null when nothing is known to compare with. `head` is the commit the
+   *  caller has just read the copy's HEAD at, when it has: what follows from it and the base alone is then
+   *  not asked for again while both stay the same. */
+  async read(task: TaskReviewInfo, opts: { fresh?: boolean; head?: string | undefined } = {}): Promise<ReviewBase | null> {
     const first = await this.resolve(task, Boolean(opts.fresh));
     if (opts.fresh || !first?.confirmed) return first;
     // The base may have moved on and been merged into the task since `origin` was last asked. Compared with
     // the older commit, what the merge brought in would look like the task's own work.
     const git = this.git();
-    const merges = await git(["rev-list", "--merges", "--first-parent", "--max-count=1", `${first.ref}..HEAD`], task.folder, ASK_TIMEOUT_MS).catch(() => null);
-    const merge = merges?.code === 0 ? merges.stdout.trim() : "";
+    const range = COMMIT_ID.test(first.ref) && COMMIT_ID.test(opts.head ?? "") ? `${first.ref}..${opts.head}` : "";
+    const known = range ? this.newestMerge.get(task.folder) : undefined;
+    let merge: string;
+    if (known && known.range === range) {
+      merge = known.merge;
+    } else {
+      // Asked of the commit the caller read HEAD at, when it said: the answer is then that commit's for good.
+      const merges = await git(["rev-list", "--merges", "--first-parent", "--max-count=1", range || `${first.ref}..HEAD`], task.folder, ASK_TIMEOUT_MS).catch(() => null);
+      merge = merges?.code === 0 ? merges.stdout.trim() : "";
+      if (range && merges?.code === 0) {
+        this.newestMerge.delete(task.folder);
+        if (this.newestMerge.size >= 256) this.newestMerge.delete(this.newestMerge.keys().next().value!);
+        this.newestMerge.set(task.folder, { range, merge });
+      }
+    }
     if (!merge || this.mergesSeen.get(task.folder) === merge) return first;
     if (this.mergesSeen.size >= 256) this.mergesSeen.delete(this.mergesSeen.keys().next().value!);
     this.mergesSeen.set(task.folder, merge);
@@ -116,7 +136,13 @@ export class ReviewBaseReader {
   /** Whether the commit is here to compare with; fetched when it is not. No local name is moved. */
   private async haveCommit(task: TaskReviewInfo, answer: { branch: string; sha: string }, git: GitRunner): Promise<boolean> {
     const here = async () => (await git(["cat-file", "-e", `${answer.sha}^{commit}`], task.folder, ASK_TIMEOUT_MS).catch(() => null))?.code === 0;
-    if (await here()) return true;
+    // Seen here for this very answer, which is asked for again within `BASE_MAX_AGE_MS`.
+    const seen = this.seenIn.get(answer) ?? new Set<string>();
+    if (seen.has(task.folder)) return true;
+    if (await here()) {
+      this.seenIn.set(answer, seen.add(task.folder));
+      return true;
+    }
     await git(["fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", `refs/heads/${answer.branch}`], task.root, FETCH_TIMEOUT_MS).catch(() => null);
     return here();
   }
