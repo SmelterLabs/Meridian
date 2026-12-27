@@ -258,6 +258,15 @@ test('the build comparison passes on the same JavaScript and ignores source maps
   assert.deepEqual(result, { code: 0, text: '', files: ['a.js', 'a.js.map'] });
 });
 
+test('a shell override to classic cannot hide a difference in native output', async () => {
+  const result = await compareBridgeEmit({
+    env: Object.freeze({ MERIDIAN_TSC: 'classic' }),
+    compile: fakeCompiler({ native: { 'a.js': 'x' }, classic: { 'a.js': 'y' } }),
+  });
+  assert.equal(result.code, 1);
+  assert.match(result.text, /differently in 1 file\(s\):\n  a\.js\n$/);
+});
+
 test('the build comparison fails on one differing byte, a missing file, an extra file, a failed build and an empty build', async () => {
   const cases = [
     [{ native: { 'a.js': 'x ' }, classic: { 'a.js': 'x' } }, /differently in 1 file\(s\):\n  a\.js\n$/],

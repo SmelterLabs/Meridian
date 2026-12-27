@@ -31,7 +31,8 @@ export async function compareBridgeEmit({ compile = runTsc, inspect, env = proce
       const code = await compile(['-p', 'tsconfig.build.json', '--outDir', dir], {
         cwd,
         out: (chunk) => (text += chunk),
-        env: which === 'classic' ? { ...env, MERIDIAN_TSC: 'classic' } : env,
+        // A shell override must never select the same compiler for both sides of the comparison.
+        env: { ...env, MERIDIAN_TSC: which },
       });
       return { which, dir, code: typeof code === 'number' ? code : 1, text };
     };
