@@ -334,9 +334,9 @@ describe("the status read: what is kept is taken again within a minute", () => {
   it("shows a change to git's own settings once the kept answers are a minute old", async () => {
     const s = scene([{ session: "a" }]);
     const [a] = s.tasks as [typeof s.tasks[number]];
-    let skew = 0;
-    const realNow = Date.now.bind(Date);
-    vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+    // A slow git process must not carry the 59-second check past the minute boundary.
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const read = async () => {
       s.mode.calls = [];
       return (await s.chat.projectStatus(s.project, "a", { github: "background" })).task!;
@@ -360,11 +360,11 @@ describe("the status read: what is kept is taken again within a minute", () => {
       // Kept: the commits have not moved, so the earlier form is still shown and git is not asked for them...
       expect((await read()).commits[0]!.sha).toHaveLength(12);
       expect(askedForCommits()).toBe(false);
-      skew += 59_000;
+      clock.mockReturnValue(start + 59_000);
       expect((await read()).commits[0]!.sha).toHaveLength(12);
       expect(askedForCommits()).toBe(false);
       // ...and a minute after it was worked out, git is asked again and the setting shows.
-      skew += 2_000;
+      clock.mockReturnValue(start + 61_000);
       expect((await read()).commits[0]!.sha).toHaveLength(9);
       expect(askedForCommits()).toBe(true);
       expect((await read()).commits[0]!.sha).toHaveLength(9);
@@ -450,6 +450,30 @@ describe("the status read and GitHub", () => {
         vi.restoreAllMocks();
         await t.chat.dispose();
       }
+    } finally {
+      await s.chat.dispose();
+    }
+  }, 120_000);
+
+  it.each(["no commits", "no origin"])("does not request quick polls with %s, then checks as soon as eligible", async (reason) => {
+    const s = scene([{ session: "a" }]);
+    const a = s.tasks[0]!;
+    const read = async () => (await s.chat.projectStatus(s.project, "a", { github: "background" })).task!;
+    const origin = git(["remote", "get-url", "origin"], s.repo);
+    try {
+      if (reason === "no commits") git(["reset", "-q", "--hard", "main"], a.folder);
+      else git(["remote", "remove", "origin"], s.repo);
+      for (const longWay of [false, false, true]) {
+        s.mode.longWay = longWay;
+        expect((await read()).githubPending).toBeUndefined();
+      }
+      expect(s.github.lists).toBe(0);
+      s.mode.longWay = false;
+      if (reason === "no commits") commit(a.folder, "first.txt", "one\n", "first");
+      else git(["remote", "add", "origin", origin], s.repo);
+      expect((await read()).githubPending).toBe(true);
+      await until(async () => !(await read()).githubPending, "the outside lookup finished");
+      expect(s.github.lists).toBe(1);
     } finally {
       await s.chat.dispose();
     }

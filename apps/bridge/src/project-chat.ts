@@ -1170,8 +1170,8 @@ export class ProjectChat {
    *  about, keyed by storeKey. A passive read (opening or refreshing a task) does not ask again for the same
    *  tip within `OUTSIDE_PR_RECHECK_MS`; a click (review, open, ship) and the sweep always ask. */
   private readonly outsidePrChecks = new Map<string, { tip: string; at: number }>();
-  /** Lookups in flight, so a status read and a click on the same task share one `gh` call. */
-  private readonly outsidePrLookups = new Map<string, Promise<OutsidePullRequest>>();
+  /** Passive reads share both stages. Details waits only for local eligibility before scheduling quick polls. */
+  private readonly outsidePrLookups = new Map<string, { canAsk: Promise<boolean>; lookup: Promise<OutsidePullRequest> }>();
   /** The branch tip each task's saved commit count was last taken at, keyed by storeKey: a tip that moved
    *  outside a turn (a commit made by hand, a branch reset) makes the saved count stale. */
   private readonly countTips = new Map<string, string>();
@@ -5020,10 +5020,12 @@ export class ProjectChat {
         const glance = copyExists
           ? await this.copyAtAGlance(key, row, row.pr?.base || row.baseBranch || await projectBranchRead || "main").catch(() => null)
           : null;
-        const outside = !copyExists ? undefined
+        const outside = !copyExists || (background && glance?.derived.count === 0) ? undefined
           // The lookup would find it has asked about this tip lately, after a git process of its own.
           : glance && this.outsidePrAskedLately(key, glance.tip) ? undefined
-          : this.adoptOutsidePullRequest(project.key, session, { background: true }).catch((): OutsidePullRequest => ({ found: "unknown" }));
+          : this.adoptOutsidePullRequest(project.key, session, {
+            background: true, ...(background && glance ? { glance } : {}),
+          }).catch((): OutsidePullRequest => ({ found: "unknown" }));
         if (glance) {
           ({ offBranch, headSha, rawCopyStatus } = glance);
           const { derived } = glance;
@@ -5093,7 +5095,9 @@ export class ProjectChat {
             }
           }
         }
-        // The panel's read does not wait for the lookup either: what it finds is on the row for the next one.
+        // Only local git checks can hold the panel. A missing origin can be added without moving the tip,
+        // so check again on the next normal read instead of caching it as a GitHub answer.
+        const outsidePending = background && outside && await this.outsidePrLookups.get(key)?.canAsk;
         const seenOutside = background ? undefined : await outside;
         if (seenOutside?.found === "merged") observedPr = withMergeTime(seenOutside.pr, undefined);
         const now = store.get(key) ?? row;
@@ -5139,7 +5143,7 @@ export class ProjectChat {
           ...(now.lastCommitFailure && !isTaskMerged(now) ? { commitFailure: now.lastCommitFailure } : {}),
           ...(offBranch && !isTaskMerged(now) && seenOutside?.found !== "merged" ? { offBranch } : {}),
           // GitHub is still being asked behind this read: the panel reads again shortly for its answer.
-          ...(background && (this.prStateReads.get(key)?.reading || this.outsidePrLookups.has(key)) ? { githubPending: true } : {}),
+          ...(background && (this.prStateReads.get(key)?.reading || (outsidePending && this.outsidePrLookups.has(key))) ? { githubPending: true } : {}),
           ...(outsideMergeOf(now) ? { outsideMerge: outsideMergeOf(now)! } : {}),
           ...this.taskAutomation(now, await this.projectSettings(project.key).catch(() => null)),
         };
@@ -5543,7 +5547,10 @@ export class ProjectChat {
   async adoptOutsidePullRequest(
     projectKey: string,
     sessionId: string,
-    opts: { fresh?: boolean; background?: boolean; gh?: GitRunner; extraHeld?: (folder: string) => boolean } = {},
+    opts: {
+      fresh?: boolean; background?: boolean; gh?: GitRunner; extraHeld?: (folder: string) => boolean;
+      glance?: { tip: string; derived: StatusDerived };
+    } = {},
   ): Promise<OutsidePullRequest> {
     if (this.disposed || !sessionId || sessionId === MAIN_SESSION) return { found: "unknown" };
     const key = storeKey(projectKey, sessionId);
@@ -5559,17 +5566,23 @@ export class ProjectChat {
     // Passive reads of one task share a lookup. A click never waits behind another's: it asks for itself,
     // and whichever answer comes second finds the row already settled and changes nothing.
     const pending = opts.fresh ? undefined : this.outsidePrLookups.get(key);
-    if (pending) return pending;
-    const lookup = (async (): Promise<OutsidePullRequest> => {
+    if (pending) return pending.lookup;
+    const git = this.deps.git ?? runGit;
+    const local = (async (): Promise<OutsidePullRequest | { task: PersistedProject & TaskPlace; tip: string }> => {
       const task = eligible();
       if (!task) return { found: "unknown" };
-      const git = this.deps.git ?? runGit;
-      const tip = await taskBranchTip(task, git).catch(() => "");
+      const glance = opts.fresh ? undefined : opts.glance;
+      const tip = glance?.tip ?? await taskBranchTip(task, git).catch(() => "");
       if (!tip) return { found: "unknown" };
       const last = this.outsidePrChecks.get(key);
       if (!opts.fresh && last?.tip === tip && Date.now() - last.at < OUTSIDE_PR_RECHECK_MS) return { found: "unknown" };
-      if (!await this.taskCommitCount(task)) return { found: "none" };
+      if (!(glance?.derived.count ?? await this.taskCommitCount(task))) return { found: "none" };
       if ((await git(["remote", "get-url", "origin"], task.root)).code !== 0) return { found: "none" };
+      return { task, tip };
+    })();
+    const lookup = local.then(async (ready): Promise<OutsidePullRequest> => {
+      if ("found" in ready) return ready;
+      const { task, tip } = ready;
       const listed = await findBranchPullRequests(task.root, task.branch, git, opts.gh ?? this.deps.gh);
       // Remembered even when unanswered, so a computer without `gh` is not asked on every refresh.
       this.outsidePrChecks.set(key, { tip, at: Date.now() });
@@ -5638,8 +5651,10 @@ export class ProjectChat {
       }
       if (row.outsideMerge) { delete row.outsideMerge; this.trySave(); }
       return { found: "none" };
-    })().finally(() => { if (this.outsidePrLookups.get(key) === lookup) this.outsidePrLookups.delete(key); });
-    if (!opts.fresh) this.outsidePrLookups.set(key, lookup);
+    }).finally(() => { if (this.outsidePrLookups.get(key)?.lookup === lookup) this.outsidePrLookups.delete(key); });
+    if (!opts.fresh) this.outsidePrLookups.set(key, {
+      canAsk: local.then((ready) => "tip" in ready, () => false), lookup,
+    });
     const seen = await lookup;
     if (seen.found !== "merged") return seen;
     // The one landing path, taken once. Two callers can hold the same answer (reads that shared a lookup,
