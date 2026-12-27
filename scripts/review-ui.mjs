@@ -354,7 +354,11 @@ async function openPage(port, appOrigin) {
     source: `(() => {
       const Real = window.WebSocket;
       class Inert extends EventTarget {
-        constructor(url) { super(); this.url = String(url); this.readyState = 0; this.bufferedAmount = 0; this.binaryType = "blob"; this.protocol = ""; this.extensions = ""; }
+        constructor(url) {
+          super(); this.url = String(url); this.readyState = 0; this.bufferedAmount = 0; this.binaryType = "blob"; this.protocol = ""; this.extensions = "";
+          // A live stream's socket is refused at once, so the page fetches the stream, which the fixtures answer.
+          if (new URL(this.url).pathname.endsWith("/live-ws")) setTimeout(() => { this.readyState = 3; this.onclose?.({ wasClean: false, code: 1006 }); }, 0);
+        }
         send() {}
         close() { this.readyState = 3; }
       }

@@ -16,6 +16,7 @@ import { isDocumentVisible } from "../visibility";
 import { COMMIT_BLOCKED_LABEL, COMMIT_HOLD_LABEL, isCommitFailure, isCommitHold } from "./commitBlocked";
 import { OFF_BRANCH_LABEL, blockedStepLabel } from "../../../../shared/task-branch.js";
 import { requestBridge } from "../transport/http";
+import { openLiveStream } from "../transport/liveStreamSocket";
 import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
 import { HttpTransportError } from "../transport/types";
 
@@ -153,10 +154,7 @@ async function readChat(
   query.set("context", "1");
   // Reconnect asks the Bridge to start a failed chat's CLI again, not only to send the stream again.
   if (recover) query.set("recover", "1");
-  const response = await requestBridge(
-    `${meridianPath("/project-chat/stream")}?${query}`,
-    { signal, headers: { Accept: "application/x-ndjson" } },
-  );
+  const response = await openLiveStream(`${meridianPath("/project-chat/stream")}?${query}`, signal);
   if (!response.body) throw new Error("Missing chat stream");
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };

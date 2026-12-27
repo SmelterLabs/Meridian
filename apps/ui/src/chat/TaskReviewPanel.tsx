@@ -27,7 +27,7 @@ export {
 export { REVIEW_SEND_BACK_PREFIX, verdictLabel } from "../../../../shared/review-recommendation.js";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { flattenFleetModels } from "../settings/ReviewSettings";
-import { requestBridge } from "../transport/http";
+import { openLiveStream } from "../transport/liveStreamSocket";
 import { LiveStream, bridgeRefusal } from "../transport/liveStream";
 import { getModelFleet } from "../transport/modelFleet";
 import {
@@ -860,10 +860,7 @@ async function consumeReviewStream(
   onEvent: (event: TaskReviewStreamEvent) => void,
   beat: (keepAlive: boolean) => void = () => {},
 ): Promise<void> {
-  const response = await requestBridge(url, {
-    signal,
-    headers: { Accept: "application/x-ndjson" },
-  });
+  const response = await openLiveStream(url, signal);
   if (!response.body) return;
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };

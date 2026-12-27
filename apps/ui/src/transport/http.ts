@@ -374,7 +374,7 @@ function unwrapResponse(body: unknown, key?: string): unknown {
   return (body as Record<string, unknown>)[key];
 }
 
-async function errorFromResponse(res: Response): Promise<HttpTransportError> {
+export async function errorFromResponse(res: Response): Promise<HttpTransportError> {
   let body = "";
   try {
     body = await res.text();
