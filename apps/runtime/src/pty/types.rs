@@ -29,8 +29,20 @@ pub(super) const READ_CHUNK_BYTES: usize = 65_536;
 /// on a slow link the whole window is in flight ahead of the next key echo.
 pub(super) const ACK_WINDOW_BYTES: u64 = 65_536;
 /// Smallest read when the window is nearly full. It is also what a viewer that
-/// stopped acking lets through per `ACK_WAIT_MAX`.
+/// stopped acking lets through per `ACK_WAIT_MAX` until it counts as stalled,
+/// and the size of every read while it is stalled, which bounds what the
+/// broadcast queue holds for it at 1,024 of these.
 pub(super) const MIN_READ_BYTES: usize = 16_384;
+/// A viewer whose ack cursor has not moved through this many whole
+/// `ACK_WAIT_MAX` waits in a row (2 s) has stopped: a frozen page or a sleeping
+/// device that still holds its connection. The reader stops waiting for it
+/// until the cursor moves, because holding a program to a viewer nobody is
+/// looking at slowed the program to one smallest read per wait. One wait is too
+/// few: a viewer on a very slow link, or one acking on a throttled timer, acks
+/// late, not never, and with one wait a 0.25 Mbit/s link and a viewer acking
+/// every 600 ms were both taken for stopped. A viewer that acks at all inside
+/// 2 s keeps backpressure.
+pub(super) const ACK_STALL_WAITS: u32 = 4;
 /// The window also ends at this many unacked chunks, so a run of tiny reads
 /// stays well inside a viewer's 1,024-frame broadcast queue.
 pub(super) const ACK_WINDOW_FRAMES: usize = 768;

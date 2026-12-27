@@ -994,14 +994,198 @@ fn reader_does_not_wait_for_acks_inside_the_window() {
     assert!(start.elapsed() < Duration::from_secs(2), "a read inside the window waited for an ack");
 }
 
+/// A viewer's side of the stream: the size of every chunk it was sent, the
+/// newest byte sent, and the furthest the reader ever got ahead of its acks.
+struct ViewerSink {
+    acked: Arc<AtomicU64>,
+    sent: AtomicU64,
+    sizes: Mutex<Vec<usize>>,
+    max_lead: AtomicU64,
+}
+
+impl ViewerSink {
+    fn new(acked: &Arc<AtomicU64>) -> Self {
+        Self { acked: Arc::clone(acked), sent: AtomicU64::new(0), sizes: Mutex::new(Vec::new()), max_lead: AtomicU64::new(0) }
+    }
+
+    fn chunks(&self) -> usize {
+        self.sizes.lock().unwrap().len()
+    }
+}
+
+impl EventSink for ViewerSink {
+    fn emit_data(&self, _id: &str, _b64: &str) {}
+
+    fn emit_data_at(&self, _id: &str, b64: &str, end: u64) {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).expect("emitted data is base64");
+        self.sizes.lock().unwrap().push(bytes.len());
+        self.sent.store(end, Ordering::Release);
+        self.max_lead.fetch_max(end.saturating_sub(self.acked.load(Ordering::Acquire)), Ordering::Relaxed);
+    }
+
+    fn emit_exit(&self, _id: &str) {}
+
+    fn should_wait_for_ack(&self, _id: &str) -> bool {
+        true
+    }
+}
+
+/// A program that prints until it is stopped.
+struct FloodReader {
+    stop: Arc<AtomicBool>,
+}
+
+impl Read for FloodReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.stop.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        buf.fill(b'x');
+        Ok(buf.len())
+    }
+}
+
+fn read_under<R: Read>(reader: &mut R, sink: &ViewerSink, ack_rx: &std::sync::mpsc::Receiver<()>, ack_wait_max: Duration) {
+    read_pty_output(
+        reader,
+        &ReaderContext {
+            id: "window",
+            buffer: &Arc::new(Mutex::new(Vec::new())),
+            output_bytes: &Arc::new(AtomicU64::new(0)),
+            highest_acked: &sink.acked,
+            last_output_ms: &Arc::new(AtomicU64::new(0)),
+            sink,
+            ack_rx,
+            ack_wait_max,
+            gate: &Mutex::new(StreamGate { sealed: false, truncated: false }),
+            drain_requested: &AtomicBool::new(false),
+            generation_id: 1,
+            writer: None,
+        },
+    );
+}
+
 #[test]
-fn reader_waits_and_reads_less_once_the_viewer_is_a_window_behind() {
-    // Past the window the reader takes the smallest read and waits out the ack timeout after each.
+fn a_viewer_that_never_acks_holds_the_reader_for_the_stall_waits_and_no_longer() {
+    // Past the window the reader takes the smallest read and waits out the ack timeout after
+    // each, as long as the viewer may only be slow. After `ACK_STALL_WAITS` silent waits the
+    // viewer has stopped, and 200 more reads must not cost 200 more waits.
+    let wait = Duration::from_millis(100);
+    let mut chunks = a_window_and_a_bit();
+    chunks.extend((0..200).map(|_| vec![b'x'; MIN_READ_BYTES]));
+    let total: usize = chunks.iter().map(Vec::len).sum();
+    let mut reader = ChunkReader { chunks: chunks.into() };
+    let sink = ViewerSink::new(&Arc::new(AtomicU64::new(0)));
     let (_tx, rx) = sync_channel(1);
     let start = std::time::Instant::now();
-    let emitted = read_with_viewer(a_window_and_a_bit(), &Arc::new(AtomicU64::new(0)), &rx, Duration::from_millis(100));
-    assert_eq!(emitted, 4, "the last 8 KiB is taken as two smallest reads; a viewer that never acks slows the reader, it does not stop it");
-    assert!(start.elapsed() >= Duration::from_millis(180), "the reader ran past the window without waiting");
+    read_under(&mut reader, &sink, &rx, wait);
+    let elapsed = start.elapsed();
+    assert_eq!(sink.sent.load(Ordering::Acquire), total as u64, "a stalled viewer slows the reader, it never stops it");
+    assert!(elapsed >= wait * ACK_STALL_WAITS - Duration::from_millis(20), "the reader ran past the window without waiting: {elapsed:?}");
+    assert!(elapsed < wait * (ACK_STALL_WAITS + 16), "the reader went on waiting for a viewer that had stopped: {elapsed:?}");
+    // What the broadcast queue holds for a stalled viewer is bounded by the size of these reads.
+    let sizes = sink.sizes.lock().unwrap();
+    assert!(sizes[2..].iter().all(|size| *size <= MIN_READ_BYTES), "a read past the window was larger than the smallest read");
+}
+
+/// Floods a viewer that acks everything it was sent once every `every`, for `run`.
+/// Returns the furthest the reader got ahead of the acks and the chunks it read.
+fn flood_a_viewer_acking_every(every: Duration, wait: Duration, run: Duration) -> (u64, usize) {
+    let acked = Arc::new(AtomicU64::new(0));
+    let sink = Arc::new(ViewerSink::new(&acked));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = sync_channel(1);
+    let acker = {
+        let (sink, stop) = (Arc::clone(&sink), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                std::thread::sleep(every);
+                sink.acked.store(sink.sent.load(Ordering::Acquire), Ordering::Release);
+                let _ = tx.try_send(());
+            }
+        })
+    };
+    let reading = {
+        let (sink, stop) = (Arc::clone(&sink), Arc::clone(&stop));
+        std::thread::spawn(move || read_under(&mut FloodReader { stop }, &sink, &rx, wait))
+    };
+    std::thread::sleep(run);
+    stop.store(true, Ordering::Release);
+    acker.join().unwrap();
+    reading.join().unwrap();
+    (sink.max_lead.load(Ordering::Relaxed), sink.chunks())
+}
+
+#[test]
+fn a_viewer_that_acks_slowly_keeps_backpressure() {
+    // The wait is 500 ms in the product and 200 ms here, so these two viewers ack every 300 ms
+    // and every 600 ms of product time. Both are slow, neither has stopped: the reader may never
+    // be further ahead of either than a lagging viewer can catch up on without loss.
+    let wait = Duration::from_millis(200);
+    let lossless = ACK_WINDOW_BYTES + READ_CHUNK_BYTES as u64;
+    for every in [Duration::from_millis(120), Duration::from_millis(240)] {
+        let (max_lead, chunks) = flood_a_viewer_acking_every(every, wait, Duration::from_millis(2000));
+        assert!(chunks > 10, "the reader stopped under a viewer acking every {every:?}");
+        assert!(max_lead <= lossless, "a viewer acking every {every:?} was left {max_lead} bytes behind, past the {lossless} it can catch up on");
+    }
+}
+
+#[test]
+fn a_stalled_viewer_is_waited_for_again_once_its_cursor_moves() {
+    let wait = Duration::from_millis(100);
+    let acked = Arc::new(AtomicU64::new(0));
+    let sink = Arc::new(ViewerSink::new(&acked));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = sync_channel(1);
+    let reading = {
+        let (sink, stop) = (Arc::clone(&sink), Arc::clone(&stop));
+        std::thread::spawn(move || read_under(&mut FloodReader { stop }, &sink, &rx, wait))
+    };
+    // Silent for well past the stall waits: the reader runs free.
+    std::thread::sleep(wait * (ACK_STALL_WAITS + 4));
+    let free = sink.chunks();
+    assert!(free > 100, "the reader was still held to a viewer that had stopped: {free} chunks");
+    // One ack, far short of what was sent: the viewer is back, and slow.
+    acked.store(1, Ordering::Release);
+    let _ = tx.try_send(());
+    std::thread::sleep(Duration::from_millis(20));
+    let woke = sink.chunks();
+    std::thread::sleep(wait * 2 + Duration::from_millis(50));
+    let held = sink.chunks() - woke;
+    assert!(held <= 4, "the reader ran free under a viewer that had acked again: {held} chunks in two waits");
+    // Silent again: it stalls again.
+    std::thread::sleep(wait * (ACK_STALL_WAITS + 6));
+    assert!(sink.chunks() - woke > 100, "the reader never let go of a viewer that stopped a second time");
+    stop.store(true, Ordering::Release);
+    reading.join().unwrap();
+}
+
+#[test]
+fn ack_stall_counts_only_whole_silent_waits_in_a_row() {
+    let mut stall = AckStall::default();
+    for _ in 1..ACK_STALL_WAITS {
+        stall.waited(0, 0, true);
+        assert!(!stall.is_stalled_at(0), "a viewer was called stalled before the last silent wait");
+    }
+    stall.waited(0, 0, true);
+    assert!(stall.is_stalled_at(0));
+    assert!(!stall.is_stalled_at(1), "a cursor that moved is a viewer that is back");
+    // An ack during a wait starts the count again, at the new cursor.
+    stall.waited(0, 7, true);
+    for _ in 1..ACK_STALL_WAITS {
+        stall.waited(7, 7, true);
+        assert!(!stall.is_stalled_at(7));
+    }
+    stall.waited(7, 7, true);
+    assert!(stall.is_stalled_at(7));
+    // So does a wait that ended early (a drain, the viewer leaving), and an ack between waits.
+    stall.waited(7, 7, false);
+    assert!(!stall.is_stalled_at(7));
+    for _ in 1..ACK_STALL_WAITS {
+        stall.waited(7, 7, true);
+    }
+    stall.waited(9, 9, true);
+    assert!(!stall.is_stalled_at(9), "silent waits at an older cursor were counted against a newer one");
 }
 
 #[test]

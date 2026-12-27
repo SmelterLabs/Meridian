@@ -51,6 +51,7 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
     } = *ctx;
     let mut buf = [0u8; READ_CHUNK_BYTES];
     let mut window = AckWindow::default();
+    let mut stall = AckStall::default();
     // A query can arrive split across reads. The parser keeps only a short prefix.
     let mut startup_queries = StartupQueryParser::default();
     loop {
@@ -101,7 +102,10 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
                 // Sliding window: read on until the viewer is a bounded amount
                 // behind, then wait for it. The viewer acks after it has drawn.
                 let target = window.push(end, highest_acked.load(Ordering::Acquire));
-                if sink.should_wait_for_ack(id) && highest_acked.load(Ordering::Acquire) < target {
+                let acked = highest_acked.load(Ordering::Acquire);
+                // A viewer that has gone silent (a frozen page that still holds its
+                // connection) is not waited for again until its cursor moves.
+                if sink.should_wait_for_ack(id) && acked < target && !stall.is_stalled_at(acked) {
                     while ack_rx.try_recv().is_ok() {}
                     if highest_acked.load(Ordering::Acquire) < target
                         && !wait_for_output_ack(
@@ -116,6 +120,11 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
                     {
                         return ReaderStop::AckDisconnected;
                     }
+                    // Under a subscribed viewer the cursor stays put only when the
+                    // wait ran to its timeout. A wait cut short by a drain or by the
+                    // viewer leaving says nothing about the viewer.
+                    let timed_out = sink.should_wait_for_ack(id) && !drain_requested.load(Ordering::Acquire);
+                    stall.waited(acked, highest_acked.load(Ordering::Acquire), timed_out);
                 }
             }
         }
@@ -147,6 +156,37 @@ impl AckWindow {
             }
         }
         target
+    }
+}
+
+/// Tells a viewer that has stopped from one that is slow. A viewer whose ack
+/// cursor has not moved through `ACK_STALL_WAITS` whole waits in a row is
+/// stalled, and stays so until the cursor moves. The reader does not wait for a
+/// stalled viewer: the program runs as it would with no viewer, and the viewer
+/// catches up from the replay ring when it comes back.
+#[derive(Default)]
+pub(super) struct AckStall {
+    /// The ack cursor the silent waits were counted at.
+    cursor: u64,
+    silent_waits: u32,
+}
+
+impl AckStall {
+    pub(super) fn is_stalled_at(&self, acked: u64) -> bool {
+        self.silent_waits >= ACK_STALL_WAITS && self.cursor == acked
+    }
+
+    /// Record one wait: the cursor `before` and `after` it, and whether it ran
+    /// to its timeout with a viewer there to ack.
+    pub(super) fn waited(&mut self, before: u64, after: u64, timed_out: bool) {
+        if after != before || !timed_out {
+            self.silent_waits = 0;
+        } else if self.cursor == before {
+            self.silent_waits = self.silent_waits.saturating_add(1);
+        } else {
+            self.silent_waits = 1;
+        }
+        self.cursor = after;
     }
 }
 
