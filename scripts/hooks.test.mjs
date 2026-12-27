@@ -395,6 +395,7 @@ test('missing dependencies are installed before the gate, and not when nothing i
 });
 
 test('the hook run by each shell Git ships: no input skips the gate, any ref line runs it', async () => {
+  assert.ok(gitShells.length > 0, 'No Git Bash or sh found in the default Git for Windows installation');
   const w = await prePushWorld();
   try {
     const head = tip(w.work);
