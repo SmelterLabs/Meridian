@@ -4,9 +4,10 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
+import * as enrollment from "./account-enrollment.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { DEFAULT_ACCOUNT_POLICY, type AccountPolicyDocument } from "./account-types.js";
 import { loadConfig } from "./config.js";
@@ -270,6 +271,77 @@ async function startHarness(opts: {
 }
 
 describe("ProjectChat account switching", () => {
+  it("continues sequential turns on the verified fallback while one primary check is hung", async () => {
+    const h = await startHarness();
+    const policy = await h.accountStore.getPolicy();
+    const claude = policy.policies.find((p) => p.provider === "claude")!;
+    claude.automaticFallback = true;
+    claude.fallbackOrder = ["claude_work"];
+    await h.accountStore.savePolicy(policy, policy.revision);
+    const stream = await h.openStream();
+    let finish!: () => void;
+    const hung = new Promise<void>((resolve) => { finish = resolve; });
+    const check = vi.spyOn(enrollment, "checkAccount").mockReturnValue(hung);
+    try {
+      await stream.nextEvent();
+      await h.accountStore.updateAccountHealth("claude_personal", {
+        state: "temporary_failure", identityVerified: false, checkedAt: new Date().toISOString(),
+      });
+      for (let turn = 0; turn < 2; turn++) {
+        const send = await h.api("/project-chat/send", {
+          method: "POST", body: JSON.stringify({ project: "demo", text: "env", attachments: [] }),
+        });
+        expect(send.status).toBe(200);
+        await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+        expect(h.spawns.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
+      }
+      expect(check).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      check.mockRestore();
+      stream.close();
+    }
+  });
+
+  it.each([
+    ["temporary_failure", true, false, "claudePersonal"],
+    ["login_required", true, false, "claudePersonal"],
+    ["temporary_failure", false, false, "claudeWork"],
+    ["login_required", true, true, "claudeWork"],
+  ] as const)("rechecks a failed primary before routing a turn (%s, recovered %s, provider hold %s)", async (state, recovered, held, home) => {
+    const h = await startHarness();
+    const policy = await h.accountStore.getPolicy();
+    const claude = policy.policies.find((p) => p.provider === "claude")!;
+    claude.automaticFallback = true;
+    claude.fallbackOrder = ["claude_work"];
+    await h.accountStore.savePolicy(policy, policy.revision);
+    const check = vi.spyOn(enrollment, "checkAccount").mockImplementation(async (deps, account) => {
+      await enrollment.verifyAccount({
+        ...deps, probe: async () => recovered
+          ? { state: "ready", identityVerified: true }
+          : { state: "temporary_failure", identityVerified: false },
+      }, account);
+    });
+    const stream = await h.openStream();
+    try {
+      await stream.nextEvent();
+      await h.accountStore.updateAccountHealth("claude_personal", {
+        state, identityVerified: false, checkedAt: new Date(Date.now() - 1000).toISOString(),
+        heldUntil: held ? new Date(Date.now() + 60_000).toISOString() : null,
+      });
+      const send = await h.api("/project-chat/send", {
+        method: "POST", body: JSON.stringify({ project: "demo", text: "env", attachments: [] }),
+      });
+      expect(send.status).toBe(200);
+      await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+      expect(check.mock.calls.map(([, account]) => account.id)).toEqual(held ? [] : ["claude_personal"]);
+      expect(h.spawns.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(h.homes[home]);
+    } finally {
+      check.mockRestore();
+      stream.close();
+    }
+  });
+
   it("uses the first healthy fallback for both chat and terminal defaults and returns to a recovered primary", async () => {
     const h = await startHarness();
     const policy = await h.accountStore.getPolicy();

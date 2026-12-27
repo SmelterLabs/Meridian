@@ -68,6 +68,9 @@ pub fn list() -> Result<Vec<HostProcess>, String> {
 }
 
 #[cfg(windows)]
+pub(crate) use windows_calls::NtQueryInformationProcess;
+
+#[cfg(windows)]
 mod windows_calls {
     use std::ffi::c_void;
     use windows::Win32::Foundation::HANDLE;
@@ -76,7 +79,7 @@ mod windows_calls {
 
     #[link(name = "ntdll")]
     extern "system" {
-        fn NtQueryInformationProcess(
+        pub(crate) fn NtQueryInformationProcess(
             process: *mut c_void,
             class: u32,
             information: *mut c_void,

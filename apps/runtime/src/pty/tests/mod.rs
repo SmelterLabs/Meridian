@@ -9,6 +9,8 @@ mod input;
 mod sessions;
 mod integration;
 mod exit;
+#[cfg(windows)]
+mod job;
 
 struct ChunkReader {
     chunks: std::collections::VecDeque<Vec<u8>>,
@@ -133,6 +135,7 @@ fn insert_meta_session(
                     wait_calls: Arc::new(AtomicUsize::new(0)),
                     killed: Arc::new(AtomicBool::new(false)),
                 }))),
+                job: None,
                 ack_tx,
                 buffer: Arc::new(Mutex::new(Vec::new())),
                 output_bytes: Arc::new(AtomicU64::new(0)),
@@ -388,6 +391,7 @@ fn registered_teardown(sup: &PtySupervisor, id: &str, budget: Duration) -> Close
         id: id.to_string(),
         generation,
         child,
+        job: None,
         attempt,
         deadline: Instant::now() + budget,
     }
