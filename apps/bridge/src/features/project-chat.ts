@@ -24,6 +24,7 @@ export function createProjectChatFeature(
   localTurnGate?: ProjectChatDeps["localTurnGate"],
   localModelCatalog?: ProjectChatDeps["localModelCatalog"],
   snapshotProcesses?: ProjectChatDeps["snapshotProcesses"],
+  retryPrimary?: ProjectChatDeps["retryPrimary"],
 ) {
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const chat = new ProjectChat(config.appDataDir, {
@@ -37,6 +38,7 @@ export function createProjectChatFeature(
     onTaskDiskChanged,
     accountManager: options.accountManager,
     accountBindings: options.accountBindings,
+    retryPrimary,
     modelFleet: options.modelFleet ?? null,
     spawnCli: options.projectChatSpawn,
     cliUse,

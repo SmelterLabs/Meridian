@@ -24,8 +24,8 @@ import { REVIEW_RUNNING_NOTICE } from "../../../shared/review-coverage.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 import { MAX_AUTOMATION_ACTED, type TaskLastTurn } from "./project-chat/store.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
-import { automaticAccountOrder, bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
-import { accountAvailable, type AccountId, type AccountManager, type AccountPolicyDocument, type PublicAccount } from "./account-types.js";
+import { automaticAccountOrder, bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry, type BoundAccountRuntime } from "./account-auth.js";
+import { accountAvailable, accountHeld, type AccountId, type AccountManager, type AccountPolicyDocument, type PublicAccount } from "./account-types.js";
 import { cliChildEnvironment, opencodeHome, passApiKeyEnvironment } from "./child-env.js";
 import { cleanOpencodeTerminalConfig, ensureOpencodeProviders } from "./opencode-terminal-config.js";
 import type { ToolSettingsStore } from "./tool-settings.js";
@@ -350,6 +350,7 @@ export interface ProjectChatDeps {
   readonly sandboxed?: ((provider: ChatProvider, cwd: string, env?: NodeJS.ProcessEnv) => boolean) | undefined;
   readonly accountManager?: AccountManager | undefined;
   readonly accountBindings?: AccountBindingRegistry | undefined;
+  readonly retryPrimary?: ((account: PublicAccount) => Promise<void>) | undefined;
   readonly modelFleet?: ModelFleet | null | undefined;
   readonly quickPlanRunner?: ProcessRunner | undefined;
   readonly quickPlanAcpSpawn?: QuickPlanAcpSpawn | undefined;
@@ -2551,18 +2552,18 @@ export class ProjectChat {
   }
 
   private async resolveAccountEnv(
-    provider: ChatProvider, cwd: string, account?: AccountId,
+    provider: ChatProvider, cwd: string, account?: AccountId, retryPrimary = true,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
-    const resolved = await this.resolveSignedInEnv(provider, cwd, account);
+    const resolved = await this.resolveSignedInEnv(provider, cwd, account, retryPrimary);
     // Keys and tokens are removed from every tool's environment unless the person chose to pass them.
     return this.deps.toolSettings?.get().passApiKeys ? { ...resolved, env: passApiKeyEnvironment(resolved.env) } : resolved;
   }
 
   private async resolveSignedInEnv(
-    provider: ChatProvider, cwd: string, account?: AccountId,
+    provider: ChatProvider, cwd: string, account: AccountId | undefined, retryPrimary: boolean,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
     if (provider === "opencode") return { env: await this.openCodeEnvironmentWithLocalModels(cwd), accountId: undefined };
-    const bound = await this.resolveAccount(provider, account);
+    const bound = await this.resolveAccount(provider, account, retryPrimary);
     if (!bound) return { env: cliChildEnvironment(process.env, provider === "claude"), accountId: undefined };
     const { home, accountId } = bound;
     return { env: probeChildEnvironment(bound.provider, home, process.env, accountId), accountId };
@@ -2600,7 +2601,9 @@ export class ProjectChat {
    *  Accounts (the primary, or the next account in the order when that one cannot serve). Chats, tasks,
    *  plan steps, reviewers and the quick planner all ask here, and no project has a say in it.
    *  `moved` is the account a turn was just moved to by `rollOverAccount`: that one, and no other. */
-  private async resolveAccount(provider: ChatProvider, moved?: AccountId) {
+  private async resolveAccount(
+    provider: ChatProvider, moved?: AccountId, retryPrimary = false,
+  ): Promise<BoundAccountRuntime | undefined> {
     if ((provider !== "claude" && provider !== "codex") || !this.deps.accountManager || !this.deps.accountBindings) {
       return undefined;
     }
@@ -2612,6 +2615,14 @@ export class ProjectChat {
       if (!row) return undefined;
       const accounts = row.automaticFallback && row.fallbackOrder.length
         ? await this.deps.accountManager.getAccounts() : [];
+      const primary = accounts.find((account) => account.id === row.primary);
+      if (retryPrimary && this.deps.retryPrimary && primary && !accountHeld(primary, Date.now()) &&
+          (primary.state === "login_required" || primary.state === "temporary_failure")) {
+        // The poll cooldown must not steer a launch. A failed write leaves the stored choice in force.
+        await this.deps.retryPrimary(primary).catch(() => undefined);
+        // Read current policy and health after the probe or the launch deadline. Never retry twice.
+        return this.resolveAccount(provider);
+      }
       return bindAccountRuntime(launchAccountId(row, accounts, this.deps.accountBindings), this.deps.accountBindings);
     } catch {
       return undefined;
@@ -2802,6 +2813,7 @@ export class ProjectChat {
     const reset = Boolean(opts.reset);
     let settings: ProjectSettings | undefined;
     const parsedTarget = opts.targetModel ? parseProviderModel(opts.targetModel) : null;
+    let checkedProvider: ChatProvider | undefined;
     if (!reset && !opts.account && state.conversation && state.conversation.folder === project.folder &&
         (!parsedTarget || parsedTarget.provider === state.conversation.provider)) {
       // Never interrupt an in-flight turn's driver; otherwise verify the active account for this provider has not changed.
@@ -2811,7 +2823,8 @@ export class ProjectChat {
       }
       const current = state.conversation;
       settings = await this.projectSettings(project.key);
-      const desiredAccount = (await this.resolveAccount(current.provider))?.accountId;
+      checkedProvider = current.provider;
+      const desiredAccount = (await this.resolveAccount(current.provider, undefined, true))?.accountId;
       // Re-read after the await in case a concurrent open() started while policy was being read.
       const concurrentOpening = ((): ProjectState["opening"] => state.opening)();
       if (concurrentOpening) {
@@ -2848,7 +2861,7 @@ export class ProjectChat {
           ?? (saved && models.find((m) => parseProviderModel(m.id)?.provider === saved.provider)?.id) ?? defaultModel;
       if (!reset && opts.targetModel && opts.targetModel !== chosenModel) throw new ProjectChatError(400, "Unknown model.");
       const parsed = parseProviderModel(chosenModel)!;
-      const account = await this.resolveAccountEnv(parsed.provider, project.folder, opts.account);
+      const account = await this.resolveAccountEnv(parsed.provider, project.folder, opts.account, checkedProvider !== parsed.provider);
       const { accountId } = account;
       const effort = resolveEffort(models, chosenModel, opts.effort,
         store.get(exitKey)?.effort ?? projectEffort(defaults, chosenModel, fleet));
