@@ -36,7 +36,7 @@ async function openSocket(port: number, query: Record<string, string>, headers: 
   await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
   const lines = [
     `GET ${LIVE_STREAM_WS_PATH}?${new URLSearchParams(query)} HTTP/1.1`,
-    ...Object.entries({ Host: `127.0.0.1:${port}`, Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13", ...headers })
+    ...Object.entries({ Host: `127.0.0.1:${port}`, Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Key": randomBytes(16).toString("base64"), "Sec-WebSocket-Version": "13", ...headers })
       .map(([name, value]) => `${name}: ${value}`),
     "", "",
   ];

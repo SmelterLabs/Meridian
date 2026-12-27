@@ -1,4 +1,4 @@
-import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import type { IncomingHttpHeaders, IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { Readable, Writable } from "node:stream";
 
@@ -220,12 +220,13 @@ export function createLiveStreamWsHandler(server: Server, options: LiveStreamWsO
     listenForClose(socket, head, res);
 
     // The route sees what a plain GET from the same page would have carried.
-    const inner = Object.assign(Readable.from([]), {
-      method: "GET",
-      url: `${target.pathname}${target.search}`,
-      headers: { ...req.headers, authorization: `Bearer ${clientToken}`, accept: "application/x-ndjson" },
-      socket: req.socket,
-    });
+    const inner = Readable.from([]) as Readable & {
+      method?: string; url?: string; headers?: IncomingHttpHeaders; socket?: Socket;
+    };
+    inner.method = "GET";
+    inner.url = `${target.pathname}${target.search}`;
+    inner.headers = { ...req.headers, authorization: `Bearer ${clientToken}`, accept: "application/x-ndjson" };
+    inner.socket = req.socket;
     options.serve(inner as unknown as IncomingMessage, res as unknown as ServerResponse);
     return true;
   }
