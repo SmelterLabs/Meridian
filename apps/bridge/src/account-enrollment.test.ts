@@ -241,8 +241,7 @@ describe("refreshAccountIdentities", () => {
 
     expect(bindings.rediscover).toHaveBeenCalledOnce();
     expect(probe).toHaveBeenCalledWith(expect.objectContaining({ accountId: "codex_work_1", home: "C:\\safe-work1-home" }));
-    // The checks run side by side, so the order of the two writes is not fixed.
-    expect([...writes].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))).toEqual([
+    expect(writes).toEqual([
       { id: "codex_work_1", state: "ready", identityVerified: true, checkedAt: "2026-09-08T12:10:00.000Z", resetAt: null, heldUntil: null },
     ]);
   });
