@@ -829,8 +829,8 @@ describe("ProjectChat idle driver eviction and session resume", () => {
       const chunks: string[] = [];
       const res = mockStreamRes(chunks);
       await chat.stream(project, res);
-      expect(spawned).toHaveLength(2);
 
+      // Shown at once from the transcript kept in memory, before the CLI is started again.
       const snap = JSON.parse(chunks[0]!) as { type: string; messages: Array<{ role: string; text: string }> };
       expect(snap.type).toBe("snapshot");
       expect(snap.messages.length).toBe(217);
@@ -838,6 +838,15 @@ describe("ProjectChat idle driver eviction and session resume", () => {
         role: "user",
         text: "Very first user message before 215 tools",
       });
+
+      // The CLI then starts behind it. The live conversation is those same 217 messages, so they are not
+      // sent to the stream a second time.
+      for (const until = Date.now() + 5_000; spawned.length < 2 && Date.now() < until;) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(spawned).toHaveLength(2);
+      await new Promise((r) => setTimeout(r, 500));
+      expect(chunks.join("").split("\n").filter(Boolean)).toHaveLength(1);
       res.end();
     } finally {
       await chat.dispose();
