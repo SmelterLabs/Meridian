@@ -246,7 +246,7 @@ describe("refreshAccountIdentities", () => {
     ]);
   });
 
-  it("marks unbound accounts login-required, refreshes stale entries serially, and writes no secret", async () => {
+  it("marks unbound accounts login-required, refreshes stale entries, and writes no secret", async () => {
     const writes: unknown[] = [];
     const manager = {
       getAccounts: vi.fn().mockResolvedValue([
@@ -261,7 +261,8 @@ describe("refreshAccountIdentities", () => {
     await refreshAccountIdentities({ manager, bindings, accountIds: ["claude_personal", "codex_personal"], env: {}, probe, now: new Date("2026-09-08T12:10:00.000Z"), staleAfterMs: 5 * 60_000 });
 
     expect(probe).toHaveBeenCalledOnce();
-    expect(writes).toEqual([
+    // The checks run side by side, so the order of the two writes is not fixed.
+    expect([...writes].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))).toEqual([
       { id: "claude_personal", state: "ready", identityVerified: true, checkedAt: "2026-09-08T12:10:00.000Z", resetAt: null, heldUntil: null },
       { id: "codex_personal", state: "login_required", identityVerified: false, checkedAt: "2026-09-08T12:10:00.000Z", resetAt: null, heldUntil: null },
     ]);

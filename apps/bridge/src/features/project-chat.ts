@@ -24,6 +24,7 @@ export function createProjectChatFeature(
   localTurnGate?: ProjectChatDeps["localTurnGate"],
   localModelCatalog?: ProjectChatDeps["localModelCatalog"],
   snapshotProcesses?: ProjectChatDeps["snapshotProcesses"],
+  retryPrimary?: ProjectChatDeps["retryPrimary"],
 ) {
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const chat = new ProjectChat(config.appDataDir, {
@@ -37,6 +38,7 @@ export function createProjectChatFeature(
     onTaskDiskChanged,
     accountManager: options.accountManager,
     accountBindings: options.accountBindings,
+    retryPrimary,
     modelFleet: options.modelFleet ?? null,
     spawnCli: options.projectChatSpawn,
     cliUse,
@@ -100,7 +102,8 @@ export function createProjectChatFeature(
       if (path === "/project-chat/status") {
         const rawSession = url.searchParams.get("session");
         if (rawSession !== null && !limitedString(rawSession, 64)) throw new ProjectChatError(400, "Invalid session id.");
-        sendJson(res, 200, { ...await chat.projectStatus(root, rawSession ?? undefined) });
+        // The Details panel's read, repeated every few seconds: it never waits for GitHub.
+        sendJson(res, 200, { ...await chat.projectStatus(root, rawSession ?? undefined, { github: "background" }) });
         return true;
       }
       if (path === "/project-chat/context") {

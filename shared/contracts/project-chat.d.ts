@@ -476,6 +476,9 @@ export interface ProjectChatStatus {
     commitFailure?: TaskCommitFailure | null;
     /** The copy is not on the task's branch: where it is instead. */
     offBranch?: TaskOffBranch | null;
+    /** GitHub was still being asked about the task's pull request when this was answered, so what it says of
+     *  the pull request is what was known before: read again shortly. */
+    githubPending?: boolean;
     /** A pull request merged outside Meridian that left commits of this branch out. */
     outsideMerge?: TaskOutsideMerge | null;
     /** Each automation setting as it applies to this task, and which level set it. */

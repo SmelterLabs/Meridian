@@ -612,8 +612,9 @@ the branch tip, or an ancestor of it with at least one commit after the task's b
 | Nothing, or only rows that are not the task's | A stale `outsideMerge` is removed |
 | `gh` did not answer | Nothing changes |
 
-Callers: `projectStatus` (background landing, the read answers `merged` from what it saw),
-`openPr`, the review runner's `beforeReview` hook (throws 409 naming the merged pull request) and the
+Callers: `projectStatus` (background landing; a caller that waits for GitHub answers `merged` from what it
+saw, and the Details panel's read, `github: "background"`, starts the lookup without waiting and shows
+what it found on the next read, from the row), `openPr`, the review runner's `beforeReview` hook (throws 409 naming the merged pull request) and the
 sweeper, which passes its guarded `gh` and counts the lookup against its per-pass cap. A passive read
 skips an unchanged tip for `OUTSIDE_PR_RECHECK_MS` and shares a lookup in flight; a caller with
 `fresh` always asks and never waits behind another. The row is read again after every await: a task that
@@ -625,8 +626,9 @@ started a turn, began merging or got its pull request meanwhile is left alone.
 `undefined` when git did not say (which is never treated as off the branch). `listSessions` sets
 `offBranch` on a row from the status read it already makes for a task with work to act on, skips that
 row's review freshness (its HEAD is not the task's), and takes the commit count again when the branch tip
-differs from the one the count was taken at (`countTips`). `projectStatus` reports `offBranch` and
-writes a fresh count to the row. `openPr` and `TaskReviewRunner.start` refuse with
+differs from the one the count was taken at (`countTips`). `projectStatus` reports `offBranch` (from
+the first line of its one `status --porcelain --branch`, or from `copyBranch` when that line is not one
+it reads with certainty) and writes a fresh count to the row. `openPr` and `TaskReviewRunner.start` refuse with
 `offBranchSentence` from [`shared/task-branch.js`](../shared/task-branch.js), the words the cockpit
 shows. `returnToTaskBranch` (`POST /project-chat/branch/return`) refuses a busy task, a missing branch,
 any `git status --porcelain --untracked-files=all` entry, and on a detached HEAD any commit in

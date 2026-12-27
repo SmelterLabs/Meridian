@@ -65,6 +65,64 @@ describe("McRail roster refresh sequencing (R08)", () => {
     }
   });
 
+  it("profiles land while the accounts read is still waiting on sign-in checks, and the accounts land when it answers", async () => {
+    (globalThis as { window?: EventTarget }).window = new EventTarget();
+    const previousDocument = (globalThis as unknown as { document?: unknown }).document;
+    (globalThis as unknown as { document: { visibilityState: string; addEventListener: () => void; removeEventListener: () => void } }).document = {
+      visibilityState: "visible",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const getProfilesMock = vi.mocked(getProfiles);
+    const loadAccountsMock = vi.mocked(loadAccountOptions);
+    const cleanups: Array<() => void> = [];
+    try {
+      resetLaunchRosterForTesting();
+      const accounts = deferred<Awaited<ReturnType<typeof loadAccountOptions>>>();
+      getProfilesMock.mockReset();
+      getProfilesMock.mockImplementation(async () => ({
+        profiles: [{ id: "grok", label: "Grok", harness: "grok", model: "grok-4.7" }],
+      }) as never);
+      loadAccountsMock.mockImplementationOnce(() => accounts.promise);
+      renderRail();
+      cleanups.push(runEffects());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      rerenderRail();
+      cleanups.push(runEffects());
+      expect(getCachedLaunchRoster().profiles.map((profile) => profile.id)).toEqual(["grok"]);
+      expect(getCachedLaunchRoster().accounts ?? []).toEqual([]);
+      accounts.resolve({
+        accounts: [{ id: "claude_personal", label: "Invented", provider: "claude" }],
+        policy: { policies: [] },
+      } as never);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      rerenderRail();
+      cleanups.push(runEffects());
+      expect(getCachedLaunchRoster().accounts?.map((account) => account.id)).toEqual(["claude_personal"]);
+      expect(getCachedLaunchRoster().profiles.map((profile) => profile.id)).toEqual(["grok"]);
+      // A later accounts poll can hit its deadline before a hung CLI times out.
+      // Its successful sibling still updates the rail without losing the last account.
+      getProfilesMock.mockResolvedValue({
+        profiles: [{ id: "next", label: "Next", harness: "grok", model: "grok-4.7" }],
+      } as never);
+      loadAccountsMock.mockRejectedValue(new DOMException("Read timed out", "TimeoutError"));
+      window.dispatchEvent(new Event("meridian:accounts-changed"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      rerenderRail();
+      cleanups.push(runEffects());
+      expect(getCachedLaunchRoster().profiles.map((profile) => profile.id)).toEqual(["next"]);
+      expect(getCachedLaunchRoster().accounts?.map((account) => account.id)).toEqual(["claude_personal"]);
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
+      delete (globalThis as { window?: EventTarget }).window;
+      (globalThis as unknown as { document?: unknown }).document = previousDocument;
+      getProfilesMock.mockImplementation(async () => ({ profiles: [] }));
+      loadAccountsMock.mockReset();
+      loadAccountsMock.mockImplementation(async () => [] as never);
+      resetLaunchRosterForTesting();
+    }
+  });
+
   it("a failed profiles read preserves cached identities instead of clearing them", async () => {
     (globalThis as { window?: EventTarget }).window = new EventTarget();
     const previousDocument = (globalThis as unknown as { document?: unknown }).document;
