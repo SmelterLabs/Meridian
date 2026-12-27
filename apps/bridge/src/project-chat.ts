@@ -2121,17 +2121,27 @@ export class ProjectChat {
   private async restingSnapshot(
     project: Project, key: string, state: ProjectState, resting: { provider: ChatProvider; reason: CliHoldReason },
   ): Promise<Snapshot> {
+    const shown = this.savedSnapshot(key, state, state.held?.models ?? await this.buildModels());
+    this.rested.set(key, { project, provider: resting.provider });
+    return {
+      ...shown,
+      messages: [...shown.messages.filter(({ id }) => id !== CLI_HOLD_NOTICE_ID), cliHoldNotice(resting.provider, resting.reason)],
+    };
+  }
+
+  /** A chat with no live CLI, as it was saved: its transcript, the model and effort its next start would
+   *  use, and the turn that is waiting, if one is. `resuming`: its CLI is being started, so the context
+   *  reading saved with the session it will resume is shown, as the live conversation will show it. */
+  private savedSnapshot(key: string, state: ProjectState, models: ProjectChatModel[], resuming = false): Snapshot {
     const held = state.held;
     const row = this.loadStore().get(key);
-    const models = held?.models ?? await this.buildModels();
     const model = held?.model ?? offeredModel(models, row?.model) ?? models[0]?.id ?? "";
     const messages: ProjectChatMessage[] = held?.messages
       ?? this.evictedTranscripts.get(key)?.messages
       ?? this.chatStore.getMessages(key).map(({ imageOrder: _order, ...message }) => message);
-    this.rested.set(key, { project, provider: resting.provider });
     return {
       type: "snapshot",
-      messages: [...messages.filter(({ id }) => id !== CLI_HOLD_NOTICE_ID), cliHoldNotice(resting.provider, resting.reason)],
+      messages,
       models,
       model,
       effort: held ? held.effort : resolveEffort(models, model, undefined, row?.effort),
@@ -2139,8 +2149,37 @@ export class ProjectChat {
       interrupting: state.turn?.interrupting ?? false,
       permission: null,
       ...(row?.earlier?.length ? { earlier: [...row.earlier] } : {}),
-      context: null,
+      context: (resuming && row?.sessionId ? row.context : undefined) ?? null,
     };
+  }
+
+  /** The models to show a saved chat with while its CLI starts behind it, or undefined when the chat must
+   *  wait for its CLI as before. Only a chat that is doing nothing, that has been saved, and whose CLI has
+   *  to be started and has to resume its session before `open()` returns: Claude Code's process starts
+   *  with the first message, so opening a Claude chat never waited. A saved model that is no longer
+   *  offered is left to `open()`, which picks its successor. */
+  private async startsBehind(key: string, state: ProjectState): Promise<ProjectChatModel[] | undefined> {
+    const idle = () => !state.conversation && !state.turn && !state.editing && !state.held && !this.closing.has(key);
+    const row = this.loadStore().get(key);
+    // Decided from the saved row before anything is awaited, so a Claude chat's open does no more than it did.
+    const savedProvider = row && (parseProviderModel(row.model ?? "")?.provider ?? row.provider);
+    if (!savedProvider || savedProvider === "claude" || !idle()) return undefined;
+    const models = await this.buildModels();
+    const model = offeredModel(models, this.loadStore().get(key)?.model);
+    const provider = model ? parseProviderModel(model)?.provider : undefined;
+    return provider && provider !== "claude" && idle() && !this.disposed ? models : undefined;
+  }
+
+  /** Starts the CLI of a chat that is already on screen as it was saved. `open()` publishes the live
+   *  conversation when the CLI is up. One that cannot start is said in the conversation, with what the CLI
+   *  said: the chat stays as shown, and its next message, or Reconnect, starts the CLI again. */
+  private openBehind(project: Project, state: ProjectState): void {
+    void this.open(project, state).catch((error: unknown) => {
+      // A turn that was waiting for this start reports the failure itself; a wait for a CLI update that
+      // was stopped, or a Bridge that is stopping, is not a CLI that failed to start.
+      if (this.disposed || state.turn || error instanceof CliHoldAbortedError) return;
+      publish(state, { type: "error", message: error instanceof ProjectChatError ? error.message : UNAVAILABLE });
+    });
   }
 
   /** Closes the CLI of a chat whose turn is about to start while that CLI is held for an update, the way an
@@ -2958,7 +2997,11 @@ export class ProjectChat {
     // line saying so: opening it must not wait for the update, and must not start the CLI under it.
     const streamKey = storeKey(project.key, project.session);
     const resting = !merged && !draft && !state.conversation ? this.heldProvider(streamKey) : undefined;
-    if (!merged && !draft && !resting) await this.open(project, state);
+    // A saved chat whose CLI must be started and resume its session is shown as it was saved, and its CLI
+    // starts behind it: reading a task does not wait for a process. Reconnect waits for the CLI, as does
+    // every chat this does not cover, so a start that fails there is still the answer to the request.
+    const behind = !merged && !draft && !resting && !opts.recover ? await this.startsBehind(streamKey, state) : undefined;
+    if (!merged && !draft && !resting && !behind) await this.open(project, state);
     if (res.destroyed || this.disposed) return;
     if (state.streams.size >= MAX_STREAMS) throw new ProjectChatError(429, "Too many project chat streams.");
     res.writeHead(200, {
@@ -2982,7 +3025,7 @@ export class ProjectChat {
     const rested = resting ? await this.restingSnapshot(project, streamKey, state, resting) : undefined;
     const models = passive ? await this.buildModels() : [];
     const passiveModel = offeredModel(models, passive?.model) ?? models[0]?.id ?? "";
-    const shown: Snapshot = rested ?? (passive ? {
+    const shown: Snapshot = rested ?? (behind && !state.conversation ? this.savedSnapshot(streamKey, state, behind, true) : undefined) ?? (passive ? {
       type: "snapshot",
       messages: merged
         ? this.chatStore.getMessages(storeKey(project.key, project.session)).map(({ imageOrder: _order, ...message }) => message)
@@ -2997,6 +3040,8 @@ export class ProjectChat {
       context: null,
     } : snapshot(state));
     res.write(JSON.stringify(shown) + "\n");
+    // After the saved conversation is written, so nothing the start publishes can come before it.
+    if (behind && !state.conversation) this.openBehind(project, state);
     // The hold may have ended while the resting view was being put together.
     if (resting && !this.cliUse.held(resting.provider)) this.reopenRested(resting.provider);
     if (opts.localModels) this.localModelStreams.add(res);

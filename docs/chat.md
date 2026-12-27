@@ -146,6 +146,21 @@ messages. Idle eviction keeps that live transcript in `evictedTranscripts` (boun
 NDJSON with `TCP_NODELAY`, `flushHeaders()`, and a blank-line keep-alive every 5 s that is skipped while
 earlier data is queued. Each stream begins with a full snapshot, so reconnecting the reader does not require resubmitting a message.
 
+**A saved chat is shown before its CLI is up.** Codex and the ACP CLIs must be started, shake hands and
+resume their session before `open()` returns; Claude Code's process starts with the first message. So when a
+chat that has been saved, is doing nothing (no turn, no model change, no close) and has no live CLI is
+opened on one of the former, `stream()` writes the conversation as it was saved (`savedSnapshot`: the
+transcript, the model and effort the start will use, the context reading saved with the session it will
+resume) and only then starts the CLI (`openBehind`). `open()` publishes the live snapshot to the same stream
+when the CLI is up, so the chat becomes live in place; a message sent meanwhile waits on the same start. A
+start that fails is published as an `error` event carrying what the CLI said, the chat stays as shown, and
+its next message or Reconnect starts the CLI again; a turn that was waiting on the start reports the
+failure itself, so it is said once. Everything else waits for `open()` as before, and a failure there is
+the response to the request: a chat never saved, a saved model that is no longer offered (`open()` picks its
+successor), a chat with a turn or an edit under way, and Reconnect (`recover=1`). Reason: reading a task
+must not cost a process start and a session resume, which take from a fraction of a second to several
+seconds and never end for a CLI that hangs.
+
 A Project Chat's snapshot also carries `earlier`, the list of its earlier sessions (§5.4), when it has any;
 `GET /project-chat/earlier?project[&session]&id` returns `{ ok, messages }` for one of them.
 
@@ -1128,6 +1143,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Idle prune | [`project-chat-prune.test.ts`](../apps/bridge/src/project-chat-prune.test.ts) |
 | Orphaned tool rows | [`project-chat-recovery.test.ts`](../apps/bridge/src/project-chat-recovery.test.ts) |
 | Context reading: stream, save, restart, replaced session | [`project-chat-context.test.ts`](../apps/bridge/src/project-chat-context.test.ts); per-CLI extraction in [`usage/context-usage.test.ts`](../apps/bridge/src/usage/context-usage.test.ts) and [`project-chat/cli-drivers-context.test.ts`](../apps/bridge/src/project-chat/cli-drivers-context.test.ts) |
+| Opening a saved chat before its CLI is up: what is shown, going live in place, a message sent at once, Stop and mid-turn messages, a CLI that exits or never answers, ten chats at once, the idle limits, a running turn, Claude unchanged | [`project-chat-open-behind.test.ts`](../apps/bridge/src/project-chat-open-behind.test.ts); an account changed meanwhile in [`project-chat-accounts.test.ts`](../apps/bridge/src/project-chat-accounts.test.ts); measured by [`scripts/bench-chat-open.mjs`](../scripts/bench-chat-open.mjs) |
 | Refused resume, Reconnect | [`project-chat-resume-recovery.test.ts`](../apps/bridge/src/project-chat-resume-recovery.test.ts) |
 | Resume after a Bridge restart | [`project-chat-restart-resume.test.ts`](../apps/bridge/src/project-chat-restart-resume.test.ts) |
 | List order | [`project-chat-turn-order.test.ts`](../apps/bridge/src/project-chat-turn-order.test.ts) |

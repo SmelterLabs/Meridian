@@ -353,8 +353,11 @@ it("applies ACP levels on new and loaded sessions and never publishes a refused 
     await chat.edit(project, grok, "low");
     await expect(chat.edit(project, grok, "xhigh")).rejects.toThrow();
     expect((await latestSnapshot()).effort).toBe("low");
-    expect(calls.some((c) => c.method === "session/load")).toBe(true);
-    expect(calls.at(-1)?.params).toMatchObject({ configId: "reasoning_effort", value: "low" });
+    // The saved chat is shown at once; its CLI loads the session and is given the saved level behind it.
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.method === "session/load")).toBe(true);
+      expect(calls.at(-1)?.params).toMatchObject({ configId: "reasoning_effort", value: "low" });
+    });
     await chat.edit(project, "antigravity:gemini-4-neon-high");
     expect(calls.at(-1)?.params.modelId).toBe("gemini-4-neon-high");
     expect((await latestSnapshot()).effort).toBe("high");
@@ -2181,7 +2184,8 @@ describe("Clear chat in a Project Chat", () => {
       await chat.dispose();
       chat = new ProjectChat(data, { spawnCli });
       const reopened = lastSnapshot(await open(chat));
-      expect(seen.loaded.at(-1)).toBe("cli-session-2");
+      // The saved conversation is shown at once; the CLI resumes the session behind it.
+      await vi.waitFor(() => expect(seen.loaded.at(-1)).toBe("cli-session-2"));
       expect(reopened.type === "snapshot" && reopened.earlier).toEqual([earlier]);
       expect(reopened.type === "snapshot" && userTexts(reopened.messages)).toEqual(["third", "fourth"]);
       expect(userTexts(chat.earlierSession("alpha", undefined, earlier!.id))).toEqual(["first", "second"]);

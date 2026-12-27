@@ -576,6 +576,53 @@ describe("ProjectChat account switching", () => {
     }
   });
 
+  it("starts a saved Codex chat's CLI on the newly selected account behind its saved conversation, with the notice and the handoff brief", async () => {
+    const h = await startHarness({
+      initialStore: {
+        demo: {
+          provider: "codex",
+          model: "codex:gpt-6.3-astra",
+          accountId: "codex_personal",
+          sessionId: "thread-on-personal",
+          messages: [
+            { id: "u1", role: "user", text: "Earlier question" },
+            { id: "a1", role: "assistant", text: "Earlier answer" },
+          ],
+        },
+      },
+    });
+    await h.switchPrimary("codex", "codex_work_1");
+
+    const stream = await h.openStream();
+    try {
+      // Shown as it was saved, before any CLI is chosen or started.
+      const saved = await stream.nextEvent();
+      expect(saved.type === "snapshot" && saved.messages.map(({ text }) => text)).toEqual(["Earlier question", "Earlier answer"]);
+      // The CLI then starts on the selected account, as a new session: the other account's thread is not asked for.
+      const live = (await stream.waitFor((e) => e.type === "snapshot")).at(-1);
+      expect(live!.type === "snapshot" && live!.messages.at(-1)!.text)
+        .toMatch(/^Switched account from .+ to .+\. Starting a new CLI session with a handoff brief\.$/);
+      expect(h.spawns).toHaveLength(1);
+      expect(h.spawns[0]!.env.CODEX_HOME).toBe(h.homes.codexWork1);
+      expect(h.spawns[0]!.resumeId).toBeUndefined();
+
+      const sendRes = await h.api("/project-chat/send", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", text: "[fake:echo-prompt] next question", attachments: [] }),
+      });
+      expect(sendRes.status).toBe(200);
+      const events = await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+      const reply = events.filter((e) => e.type === "message" && e.message.role === "assistant").at(-1);
+      const text = reply && reply.type === "message" ? reply.message.text : "";
+      expect(text).toContain(`HOME=${h.homes.codexWork1}`);
+      expect(text).toContain("Continuing this conversation in a new CLI session. Prior messages:");
+      expect(text).toContain("Earlier answer");
+      expect(h.spawns).toHaveLength(1);
+    } finally {
+      stream.close();
+    }
+  });
+
   it("moves an open task to the new primary on normal send, model change, and plan Retry step with handoff brief and notice", async () => {
     const h = await startHarness({ gitInit: true });
 
