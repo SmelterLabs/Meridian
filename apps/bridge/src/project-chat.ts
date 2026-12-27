@@ -80,7 +80,7 @@ import {
   summarizeMessages, type PersistedMessage, type PersistedSessionMeta, type RestartResume,
 } from "./project-chat/store.js";
 import {
-  branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
+  branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, countCommitsInRange, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, isFolderInUse, NO_HOOKS, originHasBranchTip, isMergeConflict, mergePlanStepBranch, mergePullRequest,
   openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
@@ -270,6 +270,40 @@ function outsideMergeOf(row: PersistedProject): TaskOutsideMerge | undefined {
 
 /** How long a passive read trusts the last GitHub lookup of an unchanged branch tip. */
 const OUTSIDE_PR_RECHECK_MS = 120_000;
+/** How often, at most, the Details panel's status read has GitHub asked for an open pull request's state. */
+const PR_STATE_RECHECK_MS = 5_000;
+/** How long what a status read worked out from commits is used before git is asked again. The answers follow
+ *  from the commits, but how git prints them also follows from its settings (`KEPT_GIT_ANSWER_MAX_AGE_MS` in
+ *  the technical guide lists them), which no read can watch without a git process of its own. */
+export const KEPT_GIT_ANSWER_MAX_AGE_MS = 60_000;
+const COMMIT_ID = /^[0-9a-f]{40,64}$/;
+
+/** See `ProjectChat.statusDerived`. `stamp` names every commit and name the rest was worked out from. */
+interface StatusDerived {
+  stamp: string;
+  /** When it was worked out. */
+  at: number;
+  count: number | undefined;
+  commits: Array<{ sha: string; subject: string }>;
+  changedFiles: Array<{ status: string; path: string }>;
+  behind: number | undefined;
+}
+
+/** What one `git status --porcelain --branch` says: the branch the folder is on (null on a detached HEAD)
+ *  and the lines `git status --porcelain` would have printed. Null when the first line is not one this reads
+ *  with certainty (no commit yet, a HEAD that names something other than a branch): the caller then asks git
+ *  the longer way. */
+export function readBranchStatus(stdout: string): { on: string | null; raw: string } | null {
+  if (!stdout.startsWith("## ")) return null;
+  const end = stdout.indexOf("\n");
+  const first = (end < 0 ? stdout : stdout.slice(0, end)).replace(/\r$/, "").slice(3);
+  const raw = end < 0 ? "" : stdout.slice(end + 1);
+  if (first === "HEAD (no branch)") return { on: null, raw };
+  // A branch name holds no space and no "..": what follows either is the upstream and how far apart they are.
+  const name = first.split("...")[0]!;
+  if (!name || name.includes(" ") || name.startsWith("refs/")) return null;
+  return { on: name, raw };
+}
 
 /** What GitHub holds for a task's branch that the task's row does not: nothing; a pull request to adopt as
  *  the task's own; one that merged with the branch as it is (the task is landed through the usual path);
@@ -1210,11 +1244,19 @@ export class ProjectChat {
    *  about, keyed by storeKey. A passive read (opening or refreshing a task) does not ask again for the same
    *  tip within `OUTSIDE_PR_RECHECK_MS`; a click (review, open, ship) and the sweep always ask. */
   private readonly outsidePrChecks = new Map<string, { tip: string; at: number }>();
-  /** Lookups in flight, so a status read and a click on the same task share one `gh` call. */
-  private readonly outsidePrLookups = new Map<string, Promise<OutsidePullRequest>>();
+  /** Passive reads share both stages. Details waits only for local eligibility before scheduling quick polls. */
+  private readonly outsidePrLookups = new Map<string, { canAsk: Promise<boolean>; lookup: Promise<OutsidePullRequest> }>();
   /** The branch tip each task's saved commit count was last taken at, keyed by storeKey: a tip that moved
    *  outside a turn (a commit made by hand, a branch reset) makes the saved count stale. */
   private readonly countTips = new Map<string, string>();
+  /** What a status read works out from commits alone (the count, the commit list, the changed files and how
+   *  far the base has moved on), kept per task while none of the commits it was worked out from has moved. */
+  private readonly statusDerived = new Map<string, StatusDerived>();
+  /** Open pull requests whose state GitHub is being asked for behind a status read, and when each was last
+   *  answered: the Details panel never waits for GitHub, and asks it at most every `PR_STATE_RECHECK_MS`. */
+  private readonly prStateReads = new Map<string, { reading: boolean; at: number }>();
+  /** A close or merge made outside Meridian that such a read found, shown by the reads after it. */
+  private readonly prObserved = new Map<string, TaskPullRequest>();
   /** Streams opened with `planSteps=1`: the only ones sent plan step events. */
   private readonly planStepStreams = new WeakSet<ServerResponse>();
   /** Streams opened with `localModels=1`: the only ones sent local model progress. */
@@ -3785,6 +3827,11 @@ export class ProjectChat {
               };
               changed = true;
             }
+            if (opened || pushedOpen) {
+              // A reply still on its way describes the previous pull request or the head before the push.
+              this.prStateReads.delete(key);
+              this.prObserved.delete(key);
+            }
             if (row && opened) {
               row.pr = opened.state === "merged" ? withMergeTime(opened, row.pr) : opened;
               if (mergedPr) mergedPr = row.pr;
@@ -4894,9 +4941,7 @@ export class ProjectChat {
   private async taskCommitCount({ base, branch, folder }: PersistedProject & TaskPlace): Promise<number | undefined> {
     if (!base) return;
     const git = this.deps.git ?? runGit;
-    const ahead = await git(["rev-list", "--count", `${base}..refs/heads/${branch}`], folder).catch(() => null);
-    const value = ahead?.code === 0 ? ahead.stdout.trim() : "";
-    if (/^\d+$/.test(value) && Number.isSafeInteger(Number(value))) return Number(value);
+    return countCommitsInRange(folder, `${base}..refs/heads/${branch}`, git).catch(() => undefined);
   }
 
   /** Older rows can have lost the author too. Only trust an unambiguous matching step log. */
@@ -5075,16 +5120,27 @@ export class ProjectChat {
    *  commits, changed files, PR, and working-tree status. It changes nothing in the project or the copy. It
    *  does bring the task's row up to date with what it reads: the commit count, an open pull request's
    *  mergeability, and a pull request opened or merged outside Meridian (`adoptOutsidePullRequest`). */
-  async projectStatus(project: { key: string; folder: string }, session?: string): Promise<ProjectChatStatus> {
+  async projectStatus(
+    project: { key: string; folder: string }, session?: string,
+    /** `github: "background"` is the Details panel's read, which repeats every few seconds: it answers from
+     *  what the task's row holds and has GitHub asked behind it, so a slow GitHub never holds the panel. Any
+     *  other caller waits for GitHub's answer in the read, because it may act on it. */
+    opts: { github?: "wait" | "background" } = {},
+  ): Promise<ProjectChatStatus> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     const git = this.deps.git ?? runGit;
     const store = this.loadStore();
+    const background = opts.github === "background";
 
-    // 1. Project folder status (tolerates non-git folders cleanly).
-    const branchRes = await git(["symbolic-ref", "--short", "-q", "HEAD"], project.folder);
-    const projectBranch = branchRes.code === 0 ? branchRes.stdout.trim() || null : null;
-    const statusRes = await git(["status", "--porcelain", "--untracked-files=normal"], project.folder, 30_000);
-    const allUncommitted = statusRes.code === 0 ? statusRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+    // 1. Project folder status (tolerates non-git folders cleanly). Both are asked at once and read where
+    // they are needed, so the task's own reads below do not wait behind them.
+    const projectBranchRead = git(["symbolic-ref", "--short", "-q", "HEAD"], project.folder)
+      .then((res) => (res.code === 0 ? res.stdout.trim() || null : null));
+    const projectStatusRead = git(["status", "--porcelain", "--untracked-files=normal"], project.folder, 30_000)
+      .then((res) => (res.code === 0 ? res.stdout.split(/\r?\n/).filter(Boolean) : []));
+    // Neither is left unhandled if the task's part below throws first.
+    projectBranchRead.catch(() => {});
+    projectStatusRead.catch(() => {});
 
     // 2. Stray folders under `<taskHome>/<projectKey>` that no active task row owns.
     const ownedFolders = new Set<string>();
@@ -5119,10 +5175,32 @@ export class ProjectChat {
         // A task with commits and no pull request of its own may have had one opened or merged outside
         // Meridian. Asked alongside the git reads below; a merge is landed in the background, so this read
         // answers "merged" without waiting for the copy to be removed.
-        const outside = copyExists
-          ? this.adoptOutsidePullRequest(project.key, session, { background: true }).catch((): OutsidePullRequest => ({ found: "unknown" }))
-          : undefined;
-        if (copyExists) {
+        // The short way first: two git processes for the copy, and the rest from what was worked out for the
+        // same commits before. Anything it cannot read with certainty leaves the longer way below to answer.
+        const glance = copyExists
+          ? await this.copyAtAGlance(key, row, row.pr?.base || row.baseBranch || await projectBranchRead || "main").catch(() => null)
+          : null;
+        const outside = !copyExists || (background && glance?.derived.count === 0) ? undefined
+          // The lookup would find it has asked about this tip lately, after a git process of its own.
+          : glance && this.outsidePrAskedLately(key, glance.tip) ? undefined
+          : this.adoptOutsidePullRequest(project.key, session, {
+            background: true, ...(background && glance ? { glance } : {}),
+          }).catch((): OutsidePullRequest => ({ found: "unknown" }));
+        if (glance) {
+          ({ offBranch, headSha, rawCopyStatus } = glance);
+          const { derived } = glance;
+          if (!this.projects.get(key)?.turn && !this.merging.has(key)) {
+            const current = store.get(key);
+            if (derived.count !== undefined && current && !current.landed && current.commits !== derived.count) {
+              current.commits = derived.count;
+              this.trySave();
+            }
+          }
+          commits.push(...derived.commits);
+          changedFiles.push(...derived.changedFiles);
+          taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
+          if (!rawCopyStatus.trim() && row.lastCommitFailure && !this.projects.get(key)?.turn) this.clearCommitFailure(key);
+        } else if (copyExists) {
           offBranch = await this.offTaskBranch(row);
           // The count the list, the cards and the recommendation read is the branch's own, taken again here.
           if (!this.projects.get(key)?.turn && !this.merging.has(key)) {
@@ -5163,38 +5241,34 @@ export class ProjectChat {
         // An open pull request's mergeability is GitHub's: asked here, and kept on the row so the task list
         // shows it too. Not while a turn runs, which may be resolving it; UNKNOWN cannot certify a mergeable head.
         if (!row.landed && row.pr?.state === "open" && !this.projects.get(key)?.turn) {
-          const url = row.pr.url;
-          // The checks come with the same question: the recommendation never advises a merge over a known failure.
-          const seen = await pullRequestState(row.root, url, this.deps.gh, { checks: true });
-          // Report an external close or merge to the open inspector without initiating cleanup.
-          if (seen && seen.state !== "open" && seen.number === row.pr?.number) {
-            const { checks: _checks, ...closed } = seen;
-            observedPr = closed;
-          }
-          if (row.pr?.url === url && !seen && row.pr.mergeableHead) {
-            this.markPullRequest(key, { conflicted: Boolean(row.pr.conflicted), mergeError: row.pr.mergeError });
-          }
-          if (row.pr?.url === url && seen?.state === "open" && seen.number === row.pr.number) {
-            const unknown = seen.mergeable !== "CONFLICTING" && seen.mergeable !== "MERGEABLE";
-            this.markPullRequest(key, {
-              conflicted: unknown ? Boolean(row.pr.conflicted) : seen.mergeable === "CONFLICTING",
-              mergeableHead: seen.mergeable === "MERGEABLE" ? seen.headSha : undefined,
-              headSha: seen.headSha || undefined,
-              mergeError: unknown || !row.pr.conflicted ? row.pr.mergeError : undefined,
-              checks: seen.checks,
-            });
+          if (!background) {
+            observedPr = await this.readPullRequestState(key, row);
+          } else {
+            // Answered from what the last such read left; GitHub is asked again behind this one.
+            const known = this.prObserved.get(key);
+            if (known?.number === row.pr.number) observedPr = known;
+            const last = this.prStateReads.get(key);
+            if (!last?.reading && Date.now() - (last?.at ?? 0) >= PR_STATE_RECHECK_MS) {
+              const read = { reading: true, at: 0 };
+              this.prStateReads.set(key, read);
+              void this.readPullRequestState(key, row, read).catch(() => null)
+                .finally(() => { read.reading = false; read.at = Date.now(); });
+            }
           }
         }
-        const seenOutside = await outside;
+        // Only local git checks can hold the panel. A missing origin can be added without moving the tip,
+        // so check again on the next normal read instead of caching it as a GitHub answer.
+        const outsidePending = background && outside && await this.outsidePrLookups.get(key)?.canAsk;
+        const seenOutside = background ? undefined : await outside;
         if (seenOutside?.found === "merged") observedPr = withMergeTime(seenOutside.pr, undefined);
         const now = store.get(key) ?? row;
         const activeTurn = this.projects.get(key)?.turn;
-        const base = now.pr?.base || now.baseBranch || projectBranch || "main";
+        const base = now.pr?.base || now.baseBranch || await projectBranchRead || "main";
         const unmergedFiles = rawCopyStatus ? parseUnmergedPaths(rawCopyStatus) : [];
         let behindCount: number | undefined;
         let conflictingFiles: string[] | undefined;
         if (copyExists) {
-          behindCount = await branchBehindCount(row.folder, base, git);
+          behindCount = glance && glance.base === base ? glance.derived.behind : await branchBehindCount(row.folder, base, git);
           if (now.pr?.conflicted || unmergedFiles.length > 0 || activeTurn?.resolvingConflicts) {
             conflictingFiles = await detectConflictingFiles(row.folder, base, git, rawCopyStatus);
           }
@@ -5229,23 +5303,134 @@ export class ProjectChat {
           ...(now.cleanupError ? { cleanupError: now.cleanupError } : {}),
           ...(now.lastCommitFailure && !isTaskMerged(now) ? { commitFailure: now.lastCommitFailure } : {}),
           ...(offBranch && !isTaskMerged(now) && seenOutside?.found !== "merged" ? { offBranch } : {}),
+          // GitHub is still being asked behind this read: the panel reads again shortly for its answer.
+          ...(background && (this.prStateReads.get(key)?.reading || (outsidePending && this.outsidePrLookups.has(key))) ? { githubPending: true } : {}),
           ...(outsideMergeOf(now) ? { outsideMerge: outsideMergeOf(now)! } : {}),
           ...this.taskAutomation(now, await this.projectSettings(project.key).catch(() => null)),
         };
       }
     }
 
+    const allUncommitted = await projectStatusRead;
     return {
       project: {
         key: project.key,
         folder: project.folder,
-        branch: projectBranch,
+        branch: await projectBranchRead,
         uncommitted: allUncommitted.slice(0, 40),
         uncommittedCount: allUncommitted.length,
         leftBehind,
       },
       task: taskDetail,
     };
+  }
+
+  /** Whether the outside-pull-request lookup has asked about this branch tip within its own interval and has
+   *  no question still out, in which case it would answer "unknown" without asking again
+   *  (`adoptOutsidePullRequest`). */
+  private outsidePrAskedLately(key: string, tip: string): boolean {
+    const last = this.outsidePrChecks.get(key);
+    return !this.outsidePrLookups.has(key) && last?.tip === tip && Date.now() - last.at < OUTSIDE_PR_RECHECK_MS;
+  }
+
+  /**
+   * A status read's view of a task's copy from two git processes run together: one `status` that also names
+   * the branch, and one `rev-parse` for HEAD, the task branch's tip and `origin`'s base. What follows from
+   * commits alone is worked out once per set of commits (`statusDerived`) and is asked for again the moment
+   * any of them moves, so a new commit, a branch change or a fetch shows on the next read; the files with
+   * unsaved changes are read every time. Null when anything is not read with certainty: `projectStatus`
+   * then asks git one question at a time, as it always did.
+   */
+  private async copyAtAGlance(key: string, row: PersistedProject & TaskPlace, base: string): Promise<{
+    base: string; tip: string; headSha: string; offBranch: TaskOffBranch | null; rawCopyStatus: string; derived: StatusDerived;
+  } | null> {
+    const git = this.deps.git ?? runGit;
+    const [status, ids] = await Promise.all([
+      git(["status", "--porcelain", "--branch", "--untracked-files=normal"], row.folder, 30_000),
+      git(["rev-parse", "HEAD^{commit}", `refs/heads/${row.branch}^{commit}`, `refs/remotes/origin/${base}^{commit}`], row.folder),
+    ]);
+    const read = status.code === 0 ? readBranchStatus(status.stdout) : null;
+    // `rev-parse` stops at the first name it cannot resolve, having printed the ones before it: a base that
+    // `origin` does not have still leaves HEAD and the tip.
+    const [headSha = "", tip = "", originBase = ""] = ids.stdout.split(/\r?\n/).map((line) => line.trim());
+    if (!read || !COMMIT_ID.test(headSha) || !COMMIT_ID.test(tip)) return null;
+    const behindKnown = COMMIT_ID.test(originBase);
+    const stamp = [row.base ?? "", row.branch, base, headSha, tip, behindKnown ? originBase : ""].join("\u0000");
+    let derived = this.statusDerived.get(key);
+    if (derived?.stamp !== stamp || Date.now() - derived.at >= KEPT_GIT_ANSWER_MAX_AGE_MS) {
+      // A commit or fetch can move the refs after rev-parse. Use the stamp's ids for every kept answer.
+      const range = `${row.base}..${tip}`;
+      const [count, logRes, diffRes, behind] = await Promise.all([
+        row.base ? countCommitsInRange(row.folder, range, git).catch(() => undefined) : undefined,
+        row.base ? git(["log", "--max-count=20", "--format=%h%x00%s", range], row.folder) : null,
+        row.base ? git(["diff", "--name-status", range], row.folder) : null,
+        // Without the commit there is nothing to count: the same "unknown" git would give.
+        behindKnown ? countCommitsInRange(row.folder, `${headSha}..${originBase}`, git, 30_000) : undefined,
+      ]);
+      derived = { stamp, at: Date.now(), count, commits: [], changedFiles: [], behind };
+      if (logRes?.code === 0) {
+        for (const line of logRes.stdout.split(/\r?\n/).filter(Boolean)) {
+          const sepIdx = line.indexOf("\0");
+          if (sepIdx > 0) derived.commits.push({ sha: line.slice(0, sepIdx), subject: line.slice(sepIdx + 1) });
+        }
+      }
+      if (diffRes?.code === 0) {
+        for (const line of diffRes.stdout.split(/\r?\n/).filter(Boolean).slice(0, 60)) {
+          const [st = "M", ...rest] = line.split("\t");
+          const filePath = rest.join(" → ");
+          if (filePath) derived.changedFiles.push({ status: st.slice(0, 1), path: filePath });
+        }
+      }
+      // Kept only when the range starts at a commit, which no later change can move, and every question was
+      // answered: anything else is asked again on the next read.
+      const kept = (!row.base || (COMMIT_ID.test(row.base) && count !== undefined && logRes?.code === 0 && diffRes?.code === 0))
+        && (!behindKnown || behind !== undefined);
+      if (kept) {
+        this.statusDerived.delete(key);
+        if (this.statusDerived.size >= 256) this.statusDerived.delete(this.statusDerived.keys().next().value!);
+        this.statusDerived.set(key, derived);
+      } else {
+        this.statusDerived.delete(key);
+      }
+    }
+    return {
+      base, tip, headSha, rawCopyStatus: read.raw, derived,
+      offBranch: read.on === row.branch ? null : { on: read.on },
+    };
+  }
+
+  /** Asks GitHub for an open pull request's state and keeps its mergeability on the task's row, so the task
+   *  list shows it too. Answers with a close or merge made outside Meridian, which is reported to the open
+   *  inspector without initiating cleanup; null otherwise. UNKNOWN cannot certify a mergeable head. */
+  private async readPullRequestState(key: string, row: PersistedProject & TaskPlace, backgroundRead?: { reading: boolean; at: number }): Promise<TaskPullRequest | null> {
+    if (!row.pr) return null;
+    const url = row.pr.url;
+    // An acting caller asks for itself. An earlier panel request must not overwrite its newer checks.
+    if (!backgroundRead && this.prStateReads.get(key)?.reading) this.prStateReads.delete(key);
+    const seen = await pullRequestState(row.root, url, this.deps.gh, { checks: true });
+    if (this.disposed || (backgroundRead && this.prStateReads.get(key) !== backgroundRead)) return null;
+    let observed: TaskPullRequest | null = null;
+    if (seen && seen.state !== "open" && seen.number === row.pr?.number) {
+      const { checks: _checks, ...closed } = seen;
+      observed = closed;
+    }
+    if (row.pr?.url === url && !seen && row.pr.mergeableHead) {
+      this.markPullRequest(key, { conflicted: Boolean(row.pr.conflicted), mergeError: row.pr.mergeError });
+    }
+    if (row.pr?.url === url && seen?.state === "open" && seen.number === row.pr.number) {
+      const unknown = seen.mergeable !== "CONFLICTING" && seen.mergeable !== "MERGEABLE";
+      this.markPullRequest(key, {
+        conflicted: unknown ? Boolean(row.pr.conflicted) : seen.mergeable === "CONFLICTING",
+        mergeableHead: seen.mergeable === "MERGEABLE" ? seen.headSha : undefined,
+        headSha: seen.headSha || undefined,
+        mergeError: unknown || !row.pr.conflicted ? row.pr.mergeError : undefined,
+        checks: seen.checks,
+      });
+    }
+    // An unanswered GitHub leaves what was last seen as it is.
+    if (observed) this.prObserved.set(key, observed);
+    else if (seen) this.prObserved.delete(key);
+    return observed;
   }
 
   /** Runs `fn` inside a per-project FIFO chain so same-project PR merges and post-merge cleanup
@@ -5530,7 +5715,10 @@ export class ProjectChat {
   async adoptOutsidePullRequest(
     projectKey: string,
     sessionId: string,
-    opts: { fresh?: boolean; background?: boolean; gh?: GitRunner; extraHeld?: (folder: string) => boolean } = {},
+    opts: {
+      fresh?: boolean; background?: boolean; gh?: GitRunner; extraHeld?: (folder: string) => boolean;
+      glance?: { tip: string; derived: StatusDerived };
+    } = {},
   ): Promise<OutsidePullRequest> {
     if (this.disposed || !sessionId || sessionId === MAIN_SESSION) return { found: "unknown" };
     const key = storeKey(projectKey, sessionId);
@@ -5546,17 +5734,23 @@ export class ProjectChat {
     // Passive reads of one task share a lookup. A click never waits behind another's: it asks for itself,
     // and whichever answer comes second finds the row already settled and changes nothing.
     const pending = opts.fresh ? undefined : this.outsidePrLookups.get(key);
-    if (pending) return pending;
-    const lookup = (async (): Promise<OutsidePullRequest> => {
+    if (pending) return pending.lookup;
+    const git = this.deps.git ?? runGit;
+    const local = (async (): Promise<OutsidePullRequest | { task: PersistedProject & TaskPlace; tip: string }> => {
       const task = eligible();
       if (!task) return { found: "unknown" };
-      const git = this.deps.git ?? runGit;
-      const tip = await taskBranchTip(task, git).catch(() => "");
+      const glance = opts.fresh ? undefined : opts.glance;
+      const tip = glance?.tip ?? await taskBranchTip(task, git).catch(() => "");
       if (!tip) return { found: "unknown" };
       const last = this.outsidePrChecks.get(key);
       if (!opts.fresh && last?.tip === tip && Date.now() - last.at < OUTSIDE_PR_RECHECK_MS) return { found: "unknown" };
-      if (!await this.taskCommitCount(task)) return { found: "none" };
+      if (!(glance?.derived.count ?? await this.taskCommitCount(task))) return { found: "none" };
       if ((await git(["remote", "get-url", "origin"], task.root)).code !== 0) return { found: "none" };
+      return { task, tip };
+    })();
+    const lookup = local.then(async (ready): Promise<OutsidePullRequest> => {
+      if ("found" in ready) return ready;
+      const { task, tip } = ready;
       const listed = await findBranchPullRequests(task.root, task.branch, git, opts.gh ?? this.deps.gh);
       // Remembered even when unanswered, so a computer without `gh` is not asked on every refresh.
       this.outsidePrChecks.set(key, { tip, at: Date.now() });
@@ -5625,8 +5819,10 @@ export class ProjectChat {
       }
       if (row.outsideMerge) { delete row.outsideMerge; this.trySave(); }
       return { found: "none" };
-    })().finally(() => { if (this.outsidePrLookups.get(key) === lookup) this.outsidePrLookups.delete(key); });
-    if (!opts.fresh) this.outsidePrLookups.set(key, lookup);
+    }).finally(() => { if (this.outsidePrLookups.get(key)?.lookup === lookup) this.outsidePrLookups.delete(key); });
+    if (!opts.fresh) this.outsidePrLookups.set(key, {
+      canAsk: local.then((ready) => "tip" in ready, () => false), lookup,
+    });
     const seen = await lookup;
     if (seen.found !== "merged") return seen;
     // The one landing path, taken once. Two callers can hold the same answer (reads that shared a lookup,

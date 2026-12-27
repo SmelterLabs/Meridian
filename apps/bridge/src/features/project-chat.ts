@@ -95,7 +95,8 @@ export function createProjectChatFeature(
       if (path === "/project-chat/status") {
         const rawSession = url.searchParams.get("session");
         if (rawSession !== null && !limitedString(rawSession, 64)) throw new ProjectChatError(400, "Invalid session id.");
-        sendJson(res, 200, { ...await chat.projectStatus(root, rawSession ?? undefined) });
+        // The Details panel's read, repeated every few seconds: it never waits for GitHub.
+        sendJson(res, 200, { ...await chat.projectStatus(root, rawSession ?? undefined, { github: "background" }) });
         return true;
       }
       if (path === "/project-chat/context") {
