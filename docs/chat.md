@@ -146,6 +146,13 @@ messages. Idle eviction keeps that live transcript in `evictedTranscripts` (boun
 NDJSON with `TCP_NODELAY`, `flushHeaders()`, and a blank-line keep-alive every 5 s that is skipped while
 earlier data is queued. Each stream begins with a full snapshot, so reconnecting the reader does not require resubmitting a message.
 
+`GET /project-chat/review` and `GET /project-chat/review/stream` take `&transcript=lazy`: every snapshot then
+comes without the reviewers' own transcripts (`TaskReviewRun.messagesOmitted` counts what was left out of
+each run; `latest` is null and the newest run is `history[0]`), and
+`GET /project-chat/review/transcript?project&session&review` returns one run's messages. Without the
+parameter both answer whole. The rules are in the technical guide, "The Review section reads a review
+history without the reviewers' transcripts".
+
 A Project Chat's snapshot also carries `earlier`, the list of its earlier sessions (§5.4), when it has any;
 `GET /project-chat/earlier?project[&session]&id` returns `{ ok, messages }` for one of them.
 
