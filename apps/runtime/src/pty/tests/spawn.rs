@@ -624,6 +624,7 @@ fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
             fast: false,
             pass_api_keys: false,
             env: std::collections::HashMap::new(),
+            fresh_screen: false,
         })
         .expect_err("duplicate id must be refused before a process is spawned");
     assert!(err.contains("already in use"), "{err}");
@@ -651,6 +652,7 @@ fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
             fast: false,
             pass_api_keys: false,
             env: std::collections::HashMap::new(),
+            fresh_screen: false,
         })
         .expect_err("unknown harness fails after the id is reserved");
     assert!(err.contains("unknown harness"), "{err}");

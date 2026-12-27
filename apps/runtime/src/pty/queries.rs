@@ -1,13 +1,19 @@
-//! Startup queries answered while no viewer is attached to the session.
+//! Startup queries the runtime answers itself.
 //!
 //! portable-pty opens ConPTY with `PSEUDOCONSOLE_INHERIT_CURSOR`. The console
-//! host then writes a cursor-position request and blocks in its input thread
-//! until a report arrives, so the child produces nothing until something
-//! answers. A headless terminal has no browser viewer yet, so the reader answers
-//! that request and primary device attributes on the PTY input. The bytes the
-//! child wrote stay in the output stream unchanged.
+//! host then writes a cursor-position request as the first bytes of every
+//! session and blocks in its input thread until a report arrives, so the child
+//! produces nothing until something answers, and there is no timeout.
+//!
+//! When the viewer that starts a session says its screen is empty, that
+//! opening request is answered here and removed from the output
+//! (`OpeningCursorQuery`), so the program's start does not wait on the viewer.
+//! Every other query stays in the output unchanged for the viewer's terminal
+//! to answer. While no viewer is attached the reader answers cursor requests
+//! and primary device attributes on the PTY input, and the bytes the child
+//! wrote stay in the output stream unchanged.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::sync::Mutex;
 
 /// Cursor-position report used when this runtime is not tracking a cursor.
@@ -99,9 +105,64 @@ fn is_proper_prefix(bytes: &[u8]) -> bool {
     prefix_of(DSR_CURSOR) || prefix_of(PRIMARY_DA) || prefix_of(PRIMARY_DA_ZERO)
 }
 
-pub(super) fn write_startup_replies(writer: &ReplyWriter, queries: &[StartupQuery]) {
+/// A session's output with the console's opening cursor query answered and
+/// taken out, for a session whose viewer said its screen is empty.
+///
+/// The report is row 1, column 1, which is what that viewer's terminal would
+/// report: its screen is empty, and nothing has been written on this session
+/// yet. Answering here takes the viewer out of the start. Its answer had to
+/// cross the link and the page twice, and one lost answer left the program
+/// waiting for ever.
+///
+/// The query is dropped because it has been answered. Left in the stream or
+/// the replay ring, a live or reloaded viewer would answer it a second time
+/// into a program that is already running. Dropped here, before the reader
+/// stores or counts anything, it is never part of the byte count viewers
+/// acknowledge against.
+///
+/// The older path stays in charge (the viewer's terminal answers, or the
+/// reader does while no viewer is attached) when there is no `writer`, when
+/// the first read does not open with the whole query, and when the reply
+/// cannot be written. Every later read passes through untouched.
+pub(super) struct OpeningCursorQuery<'a, R: Read + ?Sized> {
+    output: &'a mut R,
+    /// `Some` until the first read has been looked at.
+    writer: Option<&'a ReplyWriter>,
+}
+
+impl<'a, R: Read + ?Sized> OpeningCursorQuery<'a, R> {
+    /// `writer`: the child's input, or `None` to pass every byte through.
+    pub(super) fn new(output: &'a mut R, writer: Option<&'a ReplyWriter>) -> Self {
+        Self { output, writer }
+    }
+}
+
+impl<R: Read + ?Sized> Read for OpeningCursorQuery<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.output.read(buf)?;
+        let Some(writer) = self.writer.take() else {
+            return Ok(n);
+        };
+        if !buf[..n].starts_with(DSR_CURSOR)
+            || !write_startup_replies(writer, &[StartupQuery::CursorPosition])
+        {
+            return Ok(n);
+        }
+        let rest = n - DSR_CURSOR.len();
+        if rest == 0 {
+            // The console writes the query alone and waits: hand the caller
+            // the output that follows, not an empty read (which means EOF).
+            return self.output.read(buf);
+        }
+        buf.copy_within(DSR_CURSOR.len()..n, 0);
+        Ok(rest)
+    }
+}
+
+/// `true` when every reply was written to the child's input.
+pub(super) fn write_startup_replies(writer: &ReplyWriter, queries: &[StartupQuery]) -> bool {
     if queries.is_empty() {
-        return;
+        return true;
     }
     let mut bytes = Vec::with_capacity(queries.len() * PRIMARY_DA_REPLY.len());
     for query in queries {
@@ -110,8 +171,12 @@ pub(super) fn write_startup_replies(writer: &ReplyWriter, queries: &[StartupQuer
     let mut guard = writer
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Err(error) = guard.write_all(&bytes).and_then(|_| guard.flush()) {
-        eprintln!("[pty] startup query reply failed: {error}");
+    match guard.write_all(&bytes).and_then(|_| guard.flush()) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("[pty] startup query reply failed: {error}");
+            false
+        }
     }
 }
 

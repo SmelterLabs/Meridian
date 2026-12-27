@@ -105,9 +105,12 @@ export function mountTerminalTile({
   const webgl = tryLoadWebglAddon(term);
   cleanups.push(() => webgl.dispose());
 
+  // From mount until the `pty_start` this tile sends has been answered, the
+  // terminal it claims may not exist yet (see the claim's failure handling).
+  let awaitingOwnStart = browserViewer && !attach && !hasStartedRef.current && !isObservingOnly();
   const { viewerId, runClaim, ackLedger } = connectTerminalOwnership({
     id, reclaimRef, ownershipRef, applyOwnership, demoteOnConflict, blockWithReason,
-    isObservingOnly, cleanups, isDisposed: () => disposed,
+    isObservingOnly, cleanups, isDisposed: () => disposed, isAwaitingOwnStart: () => awaitingOwnStart,
   });
 
   let backendFailureMarked = false;
@@ -174,6 +177,18 @@ export function mountTerminalTile({
   let startLatchFired = false;
   let startLatchTimeoutId: any = null;
 
+  // Whether the program about to start meets an empty screen with the cursor
+  // at home. Only then may the Runtime answer the console's opening cursor
+  // question for this terminal (it answers "row 1, column 1"); with a seed or
+  // a restart notice already on screen, this terminal answers with its real
+  // position, or the program would draw over that text.
+  let wroteAheadOfProgram = Boolean(seed && seed.length > 0);
+  const screenIsFresh = (): boolean => {
+    const active = term.buffer?.active;
+    return !wroteAheadOfProgram && !!active && active.type === "normal" &&
+      active.cursorX === 0 && active.cursorY === 0 && active.baseY === 0;
+  };
+
   const fireStartLatch = (gridFromPush?: Grid | null) => {
     if (startLatchFired || disposed || hasStartedRef.current) return;
     startLatchFired = true;
@@ -205,11 +220,13 @@ export function mountTerminalTile({
           rows: chosenGrid.rows,
           cols: chosenGrid.cols,
           kickoff: kickoff ?? "",
+          ...(screenIsFresh() ? { freshScreen: true } : {}),
         };
         if (terminalKind) {
           startArgs.terminalKind = terminalKind;
         }
         const rawResult = await transport().call("pty_start", startArgs);
+        awaitingOwnStart = false;
         if (disposed) {
           const processId = typeof rawResult === "string" ? rawResult : id;
           onNotice?.(
@@ -231,6 +248,12 @@ export function mountTerminalTile({
         console.error("Failed to start pty", e);
         const message = e instanceof Error && e.message ? e.message : String(e ?? "unknown error");
         term.write(`\r\n\x1b[31m[failed to start ${program}: ${message}]\x1b[0m\r\n`);
+        // No claim follows a start that failed, so ask once more: the answer
+        // shows why the tile is read-only, as the claim at mount used to.
+        if (awaitingOwnStart) {
+          awaitingOwnStart = false;
+          if (!disposed) runClaim(false);
+        }
       }
     })();
   };
@@ -241,7 +264,9 @@ export function mountTerminalTile({
       applyLayout(width, height);
     },
     write: (data: string) => {
-      if (!disposed) term.write(data);
+      if (disposed) return;
+      wroteAheadOfProgram = true;
+      term.write(data);
     },
     flushLayout,
   };

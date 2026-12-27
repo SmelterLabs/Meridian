@@ -27,6 +27,7 @@ import {
   claimOwnership,
   fetchOwner,
   getViewerId,
+  isNoSuchSessionError,
   ownerStateFromPayload,
   roleFor,
 } from "../viewerOwnership";
@@ -39,10 +40,13 @@ type CleanupOptions = { cleanups: Array<() => void>; isDisposed: () => boolean }
 
 export function connectTerminalOwnership({
   id, reclaimRef, ownershipRef, applyOwnership, demoteOnConflict, blockWithReason,
-  isObservingOnly, cleanups, isDisposed,
+  isObservingOnly, cleanups, isDisposed, isAwaitingOwnStart,
 }: Pick<MountTerminalTileOptions,
   "id" | "reclaimRef" | "ownershipRef" | "applyOwnership" | "demoteOnConflict" | "blockWithReason" | "isObservingOnly"
-> & CleanupOptions) {
+> & CleanupOptions & {
+  /** True while this tile has yet to hear back from the `pty_start` it sends itself. */
+  isAwaitingOwnStart: () => boolean;
+}) {
   // Claim this tab's terminal, then track holder broadcasts. Only a confirmed
   // claim makes the tile owner: conflict parks it as a read-only observer,
   // a positively-identified pre-ownership server runs legacy, and every
@@ -78,6 +82,13 @@ export function connectTerminalOwnership({
           demoteOnConflict(error);
         } else if (kind === "legacy") {
           applyOwnership("legacy", null, ownershipRef.current.epoch);
+        } else if (isNoSuchSessionError(error) && isAwaitingOwnStart()) {
+          // The terminal this tile is about to start does not exist yet, and
+          // the claim made when `pty_start` returns settles who owns it.
+          // Blocking here switched off xterm's input, and with it the
+          // terminal's own answers to a program's first questions, which are
+          // meant to be held until that claim confirms. Typing is still
+          // dropped meanwhile: the tile stays read-only until it is the owner.
         } else {
           blockWithReason(error);
         }
@@ -366,11 +377,10 @@ export function bindTerminalInput({
     // Read-only tiles send nothing (disableStdin normally stops this
     // upstream; this is the second lock for programmatic writes).
     if (isReadOnly()) {
-      // One exception, held not sent: a CLI that asks the terminal a
-      // question at startup (Grok and Antigravity ask for the cursor
-      // position) gets xterm's answer here before this tile's claim on its
-      // own fresh session has confirmed. Dropping it left the CLI waiting
-      // forever on a blank tile. Keystrokes are never held.
+      // One exception, held not sent: a program that asks the terminal a
+      // question as it starts gets xterm's answer here before this tile's
+      // claim on its own fresh session has confirmed. Dropping it leaves the
+      // program without its answer. Keystrokes are never held.
       if (!isObservingOnly() && ownershipRef.current.role !== "observer") {
         heldRepliesRef.current.hold(data);
       }

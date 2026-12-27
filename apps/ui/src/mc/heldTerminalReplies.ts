@@ -1,13 +1,17 @@
 /**
  * Terminal replies held while a tile's ownership claim is still in flight.
  *
- * Some CLIs ask the terminal a question the moment they start and wait for the
- * answer before drawing anything: Grok and Antigravity ask for the cursor
- * position (`ESC[6n`). xterm answers through the same `onData` path as typing,
- * and a tile sends nothing until its claim on the session is confirmed. On a
- * fresh session that claim is only made after `pty_start` returns, so an answer
- * produced in that gap was dropped and the CLI sat on a blank tile until
- * Restart (seen when a default fleet was started in a new project).
+ * A program can ask the terminal a question the moment it starts and wait for
+ * the answer. xterm answers through the same `onData` path as typing, and a
+ * tile sends nothing until its claim on the session is confirmed. On a fresh
+ * session that claim is only made after `pty_start` returns, so an answer
+ * produced in that gap would be dropped.
+ *
+ * The cursor-position request (`ESC[6n`) that opens every session on Windows
+ * comes from the console host, not from a particular CLI, and the Runtime
+ * answers that one itself (`apps/runtime/src/pty/queries.rs`). It reaches a
+ * tile only when the Runtime could not answer it; this store then carries the
+ * tile's answer, as it carries the answers to a program's own questions.
  *
  * Only replies the terminal itself generates are held. Anything typed or
  * pasted is not, so a keystroke can never be replayed into a session later.
