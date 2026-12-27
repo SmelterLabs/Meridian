@@ -28,7 +28,7 @@ mod http;
 use http::{Answer, HttpService};
 mod replay;
 pub use replay::{build_full_legacy_snapshot};
-use replay::{scoped_replay_frames, recover_skipped_output, resync_after_lag, write_term_frames, remember_sent_exit};
+use replay::{scoped_replay_frames, recover_skipped_output, write_term_frames, remember_sent_exit, live_frames, live_step, LiveStep, MAX_BATCH_FRAMES, LIVE_HOLD};
 mod flow;
 pub use flow::{DrainDecision, ClientSubscription, DrainStateMachine};
 use flow::{FrameOrder};
@@ -289,6 +289,9 @@ async fn serve_ws(
                 break;
             }
         };
+        // Output frames and the acks that pace them are small and frequent.
+        // Left to Nagle, a windowed stream stalls on each one.
+        let _ = stream.set_nodelay(true);
         let peer_loopback = peer_addr.ip().is_loopback();
         let sink = sink.clone();
         let sup = sup.clone();
@@ -350,6 +353,12 @@ async fn serve_ws(
             let mut grace_armed = true;
             let mut pending_grace_frames: Vec<TermFrame> = Vec::new();
             const MAX_GRACE_FRAMES: usize = 256;
+            // Live frames waiting to be joined and sent (see LIVE_HOLD).
+            let mut held: Vec<TermFrame> = Vec::new();
+            let mut last_send = tokio::time::Instant::now();
+            let hold = tokio::time::sleep(LIVE_HOLD);
+            tokio::pin!(hold);
+            let mut hold_armed = false;
 
             loop {
                 tokio::select! {
@@ -402,6 +411,17 @@ async fn serve_ws(
                             Some(Ok(Message::Text(text))) => {
                                 match parse_client_ws_text(&text) {
                                     ParsedClientMessage::Sub { ids, flow_version } => {
+                                        // A new subscription replays sessions from the ring.
+                                        // Held frames are older than what follows: they go out first, in the
+                                        // order they were read, so a replay never lands before them.
+                                        if !held.is_empty() {
+                                            hold_armed = false;
+                                            let frames = live_frames(&sup, &mut client_sub, std::mem::take(&mut held), false);
+                                            last_send = tokio::time::Instant::now();
+                                            if write_term_frames(&mut write, &frames).await {
+                                                break;
+                                            }
+                                        }
                                         grace_armed = false;
                                         sink.set_connection_scoped(conn_id, &ids, flow_version);
                                         client_sub.set_flow_version(flow_version);
@@ -526,6 +546,17 @@ async fn serve_ws(
                                     }
                                     ParsedClientMessage::Resync { id } => {
                                         if client_sub.includes_session(&id) {
+                                            // A resync replays this session from the ring.
+                                            // Held frames are older than what follows: they go out first, in the
+                                            // order they were read, so a replay never lands before them.
+                                            if !held.is_empty() {
+                                                hold_armed = false;
+                                                let frames = live_frames(&sup, &mut client_sub, std::mem::take(&mut held), false);
+                                                last_send = tokio::time::Instant::now();
+                                                if write_term_frames(&mut write, &frames).await {
+                                                    break;
+                                                }
+                                            }
                                             let recovered = recover_skipped_output(&sup, &mut client_sub, &id);
                                             if write_term_frames(&mut write, &recovered).await {
                                                 break;
@@ -549,6 +580,16 @@ async fn serve_ws(
                             }
                         }
                     }
+                    _ = &mut hold, if hold_armed => {
+                        hold_armed = false;
+                        let frames = live_frames(&sup, &mut client_sub, std::mem::take(&mut held), false);
+                        if !frames.is_empty() {
+                            last_send = tokio::time::Instant::now();
+                        }
+                        if write_term_frames(&mut write, &frames).await {
+                            break;
+                        }
+                    }
                     outbound = rx.recv() => {
                         match outbound {
                             Ok(frame) => {
@@ -557,24 +598,51 @@ async fn serve_ws(
                                         pending_grace_frames.push(frame);
                                     }
                                 } else {
-                                    let outbound_frames = match client_sub.order_frame(&frame) {
-                                        FrameOrder::Drop => Vec::new(),
-                                        FrameOrder::Forward(frame) => vec![frame],
-                                        FrameOrder::Gap { id, seen, start } => {
-                                            eprintln!(
-                                                "[termhost] replay gap on {id}: client at {seen}, frame starts at {start}; resyncing"
-                                            );
-                                            recover_skipped_output(&sup, &mut client_sub, &id)
+                                    // Take what else is already queued too.
+                                    let mut lagged = false;
+                                    let mut next = Some(frame);
+                                    while let Some(frame) = next.take() {
+                                        if client_sub.should_forward(&frame) {
+                                            held.push(frame);
                                         }
-                                    };
-                                    if write_term_frames(&mut write, &outbound_frames).await {
-                                        break;
+                                        if held.len() >= MAX_BATCH_FRAMES {
+                                            break;
+                                        }
+                                        match rx.try_recv() {
+                                            Ok(frame) => next = Some(frame),
+                                            Err(broadcast::error::TryRecvError::Lagged(_)) => lagged = true,
+                                            Err(_) => {}
+                                        }
+                                    }
+                                    // A terminal that prints line by line is read a line at a
+                                    // time. Sent as they come, those are thousands of tiny
+                                    // messages; held for a few milliseconds they join into a few.
+                                    // Output after a quiet moment (a key echo) is never held.
+                                    let step = live_step(&held, lagged, last_send.elapsed());
+                                    if step == LiveStep::Send {
+                                        hold_armed = false;
+                                        let frames = live_frames(&sup, &mut client_sub, std::mem::take(&mut held), lagged);
+                                        if !frames.is_empty() {
+                                            last_send = tokio::time::Instant::now();
+                                        }
+                                        if write_term_frames(&mut write, &frames).await {
+                                            break;
+                                        }
+                                    } else if step == LiveStep::Hold && !hold_armed {
+                                        hold_armed = true;
+                                        hold.as_mut().reset(tokio::time::Instant::now() + LIVE_HOLD);
                                     }
                                 }
                             }
                             Err(broadcast::error::RecvError::Lagged(_)) => {
                                 if !grace_armed {
-                                    let recovered = resync_after_lag(&sup, &mut client_sub);
+                                    // Held frames were read before the ones that were skipped:
+                                    // they are ordered first, then the ring fills what is missing.
+                                    hold_armed = false;
+                                    let recovered = live_frames(&sup, &mut client_sub, std::mem::take(&mut held), true);
+                                    if !recovered.is_empty() {
+                                        last_send = tokio::time::Instant::now();
+                                    }
                                     if write_term_frames(&mut write, &recovered).await {
                                         break;
                                     }
