@@ -5,11 +5,12 @@
 //   node --test scripts/tsc-parity.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { compareBridgeEmit } from './emit-parity.mjs';
 import { findNativeTsc, runTsc } from './tsc.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -141,13 +142,6 @@ for (const dir of Object.keys(expected)) {
   });
 }
 
-function files(dir, base = dir) {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const full = path.join(dir, entry.name);
-    return entry.isDirectory() ? files(full, base) : [slash(path.relative(base, full))];
-  });
-}
-
 // A source map's "mappings" as, per generated line, [generated column, source line, source column] entries.
 function decodeMappings(mappings) {
   const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -187,51 +181,44 @@ function sourceLineAt(entries, column) {
   return found ? found[1] : null;
 }
 
-test('the Bridge build is the same from both compilers', async (t) => {
-  const out = scratch(t);
-  const bridge = path.join(repoRoot, 'apps/bridge');
-  const [native, classic] = await Promise.all([
-    compile('native', ['-p', 'tsconfig.build.json', '--outDir', path.join(out, 'native')], bridge),
-    compile('classic', ['-p', 'tsconfig.build.json', '--outDir', path.join(out, 'classic')], bridge),
-  ]);
-  assert.equal(classic.code, 0, classic.text);
-  assert.equal(native.code, 0, native.text);
-  const names = files(path.join(out, 'classic')).sort();
-  assert.deepEqual(files(path.join(out, 'native')).sort(), names);
-  assert.ok(names.filter((name) => name.endsWith('.js')).length > 100);
-  for (const name of names) {
-    const a = readFileSync(path.join(out, 'native', name));
-    const b = readFileSync(path.join(out, 'classic', name));
-    if (!name.endsWith('.map')) {
-      // The JavaScript that runs is the same, byte for byte.
-      assert.ok(a.equals(b), `${name} differs`);
-      continue;
-    }
-    // Source maps: the same files and names; the classic compiler also writes an empty "sourceRoot", which
-    // means the same as none. The mappings differ in which column of a line a few constructs point to, so
-    // they are compared on what a stack trace shows: every character of the built file must point to the
-    // same source line. The one exception is the `this.x = x;` line written for a constructor parameter
-    // property, which only the classic compiler maps; that line cannot throw.
-    const nativeMap = JSON.parse(a.toString());
-    const classicMap = JSON.parse(b.toString());
-    assert.equal(classicMap.sourceRoot, '');
-    for (const key of ['version', 'file', 'sources', 'names']) assert.deepEqual(nativeMap[key], classicMap[key], `${name}: ${key}`);
-    const nativeLines = decodeMappings(nativeMap.mappings);
-    const classicLines = decodeMappings(classicMap.mappings);
-    assert.equal(nativeLines.length, classicLines.length, name);
-    const built = readFileSync(path.join(out, 'native', name.slice(0, -4)), 'utf8').split('\n');
-    for (let line = 0; line < classicLines.length; line += 1) {
-      for (let column = 0; column < (built[line] ?? '').length; column += 1) {
-        const fromNative = sourceLineAt(nativeLines[line], column);
-        const fromClassic = sourceLineAt(classicLines[line], column);
-        if (fromNative === fromClassic) continue;
-        assert.ok(
-          fromNative === null && /^\s*this\.(\w+) = \1;\s*$/.test(built[line]),
-          `${name.slice(0, -4)}:${line + 1}:${column} points to source line ${fromNative} natively and ${fromClassic} classically`,
-        );
+test('the Bridge build is the same from both compilers', async () => {
+  let compared = 0;
+  const result = await compareBridgeEmit({ inspect: ({ native, classic, files }) => {
+    assert.ok(files.filter((name) => name.endsWith('.js')).length > 100);
+    for (const name of files.filter((file) => file.endsWith('.map'))) {
+      compared += 1;
+      const a = readFileSync(path.join(native, name));
+      const b = readFileSync(path.join(classic, name));
+      // Source maps: the same files and names; the classic compiler also writes an empty "sourceRoot", which
+      // means the same as none. The mappings differ in which column of a line a few constructs point to, so
+      // they are compared on what a stack trace shows: every character of the built file must point to the
+      // same source line. The one exception is the `this.x = x;` line written for a constructor parameter
+      // property, which only the classic compiler maps; that line cannot throw.
+      const nativeMap = JSON.parse(a.toString());
+      const classicMap = JSON.parse(b.toString());
+      assert.equal(classicMap.sourceRoot, '');
+      for (const key of ['version', 'file', 'sources', 'names']) assert.deepEqual(nativeMap[key], classicMap[key], `${name}: ${key}`);
+      const nativeLines = decodeMappings(nativeMap.mappings);
+      const classicLines = decodeMappings(classicMap.mappings);
+      assert.equal(nativeLines.length, classicLines.length, name);
+      const built = readFileSync(path.join(native, name.slice(0, -4)), 'utf8').split('\n');
+      for (let line = 0; line < classicLines.length; line += 1) {
+        for (let column = 0; column < (built[line] ?? '').length; column += 1) {
+          const fromNative = sourceLineAt(nativeLines[line], column);
+          const fromClassic = sourceLineAt(classicLines[line], column);
+          if (fromNative === fromClassic) continue;
+          assert.ok(
+            fromNative === null && /^\s*this\.(\w+) = \1;\s*$/.test(built[line]),
+            `${name.slice(0, -4)}:${line + 1}:${column} points to source line ${fromNative} natively and ${fromClassic} classically`,
+          );
+        }
       }
     }
-  }
+  } });
+  // The JavaScript that runs is the same, byte for byte: the comparison the full gate makes.
+  assert.equal(result.code, 0, result.text);
+  assert.doesNotMatch(result.text, /did not run/);
+  assert.ok(compared > 100);
 });
 
 test('a stack trace from natively built code names the TypeScript line', async (t) => {

@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { compareBridgeEmit } from './emit-parity.mjs';
 import { runTsc } from './tsc.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -24,6 +25,10 @@ export const typecheckPackages = [
 export function selectSteps({ quick = false, runtimeChanged = false } = {}) {
   const steps = [{ name: 'typecheck', typecheck: typecheckPackages }];
   if (!quick) {
+    // The native compiler decides the quick gate alone. Before a merge the classic compiler, which checked
+    // everything until the native one was adopted, checks the same packages too, and the Bridge is built with
+    // both and compared, so a difference between the two compilers stops a merge instead of passing unseen.
+    steps.push({ name: 'classic-compiler', classic: typecheckPackages });
     steps.push({ name: 'ui', command: 'pnpm', args: ['--filter', '@meridian/ui', 'test'] });
     steps.push({
       name: 'bridge',
@@ -132,6 +137,19 @@ export async function runTypecheck(packages, compile = runTsc, write = (text) =>
   return results.find((result) => result.code !== 0)?.code ?? 0;
 }
 
+// The classic compiler's typecheck of every package and the build comparison, all at once. A native compiler
+// that is missing makes the comparison classic against classic; the line saying so is printed.
+export async function runClassicChecks(packages, { compile = runTsc, compareEmit = compareBridgeEmit, write = (text) => process.stdout.write(text) } = {}) {
+  const classic = (args, options) => compile(args, { ...options, env: { ...process.env, MERIDIAN_TSC: 'classic' } });
+  const [typecheck, emit] = await Promise.all([
+    runTypecheck(packages, classic, write),
+    compareEmit().catch((error) => ({ code: 1, text: `build comparison failed: ${error instanceof Error ? error.message : String(error)}\n` })),
+  ]);
+  if (emit.text) write(emit.text.endsWith('\n') ? emit.text : `${emit.text}\n`);
+  if (typecheck !== 0) write('the classic compiler reports errors the native compiler did not\n');
+  return typecheck !== 0 ? typecheck : typeof emit.code === 'number' ? emit.code : 1;
+}
+
 function launch(step) {
   const cwd = step.cwd ? path.resolve(repoRoot, step.cwd) : repoRoot;
   const options = { cwd, stdio: step.stdio ?? 'inherit', windowsHide: true };
@@ -144,6 +162,7 @@ function launch(step) {
 
 export function runCommand(step) {
   if (step.typecheck) return runTypecheck(step.typecheck);
+  if (step.classic) return runClassicChecks(step.classic);
   return new Promise((resolve) => {
     let child;
     try {

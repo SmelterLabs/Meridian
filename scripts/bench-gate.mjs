@@ -8,14 +8,16 @@
 //   --runs N       runs per command; the median is reported (default 5)
 //   --at-once N    start N copies of each command at the same moment, like several pushes at once (default 1)
 //   --load 1       keep every processor core busy while measuring, like a heavily loaded computer (default 0)
-//   --only NAME    measure one command: quick-gate, typecheck-bridge, typecheck-ui or build-bridge
+//   --only NAME    measure one command: quick-gate, typecheck-bridge, typecheck-ui, build-bridge or
+//                  classic-step (what the full gate adds to the quick one before the test suites: the classic
+//                  compiler's typecheck of both packages and the comparison of the two compilers' builds)
 //
 // The Bridge build writes apps/bridge/dist, as `pnpm build` does. Times move with whatever else the computer
 // is doing; the "cpu" column is how busy the whole computer was during the run, so a loaded run can be told
 // from a quiet one.
 import { spawn } from "node:child_process";
 import os from "node:os";
-import { runCommand } from "./gate.mjs";
+import { runCommand, selectSteps } from "./gate.mjs";
 
 function option(name, fallback) {
   const at = process.argv.indexOf(`--${name}`);
@@ -31,7 +33,8 @@ const commands = [
   { name: "typecheck-bridge", command: "pnpm", args: ["--filter", "@meridian/bridge", "typecheck"] },
   { name: "typecheck-ui", command: "pnpm", args: ["--filter", "@meridian/ui", "typecheck"] },
   { name: "build-bridge", command: "pnpm", args: ["--filter", "@meridian/bridge", "build"] },
-].filter((command) => !only || command.name === only);
+  { name: "classic-step", step: selectSteps({ quick: false }).find((step) => step.name === "classic-compiler") },
+].filter((command) => command.command || command.step).filter((command) => !only || command.name === only);
 
 function cpuSnapshot() {
   let idle = 0;
@@ -46,7 +49,7 @@ function cpuSnapshot() {
 // Started the way the gate starts its own steps: from the repository root, with no shell.
 async function runOnce(command) {
   const started = performance.now();
-  const code = await runCommand({ command: command.command, args: command.args, stdio: "ignore" });
+  const code = await runCommand(command.step ?? { command: command.command, args: command.args, stdio: "ignore" });
   return { ms: performance.now() - started, code };
 }
 
