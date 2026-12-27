@@ -2716,7 +2716,7 @@ export class TaskReviewRunner {
   private persistVerifiedHeadSha(key: string, reviewId: string, headSha: string): void {
     const existing = this.loadTaskHistory(key);
     const target = existing.find((entry) => entry.id === reviewId);
-    if (!target || (target.cleanMergeVerified && target.verifiedHeadSha === headSha)) return;
+    if (!target || target.status !== "completed" || target.changedDuring || (target.cleanMergeVerified && target.verifiedHeadSha === headSha)) return;
     target.cleanMergeVerified = true;
     target.verifiedHeadSha = headSha;
     this.updatePersistedRun(key, target);
@@ -2802,7 +2802,7 @@ export class TaskReviewRunner {
     if (known && !provisional) return known;
     const git = this.deps.git ?? runGit;
     const cleanSync = async () => {
-      if (!latest.diffHash) return false;
+      if (latest.status !== "completed" || latest.changedDuring || !latest.diffHash) return false;
       // Several syncs can land between polls. Only a reconstruction verified for this
       // review can shorten the walk back to the reviewed commit.
       const ref = base?.ref;

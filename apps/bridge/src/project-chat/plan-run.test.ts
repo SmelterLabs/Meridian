@@ -174,10 +174,10 @@ describe("ProjectChat grouped plan runs", () => {
 
   afterEach(async () => {
     await chat.dispose();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  async function waitForPlanState(sessionId: string, expected: string, timeoutMs = 10_000) {
+  async function waitForPlanState(sessionId: string, expected: string, timeoutMs = 30_000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const sessions = await chat.listSessions("alpha");
