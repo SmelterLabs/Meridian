@@ -99,6 +99,7 @@ describe("createLauncherRestart", () => {
     const exits: number[] = [];
     const logs: string[] = [];
     const restart = createLauncherRestart({
+      stopRemainingClis: async () => { order.push("stop remaining"); },
       close: () => { order.push("close"); return close(); },
       exit: (code) => { order.push("exit"); exits.push(code); },
       log: (message) => logs.push(message),
@@ -136,7 +137,28 @@ describe("createLauncherRestart", () => {
     run.restart();
     await until(() => run.exits.length === 1);
     expect(run.exits).toEqual([RESTART_EXIT_CODE]);
+    expect(run.order.slice(-2)).toEqual(["stop remaining", "exit"]);
     expect(run.logs.join("\n")).toContain("close failed (socket stuck)");
+  });
+
+  it("does not let a late close race past unfinished CLI cleanup", async () => {
+    let close!: () => void;
+    let stopped: (() => void) | undefined;
+    const exits: number[] = [];
+    createLauncherRestart({
+      close: () => new Promise<void>((resolve) => { close = resolve; }),
+      stopRemainingClis: () => new Promise<void>((resolve) => { stopped = resolve; }),
+      exit: (code) => exits.push(code),
+      appendLog: () => {},
+      closeLimitMs: 40,
+    })();
+    await until(() => stopped !== undefined);
+    close();
+    await pause(20);
+    expect(exits).toEqual([]);
+    stopped!();
+    await until(() => exits.length > 0);
+    expect(exits).toEqual([RESTART_EXIT_CODE]);
   });
 
   it("exits once when the close outlasts its limit", async () => {
@@ -164,6 +186,16 @@ describe("reportRestartOutcome", () => {
 
   it("says nothing for a start nobody asked for", () => {
     expect(outcome(0)).toEqual({ lines: [], failures: [] });
+  });
+
+  it("consumes the launcher marker and writes it only once listening", () => {
+    const readyFile = join(dir, "ready");
+    const env = { MERIDIAN_RESTART_READY: readyFile, [LAUNCHER_RESTART_ENV]: join(dir, "lock"), [RESTART_ATTEMPT_ENV]: "1" };
+    const start = takeLauncherStart(env);
+    expect(env).toEqual({});
+    expect(existsSync(readyFile)).toBe(false);
+    reportRestartOutcome(start, { pid: 42, version: "1" }, { appendLog: () => {} });
+    expect(existsSync(readyFile)).toBe(true);
   });
 
   it("writes the ready line for the first start after a requested restart", () => {

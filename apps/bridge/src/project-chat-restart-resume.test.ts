@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -39,7 +39,7 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
 
   /** A Bridge's chat. With `hang`, every turn its CLIs are given runs until the Bridge stops. `asked` collects
    *  what each CLI was sent, and `onSpawn` runs as each CLI starts. */
-  function newChat(opts: { hang?: boolean; asked?: string[]; onSpawn?: () => void; delayMs?: number; onChatIdle?: () => void } = {}): ProjectChat {
+  function newChat(opts: { hang?: boolean; asked?: string[]; onSpawn?: () => void; onChild?: (child: ChildProcess) => void; delayMs?: number; onChatIdle?: () => void } = {}): ProjectChat {
     const chat = new ProjectChat(root, {
       ...(opts.onChatIdle ? { onChatIdle: opts.onChatIdle } : {}),
       taskHome: join(root, "tasks"),
@@ -52,6 +52,7 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
           cwd, stdio: ["pipe", "pipe", "pipe"],
           env: { ...process.env, ...env, MERIDIAN_FAKE_CLI_HANG: opts.hang ? "1" : "" },
         });
+        opts.onChild?.(child);
         const write = child.stdin.write.bind(child.stdin) as (...args: unknown[]) => boolean;
         child.stdin.write = ((...args: unknown[]) => {
           opts.asked?.push(String(args[0]));
@@ -63,6 +64,27 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
     chats.push(chat);
     return chat;
   }
+
+  it("stops a hung task CLI before a timed-out close hands off to the launcher", async () => {
+    const children: ChildProcess[] = [];
+    const chat = newChat({ hang: true, onChild: (child) => children.push(child) });
+    const task = await chat.createSession(project(), { title: "Hung task" });
+    chat.send({ ...project(), folder: task.folder!, session: task.id }, "Wait", []);
+    await until("CLI running", () => children.length > 0 && chat.activeTurns === 1);
+    const child = children[0]!;
+    const alive = () => child.exitCode === null && child.signalCode === null;
+    expect(alive()).toBe(true);
+    const exits: boolean[] = [];
+    createLauncherRestart({
+      close: () => new Promise<void>(() => {}),
+      closeLimitMs: 40,
+      stopRemainingClis: () => chat.stopRemainingClis(),
+      exit: () => exits.push(alive()),
+      appendLog: () => {},
+    })();
+    await until("launcher handoff", () => exits.length > 0);
+    expect(exits).toEqual([false]);
+  });
 
   async function until(what: string, check: () => boolean | Promise<boolean>, timeoutMs = 15_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
@@ -223,6 +245,7 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
     const marks = () => [task, plan, tab, shipping].map((row) => saved(row.id).resumeOnRestart);
     // The launcher path as the server wires it: the Bridge's own close, then the exit code.
     const throughLauncher = createLauncherRestart({
+      stopRemainingClis: () => chat.stopRemainingClis(),
       close: () => { steps.push("close"); return chat.dispose(); },
       exit: (code) => { steps.push("exit"); marksAtExit = marks(); exits.push(code); },
       appendLog: () => {},

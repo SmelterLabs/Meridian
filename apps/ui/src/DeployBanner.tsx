@@ -24,8 +24,7 @@ export const DEPLOY_POLL_MS = 6_000;
 export const BRIDGE_RESTART_OVERDUE_MS = 30_000;
 
 export const BRIDGE_RESTART_OVERDUE_MESSAGE =
-  "The Bridge has not come back after its restart. It is being started again automatically. " +
-  "The reason is in bridge-restart.log, beside bridge.log.";
+  "The Bridge is still unreachable. Check bridge-restart.log and bridge.log for startup errors.";
 
 export interface DeployStatus {
   building: { ui: boolean; bridge: boolean; runtime: boolean };
@@ -163,7 +162,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
   /** Mirrors `bridgeRestarting` for the poll: Restart Bridge was clicked here and nothing has cleared it. */
   const restartAskedRef = useRef(false);
   /** True while a Bridge restart is under way or about to be: asked for here, reported pending, or a Bridge
-   *  build is running or waiting to be put live. */
+   *  build is running. A stale or pending build alone does not imply a restart. */
   const restartExpectedRef = useRef(false);
   /** When the Bridge first failed to answer during an expected restart. */
   const unreachableSinceRef = useRef<number | null>(null);
@@ -208,10 +207,10 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
         }
         // A Bridge build ends in a restart within moments, too fast for a poll to see it reported pending.
         restartExpectedRef.current = parsed.bridgeRestartPending || restartAskedRef.current ||
-          parsed.building.bridge || parsed.pending.bridge > 0 || parsed.bridgeStale;
+          parsed.building.bridge;
       } catch {
         // Silent: older Bridge without /deploy/status or temporary disconnect. A Bridge that stays away
-        // after a restart was asked for is the exception: its restart failed, and the banner says so.
+        // during a build or restart is the exception. Report the outage without assuming a cause.
         if (!isLatest() || !restartExpectedRef.current) return;
         const since = unreachableSinceRef.current ?? (unreachableSinceRef.current = Date.now());
         if (Date.now() - since >= restartOverdueMs) setRestartOverdue(true);

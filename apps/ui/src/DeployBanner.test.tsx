@@ -569,7 +569,11 @@ describe("DeployBanner", () => {
     }
   });
 
-  it("stays silent when the Bridge is unreachable and no restart was asked for", async () => {
+  it.each([
+    { pending: { ui: 1, bridge: 0, runtime: 0 } },
+    { pending: { ui: 1, bridge: 1, runtime: 0 } },
+    { pending: { ui: 1, bridge: 0, runtime: 0 }, bridgeStale: true },
+  ])("stays silent when no restart was asked for (%j)", async (status) => {
     vi.useFakeTimers();
     try {
       let bridgeUp = true;
@@ -577,7 +581,7 @@ describe("DeployBanner", () => {
         const url = String(input);
         if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
         if (!bridgeUp) throw new TypeError("Failed to fetch");
-        if (url.endsWith("/deploy/status")) return jsonResponse(makeStatus({ pending: { ui: 1, bridge: 0, runtime: 0 } }));
+        if (url.endsWith("/deploy/status")) return jsonResponse(makeStatus(status));
         return jsonResponse({ error: "not found" }, 404);
       });
       await act(async () => {

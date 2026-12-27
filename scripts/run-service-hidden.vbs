@@ -116,7 +116,7 @@ End Sub
 ' Node is looked for again before every start, so installing or moving it is picked up without
 ' restarting this launcher; while there is none the wait grows the same way.
 ' A Bridge that exits with RESTART_EXIT_CODE asked to be started again and is, with no wait. If the
-' start after that exits within a minute, the restart failed: that is written to the restart log,
+' start exits within a minute without signalling readiness, the failure goes in the restart log,
 ' and the usual growing wait applies. MERIDIAN_RESTART_ATTEMPT tells the Bridge which start of a
 ' requested restart it is (0: none was requested), so the one that stays up can report the others.
 ' A Bridge that asks again within two seconds of starting is treated as any other exit, so a build
@@ -125,6 +125,12 @@ quickFailures = 0
 restartAttempt = 0
 Do
   started = Now
+  readyFile = ""
+  If service = "bridge" Then
+    ' A fresh name per attempt keeps a previous ready signal from masking a failed start.
+    If restartAttempt > 0 Then readyFile = fso.BuildPath(logDir, fso.GetTempName)
+    processEnv("MERIDIAN_RESTART_READY") = readyFile
+  End If
   command = ServiceCommand()
   exitCode = -1
   If command = "" Then
@@ -133,6 +139,15 @@ Do
     If service = "bridge" Then processEnv("MERIDIAN_RESTART_ATTEMPT") = CStr(restartAttempt)
     exitCode = shell.Run(command, 0, True)
     outcome = service & " exited with code " & exitCode & " at " & Now
+  End If
+  If readyFile <> "" Then
+    If fso.FileExists(readyFile) Then
+      restartAttempt = 0
+      On Error Resume Next
+      fso.DeleteFile readyFile
+      Err.Clear
+      On Error GoTo 0
+    End If
   End If
   ranFor = DateDiff("s", started, Now)
   If service = "bridge" And exitCode = RESTART_EXIT_CODE And ranFor >= 2 Then

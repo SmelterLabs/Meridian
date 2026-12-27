@@ -143,6 +143,7 @@ fs.appendFileSync(runs, JSON.stringify({ pid: process.pid, step, started: Date.n
 const leave = (code) => { fs.appendFileSync(dir + '/exits.jsonl', JSON.stringify({ at: Date.now(), code }) + '\n'); process.exit(code); };
 if (step === 'restart') setTimeout(() => leave(75), 2500);
 else if (step === 'quick-restart') leave(75);
+else if (step === 'ready-crash') { fs.writeFileSync(process.env.MERIDIAN_RESTART_READY, ''); leave(3); }
 else if (step === 'crash') leave(3);
 else setInterval(() => {}, 1000);
 """
@@ -228,6 +229,13 @@ class LauncherRestartTest(unittest.TestCase):
         self.assertNotIn("failed", self.text(self.restart_log))
         time.sleep(1)
         self.assertEqual(len(self.runs()), 2, "exactly one Bridge was started for the restart")
+
+    def test_crash_after_ready_is_an_ordinary_exit(self):
+        self.launch("restart,ready-crash,stay")
+        runs = self.wait_for_runs(3)
+        self.assertEqual([run["attempt"] for run in runs], ["0", "1", "0"])
+        self.assertNotIn("restart failed", self.text(self.restart_log))
+        self.assertIn("exited with code 3", self.text(self.log))
 
     def test_a_new_build_that_cannot_start_is_reported_and_retried_on_the_usual_wait(self):
         self.launch("restart,crash,stay")

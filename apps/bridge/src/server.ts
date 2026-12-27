@@ -191,7 +191,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const { launcherStart, exitForRestart } = options;
   /** Closes the Bridge and exits with the code its launcher starts it again on; null when nothing can end the process. */
   const restartThroughLauncher = exitForRestart
-    ? createLauncherRestart({ close: () => closeBridge(), exit: exitForRestart, log })
+    ? createLauncherRestart({
+      close: closeBridge,
+      stopRemainingClis: () => projectChat.chat.stopRemainingClis(),
+      exit: exitForRestart,
+      log,
+    })
     : null;
   const activeWork = () => projectChat.activeTurns + review.activeRuns;
   /** What a Bridge restart waits for: only the work that would not resume by itself afterwards. */
