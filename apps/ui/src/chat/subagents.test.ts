@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectChatMessage } from "../../../../shared/contracts/project-chat";
-import { extractSubagents, isSubagentTool } from "./subagents";
+import { extractSubagents, isSubagentTool, sameSubagents, type LiveSubagent } from "./subagents";
 
 describe("subagent detection and extraction", () => {
   it("recognizes subagent tools across Claude, Antigravity, Codex, and delegate harnesses while ignoring normal tools", () => {
@@ -104,5 +104,33 @@ describe("subagent detection and extraction", () => {
       { id: "n1", role: "notice", status: "interrupted", text: "Interrupted by Bridge restart." },
     ];
     expect(extractSubagents(interruptedMessages, false)[0]?.status).toBe("interrupted");
+  });
+
+  it("compares subagent lists by length, order, and every displayed field", () => {
+    const first: LiveSubagent = {
+      id: "sub-1",
+      name: "Explore",
+      summary: "Inspect chat state",
+      detail: "Found 3 files.",
+      status: "running",
+    };
+    const second: LiveSubagent = {
+      id: "sub-2",
+      name: "Test Runner",
+      summary: "Run UI suite",
+      detail: "All passed.",
+      status: "done",
+    };
+
+    expect(sameSubagents([], [])).toBe(true);
+    expect(sameSubagents([first, second], [{ ...first }, { ...second }])).toBe(true);
+    expect(sameSubagents([first, second], [second, first])).toBe(false);
+    expect(sameSubagents([first], [first, second])).toBe(false);
+    expect(sameSubagents([first, second], [first])).toBe(false);
+    expect(sameSubagents([first], [{ ...first, id: "sub-other" }])).toBe(false);
+    expect(sameSubagents([first], [{ ...first, name: "Auditor" }])).toBe(false);
+    expect(sameSubagents([first], [{ ...first, summary: "Different summary" }])).toBe(false);
+    expect(sameSubagents([first], [{ ...first, detail: "Different detail" }])).toBe(false);
+    expect(sameSubagents([first], [{ ...first, status: "done" }])).toBe(false);
   });
 });

@@ -46,6 +46,7 @@ import { createAppUpdateFeature } from "./features/app-update.js";
 import { createGitHubFeature } from "./features/github.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "./project-registry.js";
 import { TaskWorktreeSweeper } from "./sessions/sweep.js";
+import { findProcessesInFolder, runtimeFirstProcessSnapshot, snapshotRunningProcesses, type ProcessSnapshot } from "./sessions/worktree.js";
 import { claimsNativePath, usesNamespaceFallback, type FeatureName } from "./features/routing.js";
 import type { FeatureHandler } from "./features/context.js";
 
@@ -147,8 +148,17 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const termhostOrigin = options.termhostOrigin ?? resolveTermhostOrigin();
   const termhostProxy = createTermhostProxy({ origin: termhostOrigin, token });
   const errors = new DiagnosticErrors();
+  // Every check that a task's copy is not in use reads the process list the same way: from the Runtime, which
+  // lists natively, and from the system's own slower query when the Runtime's answer cannot be used.
+  const processSnapshot: ProcessSnapshot = process.platform === "win32"
+    ? runtimeFirstProcessSnapshot({ origin: termhostOrigin, token }, { log })
+    : snapshotRunningProcesses;
   const context: FeatureContext = {
-    options: { ...options, projectChatSpawn: errors.watchLaunches(options.projectChatSpawn) },
+    options: {
+      ...options,
+      projectChatSpawn: errors.watchLaunches(options.projectChatSpawn),
+      findProcessesInFolder: options.findProcessesInFolder ?? ((folder) => findProcessesInFolder(folder, undefined, processSnapshot)),
+    },
     config, token, termhostOrigin, log, requireAuth, isClosing: () => closing, cliUse: new CliUseRegistry(),
   };
   const cliUpdates = createCliUpdates(context);
@@ -198,6 +208,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     },
     localModels.gate,
     localModels.sessionCatalog,
+    processSnapshot,
   );
   // Each phase of a model being loaded, swapped or unloaded goes to the chat streams that asked for it.
   localModels.lifecycle.subscribe((progress) => projectChat.chat.broadcastLocalModel(progress));
@@ -213,6 +224,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const taskSweeper = new TaskWorktreeSweeper({
     projectChat: projectChat.chat,
     findProcessesInFolder: options.findProcessesInFolder,
+    snapshotProcesses: processSnapshot,
     listProjects: async () => {
       const rows = await readProjectRegistryRows(sweepRegistryPath);
       return rows

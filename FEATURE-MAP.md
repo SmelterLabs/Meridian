@@ -82,7 +82,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session; account switches between turns post a transcript notice naming both accounts ([account tests](apps/bridge/src/project-chat-accounts.test.ts)).
 - Send with Enter and add lines with Shift+Enter.
 - Attach, drop, paste, preview or remove files and images. On a phone or touch screen the paperclip offers Gallery, Camera and Files ([rule](TECHNICAL-GUIDE.md#browser-behavior), [picker tests](apps/ui/src/chat/AttachmentPicker.test.tsx)). Check by hand on an Android phone: each opens the photo picker, the camera and the file browser.
-- Stream replies and render formatted messages.
+- [Stream replies and render formatted messages](TECHNICAL-GUIDE.md#browser-behavior) without re-parsing settled blocks on every frame or re-rendering the sidebar and rails on every chunk, while matching a single whole parse byte for byte in the DOM ([Markdown tests](apps/ui/src/chat/MessageMarkdown.test.tsx), [subagent list tests](apps/ui/src/chat/subagents.test.ts)).
 - Read each tool call as a compact one-line activity row (state, tool, key argument, duration), open one call's output with a click, and scroll a long run of calls inside its own ten-row window ([rules](TECHNICAL-GUIDE.md#browser-behavior), [row tests](apps/ui/src/chat/toolActivity.test.ts), [chat tests](apps/ui/src/chat/ProjectChat.test.tsx)).
 - Copy text, code or tool output with its copy control or a right-click, and enlarge conversation images.
 - Read earlier messages without forced scrolling and jump to the latest reply.
@@ -195,7 +195,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Advance a clean main checkout when possible; report partial landing or cleanup. Meridian's own served checkout is left for its updater.
 - Clean up merged working copies and branches while keeping read-only task history.
 - Recognize generated cache files (ignored or untracked during landing), honor per-project merge-only `cleanup_extra_paths` in `meridian.yaml`, backfill missing merged PR head SHAs, handle Windows long paths, surface exact retained paths or Git errors and retry cleanup after interruptions.
-- Close a task with checks for outstanding work, unique commits, processes and ignored files.
+- Close a task with checks for outstanding work, unique commits, processes and ignored files ([sweep tests](apps/bridge/src/sessions/sweep.test.ts), [process-list tests](apps/bridge/src/sessions/worktree.test.ts)).
 
 ## Operate terminals
 

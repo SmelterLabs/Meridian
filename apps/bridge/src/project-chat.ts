@@ -77,11 +77,11 @@ import {
 import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
-  fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, NO_HOOKS, originHasBranchTip, isMergeConflict, mergePlanStepBranch, mergePullRequest,
+  fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, isFolderInUse, NO_HOOKS, originHasBranchTip, isMergeConflict, mergePlanStepBranch, mergePullRequest,
   openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree, copyBranch, findBranchPullRequests,
-  type BranchPullRequest, type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
+  type BranchPullRequest, type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type ProcessSnapshot, type PruneBuildCachesResult,
   type TaskPlace, type TaskPullRequest, type TaskStand,
 } from "./sessions/worktree.js";
 import { nestedLooseWork } from "./sessions/nested-repos.js";
@@ -334,6 +334,8 @@ export interface ProjectChatDeps {
   readonly mergeRetryDelayMs?: number | undefined;
   /** OS process check before removing a worktree (Rule 3). Defaults to `findProcessesInFolder`. */
   readonly findProcessesInFolder?: ProcessFinder | undefined;
+  /** Shared process snapshot used by idle build-cache pruning and manual cache sweeps when `isFolderInUse` is not overridden. */
+  readonly snapshotProcesses?: ProcessSnapshot | undefined;
   /** Base backoff delay in ms between locked worktree removal retries (default 500 ms). */
   readonly closeRetryDelayMs?: number | undefined;
   /** How long after startup the tasks a Bridge stop cut off are resumed (default 1500 ms). */
@@ -1830,7 +1832,7 @@ export class ProjectChat {
       includeNodeModules: pruneConfig.includeNodeModules,
       extraDirs: pruneConfig.extraDirs,
       git: this.deps.git,
-      isInUse: this.deps.isFolderInUse,
+      isInUse: this.deps.isFolderInUse ?? (this.deps.snapshotProcesses ? (folder) => isFolderInUse(folder, this.deps.snapshotProcesses) : undefined),
       recentWriteGraceMs: this.deps.idlePruneRecentWriteMs ?? DEFAULT_PRUNE_RECENT_WRITE_MS,
       shouldAbort: () => !this.isTaskSafeToPrune(projectKey, sessionId, key),
     });
@@ -1868,11 +1870,11 @@ export class ProjectChat {
     let skippedActive = 0;
     const errors: string[] = [];
 
-    // Take one OS process snapshot per sweep (lazily, on first eligible task) instead of spawning PowerShell per task.
+    // Take one process snapshot per sweep (lazily, on first eligible task) instead of querying per task.
     let sharedInUseChecker: FolderInUseChecker | undefined = this.deps.isFolderInUse;
     const sweepInUseChecker: FolderInUseChecker = async (folder) => {
       if (!sharedInUseChecker) {
-        sharedInUseChecker = await createFolderInUseChecker();
+        sharedInUseChecker = await createFolderInUseChecker(this.deps.snapshotProcesses);
       }
       return sharedInUseChecker(folder);
     };
@@ -7352,7 +7354,7 @@ export class ProjectChat {
       } else {
         // Git released the worktree and local branch. Even if loose files remain, this is the
         // last opportunity to delete the remote branch before the task becomes landed.
-        await deleteRemoteBranch(place, this.deps.git);
+        this.deleteRemoteBranchSoon(place);
         if (opts.landing) {
           // The conversation stays, to read; whoever has it open keeps their stream.
           delete row.closing;
@@ -7379,6 +7381,20 @@ export class ProjectChat {
     } finally {
       this.closing.delete(key);
     }
+  }
+
+  /** Deletes a closed task's branch on `origin` without making the close wait for it: the copy and the local
+   *  branch are already gone, and origin can take seconds to answer or never answer. It always runs, because
+   *  for a merged task nothing asks again, and it is tracked, so a Bridge that is stopping waits for it. */
+  private deleteRemoteBranchSoon(place: TaskPlace): void {
+    const fail = (reason: string) => {
+      this.deps.log?.(`[project-chat] closed ${place.branch}, but its branch on origin could not be deleted: ${reason}`);
+    };
+    const operation: Promise<void> = deleteRemoteBranch(place, this.deps.git).then(
+      (reason) => { if (reason) fail(reason); },
+      (error: unknown) => { fail(error instanceof Error ? error.message : String(error)); },
+    ).finally(() => { this.operations.delete(operation); });
+    this.operations.add(operation);
   }
 
   /** Whether a row is a task whose cut-off work may be resumed: a started task that is not marked done,
@@ -7668,8 +7684,8 @@ export class ProjectChat {
       ...this.pruneOperations.values(),
     ]);
     // Any driver that finished opening right as dispose() ran was closed by open() itself;
-    // wait on any remaining child exits it registered before clearing state.
-    const remainingExits: Promise<void>[] = [...this.children];
+    // wait on any remaining child exits or background operations registered meanwhile before clearing state.
+    const remainingExits: Promise<void>[] = [...this.operations, ...this.children];
     for (const set of this.exits.values()) {
       for (const p of set) remainingExits.push(p);
     }

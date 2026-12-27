@@ -15,9 +15,13 @@ struct ChunkReader {
 
 impl Read for ChunkReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let Some(chunk) = self.chunks.pop_front() else {
+        let Some(mut chunk) = self.chunks.pop_front() else {
             return Ok(0);
         };
+        // A read smaller than the chunk leaves the rest for the next read, as a pipe does.
+        if chunk.len() > buf.len() {
+            self.chunks.push_front(chunk.split_off(buf.len()));
+        }
         buf[..chunk.len()].copy_from_slice(&chunk);
         Ok(chunk.len())
     }
