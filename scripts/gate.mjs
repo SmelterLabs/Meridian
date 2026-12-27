@@ -6,13 +6,29 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { compareBridgeEmit } from './emit-parity.mjs';
+import { runTsc } from './tsc.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(here, '..');
 
+// The packages with a `typecheck` script, each with that script's compiler arguments. The gate runs the
+// compiler for them side by side and in this process: going through the package manager checked one
+// package after the other and spent longer starting than the native compiler spends checking. A test holds
+// this list to the scripts. (Commands are not spelled out in comments here: Meridian reads this file to
+// learn which scripts a check runs, comments included.)
+export const typecheckPackages = [
+  { name: 'bridge', cwd: 'apps/bridge', args: ['-p', 'tsconfig.json', '--noEmit'] },
+  { name: 'ui', cwd: 'apps/ui', args: ['--noEmit'] },
+];
+
 export function selectSteps({ quick = false, runtimeChanged = false } = {}) {
-  const steps = [{ name: 'typecheck', command: 'pnpm', args: ['typecheck'] }];
+  const steps = [{ name: 'typecheck', typecheck: typecheckPackages }];
   if (!quick) {
+    // The native compiler decides the quick gate alone. Before a merge the classic compiler, which checked
+    // everything until the native one was adopted, checks the same packages too, and the Bridge is built with
+    // both and compared, so a difference between the two compilers stops a merge instead of passing unseen.
+    steps.push({ name: 'classic-compiler', classic: typecheckPackages });
     steps.push({ name: 'ui', command: 'pnpm', args: ['--filter', '@meridian/ui', 'test'] });
     steps.push({
       name: 'bridge',
@@ -98,9 +114,45 @@ function findPnpmMjs() {
   return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
+// Every package is checked even when one fails, so one run names every type error. Each package's output is
+// printed whole, in the list's order, because two compilers writing at once would interleave their lines.
+export async function runTypecheck(packages, compile = runTsc, write = (text) => process.stdout.write(text)) {
+  const results = await Promise.all(
+    packages.map(async (pkg) => {
+      let text = '';
+      let code = 1;
+      try {
+        const result = await compile(pkg.args, { cwd: path.resolve(repoRoot, pkg.cwd), out: (chunk) => (text += chunk) });
+        code = typeof result === 'number' ? result : 1;
+      } catch (error) {
+        text += `${error instanceof Error ? error.message : String(error)}\n`;
+      }
+      return { pkg, code, text };
+    }),
+  );
+  for (const { pkg, code, text } of results) {
+    if (text) write(text.endsWith('\n') ? text : `${text}\n`);
+    if (code !== 0) write(`typecheck failed in ${pkg.cwd}\n`);
+  }
+  return results.find((result) => result.code !== 0)?.code ?? 0;
+}
+
+// The classic compiler's typecheck of every package and the build comparison, all at once. A native compiler
+// that is missing makes the comparison classic against classic; the line saying so is printed.
+export async function runClassicChecks(packages, { compile = runTsc, compareEmit = compareBridgeEmit, write = (text) => process.stdout.write(text) } = {}) {
+  const classic = (args, options) => compile(args, { ...options, env: { ...process.env, MERIDIAN_TSC: 'classic' } });
+  const [typecheck, emit] = await Promise.all([
+    runTypecheck(packages, classic, write),
+    compareEmit().catch((error) => ({ code: 1, text: `build comparison failed: ${error instanceof Error ? error.message : String(error)}\n` })),
+  ]);
+  if (emit.text) write(emit.text.endsWith('\n') ? emit.text : `${emit.text}\n`);
+  if (typecheck !== 0) write('the classic compiler reports errors the native compiler did not\n');
+  return typecheck !== 0 ? typecheck : typeof emit.code === 'number' ? emit.code : 1;
+}
+
 function launch(step) {
   const cwd = step.cwd ? path.resolve(repoRoot, step.cwd) : repoRoot;
-  const options = { cwd, stdio: 'inherit', windowsHide: true };
+  const options = { cwd, stdio: step.stdio ?? 'inherit', windowsHide: true };
   if (process.platform === 'win32' && step.command === 'pnpm') {
     const js = findPnpmMjs();
     if (js) return spawn(process.execPath, [js, ...step.args], options);
@@ -109,6 +161,8 @@ function launch(step) {
 }
 
 export function runCommand(step) {
+  if (step.typecheck) return runTypecheck(step.typecheck);
+  if (step.classic) return runClassicChecks(step.classic);
   return new Promise((resolve) => {
     let child;
     try {

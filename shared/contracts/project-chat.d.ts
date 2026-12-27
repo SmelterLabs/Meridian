@@ -7,6 +7,18 @@ export interface ProjectChatAttachment {
   mediaType: string;
   base64: string;
 }
+/** An image of a message as a reader that asked for references gets it (`images=ref` on GET
+ *  /project-chat/stream and GET /project-chat/earlier): everything but the bytes. `id` is the SHA-256 of the
+ *  bytes, so one id is always the same picture; `url` is the path on the Bridge where GET returns them. */
+export interface ProjectChatImageRef {
+  name: string;
+  mediaType: string;
+  bytes: number;
+  id: string;
+  url: string;
+}
+/** An image as a page may be sent it: whole, or by reference when it asked for that. */
+export type ProjectChatShownImage = ProjectChatAttachment | ProjectChatImageRef;
 export interface ProjectChatFileRef {
   name: string;
   mediaType: string;
@@ -63,7 +75,7 @@ export interface ProjectChatMessage {
   /** Tool rows only: how long the call ran, in milliseconds, from the Bridge first seeing it to its
    *  result. Absent while it runs, on an interrupted call, and on rows saved before the field existed. */
   durationMs?: number;
-  images?: ProjectChatAttachment[];
+  images?: ProjectChatShownImage[];
   files?: ProjectChatFileRef[];
 }
 /** One earlier session of a Project Chat: the conversation Clear chat set aside. A snapshot lists them
@@ -120,6 +132,17 @@ export type ProjectChatEvent =
 export interface ProjectChatInterrupt { project: string; turnId: string }
 export interface ProjectChatPermissionChoice { project: string; id: string; optionId: string | null }
 export interface ProjectChatModelChoice { project: string; model: string; effort?: string | undefined }
+/** What GitHub's checks said of an open pull request's head commit at the last status read. Absent from a
+ *  pull request means not read or not readable, which is never "passed". */
+export interface ProjectChatPullRequestChecks {
+  /** `none`: no check has reported. `pending`: at least one has not finished. `failed`: all finished and at
+   *  least one did not succeed. */
+  state: "none" | "passed" | "pending" | "failed";
+  /** The commit the checks ran on: the pull request's head as GitHub had it. */
+  headSha: string;
+  /** Names of the checks that did not succeed. */
+  failed: string[];
+}
 /** A task's pull request. `conflicted` is set when GitHub reports it cannot merge into its base (a refused
  *  merge, or `mergeable: CONFLICTING`); a push to it or a clean merge clears it. `mergeError` is the last refusal. */
 export interface ProjectChatPullRequest {
@@ -131,6 +154,7 @@ export interface ProjectChatPullRequest {
   mergeableHead?: string;
   conflicted?: boolean;
   mergeError?: string;
+  checks?: ProjectChatPullRequestChecks;
   /** When it merged: GitHub's merge time, or when the merge was first seen. Absent on tasks merged before
    *  the field existed. */
   mergedAt?: string;

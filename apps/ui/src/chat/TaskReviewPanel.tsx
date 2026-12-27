@@ -12,6 +12,7 @@ import type {
 } from "../../../../shared/contracts/review";
 import { reviewSendBackHeader, SEND_BACK_IDLE_REASON, sendBackStoppedReason, verdictLabel } from "../../../../shared/review-recommendation.js";
 import { reviewChangedDuringSentence, taskWorkingReason } from "../../../../shared/review-coverage.js";
+import { keepLoadedTranscript, reviewMessageCount, withLoadedTranscript } from "../../../../shared/review-transcript.js";
 import { providerDisplayName } from "../../../../shared/model-display.js";
 import {
   actionableFindings, countActionableFindings, detectNoNewCommits, excerpt, findingLines, findingLocation,
@@ -27,7 +28,7 @@ export {
 export { REVIEW_SEND_BACK_PREFIX, verdictLabel } from "../../../../shared/review-recommendation.js";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { flattenFleetModels } from "../settings/ReviewSettings";
-import { requestBridge } from "../transport/http";
+import { openLiveStream } from "../transport/liveStreamSocket";
 import { LiveStream, bridgeRefusal } from "../transport/liveStream";
 import { getModelFleet } from "../transport/modelFleet";
 import {
@@ -35,6 +36,7 @@ import {
   cancelTaskReview,
   getReviewSettings,
   getTaskReview,
+  getTaskReviewTranscript,
   postTaskReviewToPr,
   replyTaskReview,
   resolveUiVerifyMode,
@@ -697,10 +699,14 @@ export function mergeReviewSnapshot(
     // A reconnect can return an older history than the one already on screen.
     if (prev?.latest && prev.history.slice(1).some((run) => run.id === candidate.id)) return prev;
     const sameWork = candidate.commitSha === next.headSha || next.syncedWithBase;
+    // A short form leaves the reviewers' transcripts out: one already on screen stays.
+    const held = prev ? [prev.latest, ...prev.history] : [];
+    const keep = (run: TaskReviewRun) => run.messagesOmitted ? keepLoadedTranscript(held.find((item) => item?.id === run.id), run) : run;
+    const latest = keep(candidate);
     return {
       ...next,
-      latest: candidate,
-      history: [candidate, ...next.history.filter((run) => run.id !== candidate.id)],
+      latest,
+      history: [latest, ...next.history.filter((run) => run.id !== candidate.id).map(keep)],
       stale: next.stale || Boolean(next.headSha && !sameWork),
     };
   }
@@ -739,7 +745,7 @@ export function olderReview(incoming: TaskReviewRun | TaskReviewSummary, current
     if (incoming.revision !== current.revision) return (incoming.revision ?? 0) < (current.revision ?? 0);
     if (current.sentBackAt && !incoming.sentBackAt) return true;
     if (current.finishedAt && !incoming.finishedAt && current.status !== "running" && incoming.status === "running") {
-      return !("messages" in incoming && "messages" in current && incoming.messages.length > current.messages.length);
+      return !("messages" in incoming && "messages" in current && reviewMessageCount(incoming) > reviewMessageCount(current));
     }
   }
   return Date.parse(incoming.finishedAt ?? "") < Date.parse(current.finishedAt ?? "");
@@ -815,6 +821,9 @@ export function applyReviewStreamEvent(
           ...event.run,
           // Preserve streamed messages if the status event arrived with an empty list.
           messages: event.run.messages.length > 0 ? event.run.messages : (existing?.messages ?? []),
+          ...(event.run.messages.length === 0 && existing?.messagesOmitted
+            ? { messagesOmitted: existing.messagesOmitted, ...(existing.messagesOmittedKey ? { messagesOmittedKey: existing.messagesOmittedKey } : {}) }
+            : {}),
         }
         : existing
           ? { ...existing, status: event.status, verdict: null, recommendation: undefined, findings: [], summary: "" }
@@ -860,10 +869,7 @@ async function consumeReviewStream(
   onEvent: (event: TaskReviewStreamEvent) => void,
   beat: (keepAlive: boolean) => void = () => {},
 ): Promise<void> {
-  const response = await requestBridge(url, {
-    signal,
-    headers: { Accept: "application/x-ndjson" },
-  });
+  const response = await openLiveStream(url, signal);
   if (!response.body) return;
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
@@ -990,6 +996,8 @@ export function TaskReviewPanel({
   const [uiVerifyModeOverride, setUiVerifyModeOverride] = useState<TaskReviewBrowserMode | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [transcriptError, setTranscriptError] = useState<{ runId: string; message: string } | null>(null);
+  const [transcriptRetry, setTranscriptRetry] = useState(0);
   const [lightbox, setLightbox] = useState<ShownImage | null>(null);
   const { confirm: confirmStart, dialog: startConfirmDialog } = useConfirmDialog();
 
@@ -1025,6 +1033,7 @@ export function TaskReviewPanel({
     setUiVerifyModeOverride(null);
     setSelectedRunId(null);
     setTranscriptOpen(false);
+    setTranscriptError(null);
     setLightbox(null);
     prevTaskRunningRef.current = Boolean(task.running);
   }, [project, session]);
@@ -1167,6 +1176,21 @@ export function TaskReviewPanel({
   const pollKey = pollKeyRef.current;
   const headMismatch = Boolean(statusHead && snapshot && statusHead !== snapshot.headSha);
   const turnKey = task.lastTurnAt ?? task.updatedAt;
+  // A status read names the task's head. The review is read again for it only when the snapshot on screen
+  // is of another head: one that already has it would be downloaded a second time for nothing. While the
+  // first read is still on its way it is left to finish, and its answer is compared when it arrives.
+  const headSeenRef = useRef(statusHead);
+  const headReadsRef = useRef(0);
+  if (statusHead !== headSeenRef.current) {
+    const sameHead = Boolean(statusHead && snapshot && snapshot.headSha === statusHead);
+    const firstReadPending = Boolean(statusHead && !snapshot && loading && !loadError);
+    if (sameHead) headSeenRef.current = statusHead;
+    else if (!firstReadPending) {
+      headSeenRef.current = statusHead;
+      headReadsRef.current++;
+    }
+  }
+  const headReads = headReadsRef.current;
   const retryRef = useRef(retryTick);
   if (loadError || pollAhead || headMismatch || snapshot?.historyUnavailable) retryRef.current = retryTick;
   const retry = retryRef.current;
@@ -1195,7 +1219,29 @@ export function TaskReviewPanel({
         setRefreshPending(false);
       });
     return () => controller.abort();
-  }, [project, session, task.running, task.commits, turnKey, statusHead, refreshTick, pollKey, retry]);
+  }, [project, session, task.running, task.commits, turnKey, headReads, refreshTick, pollKey, retry]);
+
+  // A transcript the short form left out is read when its toggle is opened, and again if the run on screen
+  // changes what it left out.
+  const transcriptRunId = transcriptOpen && selectedRun?.messagesOmitted && selectedRun.status !== "running" && !isFollowUpRunning
+    ? selectedRun.id : null;
+  const transcriptOmitted = transcriptRunId ? `${selectedRun?.messagesOmitted}:${selectedRun?.messagesOmittedKey ?? ""}` : "";
+  useEffect(() => {
+    if (!transcriptRunId) return;
+    const controller = new AbortController();
+    setTranscriptError(null);
+    void getTaskReviewTranscript(project, session, transcriptRunId, { signal: controller.signal })
+      .then((messages) => {
+        if (controller.signal.aborted) return;
+        const load = (run: TaskReviewRun) => run.id === transcriptRunId ? withLoadedTranscript(run, messages) : run;
+        setSnapshot((prev) => prev ? { ...prev, latest: prev.latest ? load(prev.latest) : null, history: prev.history.map(load) } : prev);
+      })
+      .catch(() => {
+        // The browser's own words for a lost connection ("Failed to fetch") say nothing a person can act on.
+        if (!controller.signal.aborted) setTranscriptError({ runId: transcriptRunId, message: "Couldn’t load the review transcript." });
+      });
+    return () => controller.abort();
+  }, [project, session, transcriptRunId, transcriptOmitted, transcriptRetry]);
 
   const isMerged = Boolean(merged || isTaskMerged(task));
   // A plan with unfinished steps: said above the run button, and asked about before a review starts.
@@ -2416,7 +2462,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Collapsible full transcript for completed / finished runs */}
-      {selectedRun && selectedRun.status !== "running" && !isFollowUpRunning && selectedRun.messages.length > 0 && (
+      {selectedRun && selectedRun.status !== "running" && !isFollowUpRunning && reviewMessageCount(selectedRun) > 0 && (
         <section className="task-review-transcript" data-testid="review-transcript-section">
           <button
             type="button"
@@ -2425,9 +2471,21 @@ export function TaskReviewPanel({
             aria-expanded={transcriptOpen}
             onClick={() => setTranscriptOpen((open) => !open)}
           >
-            <span>{transcriptOpen ? "▾" : "▸"} Review transcript ({selectedRun.messages.length} {selectedRun.messages.length === 1 ? "item" : "items"})</span>
+            <span>{transcriptOpen ? "▾" : "▸"} Review transcript ({reviewMessageCount(selectedRun)} {reviewMessageCount(selectedRun) === 1 ? "item" : "items"})</span>
           </button>
-          {transcriptOpen && (
+          {transcriptOpen && Boolean(selectedRun.messagesOmitted) && (
+            transcriptError?.runId === selectedRun.id ? (
+              <div className="task-review-banner task-review-banner-error" data-testid="review-transcript-error" role="alert">
+                <span>{transcriptError.message}</span>
+                <button type="button" className="project-chat-pill-btn" data-testid="review-transcript-retry" onClick={() => setTranscriptRetry((n) => n + 1)}>
+                  Try again
+                </button>
+              </div>
+            ) : (
+              <p className="project-chat-details-muted" data-testid="review-transcript-loading" role="status">Loading transcript…</p>
+            )
+          )}
+          {transcriptOpen && !selectedRun.messagesOmitted && (
             <div className="task-review-feed task-review-feed-collapsed" data-testid="review-transcript-body">
               {selectedRunItems.map((item) => item.kind === "tools" ? (
                 <ToolActivity key={item.id} tools={item.tools} />

@@ -575,6 +575,13 @@ export class ProjectChatStore {
                 if (limitedString(pr.mergeableHead, 128) && (!row.pr.headSha || row.pr.headSha === pr.mergeableHead)) row.pr.mergeableHead = pr.mergeableHead;
                 if (pr.conflicted === true) row.pr.conflicted = true;
                 if (limitedString(pr.mergeError, 2048)) row.pr.mergeError = pr.mergeError;
+                // What the checks said of one commit. Read only for the pull request's known head, like the mark above.
+                const checks = fields(pr.checks);
+                if (checks && (checks.state === "none" || checks.state === "passed" || checks.state === "pending" || checks.state === "failed") &&
+                    limitedString(checks.headSha, 128) && (!row.pr.headSha || row.pr.headSha === checks.headSha) &&
+                    Array.isArray(checks.failed) && checks.failed.length <= 100 && checks.failed.every((name) => limitedString(name, 200))) {
+                  row.pr.checks = { state: checks.state, headSha: checks.headSha, failed: [...checks.failed] as string[] };
+                }
                 if (limitedString(pr.mergedAt, 64)) row.pr.mergedAt = pr.mergedAt;
                 if (limitedString(pr.mergeCommitSha, 128)) row.pr.mergeCommitSha = pr.mergeCommitSha;
                 if (limitedString(pr.revertedAt, 64)) row.pr.revertedAt = pr.revertedAt;

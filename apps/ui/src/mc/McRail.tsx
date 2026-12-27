@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { getProfiles } from "../transport/profiles";
+import { PERIODIC_READ_TIMEOUT_MS } from "../transport/readDeadline";
 import { loadAccountOptions } from "../transport/accounts";
 import { type AccountOption } from "./accountChoice";
 import { createSequencedTick, startVisiblePoll } from "./visiblePoll";
@@ -115,9 +116,10 @@ export function McRail({
     // Each read lands when it answers: the accounts read waits for sign-in
     // checks on the host, and the profiles must not wait behind it. The tick
     // still ends only when both have, so ticks stay single-flight.
+    const pollOptions = { timeoutMs: PERIODIC_READ_TIMEOUT_MS };
     const sequenced = createSequencedTick((isLatest) =>
       Promise.all([
-        getProfiles().then(
+        getProfiles(pollOptions).then(
           (doc) => (Array.isArray(doc?.profiles) ? doc.profiles : undefined),
           () => undefined,
         ).then((profilesList) => {
@@ -135,7 +137,7 @@ export function McRail({
             sameShallowRecords(previous, nextProfiles) ? previous : nextProfiles,
           );
         }),
-        loadAccountOptions().catch(() => null).then((accountTruth) => {
+        loadAccountOptions(pollOptions).catch(() => null).then((accountTruth) => {
           if (!active || !isLatest()) return;
           if (!accountTruth || !Array.isArray(accountTruth.accounts)) return;
           setFetchedAccounts((previous) =>

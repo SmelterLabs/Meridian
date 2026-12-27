@@ -70,6 +70,8 @@ export interface DiagnosticsClientOptions {
   readonly baseUrl?: string;
   readonly location?: BridgeLocation;
   readonly signal?: AbortSignal;
+  /** Give the read up after this long: for a read repeated on a timer (`PERIODIC_READ_TIMEOUT_MS`). */
+  readonly timeoutMs?: number;
 }
 
 const CONNECTION_FAILED_MESSAGE = "Couldn't reach the diagnostics service. Try again.";

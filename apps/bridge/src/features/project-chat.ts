@@ -116,7 +116,32 @@ export function createProjectChatFeature(
         const id = url.searchParams.get("id");
         if (earlierSession !== null && !limitedString(earlierSession, 64)) throw new ProjectChatError(400, "Invalid session id.");
         if (!limitedString(id, 64)) throw new ProjectChatError(400, "An earlier session id is required.");
-        sendJson(res, 200, { ok: true, messages: chat.earlierSession(key, earlierSession ?? undefined, id) });
+        sendJson(res, 200, { ok: true, messages: chat.earlierSession(key, earlierSession ?? undefined, id, url.searchParams.get("images") === "ref") });
+        return true;
+      }
+      if (path === "/project-chat/image") {
+        const imageSession = url.searchParams.get("session");
+        const earlier = url.searchParams.get("earlier");
+        const id = url.searchParams.get("id");
+        if (imageSession !== null && !limitedString(imageSession, 64)) throw new ProjectChatError(400, "Invalid session id.");
+        if (earlier !== null && !limitedString(earlier, 64)) throw new ProjectChatError(400, "Invalid earlier session id.");
+        if (id === null || !STAMP.test(id)) throw new ProjectChatError(400, "An image id is required.");
+        const found = chat.image(key, imageSession ?? undefined, id, earlier ?? undefined);
+        if (!found) throw new ProjectChatError(404, "That image is no longer kept.");
+        // The id is the hash of the bytes, so what this address returns never changes: the browser that asked
+        // may keep it for good. `private` keeps it out of any cache shared between people.
+        const headers = {
+          "Cache-Control": "private, max-age=31536000, immutable",
+          ETag: `"${id}"`,
+          "X-Content-Type-Options": "nosniff",
+        };
+        if (req.headers["if-none-match"] === headers.ETag) {
+          res.writeHead(304, headers);
+          res.end();
+          return true;
+        }
+        res.writeHead(200, { ...headers, "Content-Type": found.mediaType, "Content-Length": found.bytes.length });
+        res.end(found.bytes);
         return true;
       }
       const assertTaskHomeOutsideProjects = () => {
@@ -207,6 +232,7 @@ export function createProjectChatFeature(
           planSteps: url.searchParams.get("planSteps") === "1",
           localModels: url.searchParams.get("localModels") === "1",
           context: url.searchParams.get("context") === "1",
+          imageRefs: url.searchParams.get("images") === "ref",
         });
         return true;
       }
