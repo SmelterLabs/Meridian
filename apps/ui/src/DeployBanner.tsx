@@ -8,6 +8,7 @@ import {
   defaultStaleBundleCheck,
 } from "./staleBundle";
 import {
+  PERIODIC_READ_TIMEOUT_MS,
   SESSION_EXPIRED_MESSAGE,
   getSessionExpired,
   requestBridge,
@@ -180,6 +181,8 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
   const reqOpts = fetchImpl !== undefined || token !== undefined
     ? { ...(fetchImpl !== undefined ? { fetchImpl } : {}), ...(token !== undefined ? { token } : {}) }
     : undefined;
+  // The status poll is given up when the Bridge does not answer; the actions below are not.
+  const pollOpts = { ...reqOpts, timeoutMs: PERIODIC_READ_TIMEOUT_MS };
 
   // Poll GET /deploy/status while the document is visible. Older Bridges (404)
   // and transient network hiccups fail silently.
@@ -189,7 +192,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
         const res = await requestBridge(
           meridianPath("/deploy/status"),
           { method: "GET" },
-          reqOpts,
+          pollOpts,
         );
         const parsed = parseDeployStatus(await res.json());
         if (!isLatest() || !parsed) return;

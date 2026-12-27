@@ -6,6 +6,8 @@ import {
 } from "./McRail.fixture";
 import { describe, it, expect, vi } from "vitest";
 import { getProfiles } from "../transport/profiles";
+import { loadAccountOptions } from "../transport/accounts";
+import { PERIODIC_READ_TIMEOUT_MS } from "../transport/readDeadline";
 import { getCachedLaunchRoster, resetLaunchRosterForTesting } from "./launchRoster";
 
 describe("McRail roster refresh sequencing (R08)", () => {
@@ -148,6 +150,8 @@ describe("McRail roster refresh sequencing (R08)", () => {
       renderRail();
       const cleanups = [runEffects()];
       expect(getProfilesMock).toHaveBeenCalledTimes(1);
+      expect(getProfilesMock).toHaveBeenLastCalledWith({ timeoutMs: PERIODIC_READ_TIMEOUT_MS });
+      expect(loadAccountOptions).toHaveBeenLastCalledWith({ timeoutMs: PERIODIC_READ_TIMEOUT_MS });
       // Hide, then return while the first read is still unresolved. No
       // meridian:accounts-changed event is dispatched anywhere in this test:
       // the return alone must start a newer generation.

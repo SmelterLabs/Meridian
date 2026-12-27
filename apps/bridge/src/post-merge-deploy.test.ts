@@ -180,6 +180,27 @@ describe("PostMergeDeploy", () => {
     expect(deploy.status().lastError).toMatch(/Bridge build failed/);
   });
 
+  it("leaves the running Bridge alone when a Bridge build fails: neither the launcher nor the script is asked to restart it", async () => {
+    let asked = 0;
+    const launched: string[] = [];
+    const failing = gatedRunner({ "@meridian/bridge": 1 });
+    const deploy = new PostMergeDeploy({
+      git: fakeGit({ "a..b": ["apps/bridge/1.ts"] }),
+      run: failing.run,
+      servedRepo: repo,
+      restartBlocking: () => 0,
+      launcherRestart: () => { asked++; return true; },
+      launchDetached: (command) => launched.push(command),
+    });
+    deploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
+    await failing.releaseAll(deploy);
+    deploy.onChatIdle();
+    expect(deploy.status().lastError).toMatch(/Bridge build failed at b/);
+    expect(deploy.status()).toMatchObject({ pending: { bridge: 0 }, bridgeRestartPending: false });
+    expect(asked).toBe(0);
+    expect(launched).toHaveLength(0);
+  });
+
   it("reports a merge it cannot diff", async () => {
     const deploy = new PostMergeDeploy({ git: fakeGit({}), run: gatedRunner().run, servedRepo: repo });
     deploy.onLanded({ folder: repo, beforeSha: "x", afterSha: "y" });

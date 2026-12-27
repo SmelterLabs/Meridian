@@ -15,7 +15,8 @@ import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFinding
 import { isDocumentVisible } from "../visibility";
 import { COMMIT_BLOCKED_LABEL, COMMIT_HOLD_LABEL, isCommitFailure, isCommitHold } from "./commitBlocked";
 import { OFF_BRANCH_LABEL, blockedStepLabel } from "../../../../shared/task-branch.js";
-import { requestBridge } from "../transport/http";
+import { STATUS_READ_TIMEOUT_MS, requestBridge } from "../transport/http";
+import { openLiveStream } from "../transport/liveStreamSocket";
 import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
 import { HttpTransportError } from "../transport/types";
 
@@ -187,10 +188,7 @@ async function readChat(
   query.set("images", "ref");
   // Reconnect asks the Bridge to start a failed chat's CLI again, not only to send the stream again.
   if (recover) query.set("recover", "1");
-  const response = await requestBridge(
-    `${meridianPath("/project-chat/stream")}?${query}`,
-    { signal, headers: { Accept: "application/x-ndjson" } },
-  );
+  const response = await openLiveStream(`${meridianPath("/project-chat/stream")}?${query}`, signal);
   if (!response.body) throw new Error("Missing chat stream");
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
@@ -1044,10 +1042,11 @@ async function postSession(route: string, body: Record<string, unknown>, fallbac
   }
 }
 
-export async function listChatSessions(project: string, signal?: AbortSignal): Promise<ChatSessionSummary[]> {
+export async function listChatSessions(project: string, signal?: AbortSignal, options: { timeoutMs?: number } = {}): Promise<ChatSessionSummary[]> {
   const response = await requestBridge(
     `${meridianPath("/project-chat/sessions")}?${new URLSearchParams({ project })}`,
     signal ? { signal } : {},
+    options,
   );
   const body: unknown = await response.json();
   if (!object(body) || !Array.isArray(body.sessions) || !body.sessions.every(sessionSummary)) {
@@ -1215,6 +1214,7 @@ export async function fetchChatStatus(project: string, session?: string, signal?
   const response = await requestBridge(
     `${meridianPath("/project-chat/status")}?${params}`,
     signal ? { signal } : {},
+    { timeoutMs: STATUS_READ_TIMEOUT_MS },
   );
   const body: unknown = await response.json();
   if (!object(body) || !object(body.project)) throw new Error("Invalid status response");

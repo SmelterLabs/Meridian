@@ -17,6 +17,7 @@ import { type RegistryRouteDeps } from "./registry-routes.js";
 import { SignInCode } from "./sign-in-code.js";
 import { createStaticUiHandler, isUiServed, resolveUiDir } from "./static-ui.js";
 import { createTermhostProxy, resolveTermhostOrigin } from "./termhost-proxy.js";
+import { createLiveStreamWsHandler, type LiveStreamWsHandler } from "./live-stream-ws.js";
 import { createTermhostWsHandler, type TermhostWsHandler } from "./termhost-ws.js";
 import type { UsageRosterService } from "./usage/roster.js";
 import { CliUpdatesManager, createProductionCliUpdatesManager, type CliUpdatesManagerDeps } from "./cli-updates.js";
@@ -410,7 +411,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     sendJson(res, 404, { error: "Not found" });
   }
 
-  const server = createServer((req, res) => {
+  const serve = (req: IncomingMessage, res: ServerResponse): void => {
     route(req, res).catch((error: unknown) => {
       log(`[bridge] request failed: ${error instanceof Error ? error.message : String(error)}`);
       if (res.headersSent || res.writableEnded) {
@@ -423,6 +424,14 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       }
       sendJson(res, 500, { error: "Internal error" });
     });
+  };
+  const server = createServer(serve);
+
+  // The two live streams may also be carried over a WebSocket, served by the same router as a plain GET.
+  const liveStreamWs: LiveStreamWsHandler = createLiveStreamWsHandler(server, {
+    token,
+    servedOrigin: config.servedOrigin,
+    serve,
   });
 
   const wsHandler: TermhostWsHandler = createTermhostWsHandler(server, {
@@ -451,6 +460,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     closing = true;
     const stopPostUpdateRefresh = profiles.stop();
     wsHandler.dispose();
+    liveStreamWs.dispose();
     const stopUpdater = cliUpdates.stop();
     const stopTaskSweeper = taskSweeper.dispose();
     localModels.stop();
