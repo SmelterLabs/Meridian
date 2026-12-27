@@ -277,12 +277,15 @@ function listenForClose(socket: Socket, head: Buffer, res: LiveStreamResponse): 
       }
       const end = offset + 4 + length;
       if (pending.length < end) return;
+      if (socket.destroyed) return;
       if (opcode === OP_CLOSE) {
-        if (!socket.destroyed) socket.write(wsFrame(OP_CLOSE, Buffer.alloc(0)));
+        // After our own close this is the acknowledgment. No more frames can be written.
+        if (socket.writableEnded) socket.destroy();
+        else socket.write(wsFrame(OP_CLOSE, Buffer.alloc(0)));
         res.destroy();
         return;
       }
-      if (opcode === OP_PING && !socket.destroyed) {
+      if (opcode === OP_PING && !socket.writableEnded) {
         const mask = pending.subarray(offset, offset + 4);
         const payload = Buffer.from(pending.subarray(offset + 4, end));
         for (let i = 0; i < payload.length; i++) payload[i] = payload[i]! ^ mask[i % 4]!;

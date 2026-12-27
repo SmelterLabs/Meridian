@@ -301,9 +301,8 @@ async function recheck(env: LiveStreamSocketEnv): Promise<void> {
   }
   socketBlocked = false;
   socketFailures = 0;
-  // Each fetched stream ends as if the Bridge had ended it: its reader reopens it, now over a socket, and
-  // the snapshot every stream starts with means nothing is missed. Should that open fail again, the next
-  // check waits longer.
+  // Interrupt each fetch so its reader reopens on a socket with a fresh snapshot.
+  // Should that open fail again, the next check waits longer.
   for (const end of [...standIns]) end();
 }
 
@@ -329,7 +328,8 @@ async function fetchInPlace(fetchStream: () => Promise<Response>, env: LiveStrea
         if (over) return;
         forget();
         void reader.cancel().catch(() => {});
-        try { controller.close(); } catch { /* already closed */ }
+        // A clean EOF would make the reader parse a partial NDJSON line as a complete event.
+        controller.error(new TypeError("network error"));
       };
       standIns.add(end);
     },

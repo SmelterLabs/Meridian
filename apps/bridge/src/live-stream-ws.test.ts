@@ -31,8 +31,8 @@ function clientFrame(opcode: number, payload: Buffer = Buffer.alloc(0)): Buffer 
 interface Frame { opcode: number; data: Buffer }
 
 /** A WebSocket client small enough to see every byte: the handshake's status, then the frames. */
-async function openSocket(port: number, query: Record<string, string>, headers: Record<string, string> = {}) {
-  const socket = connect(port, "127.0.0.1");
+async function openSocket(port: number, query: Record<string, string>, headers: Record<string, string> = {}, allowHalfOpen = false) {
+  const socket = connect({ port, host: "127.0.0.1", allowHalfOpen });
   await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
   const lines = [
     `GET ${LIVE_STREAM_WS_PATH}?${new URLSearchParams(query)} HTTP/1.1`,
@@ -371,6 +371,25 @@ describe("live streams over a WebSocket", () => {
     expect(later.turnId).toEqual(expect.any(String));
     expect(later.interrupting).toBe(false);
   });
+
+  it.each([false, true])("accepts a close acknowledgment after ending a probe (late ping: %s)", async (ping) => {
+    const errors: Error[] = [];
+    const closed = new Promise<void>((resolve) => {
+      bridge.server.once("upgrade", (_req, socket) => {
+        socket.on("error", (error) => errors.push(error));
+        socket.once("close", () => resolve());
+      });
+    });
+    // Keep the client writable after the Bridge sends its FIN, until the acknowledgment is received.
+    const probe = await openSocket(port, { token: TOKEN, probe: "1" }, {}, true);
+    sockets.push(probe.socket);
+    expect(await probe.answer()).toMatchObject({ status: 204 });
+    expect((await probe.frame())?.opcode).toBe(8);
+    const ack = clientFrame(8);
+    probe.socket.write(ping ? Buffer.concat([clientFrame(9), ack]) : ack);
+    await closed;
+    expect(errors).toEqual([]);
+  }, 3_000);
 
   it("answers a ping and ends on a frame the cockpit would never send", async () => {
     const socket = await ws(CHAT);

@@ -9,7 +9,8 @@ import {
   resetLiveStreamSocket,
   type LiveStreamSocketEnv,
 } from "./liveStreamSocket";
-import { bridgeRefusal } from "./liveStream";
+import { bridgeRefusal, RECONNECT_DELAYS_MS } from "./liveStream";
+import { ChatSession } from "../chat/chatClient";
 import { HttpTransportError } from "./types";
 
 /** A WebSocket the test drives: what the page did is recorded, what the Bridge does is called. */
@@ -171,8 +172,7 @@ describe("a live stream carried over a WebSocket", () => {
       expect(asked.pathname).toBe(LIVE_STREAM_WS_PATH);
       expect([...asked.searchParams.keys()].sort()).toEqual(["probe", "token"]);
       probes()[0]!.open(); probes()[0]!.head(204, "");
-      // The fetched stream ends in order, as when the Bridge ends one: its reader reopens it.
-      expect(await pending).toEqual({ done: true, value: undefined });
+      await expect(pending).rejects.toBeInstanceOf(TypeError);
       expect(probes()[0]!.closed).toBe(true);
       const before = FakeSocket.opened.length;
       const reopened = openLiveStream(URL_, signal(), e);
@@ -183,6 +183,40 @@ describe("a live stream carried over a WebSocket", () => {
       // Nothing is left to move: no further questions.
       await tick(SOCKET_RECHECK_DELAYS_MS.at(-1)! * 3);
       expect(probes()).toHaveLength(1);
+    });
+
+    it("reconnects chat from a fresh socket snapshot when the probe interrupts a partial event", async () => {
+      vi.stubGlobal("performance", { getEntriesByType: () => [{ nextHopProtocol: "http/1.1" }] });
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const snapshot = { type: "snapshot", messages: [], model: "demo", models: [], turnId: null, interrupting: false, permission: null };
+      const cancel = vi.fn();
+      request.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+        start(c) { c.enqueue(new TextEncoder().encode(JSON.stringify(snapshot) + '\n{"type":"mess')); },
+        cancel,
+      })));
+      const chat = new ChatSession("demo", () => true);
+      try {
+        chat.connect();
+        const first = last();
+        first.open(); first.end(false); // No status frame, so the stream falls back to fetch.
+        await tick(0);
+        expect(chat.getState().connection).toBe("connected");
+        await tick(SOCKET_RECHECK_DELAYS_MS[0]!);
+        const probe = probes()[0]!;
+        probe.open(); probe.head(204);
+        await tick(0);
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(chat.getState().connection).toBe("reconnecting");
+        await tick(RECONNECT_DELAYS_MS[0]!);
+        expect(last().url).toBe(first.url);
+        last().open(); last().head(200);
+        const messages = [{ id: "reply", role: "assistant", text: "Complete reply" }];
+        last().bytes(JSON.stringify({ ...snapshot, messages }) + "\n");
+        await tick(0);
+        expect(chat.getState()).toMatchObject({ connection: "connected", messages });
+      } finally {
+        chat.close();
+      }
     });
 
     it("asks again on a bounded schedule while the socket stays refused, and leaves the fetched stream alone", async () => {
@@ -262,7 +296,7 @@ describe("a live stream carried over a WebSocket", () => {
       const pending = reader.read();
       await tick(SOCKET_RECHECK_DELAYS_MS[0]!);
       probes()[0]!.open(); probes()[0]!.head(204, "");
-      expect((await pending).done).toBe(true);
+      await expect(pending).rejects.toBeInstanceOf(TypeError);
     });
 
     it("passes a fetched stream's bytes, end and failure through unchanged", async () => {
