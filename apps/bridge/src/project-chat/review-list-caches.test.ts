@@ -231,7 +231,7 @@ describe("what the task list remembers per task, with more tasks than the old ce
     await expect(midWarm).resolves.toBeUndefined();
   });
 
-  it("still persists verifiedHeadSha for a failed review after a clean base merge, but never for changedDuring", async () => {
+  it("persists verifiedHeadSha into the review and sidecar for a completed review after a clean base merge, but never for failed or changedDuring", async () => {
     const baseSha = "a".repeat(40);
     const reviewedHead = "b".repeat(40);
     const syncedHead = "c".repeat(40);
@@ -239,6 +239,7 @@ describe("what the task list remembers per task, with more tasks than the old ce
     const diffText = "diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-old\n+new\n";
     const diffHash = createHash("sha256").update(normalizeDiffForFingerprint(diffText)).digest("hex");
 
+    saveReview("t-approved", { status: "completed", verdict: "approve", commitSha: reviewedHead, diffHash });
     saveReview("t-failed", { status: "failed", verdict: null, commitSha: reviewedHead, diffHash, error: "timed out" });
     saveReview("t-changed", { status: "completed", verdict: "approve", commitSha: reviewedHead, diffHash, changedDuring: "task" });
 
@@ -255,6 +256,7 @@ describe("what the task list remembers per task, with more tasks than the old ce
         if (args[0] === "rev-list") return { code: 0, stdout: "", stderr: "" };
         if (args[0] === "show" && args[2] === "--format=%T %P") return { code: 0, stdout: `${treeSha} ${reviewedHead} ${baseSha}\n`, stderr: "" };
         if (args[0] === "merge-base" && args[1] === "--is-ancestor") return { code: 0, stdout: "", stderr: "" };
+        if (args[0] === "merge-base") return { code: 0, stdout: `${baseSha}\n`, stderr: "" };
         if (args[0] === "merge-tree") return { code: 0, stdout: `${treeSha}\n`, stderr: "" };
         if (args[0] === "diff") return { code: 0, stdout: diffText, stderr: "" };
         return { code: 1, stdout: "", stderr: "" };
@@ -263,24 +265,27 @@ describe("what the task list remembers per task, with more tasks than the old ce
 
     await runner.dispose();
     runner = makeSyncRunner();
+    await runner.prepareSession("proj", "t-approved", syncedHead);
     await runner.prepareSession("proj", "t-failed", syncedHead);
     await runner.prepareSession("proj", "t-changed", syncedHead);
-    expect(runner.latestSummary("proj", "t-failed", syncedHead)).toMatchObject({ stale: false, syncedWithBase: true });
+    expect(runner.latestSummary("proj", "t-approved", syncedHead)).toMatchObject({ stale: false, syncedWithBase: true });
+    expect(runner.latestSummary("proj", "t-failed", syncedHead)).toMatchObject({ stale: true });
     expect(runner.latestSummary("proj", "t-changed", syncedHead)).toMatchObject({ stale: true });
     await runner.dispose();
 
-    // After a restart, the failed review reuses its persisted verifiedHeadSha without re-running git proof,
-    // while the changedDuring review never persisted cleanMergeVerified.
-    const failedOnDisk = JSON.parse(readFileSync(join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000t-failed")), "utf8")) as Array<{ cleanMergeVerified?: boolean; verifiedHeadSha?: string }>;
+    // Only the completed review without changedDuring persists cleanMergeVerified/verifiedHeadSha.
+    const approvedOnDisk = JSON.parse(readFileSync(join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000t-approved")), "utf8")) as Array<{ cleanMergeVerified?: boolean; verifiedHeadSha?: string }>;
+    const failedOnDisk = JSON.parse(readFileSync(join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000t-failed")), "utf8")) as Array<{ cleanMergeVerified?: boolean }>;
     const changedOnDisk = JSON.parse(readFileSync(join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000t-changed")), "utf8")) as Array<{ cleanMergeVerified?: boolean }>;
-    expect(failedOnDisk[0]).toMatchObject({ cleanMergeVerified: true, verifiedHeadSha: syncedHead });
+    expect(approvedOnDisk[0]).toMatchObject({ cleanMergeVerified: true, verifiedHeadSha: syncedHead });
+    expect(failedOnDisk[0]?.cleanMergeVerified).toBeUndefined();
     expect(changedOnDisk[0]?.cleanMergeVerified).toBeUndefined();
 
+    // After a restart, the warmed sidecar carries verifiedHeadSha so latestSummary stays fresh without re-running git.
     syncGitCalls = 0;
     runner = makeSyncRunner();
-    await runner.warmSummaries("proj", ["t-failed", "t-changed"]);
-    await runner.prepareSession("proj", "t-failed", syncedHead);
+    await runner.warmSummaries("proj", ["t-approved", "t-failed", "t-changed"]);
+    expect(runner.latestSummary("proj", "t-approved", syncedHead)).toMatchObject({ stale: false, syncedWithBase: true });
     expect(syncGitCalls).toBe(0);
-    expect(runner.latestSummary("proj", "t-failed", syncedHead)).toMatchObject({ stale: false, syncedWithBase: true });
   });
 });

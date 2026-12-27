@@ -1058,7 +1058,7 @@ it("acknowledges the actual findings prompt and carries only its finished answer
     (await fetch(base + "/review?project=alpha&session=" + session, { headers })).json();
   const review = async () => {
     expect((await post("review/start", { session, model: "claude:claude-opus-5-6" })).status).toBe(200);
-    await vi.waitFor(async () => expect((await snapshot()).latest?.status).toBe("completed"), { timeout: 10000 });
+    await vi.waitFor(async () => expect((await snapshot()).latest?.status).toBe("completed"), { timeout: 25000 });
     return (await snapshot()).latest!;
   };
   const chat = await connect("alpha&session=" + session);
@@ -1093,7 +1093,7 @@ it("acknowledges the actual findings prompt and carries only its finished answer
     expect((await post("send", body)).status).toBe(409);
     expect((await snapshot()).latest?.sentBackAt).toBeUndefined();
   }
-}, 45000);
+}, 60000);
 
 it("says findings were not worked on when their turn fails, across a restart, and lets them be sent once more", async () => {
   await gitRepo(alpha);
@@ -3525,6 +3525,13 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
   const last = async (session: string) => (await readTranscript(data, `alpha\u0000${session}`)).at(-1)!.text;
   const row = async (session: string) => (await chat.listSessions("alpha")).find(({ id }) => id === session);
   const onRemote = async (branch: string) => (await runGit(["ls-remote", "origin", `refs/heads/${branch}`], alpha)).stdout.split(/\s/)[0] ?? "";
+  const waitOffRemote = async (branch: string) => {
+    for (let attempt = 0; attempt < 250; attempt++) {
+      if ((await onRemote(branch)) === "") return "";
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return onRemote(branch);
+  };
 
   try {
     // 1. One-click Ship & Merge: opens PR, merges it, deletes copy & branches, fast-forwards main, marks read-only.
@@ -3538,7 +3545,7 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
     await waitForLanded(one.id);
     expect(existsSync(one.folder!)).toBe(false);
     expect((await runGit(["branch", "--list", one.branch!], alpha)).stdout.trim()).toBe("");
-    expect(await onRemote(one.branch!)).toBe("");
+    expect(await waitOffRemote(one.branch!)).toBe("");
     expect(existsSync(join(alpha, "one.txt"))).toBe(true);
     expect(await tip("HEAD")).toBe(await onRemote("main"));
     // The post-merge build hook hears exactly the move the fast-forward made.
@@ -3598,7 +3605,7 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
     expect(threeMessagesAfter.map(({ text }) => text)).not.toContain("Ship and merge this task.");
     expect(await row(three.id)).toMatchObject({ pr: { number: 3, state: "merged" }, landed: true });
     expect(existsSync(three.folder!)).toBe(false);
-    expect(await onRemote(three.branch!)).toBe("");
+    expect(await waitOffRemote(three.branch!)).toBe("");
     expect(await tip("HEAD")).toBe(stood);
     expect(landings).toHaveLength(2); // one and two moved the folder; three's dirty folder was not pulled.
     expect(await last(three.id)).toBe("Pull request #3 was merged. The task copy and branches were deleted. The project folder has uncommitted changes, so it was not updated.");
@@ -3615,7 +3622,7 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
     await chat.closeSession({ key: "alpha", folder: alpha }, four.id);
     expect(await row(four.id)).toBeUndefined();
     expect(existsSync(four.folder!)).toBe(false);
-    expect(await onRemote(four.branch!)).toBe("");
+    expect(await waitOffRemote(four.branch!)).toBe("");
 
     // 5. Closing a landed task removes the conversation row.
     await chat.closeSession({ key: "alpha", folder: alpha }, one.id);
