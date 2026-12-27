@@ -211,6 +211,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Search scrollback with Ctrl/Command+Shift+F, match case and step with Enter or Shift+Enter.
 - Export available scrollback as text.
 - Reattach after stream disruption and distinguish a dead process from a lost connection.
+- See a program's exit as it happens, with its last output complete; a notice that output was cut appears only when some was ([natural exit](docs/terminals.md#close-and-exit), [exit tests](apps/runtime/src/pty/tests/exit.rs), [benchmark](scripts/bench-terminal-exit.mjs)).
 - Restart with launch choices, retry or respawn a failed tile, or close its process.
 - Reconnect to running terminals on reload. After a host restart, open new terminals explicitly.
 

@@ -110,7 +110,9 @@ The tile ([`TerminalTile.tsx`](../apps/ui/src/mc/TerminalTile.tsx), [`terminal/t
 
 The cockpit closes a tile only after a successful close ([`terminalClose.ts`](../apps/ui/src/mc/terminalClose.ts)); a refusal leaves the tile up with "Could not close this terminal… Retry Close when the connection is available." Restart closes first and leaves the original tile in place if that fails.
 
-**Natural exit.** The exit watcher polls the child every 200 ms. After the child exits it tells the reader to stop waiting for acks and gives it 400 ms (`EXIT_DRAIN_GRACE`) to drain; ConPTY often never sends EOF. If the reader finished, the generation ends with an `exit` frame. If not, the Runtime emits `[terminal output truncated]`, then `exit`, and drops anything read later; replays to later viewers repeat the notice. The tile writes `[process exited]`, sends a close, and shows the **Process exited** overlay with **Respawn**.
+**Natural exit.** The exit watcher waits on the child's process, so it wakes when the child ends ([`pty/exit.rs`](../apps/runtime/src/pty/exit.rs)); a child it cannot wait on is looked at every 200 ms (`EXIT_POLL`). It then tells the reader to stop waiting for acks and closes the session's pseudoconsole. Closing is what ends the output: a pseudoconsole sends EOF only when it is closed, and it hands over what it still holds first, so the reader drains the rest and the generation ends with an `exit` frame. Waiting out a timer instead cost every exit 400 ms and ended it with a notice that output was cut when none was.
+
+Closing a console ends every program attached to it, so it is closed only when no process the child started is still running (checked every 20 ms). While one is, the console stays open and the reader has 400 ms (`EXIT_DRAIN_GRACE`) to drain, as it also has after a close. If the reader has not finished by then, the Runtime emits `[terminal output truncated]`, then `exit`, and drops anything read later; replays to later viewers repeat the notice. So a program that outlives its shell gets the same 400 ms and the same notice as before, and is ended when the tile closes the session. The check follows parent links, so a program whose own parent has already ended is not seen and ends with the console at exit rather than at close. An ended session keeps its last size, and resizing it does nothing. The tile writes `[process exited]`, sends a close, and shows the **Process exited** overlay with **Respawn**.
 
 **Retention.** Up to 16 exited sessions stay queryable for late attach; older ones are evicted. `list_sessions` lists live sessions only.
 
@@ -179,7 +181,8 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Bridge `/pty/start` body | 256 KiB | `MAX_PTY_START_BODY_BYTES` |
 | Bridge → Runtime proxy | 10 s; folder picker 10 min (Runtime gives up at 180 s) | [`termhost-proxy.ts`](../apps/bridge/src/termhost-proxy.ts) |
 | Close | 5 s budget + 0.5 s grace; 300 ms confirm after every kill failed | [`pty/types.rs`](../apps/runtime/src/pty/types.rs) |
-| Exit drain | 400 ms | `EXIT_DRAIN_GRACE` |
+| Exit drain | 400 ms after the console closes, or in all when another program keeps it open | `EXIT_DRAIN_GRACE` |
+| Exit watch without a process to wait on | every 200 ms | `EXIT_POLL` |
 | Exited sessions kept | 16 | `MAX_RETAINED_EXITED_SESSIONS` |
 | Manifest row after a natural exit | 60 s | `EXIT_RECORD_GRACE` |
 | Ownership change behind a write | 2 s, then 409 `write_in_progress` | `OWNERSHIP_CHANGE_LOCK_TIMEOUT` |
@@ -199,6 +202,7 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Spawn, argv, env policy, reservations, factory faults | [`pty/tests/spawn.rs`](../apps/runtime/src/pty/tests/spawn.rs) |
 | Close outcomes, retries, manifest pruning | [`pty/tests/close.rs`](../apps/runtime/src/pty/tests/close.rs) |
 | Reader, drain, sealing | [`pty/tests/reader.rs`](../apps/runtime/src/pty/tests/reader.rs) |
+| Natural exit in real `cmd` sessions: clean end, last burst, silent viewer, a program outliving the shell, restart | [`pty/tests/exit.rs`](../apps/runtime/src/pty/tests/exit.rs) |
 | Ownership and fenced input | [`pty/tests/input.rs`](../apps/runtime/src/pty/tests/input.rs) |
 | Harness adapters, queries, history and launcher | Tests alongside the corresponding Rust modules |
 
