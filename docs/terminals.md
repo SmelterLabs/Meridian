@@ -31,7 +31,15 @@ The daemon token is `daemon-token` (64 hex characters) in the roaming app-data f
 
 ### Startup and single instance
 
-`run_blocking` ([`termhost/mod.rs`](../apps/runtime/src/termhost/mod.rs)) marks its standard handles non-inheritable before anything else, so a desktop app it launches cannot hold the log open after the Runtime exits. It refuses to start when the discovery file points at a healthy `meridian-runtime` or the lock file names a live `meridian-runtime.exe` (checked with `tasklist`, so a recycled PID of another program does not count). Both ports are fixed; a busy port is a start failure, not a fallback.
+`run_blocking` ([`termhost/mod.rs`](../apps/runtime/src/termhost/mod.rs)) marks its standard handles non-inheritable before anything else, so a desktop app it launches cannot hold the log open after the Runtime exits. Both ports are fixed; a busy port is a start failure, not a fallback.
+
+Only one Runtime runs, and a start decides that in this order:
+
+1. **The lock file.** When it names a process other than this one that is running and whose program file is `meridian-runtime.exe`, the start is refused at once, whether or not that Runtime answers. The process is asked of the system directly (`running_process_image` in [`termhost/health.rs`](../apps/runtime/src/termhost/health.rs)): an exited process does not count, and neither does a live one that is another program, because a process ID is reused. A missing, empty or unreadable lock file names nobody.
+2. **Binding the ports.** Only one process can hold them, so this is what finally keeps two Runtimes apart. The lock and discovery files are written only after both binds succeed, and nothing deletes them, so every start after the first finds the files of the Runtime before it.
+3. **Naming the holder, only after a bind has failed.** The address in the discovery file is asked for `/health` (one-second timeouts). If a `meridian-runtime` answers, the start ends with "a healthy meridian-runtime instance is already running"; otherwise with the bind error.
+
+The order is the rule: nothing that can wait runs before the binds. A restart always finds the files of a Runtime that is gone, and asking a dead address for its health costs the whole connect timeout, as starting `tasklist` to look up one process cost about two seconds. Done first, those two checks held every restart's terminals back for three seconds to learn what the bind reports in microseconds.
 
 `GET /health` reports `buildSha`, `buildDate` and `dirty` from `MERIDIAN_BUILD_*` at build time ([`build.rs`](../apps/runtime/build.rs), [`termhost/health.rs`](../apps/runtime/src/termhost/health.rs)); an unstamped build says `"unstamped"`.
 

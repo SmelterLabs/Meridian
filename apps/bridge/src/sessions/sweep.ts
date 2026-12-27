@@ -23,6 +23,7 @@ import {
   type GitRunner,
   type ProcessCheckResult,
   type ProcessFinder,
+  type ProcessSnapshot,
   type TaskPullRequest,
 } from "./worktree.js";
 
@@ -68,6 +69,8 @@ export interface TaskSweepDeps {
   readonly git?: GitRunner | undefined;
   readonly gh?: GitRunner | undefined;
   readonly findProcessesInFolder?: ProcessFinder | undefined;
+  /** Takes the one process snapshot a sweep pass shares. Defaults to the system's own query. */
+  readonly snapshotProcesses?: ProcessSnapshot | undefined;
   readonly log?: ((message: string) => void) | undefined;
   /** Delay before the initial startup sweep runs (default 15s, non-blocking). */
   readonly startupDelayMs?: number | undefined;
@@ -182,7 +185,7 @@ export class TaskWorktreeSweeper {
         return this.deps.findProcessesInFolder(folder);
       }
       if (!cachedProcessSnapshot) {
-        cachedProcessSnapshot = await snapshotRunningProcesses();
+        cachedProcessSnapshot = await (this.deps.snapshotProcesses ?? snapshotRunningProcesses)();
       }
       if (cachedProcessSnapshot.status !== "ok") {
         return cachedProcessSnapshot;

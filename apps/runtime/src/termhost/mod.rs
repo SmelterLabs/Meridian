@@ -20,7 +20,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::pty::{EventSink, PtySupervisor, ReplaySnapshot};
 mod health;
-pub use health::{BuildStamp, BUILD_STAMP, health_body, SingleInstanceDecision, single_instance_decision, single_instance_decision_with_lock};
+pub use health::{BuildStamp, BUILD_STAMP, health_body, SingleInstanceDecision, single_instance_decision};
 use health::{locked_daemon_pid_in, existing_health_from_discovery};
 mod admission;
 pub use admission::{MAX_SUB_IDS, MAX_SESSION_ID_LEN, MAX_CONTROL_METADATA_LEN, ParsedClientMessage, parse_client_ws_text};
@@ -202,14 +202,21 @@ pub fn run_blocking() -> Result<(), String> {
     let token = crate::fleet_bus::ensure_daemon_token(&token_data_dir())
         .map_err(|e| format!("daemon token: {e}"))?;
 
-    let existing_health = existing_health_from_discovery(&data_dir);
-    let live_locked_other_pid =
-        locked_daemon_pid_in(&data_dir).is_some_and(|pid| pid != std::process::id());
-    if single_instance_decision_with_lock(existing_health.as_deref(), live_locked_other_pid)
-        == SingleInstanceDecision::RefuseHealthyExisting
-    {
-        return Err("a healthy meridian-runtime instance is already running".to_string());
+    // Single instance. A lock file naming a running Runtime refuses this start at
+    // once. Otherwise binding the ports decides: only one process can hold them.
+    // The address a previous Runtime left behind is asked for its health only after
+    // a bind has failed, to name who holds the port. Asking first cost every restart
+    // a full connect timeout, because nothing answers at a dead Runtime's address.
+    const ALREADY_RUNNING: &str = "a healthy meridian-runtime instance is already running";
+    if locked_daemon_pid_in(&data_dir).is_some_and(|pid| pid != std::process::id()) {
+        return Err(ALREADY_RUNNING.to_string());
     }
+    let port_held = |bind_error: String| {
+        match single_instance_decision(existing_health_from_discovery(&data_dir).as_deref()) {
+            SingleInstanceDecision::RefuseHealthyExisting => ALREADY_RUNNING.to_string(),
+            SingleInstanceDecision::Start => bind_error,
+        }
+    };
 
     let drain = DrainStateMachine::detached();
     let ws_sink = Arc::new(WebSocketSink::new(drain));
@@ -220,7 +227,7 @@ pub fn run_blocking() -> Result<(), String> {
     // Meridian owns a fixed, independent WebSocket port.
     let ws_listener = runtime
         .block_on(async { TcpListener::bind("127.0.0.1:8850").await })
-        .map_err(|e| format!("ws bind failed: {e}"))?;
+        .map_err(|e| port_held(format!("ws bind failed: {e}")))?;
 
     let ws_addr = ws_listener
         .local_addr()
@@ -234,7 +241,7 @@ pub fn run_blocking() -> Result<(), String> {
         token.clone(),
     ));
 
-    let (port, listener) = runtime.block_on(bind_first_available())?;
+    let (port, listener) = runtime.block_on(bind_first_available()).map_err(port_held)?;
     write_lock_file(&data_dir)?;
     write_discovery(&data_dir, port, &ws_addr)?;
     eprintln!("[termhost] http listening on {HOST}:{port}");
