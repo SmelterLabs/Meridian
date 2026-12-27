@@ -19,6 +19,13 @@ import "./DeployBanner.css";
 
 export const DEPLOY_POLL_MS = 6_000;
 
+/** How long the Bridge may stay unreachable once a restart is expected before the banner says it has not
+ *  come back. A restart that works closes the port for about a second, or a few seconds through the script. */
+export const BRIDGE_RESTART_OVERDUE_MS = 30_000;
+
+export const BRIDGE_RESTART_OVERDUE_MESSAGE =
+  "The Bridge is still unreachable. Check bridge-restart.log and bridge.log for startup errors.";
+
 export interface DeployStatus {
   building: { ui: boolean; bridge: boolean; runtime: boolean };
   pending: { ui: number; bridge: number; runtime: number };
@@ -57,6 +64,8 @@ export interface DeployBannerProps {
   token?: string | null;
   /** Override page reload action (tests). */
   onReload?: () => void;
+  /** Override how long a restarting Bridge may stay unreachable before the banner says so (tests). */
+  restartOverdueMs?: number;
 }
 
 function asNonNegativeInt(value: unknown): number {
@@ -142,12 +151,21 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
     fetchImpl,
     token,
     onReload,
+    restartOverdueMs = BRIDGE_RESTART_OVERDUE_MS,
   } = props;
 
   const [status, setStatus] = useState<DeployStatus | null>(null);
   const [stale, setStale] = useState(false);
   const [busyAction, setBusyAction] = useState<"bridge" | "runtime" | null>(null);
   const [bridgeRestarting, setBridgeRestarting] = useState(false);
+  const [restartOverdue, setRestartOverdue] = useState(false);
+  /** Mirrors `bridgeRestarting` for the poll: Restart Bridge was clicked here and nothing has cleared it. */
+  const restartAskedRef = useRef(false);
+  /** True while a Bridge restart is under way or about to be: asked for here, reported pending, or a Bridge
+   *  build is running. A stale or pending build alone does not imply a restart. */
+  const restartExpectedRef = useRef(false);
+  /** When the Bridge first failed to answer during an expected restart. */
+  const unreachableSinceRef = useRef<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [dismissedServerError, setDismissedServerError] = useState<string | null>(null);
 
@@ -177,15 +195,25 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
         );
         const parsed = parseDeployStatus(await res.json());
         if (!isLatest() || !parsed) return;
+        unreachableSinceRef.current = null;
+        setRestartOverdue(false);
         setStatus(parsed);
         if (
           parsed.lastError !== null ||
           (parsed.pending.bridge === 0 && !parsed.bridgeStale && !parsed.building.bridge && !parsed.bridgeRestartPending)
         ) {
           setBridgeRestarting(false);
+          restartAskedRef.current = false;
         }
+        // A Bridge build ends in a restart within moments, too fast for a poll to see it reported pending.
+        restartExpectedRef.current = parsed.bridgeRestartPending || restartAskedRef.current ||
+          parsed.building.bridge;
       } catch {
-        // Silent: older Bridge without /deploy/status or temporary disconnect.
+        // Silent: older Bridge without /deploy/status or temporary disconnect. A Bridge that stays away
+        // during a build or restart is the exception. Report the outage without assuming a cause.
+        if (!isLatest() || !restartExpectedRef.current) return;
+        const since = unreachableSinceRef.current ?? (unreachableSinceRef.current = Date.now());
+        if (Date.now() - since >= restartOverdueMs) setRestartOverdue(true);
       }
     });
     refreshRef.current = () => sequencer.run();
@@ -201,7 +229,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
       stop();
       sequencer.dispose();
     };
-  }, [pollMs, fetchImpl, token]);
+  }, [pollMs, fetchImpl, token, restartOverdueMs]);
 
   // Notify the Bridge once on mount with the loaded UI build SHA so refreshing
   // the page automatically clears pending.ui.
@@ -277,6 +305,8 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
         reqOpts,
       );
       setBridgeRestarting(true);
+      restartAskedRef.current = true;
+      restartExpectedRef.current = true;
       refreshRef.current?.();
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Bridge restart failed.");
@@ -339,6 +369,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
     pendingBridge > 0 ||
     pendingRuntime > 0 ||
     isBridgeRestartPending ||
+    restartOverdue ||
     Boolean(visibleError);
 
   if (!hasContent) {
@@ -401,7 +432,12 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
             </div>
           ) : null}
 
-          {buildingBridge ? (
+          {restartOverdue ? (
+            // The last status the Bridge gave is stale by now, so this comes before what it said.
+            <div className="deploy-banner-item deploy-banner-item--error" data-testid="deploy-bridge-overdue">
+              <span className="deploy-banner-error-text deploy-banner-error-text--whole">{BRIDGE_RESTART_OVERDUE_MESSAGE}</span>
+            </div>
+          ) : buildingBridge ? (
             <div className="deploy-banner-item deploy-banner-item--building" data-testid="deploy-bridge-building">
               <span className="deploy-banner-dot" aria-hidden="true" />
               <span className="deploy-banner-label">Building Bridge…</span>
@@ -501,7 +537,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
 
           {visibleError ? (
             <div className="deploy-banner-item deploy-banner-item--error" data-testid="deploy-error">
-              <span className="deploy-banner-error-text">{visibleError}</span>
+              <span className="deploy-banner-error-text" title={visibleError}>{visibleError}</span>
               <button
                 type="button"
                 className="deploy-banner-btn"

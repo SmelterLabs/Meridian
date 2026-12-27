@@ -15,6 +15,8 @@ export interface DeployWork {
   readonly restartBlockers?: () => RestartBlockers;
   /** Saves the resume marks of the tasks a restart is about to cut off; false holds the restart. */
   readonly prepareRestart?: () => boolean;
+  /** Restarts the Bridge through the launcher that started it; false when there is none (see `launcher-restart.ts`). */
+  readonly launcherRestart?: () => boolean;
 }
 
 /** `/deploy/*`: what landed merges left to put live, and the explicit actions that put it live. */
@@ -25,6 +27,7 @@ export function createDeployFeature({ config, options, requireAuth, log }: Featu
     storePath: join(config.appDataDir, "deploy-pending.json"),
     restartBlocking: () => restartBlockerTotal(restartBlockers()),
     ...(work.prepareRestart ? { prepareRestart: work.prepareRestart } : {}),
+    ...(work.launcherRestart ? { launcherRestart: work.launcherRestart } : {}),
     log,
   });
   /** `chatTurns` stays for pages built before the breakdown existed. */
