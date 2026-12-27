@@ -863,11 +863,13 @@ impl std::io::Write for BrokenWrite {
 /// How a driven session was started.
 #[derive(Clone, Copy, PartialEq)]
 enum Start {
-    /// The starting viewer said its screen is empty.
+    /// The starting viewer said its cursor is at home.
     FreshScreen,
     /// The same, and the child's input refuses the reply.
     FreshScreenBrokenInput,
-    /// The start said nothing about the viewer's screen.
+    /// The starting viewer said its cursor is at this (row, column).
+    CursorAt(u16, u16),
+    /// The start said nothing about the viewer's cursor.
     Unstated,
 }
 
@@ -911,10 +913,12 @@ fn drive_child(chunks: &[&[u8]], attached: bool, start: Start) -> Driven {
     // An attached viewer has already credited the cursor, so the test does not sit in the ack wait.
     let highest = Arc::new(AtomicU64::new(if attached { u64::MAX } else { 0 }));
     // As the spawn path wires it.
-    let mut output = crate::pty::queries::OpeningCursorQuery::new(
-        &mut reader,
-        (start != Start::Unstated).then_some(&writer),
-    );
+    let viewer_cursor = match start {
+        Start::Unstated => None,
+        Start::CursorAt(row, col) => Some((row, col)),
+        Start::FreshScreen | Start::FreshScreenBrokenInput => Some((1, 1)),
+    };
+    let mut output = crate::pty::queries::OpeningCursorQuery::new(&mut reader, &writer, viewer_cursor);
     read_pty_output(
         &mut output,
         &ReaderContext {
@@ -970,6 +974,27 @@ fn opening_cursor_query_is_answered_at_once_and_dropped_with_or_without_a_viewer
         assert_eq!(driven.replied, b"\x1b[1;1R", "attached={attached}: one home report");
         assert_eq!(driven.stored, b"ready", "attached={attached}: a reload must not replay the query");
         assert_eq!(driven.emitted, b"ready", "attached={attached}: a live viewer must not answer it again");
+    }
+}
+
+#[test]
+fn opening_query_is_answered_with_the_position_the_viewer_gave() {
+    // A viewer with a line of text already on screen: the console must be told
+    // row 2, or the program's first output is drawn over that line.
+    let driven = drive_child(&[b"\x1b[6nready"], true, Start::CursorAt(2, 1));
+    assert_eq!(driven.replied, b"\x1b[2;1R");
+    assert_eq!(driven.stored, b"ready");
+    let driven = drive_child(&[b"\x1b[6nready"], true, Start::CursorAt(24, 80));
+    assert_eq!(driven.replied, b"\x1b[24;80R");
+}
+
+#[test]
+fn a_reported_cursor_outside_the_grid_is_not_used() {
+    use crate::pty::queries::viewer_cursor;
+    assert_eq!(viewer_cursor(Some(2), Some(1), 24, 80), Some((2, 1)));
+    assert_eq!(viewer_cursor(Some(24), Some(80), 24, 80), Some((24, 80)));
+    for (row, col) in [(None, None), (Some(1), None), (None, Some(1)), (Some(0), Some(1)), (Some(1), Some(0)), (Some(25), Some(1)), (Some(1), Some(81))] {
+        assert_eq!(viewer_cursor(row, col, 24, 80), None, "{row:?} {col:?}");
     }
 }
 
@@ -1091,7 +1116,7 @@ fn real_console_program_starts_while_the_attached_viewer_stays_silent() {
     std::thread::spawn(move || {
         let sink = QuerySink { attached: true, emitted: Mutex::new(Vec::new()), ends: Mutex::new(Vec::new()) };
         let (_ack_tx, ack_rx) = sync_channel(1);
-        let mut output = crate::pty::queries::OpeningCursorQuery::new(&mut *reader, Some(&writer));
+        let mut output = crate::pty::queries::OpeningCursorQuery::new(&mut *reader, &writer, Some((1, 1)));
         read_pty_output(
             &mut output,
             &ReaderContext {

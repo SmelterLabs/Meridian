@@ -5,13 +5,13 @@
 //! session and blocks in its input thread until a report arrives, so the child
 //! produces nothing until something answers, and there is no timeout.
 //!
-//! When the viewer that starts a session says its screen is empty, that
-//! opening request is answered here and removed from the output
-//! (`OpeningCursorQuery`), so the program's start does not wait on the viewer.
-//! Every other query stays in the output unchanged for the viewer's terminal
-//! to answer. While no viewer is attached the reader answers cursor requests
-//! and primary device attributes on the PTY input, and the bytes the child
-//! wrote stay in the output stream unchanged.
+//! When the viewer that starts a session says where its cursor is, that
+//! opening request is answered here with that position and removed from the
+//! output (`OpeningCursorQuery`), so the program's start does not wait on the
+//! viewer. Every other query stays in the output unchanged for the viewer's
+//! terminal to answer. While no viewer is attached the reader answers cursor
+//! requests and primary device attributes on the PTY input, and the bytes the
+//! child wrote stay in the output stream unchanged.
 
 use std::io::{Read, Write};
 use std::sync::Mutex;
@@ -106,13 +106,15 @@ fn is_proper_prefix(bytes: &[u8]) -> bool {
 }
 
 /// A session's output with the console's opening cursor query answered and
-/// taken out, for a session whose viewer said its screen is empty.
+/// taken out, for a session whose viewer said where its cursor is.
 ///
-/// The report is row 1, column 1, which is what that viewer's terminal would
-/// report: its screen is empty, and nothing has been written on this session
-/// yet. Answering here takes the viewer out of the start. Its answer had to
-/// cross the link and the page twice, and one lost answer left the program
-/// waiting for ever.
+/// The report is the position the viewer gave with the start request, which
+/// is what its terminal would report: nothing has been written on this session
+/// yet, so the viewer's cursor cannot have moved since. The console draws the
+/// program's first output from the reported position, so text the viewer
+/// already shows is not drawn over. Answering here takes the viewer out of the
+/// start. Its answer had to cross the link and the page twice, and one lost
+/// answer left the program waiting for ever.
 ///
 /// The query is dropped because it has been answered. Left in the stream or
 /// the replay ring, a live or reloaded viewer would answer it a second time
@@ -121,31 +123,37 @@ fn is_proper_prefix(bytes: &[u8]) -> bool {
 /// acknowledge against.
 ///
 /// The older path stays in charge (the viewer's terminal answers, or the
-/// reader does while no viewer is attached) when there is no `writer`, when
+/// reader does while no viewer is attached) when no position was given, when
 /// the first read does not open with the whole query, and when the reply
 /// cannot be written. Every later read passes through untouched.
 pub(super) struct OpeningCursorQuery<'a, R: Read + ?Sized> {
     output: &'a mut R,
-    /// `Some` until the first read has been looked at.
-    writer: Option<&'a ReplyWriter>,
+    /// The child's input and the report to write. `Some` until the first read
+    /// has been looked at.
+    answer: Option<(&'a ReplyWriter, Vec<u8>)>,
 }
 
 impl<'a, R: Read + ?Sized> OpeningCursorQuery<'a, R> {
-    /// `writer`: the child's input, or `None` to pass every byte through.
-    pub(super) fn new(output: &'a mut R, writer: Option<&'a ReplyWriter>) -> Self {
-        Self { output, writer }
+    /// `viewer_cursor`: the viewer's 1-based (row, column), or `None` to pass
+    /// every byte through.
+    pub(super) fn new(
+        output: &'a mut R,
+        writer: &'a ReplyWriter,
+        viewer_cursor: Option<(u16, u16)>,
+    ) -> Self {
+        let answer = viewer_cursor
+            .map(|(row, col)| (writer, format!("\x1b[{row};{col}R").into_bytes()));
+        Self { output, answer }
     }
 }
 
 impl<R: Read + ?Sized> Read for OpeningCursorQuery<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.output.read(buf)?;
-        let Some(writer) = self.writer.take() else {
+        let Some((writer, report)) = self.answer.take() else {
             return Ok(n);
         };
-        if !buf[..n].starts_with(DSR_CURSOR)
-            || !write_startup_replies(writer, &[StartupQuery::CursorPosition])
-        {
+        if !buf[..n].starts_with(DSR_CURSOR) || !write_reply(writer, &report) {
             return Ok(n);
         }
         let rest = n - DSR_CURSOR.len();
@@ -159,19 +167,39 @@ impl<R: Read + ?Sized> Read for OpeningCursorQuery<'_, R> {
     }
 }
 
-/// `true` when every reply was written to the child's input.
-pub(super) fn write_startup_replies(writer: &ReplyWriter, queries: &[StartupQuery]) -> bool {
+/// The cursor a viewer reported with its start request, kept only when it is
+/// a position inside the grid the session starts with.
+pub(crate) fn viewer_cursor(
+    row: Option<u16>,
+    col: Option<u16>,
+    rows: u16,
+    cols: u16,
+) -> Option<(u16, u16)> {
+    match (row, col) {
+        (Some(row), Some(col)) if (1..=rows).contains(&row) && (1..=cols).contains(&col) => {
+            Some((row, col))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn write_startup_replies(writer: &ReplyWriter, queries: &[StartupQuery]) {
     if queries.is_empty() {
-        return true;
+        return;
     }
     let mut bytes = Vec::with_capacity(queries.len() * PRIMARY_DA_REPLY.len());
     for query in queries {
         bytes.extend_from_slice(query.reply());
     }
+    write_reply(writer, &bytes);
+}
+
+/// `true` when the reply was written to the child's input.
+fn write_reply(writer: &ReplyWriter, bytes: &[u8]) -> bool {
     let mut guard = writer
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    match guard.write_all(&bytes).and_then(|_| guard.flush()) {
+    match guard.write_all(bytes).and_then(|_| guard.flush()) {
         Ok(()) => true,
         Err(error) => {
             eprintln!("[pty] startup query reply failed: {error}");

@@ -132,7 +132,7 @@ export function mountTerminalTile({
   };
   if (attach && serialized) clearSeedParam();
 
-  const { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout, refitFont } =
+  const { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout, refitFont, measureGrid } =
     createTerminalLayout({
       id, host, term, attach, seed, browserViewer, clearSeedParam,
       demoteOnConflict, isReadOnly, isDisposed: () => disposed, hasStartLatchFired: () => startLatchFired,
@@ -177,16 +177,28 @@ export function mountTerminalTile({
   let startLatchFired = false;
   let startLatchTimeoutId: any = null;
 
-  // Whether the program about to start meets an empty screen with the cursor
-  // at home. Only then may the Runtime answer the console's opening cursor
-  // question for this terminal (it answers "row 1, column 1"); with a seed or
-  // a restart notice already on screen, this terminal answers with its real
-  // position, or the program would draw over that text.
-  let wroteAheadOfProgram = Boolean(seed && seed.length > 0);
-  const screenIsFresh = (): boolean => {
+  // Text written into this terminal ahead of its program (the line a Restart
+  // under another account announces). xterm parses a write later, so the
+  // start waits for these before it reads the cursor.
+  let aheadWrites: Promise<void> = Promise.resolve();
+  /**
+   * Where this terminal's cursor is as its program starts, 1-based, as xterm
+   * would report it. Sent with `pty_start` so the Runtime can answer the
+   * console's opening cursor question at once with the answer this terminal
+   * would give; the console draws the program's first output from there, so
+   * text already on screen is not drawn over. Null leaves the question to this
+   * terminal: a seeded tile (its seed is written without a completion signal)
+   * and a screen that has scrolled or is not the normal one.
+   */
+  const cursorAtStart = (): { row: number; col: number } | null => {
     const active = term.buffer?.active;
-    return !wroteAheadOfProgram && !!active && active.type === "normal" &&
-      active.cursorX === 0 && active.cursorY === 0 && active.baseY === 0;
+    if ((seed && seed.length > 0) || !active || active.type !== "normal" || active.baseY !== 0) return null;
+    const row = active.cursorY + 1;
+    const col = active.cursorX + 1;
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 1 || col < 1 || row > term.rows || col > term.cols) {
+      return null;
+    }
+    return { row, col };
   };
 
   const fireStartLatch = (gridFromPush?: Grid | null) => {
@@ -198,11 +210,25 @@ export function mountTerminalTile({
       startLatchTimeoutId = null;
     }
 
-    const chosenGrid = gridFromPush ?? lastKnownGrid.get() ?? { cols: 80, rows: 24 };
+    // This tile's own frame first; another tile's grid only when this one
+    // cannot be measured yet.
+    const ownGrid = gridFromPush ?? measureGrid();
+    // A later layout at this same grid changes nothing and so records nothing:
+    // record it here for tiles that cannot measure themselves.
+    if (ownGrid) lastKnownGrid.set(ownGrid);
+    const chosenGrid = ownGrid ?? lastKnownGrid.get() ?? { cols: 80, rows: 24 };
 
     (async () => {
       await listenersReady;
+      await aheadWrites;
       if (disposed) return;
+      // The program draws for the grid it is started with, and its output can
+      // arrive before this tile owns the terminal and adopts the size: hold
+      // that grid from the first byte, or wide output wraps in a narrow xterm.
+      if (chosenGrid.cols !== term.cols || chosenGrid.rows !== term.rows) {
+        term.resize(chosenGrid.cols, chosenGrid.rows);
+      }
+      const cursor = cursorAtStart();
       try {
         const startArgs: Record<string, unknown> = {
           id,
@@ -220,7 +246,7 @@ export function mountTerminalTile({
           rows: chosenGrid.rows,
           cols: chosenGrid.cols,
           kickoff: kickoff ?? "",
-          ...(screenIsFresh() ? { freshScreen: true } : {}),
+          ...(cursor ? { cursorRow: cursor.row, cursorCol: cursor.col } : {}),
         };
         if (terminalKind) {
           startArgs.terminalKind = terminalKind;
@@ -265,8 +291,8 @@ export function mountTerminalTile({
     },
     write: (data: string) => {
       if (disposed) return;
-      wroteAheadOfProgram = true;
-      term.write(data);
+      const parsed = new Promise<void>((resolve) => term.write(data, () => resolve()));
+      aheadWrites = aheadWrites.then(() => parsed);
     },
     flushLayout,
   };

@@ -572,7 +572,7 @@ fn closing_a_real_disposable_shell_confirms_it_exited() {
             fast: false,
             pass_api_keys: false,
             env: std::collections::HashMap::new(),
-            fresh_screen: false,
+            viewer_cursor: None,
         })
         .expect("spawn a disposable cmd.exe");
         let child = {

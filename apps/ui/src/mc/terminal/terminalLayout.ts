@@ -277,6 +277,29 @@ export function createTerminalLayout({
     // would snap back to a stale pre-dock grid (the router ~12×78 bug).
   };
 
+  /**
+   * The grid this tile's frame holds right now, read without laying anything
+   * out or sending a size. Null when the frame or the cell cannot be measured
+   * yet, or the frame is Dockview's narrow placeholder. A tile that is about
+   * to start its program uses it: a read-only tile is never laid out, so
+   * without it the first terminal of a page started at 80x24 and was resized
+   * after its program had drawn.
+   */
+  const measureGrid = (): Grid | null => {
+    if (isDisposed() || typeof host.getBoundingClientRect !== "function") return null;
+    const rect = host.getBoundingClientRect();
+    if (!rect || !(rect.width > 20) || !(rect.height > 20)) return null;
+    const { fontFamily, fontSize: fontSizePx } = term.options;
+    if (!fontFamily || !fontSizePx) return null;
+    const insets = hostChrome.get(host, fontSizePx);
+    const width = rect.width - insets.insetX;
+    const height = rect.height - insets.insetY;
+    if (!evaluateTileLayout(width, height, null).shouldLayout) return null;
+    const cell = getCellMetrics(term, host, fontFamily, fontSizePx);
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio : 1;
+    return cell ? computeGrid(width, height, cell, dpr) : null;
+  };
+
   const reapplyLayout = () => {
     if (lastPushedWidth !== null && lastPushedHeight !== null) {
       applyLayout(lastPushedWidth, lastPushedHeight);
@@ -297,5 +320,5 @@ export function createTerminalLayout({
     reconcilePtySize();
   };
 
-  return { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout, refitFont };
+  return { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout, refitFont, measureGrid };
 }

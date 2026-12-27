@@ -35,11 +35,11 @@ pub struct SpawnSessionRequest {
     /// which is what a caller that says nothing gets.
     pub pass_api_keys: bool,
     pub env: std::collections::HashMap<String, String>,
-    /// The viewer starting this session shows an empty screen with the cursor
-    /// at home, so the console's opening cursor query is answered here and not
-    /// by that viewer (`OpeningCursorQuery`). False, which is what a caller
-    /// that says nothing gets, leaves the query to the viewer.
-    pub fresh_screen: bool,
+    /// Where the cursor of the viewer starting this session is, 1-based (row,
+    /// column). With it the console's opening cursor query is answered here
+    /// and not by that viewer (`OpeningCursorQuery`). `None`, which is what a
+    /// caller that says nothing gets, leaves the query to the viewer.
+    pub viewer_cursor: Option<(u16, u16)>,
 }
 
 /// Caller-supplied env (the Bridge's account pick: CLAUDE_CONFIG_DIR / CODEX_HOME)
@@ -164,7 +164,7 @@ impl PtySupervisor {
             fast,
             pass_api_keys,
             env,
-            fresh_screen,
+            viewer_cursor,
         } = req;
         // Reserve the session id before any PTY or process exists. Drop rolls
         // the reservation back if open or spawn fails, and a duplicate never
@@ -345,10 +345,8 @@ impl PtySupervisor {
         let writer_for_reader = Arc::clone(&writer);
         std::thread::spawn(move || {
             let mut reader = reader;
-            let mut output = OpeningCursorQuery::new(
-                &mut *reader,
-                fresh_screen.then_some(writer_for_reader.as_ref()),
-            );
+            let mut output =
+                OpeningCursorQuery::new(&mut *reader, writer_for_reader.as_ref(), viewer_cursor);
             let stop = read_pty_output(
                 &mut output,
                 &ReaderContext {
