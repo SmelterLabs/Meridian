@@ -20,12 +20,13 @@
 //   --mb N            megabytes the program prints (default 5)
 //   --runs N          runs per case and build; times are medians over the runs (default 3)
 //   --limit-s N       give up on a program after N seconds and report how far it got (default 30)
-//   --wake-mb N  --wake-s N         the wake case (defaults 300 and 10)
+//   --wake-mb N  --wake-s N         the wake case (defaults 600 and 30)
 //   --memory-mb N  --frozen-viewers N   the memory case (defaults 1024 and 1)
 //
 // Reported per case: whether the program finished and in how long, the bytes the Runtime had read from it
 // (a count, which machine load does not change), what the viewer received, how often it was resynchronised
-// from the replay ring, whether its stream had a gap, and the Runtime's peak memory.
+// from the replay ring, whether its stream had a gap, the longest it went between two acknowledgements that
+// moved its cursor, its largest frame, and the Runtime's peak memory.
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -34,7 +35,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const opts = { exe: [], http: 0, ws: 0, cases: "none,instant,frame,hidden,ack300,ack600,never,frozen", mb: 5, runs: 3, "limit-s": 30, "wake-mb": 300, "wake-s": 10, "memory-mb": 1024, "frozen-viewers": 1 };
+const opts = { exe: [], http: 0, ws: 0, cases: "none,instant,frame,hidden,ack300,ack600,never,frozen", mb: 5, runs: 3, "limit-s": 30, "wake-mb": 600, "wake-s": 30, "memory-mb": 1024, "frozen-viewers": 1 };
 for (let i = 2; i < process.argv.length; i += 2) {
   const name = process.argv[i].replace(/^--/, "");
   const value = process.argv[i + 1];
@@ -231,8 +232,17 @@ class Socket {
  * batching does) | never | a number of milliseconds between acknowledgements. */
 async function openViewer(rt, ids, ack, port = opts.ws) {
   const socket = new Socket(port, `/termhost-ws?token=${rt.token}`);
-  const v = { socket, liveBytes: 0, replayBytes: 0, frames: 0, resyncs: 0, gaps: 0, cursor: new Map(), tail: new Map(), onData: null, timer: null };
-  const sendAck = (f) => f && f.end != null && socket.send({ kind: "ack", id: f.id, end: f.end, flowVersion: 1, generation: f.generation, subscription: f.subscription });
+  const v = { socket, liveBytes: 0, replayBytes: 0, frames: 0, resyncs: 0, gaps: 0, lastAckAt: 0, lastAckEnd: 0, longestAckGapMs: 0, largestFrame: 0, cursor: new Map(), tail: new Map(), onData: null, timer: null };
+  const sendAck = (f) => {
+    if (!f || f.end == null) return;
+    const at = now();
+    if (v.lastAckAt && f.end > v.lastAckEnd) v.longestAckGapMs = Math.max(v.longestAckGapMs, at - v.lastAckAt);
+    if (f.end > v.lastAckEnd) {
+      v.lastAckAt = at;
+      v.lastAckEnd = f.end;
+    }
+    socket.send({ kind: "ack", id: f.id, end: f.end, flowVersion: 1, generation: f.generation, subscription: f.subscription });
+  };
   let queued = 0;
   let last = null;
   let scheduled = false;
@@ -254,6 +264,7 @@ async function openViewer(rt, ids, ack, port = opts.ws) {
       else {
         v.liveBytes += bytes.length;
         v.frames++;
+        v.largestFrame = Math.max(v.largestFrame, bytes.length);
         if (at !== undefined && f.end - bytes.length > at) v.gaps++;
       }
       v.cursor.set(f.id, f.end);
@@ -294,18 +305,26 @@ async function outputCursor(rt, id) {
 
 /** A forwarder that lets `mbit` megabits a second through in each direction. */
 function slowLink(mbit, target) {
-  const perTick = (mbit * 125000) / 100;
+  const bytesPerMs = (mbit * 125000) / 1000;
   const server = net.createServer((a) => {
     const b = net.connect({ host: "127.0.0.1", port: target });
     const pipe = (from, to) => {
       let queue = Buffer.alloc(0);
       let ended = false;
+      // Paid out by the clock, not by the tick, so a late timer does not make the link slower than asked.
+      let last = performance.now();
+      let allowance = 0;
       const tick = setInterval(() => {
-        if (queue.length) {
-          to.write(queue.subarray(0, perTick));
-          queue = queue.subarray(perTick);
+        const at = performance.now();
+        allowance = queue.length ? Math.min(allowance + (at - last) * bytesPerMs, 65536) : 0;
+        last = at;
+        const send = Math.floor(allowance);
+        if (queue.length && send > 0) {
+          to.write(queue.subarray(0, send));
+          allowance -= Math.min(send, queue.length);
+          queue = queue.subarray(send);
           if (queue.length < 4096) from.resume();
-        } else if (ended) {
+        } else if (!queue.length && ended) {
           clearInterval(tick);
           to.end();
         }
@@ -401,10 +420,18 @@ async function runCase(exe, name) {
       row.runtimeReadKB = Math.round(end / 1024);
       if (!row.finished) row.kbPerSecond = Math.round(end / 1024 / (waited / 1000));
       if (viewer) {
-        await sleep(name.startsWith("link") ? 3000 : 300);
+        if (name.startsWith("link")) {
+          // How long after the program started the viewer has the end of its output.
+          const until = now() + limitMs;
+          while ((viewer.cursor.get(id) ?? 0) < end && now() < until) await sleep(100);
+          row.viewerCurrentAfterMs = (viewer.cursor.get(id) ?? 0) >= end ? Math.round(now() - run.t0) : null;
+        }
+        await sleep(300);
         row.viewerLiveKB = Math.round(viewer.liveBytes / 1024);
         row.resyncs = viewer.resyncs;
         row.gaps = viewer.gaps;
+        row.longestAckGapMs = Math.round(viewer.longestAckGapMs);
+        row.largestFrameKB = Math.round(viewer.largestFrame / 1024);
       }
     }
     row.peakMemoryMB = peakMemoryMb(rt.child.pid);

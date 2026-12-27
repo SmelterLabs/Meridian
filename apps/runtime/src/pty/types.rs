@@ -33,16 +33,19 @@ pub(super) const ACK_WINDOW_BYTES: u64 = 65_536;
 /// and the size of every read while it is stalled, which bounds what the
 /// broadcast queue holds for it at 1,024 of these.
 pub(super) const MIN_READ_BYTES: usize = 16_384;
-/// A viewer whose ack cursor has not moved through this many whole
-/// `ACK_WAIT_MAX` waits in a row (2 s) has stopped: a frozen page or a sleeping
-/// device that still holds its connection. The reader stops waiting for it
-/// until the cursor moves, because holding a program to a viewer nobody is
-/// looking at slowed the program to one smallest read per wait. One wait is too
-/// few: a viewer on a very slow link, or one acking on a throttled timer, acks
-/// late, not never, and with one wait a 0.25 Mbit/s link and a viewer acking
-/// every 600 ms were both taken for stopped. A viewer that acks at all inside
-/// 2 s keeps backpressure.
-pub(super) const ACK_STALL_WAITS: u32 = 4;
+/// A viewer whose ack cursor has not moved at all through this many whole
+/// `ACK_WAIT_MAX` waits in a row (10 s) has stopped: a frozen page or a
+/// sleeping device that still holds its connection. The reader stops waiting
+/// for it until the cursor moves, because holding a program to a viewer nobody
+/// is looking at slowed the program to one smallest read per wait for as long
+/// as the connection lasted. The rule is any progress, not a speed, and the
+/// count is set by the longest a living viewer goes between two acks that
+/// reach the reader: 1.2 s for a hidden tab on throttled timers, 2 s for the
+/// largest frame (64 KiB, 88 KiB on the wire) on a 0.35 Mbit/s link, the
+/// slowest that one smallest read per wait does not outrun. Four waits left
+/// too little room above those. Ten seconds once is nothing against a program
+/// held for as long as a page stays frozen.
+pub(super) const ACK_STALL_WAITS: u32 = 20;
 /// The window also ends at this many unacked chunks, so a run of tiny reads
 /// stays well inside a viewer's 1,024-frame broadcast queue.
 pub(super) const ACK_WINDOW_FRAMES: usize = 768;

@@ -1030,23 +1030,42 @@ impl EventSink for ViewerSink {
     }
 }
 
-/// A program that prints until it is stopped.
-struct FloodReader {
-    stop: Arc<AtomicBool>,
+/// Time stepped by hand. Every wait takes exactly as long as it was asked to
+/// and takes no real time, and `viewer` is asked after each step whether the
+/// viewer acked by then.
+struct SteppedTime<'a> {
+    start: std::time::Instant,
+    elapsed: std::cell::Cell<Duration>,
+    viewer: &'a dyn Fn(Duration) -> bool,
 }
 
-impl Read for FloodReader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.stop.load(Ordering::Acquire) {
-            return Ok(0);
-        }
-        buf.fill(b'x');
-        Ok(buf.len())
+impl<'a> SteppedTime<'a> {
+    fn new(viewer: &'a dyn Fn(Duration) -> bool) -> Self {
+        Self { start: std::time::Instant::now(), elapsed: std::cell::Cell::new(Duration::ZERO), viewer }
     }
 }
 
-fn read_under<R: Read>(reader: &mut R, sink: &ViewerSink, ack_rx: &std::sync::mpsc::Receiver<()>, ack_wait_max: Duration) {
-    read_pty_output(
+impl AckWait for SteppedTime<'_> {
+    fn now(&self) -> std::time::Instant {
+        self.start + self.elapsed.get()
+    }
+
+    fn clear(&self) {}
+
+    fn wait(&self, timeout: Duration) -> Result<(), std::sync::mpsc::RecvTimeoutError> {
+        self.elapsed.set(self.elapsed.get() + timeout);
+        if (self.viewer)(self.elapsed.get()) {
+            Ok(())
+        } else {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        }
+    }
+}
+
+/// Runs the reader over `reader` under the product's ack wait, on stepped time.
+fn read_on_stepped_time<R: Read>(reader: &mut R, sink: &ViewerSink, time: &SteppedTime<'_>) {
+    let (_tx, rx) = sync_channel(1);
+    read_pty_output_with(
         reader,
         &ReaderContext {
             id: "window",
@@ -1055,109 +1074,117 @@ fn read_under<R: Read>(reader: &mut R, sink: &ViewerSink, ack_rx: &std::sync::mp
             highest_acked: &sink.acked,
             last_output_ms: &Arc::new(AtomicU64::new(0)),
             sink,
-            ack_rx,
-            ack_wait_max,
+            ack_rx: &rx,
+            ack_wait_max: ACK_WAIT_MAX,
             gate: &Mutex::new(StreamGate { sealed: false, truncated: false }),
             drain_requested: &AtomicBool::new(false),
             generation_id: 1,
             writer: None,
         },
+        time,
     );
+}
+
+/// One window in two reads, then `more` smallest reads.
+fn a_window_and(more: usize) -> ChunkReader {
+    let mut chunks = a_window_and_a_bit();
+    chunks.pop();
+    chunks.extend((0..more).map(|_| vec![b'x'; MIN_READ_BYTES]));
+    ChunkReader { chunks: chunks.into() }
 }
 
 #[test]
 fn a_viewer_that_never_acks_holds_the_reader_for_the_stall_waits_and_no_longer() {
     // Past the window the reader takes the smallest read and waits out the ack timeout after
     // each, as long as the viewer may only be slow. After `ACK_STALL_WAITS` silent waits the
-    // viewer has stopped, and 200 more reads must not cost 200 more waits.
-    let wait = Duration::from_millis(100);
-    let mut chunks = a_window_and_a_bit();
-    chunks.extend((0..200).map(|_| vec![b'x'; MIN_READ_BYTES]));
-    let total: usize = chunks.iter().map(Vec::len).sum();
-    let mut reader = ChunkReader { chunks: chunks.into() };
+    // viewer has stopped, and 200 more reads cost no more waits.
     let sink = ViewerSink::new(&Arc::new(AtomicU64::new(0)));
-    let (_tx, rx) = sync_channel(1);
-    let start = std::time::Instant::now();
-    read_under(&mut reader, &sink, &rx, wait);
-    let elapsed = start.elapsed();
-    assert_eq!(sink.sent.load(Ordering::Acquire), total as u64, "a stalled viewer slows the reader, it never stops it");
-    assert!(elapsed >= wait * ACK_STALL_WAITS - Duration::from_millis(20), "the reader ran past the window without waiting: {elapsed:?}");
-    assert!(elapsed < wait * (ACK_STALL_WAITS + 16), "the reader went on waiting for a viewer that had stopped: {elapsed:?}");
+    let time = SteppedTime::new(&|_| false);
+    read_on_stepped_time(&mut a_window_and(200), &sink, &time);
+    assert_eq!(sink.chunks(), 202, "a stalled viewer slows the reader, it never stops it");
+    assert_eq!(time.elapsed.get(), ACK_WAIT_MAX * ACK_STALL_WAITS, "the reader waited for exactly the stall waits");
     // What the broadcast queue holds for a stalled viewer is bounded by the size of these reads.
     let sizes = sink.sizes.lock().unwrap();
     assert!(sizes[2..].iter().all(|size| *size <= MIN_READ_BYTES), "a read past the window was larger than the smallest read");
 }
 
-/// Floods a viewer that acks everything it was sent once every `every`, for `run`.
-/// Returns the furthest the reader got ahead of the acks and the chunks it read.
-fn flood_a_viewer_acking_every(every: Duration, wait: Duration, run: Duration) -> (u64, usize) {
+/// Floods 4 MiB past a viewer that acks everything it was sent once every `every`.
+/// Returns the furthest the reader got ahead of the acks, and the time it took.
+fn flood_a_viewer_acking_every(every: Duration) -> (u64, Duration) {
     let acked = Arc::new(AtomicU64::new(0));
-    let sink = Arc::new(ViewerSink::new(&acked));
-    let stop = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = sync_channel(1);
-    let acker = {
-        let (sink, stop) = (Arc::clone(&sink), Arc::clone(&stop));
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Acquire) {
-                std::thread::sleep(every);
-                sink.acked.store(sink.sent.load(Ordering::Acquire), Ordering::Release);
-                let _ = tx.try_send(());
-            }
-        })
+    let sink = ViewerSink::new(&acked);
+    let acks_sent = std::cell::Cell::new(0u128);
+    let viewer = |elapsed: Duration| {
+        let due = elapsed.as_millis() / every.as_millis();
+        if due == acks_sent.get() {
+            return false;
+        }
+        acks_sent.set(due);
+        acked.store(sink.sent.load(Ordering::Acquire), Ordering::Release);
+        true
     };
-    let reading = {
-        let (sink, stop) = (Arc::clone(&sink), Arc::clone(&stop));
-        std::thread::spawn(move || read_under(&mut FloodReader { stop }, &sink, &rx, wait))
-    };
-    std::thread::sleep(run);
-    stop.store(true, Ordering::Release);
-    acker.join().unwrap();
-    reading.join().unwrap();
-    (sink.max_lead.load(Ordering::Relaxed), sink.chunks())
+    let time = SteppedTime::new(&viewer);
+    read_on_stepped_time(&mut a_window_and(252), &sink, &time);
+    (sink.max_lead.load(Ordering::Relaxed), time.elapsed.get())
 }
 
 #[test]
 fn a_viewer_that_acks_slowly_keeps_backpressure() {
-    // The wait is 500 ms in the product and 200 ms here, so these two viewers ack every 300 ms
-    // and every 600 ms of product time. Both are slow, neither has stopped: the reader may never
-    // be further ahead of either than a lagging viewer can catch up on without loss.
-    let wait = Duration::from_millis(200);
+    // Slow is not stopped. Whether a viewer acks every 300 ms, every 600 ms, every 1.9 s or every
+    // 9 s, the program is held to it as it always was: a window, then one smallest read for each
+    // wait that passes without an ack.
     let lossless = ACK_WINDOW_BYTES + READ_CHUNK_BYTES as u64;
-    for every in [Duration::from_millis(120), Duration::from_millis(240)] {
-        let (max_lead, chunks) = flood_a_viewer_acking_every(every, wait, Duration::from_millis(2000));
-        assert!(chunks > 10, "the reader stopped under a viewer acking every {every:?}");
-        assert!(max_lead <= lossless, "a viewer acking every {every:?} was left {max_lead} bytes behind, past the {lossless} it can catch up on");
+    for ms in [300u64, 600, 1900, 9000] {
+        let every = Duration::from_millis(ms);
+        let (max_lead, took) = flood_a_viewer_acking_every(every);
+        let held_to = ACK_WINDOW_BYTES + MIN_READ_BYTES as u64 * (ms / ACK_WAIT_MAX.as_millis() as u64 + 2);
+        assert!(max_lead <= held_to, "a viewer acking every {every:?} was left {max_lead} bytes behind, past the {held_to} the wait allows");
+        assert!(took >= every * 10, "the reader did not keep to the pace of a viewer acking every {every:?}: 4 MiB in {took:?}");
+        if ms <= 600 {
+            assert!(max_lead <= lossless, "a viewer acking every {every:?} was left {max_lead} bytes behind, past the {lossless} it can catch up on without loss");
+        }
+    }
+    // Only a viewer silent for longer than the stall waits is let go.
+    let silent = ACK_WAIT_MAX * (ACK_STALL_WAITS + 2);
+    let (max_lead, _) = flood_a_viewer_acking_every(silent);
+    let held_to = ACK_WINDOW_BYTES + MIN_READ_BYTES as u64 * (ACK_STALL_WAITS as u64 + 4);
+    assert!(max_lead > held_to, "a viewer silent for {silent:?} was still holding the reader");
+}
+
+/// A program whose viewer acks one byte just before read number `wakes_at`.
+struct WakingReader {
+    chunks: ChunkReader,
+    reads: usize,
+    wakes_at: usize,
+    acked: Arc<AtomicU64>,
+}
+
+impl Read for WakingReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reads += 1;
+        if self.reads == self.wakes_at {
+            self.acked.store(1, Ordering::Release);
+        }
+        self.chunks.read(buf)
     }
 }
 
 #[test]
 fn a_stalled_viewer_is_waited_for_again_once_its_cursor_moves() {
-    let wait = Duration::from_millis(100);
     let acked = Arc::new(AtomicU64::new(0));
-    let sink = Arc::new(ViewerSink::new(&acked));
-    let stop = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = sync_channel(1);
-    let reading = {
-        let (sink, stop) = (Arc::clone(&sink), Arc::clone(&stop));
-        std::thread::spawn(move || read_under(&mut FloodReader { stop }, &sink, &rx, wait))
-    };
-    // Silent for well past the stall waits: the reader runs free.
-    std::thread::sleep(wait * (ACK_STALL_WAITS + 4));
-    let free = sink.chunks();
-    assert!(free > 100, "the reader was still held to a viewer that had stopped: {free} chunks");
-    // One ack, far short of what was sent: the viewer is back, and slow.
-    acked.store(1, Ordering::Release);
-    let _ = tx.try_send(());
-    std::thread::sleep(Duration::from_millis(20));
-    let woke = sink.chunks();
-    std::thread::sleep(wait * 2 + Duration::from_millis(50));
-    let held = sink.chunks() - woke;
-    assert!(held <= 4, "the reader ran free under a viewer that had acked again: {held} chunks in two waits");
-    // Silent again: it stalls again.
-    std::thread::sleep(wait * (ACK_STALL_WAITS + 6));
-    assert!(sink.chunks() - woke > 100, "the reader never let go of a viewer that stopped a second time");
-    stop.store(true, Ordering::Release);
-    reading.join().unwrap();
+    let sink = ViewerSink::new(&acked);
+    let time = SteppedTime::new(&|_| false);
+    // Silent from the start: stalled after the stall waits, long before read 100. There the
+    // viewer acks a single byte, far short of what it was sent: it is back, and slow. The
+    // reader must wait for it again, and let it go again when it stays silent.
+    let mut reader = WakingReader { chunks: a_window_and(200), reads: 0, wakes_at: 100, acked: Arc::clone(&acked) };
+    read_on_stepped_time(&mut reader, &sink, &time);
+    assert_eq!(sink.chunks(), 202);
+    assert_eq!(
+        time.elapsed.get(),
+        ACK_WAIT_MAX * ACK_STALL_WAITS * 2,
+        "one ack must bring back exactly one more run of stall waits"
+    );
 }
 
 #[test]

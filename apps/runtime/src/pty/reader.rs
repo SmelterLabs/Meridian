@@ -35,6 +35,39 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
     reader: &mut R,
     ctx: &ReaderContext<'_>,
 ) -> ReaderStop {
+    read_pty_output_with(reader, ctx, ctx.ack_rx)
+}
+
+/// How the reader waits for an ack: its clock and its wake-up. The product
+/// waits on the session's ack channel in real time. Tests step time by hand,
+/// so what they assert does not depend on how busy the machine is.
+pub(super) trait AckWait {
+    fn now(&self) -> std::time::Instant;
+    /// Drop wake-ups left over from acks that were already counted.
+    fn clear(&self);
+    /// Wait up to `timeout` for a wake-up.
+    fn wait(&self, timeout: Duration) -> Result<(), RecvTimeoutError>;
+}
+
+impl AckWait for Receiver<()> {
+    fn now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    fn clear(&self) {
+        while self.try_recv().is_ok() {}
+    }
+
+    fn wait(&self, timeout: Duration) -> Result<(), RecvTimeoutError> {
+        self.recv_timeout(timeout)
+    }
+}
+
+pub(super) fn read_pty_output_with<R: Read + ?Sized>(
+    reader: &mut R,
+    ctx: &ReaderContext<'_>,
+    acks: &dyn AckWait,
+) -> ReaderStop {
     let ReaderContext {
         id,
         buffer,
@@ -42,7 +75,7 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
         highest_acked,
         last_output_ms,
         sink,
-        ack_rx,
+        ack_rx: _,
         ack_wait_max,
         gate,
         drain_requested,
@@ -106,14 +139,14 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
                 // A viewer that has gone silent (a frozen page that still holds its
                 // connection) is not waited for again until its cursor moves.
                 if sink.should_wait_for_ack(id) && acked < target && !stall.is_stalled_at(acked) {
-                    while ack_rx.try_recv().is_ok() {}
+                    acks.clear();
                     if highest_acked.load(Ordering::Acquire) < target
                         && !wait_for_output_ack(
                             id,
                             sink,
                             highest_acked,
                             target,
-                            ack_rx,
+                            acks,
                             ack_wait_max,
                             drain_requested,
                         )
@@ -160,10 +193,10 @@ impl AckWindow {
 }
 
 /// Tells a viewer that has stopped from one that is slow. A viewer whose ack
-/// cursor has not moved through `ACK_STALL_WAITS` whole waits in a row is
-/// stalled, and stays so until the cursor moves. The reader does not wait for a
-/// stalled viewer: the program runs as it would with no viewer, and the viewer
-/// catches up from the replay ring when it comes back.
+/// cursor has not moved at all through `ACK_STALL_WAITS` whole waits in a row
+/// is stalled, and stays so until the cursor moves. The reader does not wait
+/// for a stalled viewer: the program runs as it would with no viewer, and the
+/// viewer catches up from the replay ring when it comes back.
 #[derive(Default)]
 pub(super) struct AckStall {
     /// The ack cursor the silent waits were counted at.
@@ -216,11 +249,11 @@ pub(super) fn wait_for_output_ack(
     sink: &dyn EventSink,
     highest_acked: &AtomicU64,
     end: u64,
-    ack_rx: &Receiver<()>,
+    acks: &dyn AckWait,
     ack_wait_max: Duration,
     drain_requested: &AtomicBool,
 ) -> bool {
-    let deadline = std::time::Instant::now() + ack_wait_max;
+    let deadline = acks.now() + ack_wait_max;
     loop {
         if drain_requested.load(Ordering::Acquire) {
             return true;
@@ -231,12 +264,12 @@ pub(super) fn wait_for_output_ack(
         if highest_acked.load(Ordering::Acquire) >= end {
             return true;
         }
-        let now = std::time::Instant::now();
+        let now = acks.now();
         if now >= deadline {
             return true;
         }
         let slice = (deadline - now).min(Duration::from_millis(20));
-        match ack_rx.recv_timeout(slice) {
+        match acks.wait(slice) {
             Ok(()) => {
                 if drain_requested.load(Ordering::Acquire)
                     || !sink.should_wait_for_ack(id)
