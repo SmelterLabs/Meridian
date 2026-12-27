@@ -335,10 +335,15 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     return () => controller.abort();
   }, [attempt, selectTask]);
 
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   const sessionsByProjectRef = useRef(sessionsByProject);
   sessionsByProjectRef.current = sessionsByProject;
+  const lastFullPollAtRef = useRef(Number.NEGATIVE_INFINITY);
 
   const refreshAll = useCallback(async (list: readonly RegisteredProject[], signal?: AbortSignal) => {
+    if (list.length === 0) return;
+    const startedAt = Date.now();
     const seq = ++refreshSeqRef.current;
     const before = lastLiveReview.current;
     const entries = await Promise.all(list.map(async (proj) => {
@@ -349,7 +354,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         return null;
       }
     }));
-    if (signal?.aborted || seq !== refreshSeqRef.current) return;
+    const answered = entries.some((entry) => entry !== null);
+    if (signal?.aborted || seq !== refreshSeqRef.current || !answered) return;
+    const allProjects = projectsRef.current;
+    if (allProjects && allProjects.length > 0 && list.length === allProjects.length) {
+      lastFullPollAtRef.current = Math.max(lastFullPollAtRef.current, startedAt);
+    }
     const pushed = before !== lastLiveReview.current ? lastLiveReview.current : null;
     if (
       !pushed &&
@@ -393,14 +403,13 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         next[projKey] = keepUnchangedRows(prev[projKey], merged);
       }
       // A round that found nothing new keeps the state it had: nothing that reads the lists re-renders.
-      const keys = Object.keys(next);
-      return keys.length === Object.keys(prev).length && keys.every((key) => next[key] === prev[key]) ? prev : next;
+      return Object.keys(next).every((key) => next[key] === prev[key]) ? prev : next;
     });
   }, []);
 
-  const lastFullPollAtRef = useRef(Number.NEGATIVE_INFINITY);
   useEffect(() => {
     if (!projects?.length) return;
+    lastFullPollAtRef.current = Number.NEGATIVE_INFINITY;
     // A hidden page stops completely when the "Needs you" sound is off; with the sound on, it watches running
     // work every period and checks all projects once a minute when idle so work started elsewhere can still ding.
     const hiddenProjects = () => getDingEnabled()
@@ -409,11 +418,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       })
       : [];
     return startListPoll({
-      read: (signal) => {
-        const target = isDocumentVisible() ? projects : hiddenProjects();
-        if (target.length === projects.length) lastFullPollAtRef.current = Date.now();
-        return refreshAll(target, signal);
-      },
+      read: (signal) => refreshAll(isDocumentVisible() ? projects : hiddenProjects(), signal),
       whileHidden: () => hiddenProjects().length > 0,
     });
   }, [projects, refreshAll]);

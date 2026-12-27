@@ -5682,4 +5682,124 @@ describe("mounted task-list polling across projects", () => {
       dingForTests.reset();
     }
   });
+
+  it("retries a failed hidden heartbeat on the next tick or immediately when the network comes back online", async () => {
+    dingForTests.reset();
+    let now = 200_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const rows: Record<string, Array<Record<string, unknown>>> = {
+      "retry-alpha": [mkMain(), mkTask("ra", "Alpha draft", { draft: true })],
+      "retry-beta": [mkMain(), mkTask("rb", "Beta draft", { draft: true })],
+    };
+    let visibility: DocumentVisibilityState = "visible";
+    let offline = false;
+
+    try {
+      const chat = await mountMainWorkspace({
+        projects: [
+          { key: "retry-alpha", name: "Retry Alpha", folder: "C:/Projects/RetryAlpha" },
+          { key: "retry-beta", name: "Retry Beta", folder: "C:/Projects/RetryBeta" },
+        ],
+        onSessionsRequest: (projKey) => {
+          if (offline) throw new TypeError("Failed to fetch");
+          return Response.json({ sessions: rows[projKey]!.map((r) => ({ ...r })) });
+        },
+      });
+
+      let tonesPlayed = 0;
+      (chat.window as unknown as { AudioContext: unknown }).AudioContext = class {
+        state = "running";
+        currentTime = 0;
+        destination = {};
+        resume = async () => {};
+        createGain() {
+          return {
+            gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+            connect() {},
+            disconnect() {},
+          };
+        }
+        createOscillator() {
+          return {
+            type: "",
+            frequency: { setValueAtTime() {} },
+            connect() {},
+            start() { tonesPlayed++; },
+            stop() {},
+          };
+        }
+      };
+      playDing({ fromGesture: true });
+      expect(tonesPlayed).toBe(2);
+      tonesPlayed = 0;
+
+      Object.defineProperty(chat.document, "visibilityState", { configurable: true, get: () => visibility });
+      const polledProjects = () => chat.requests
+        .filter((r) => r.url.includes("/project-chat/sessions"))
+        .map((r) => new URL(r.url, "http://localhost").searchParams.get("project"));
+
+      const flushReads = () => act(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      // Let the opening visible full poll finish so baselines and lastFullPollAtRef are recorded.
+      await flushReads();
+
+      visibility = "hidden";
+      chat.document.dispatchEvent(new Event("visibilitychange"));
+      chat.requests.length = 0;
+
+      // Advance to the 60 s heartbeat while the Bridge/network is unreachable: both requests fail.
+      offline = true;
+      for (let elapsed = 4_000; elapsed <= HIDDEN_DING_HEARTBEAT_MS; elapsed += 4_000) {
+        now += 4_000;
+        await chat.tickPoll();
+      }
+      expect(polledProjects()).toEqual(["retry-alpha", "retry-beta"]);
+
+      // Because no project answered, the heartbeat stays due and retries on the very next 4 s tick (not 60 s later).
+      chat.requests.length = 0;
+      offline = false;
+      now += 4_000;
+      await chat.tickPoll();
+      await flushReads();
+      expect(polledProjects()).toEqual(["retry-alpha", "retry-beta"]);
+
+      // Once that full round succeeds, the hidden tab goes back to sleep for the next 56 s.
+      chat.requests.length = 0;
+      for (let elapsed = 4_000; elapsed < HIDDEN_DING_HEARTBEAT_MS; elapsed += 4_000) {
+        now += 4_000;
+        await chat.tickPoll();
+      }
+      expect(polledProjects()).toEqual([]);
+
+      // Next 60 s heartbeat also hits an outage; meanwhile work started elsewhere reaches Needs you.
+      offline = true;
+      rows["retry-alpha"] = [mkMain(), mkTask("ra", "Alpha needs you", { commits: 2 })];
+      now += 4_000;
+      await chat.tickPoll();
+      expect(polledProjects()).toEqual(["retry-alpha", "retry-beta"]);
+      expect(tonesPlayed).toBe(0);
+
+      // Network returns 1 s later: online immediately retries the due heartbeat and plays the ding without waiting.
+      chat.requests.length = 0;
+      offline = false;
+      now += 1_000;
+      await act(async () => {
+        chat.window.dispatchEvent(new Event("online"));
+      });
+      await flushReads();
+      expect(polledProjects()).toEqual(["retry-alpha", "retry-beta"]);
+      expect(chat.text()).toContain("Alpha needs you");
+      expect(tonesPlayed).toBe(2);
+
+      // Stamped after the online recovery succeeded, so subsequent hidden ticks are quiet again.
+      chat.requests.length = 0;
+      now += 4_000;
+      await chat.tickPoll();
+      expect(polledProjects()).toEqual([]);
+    } finally {
+      dingForTests.reset();
+    }
+  });
 });

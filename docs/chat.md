@@ -188,7 +188,8 @@ A draft or a merged task gets a passive snapshot: no CLI is opened, the model li
   `keepUnchangedRows` so unchanged polls cause no React state updates. `startListPoll`
   ([`listPoll.ts`](../apps/ui/src/chat/listPoll.ts)) runs single-flight (`LIST_POLL_TIMEOUT_MS` = 60 s),
   stops while hidden when the "Needs you" sound is off, polls projects with running work every 4 s plus
-  a once-a-minute full check (`HIDDEN_DING_HEARTBEAT_MS` = 60 s) when the sound is on
+  a once-a-minute full check (`HIDDEN_DING_HEARTBEAT_MS` = 60 s, stamped only once at least one project
+  answers so a failed check retries on the next tick or `online`) when the sound is on
   (`projectsToPollForDing`), and aborts any stalled read to refresh immediately when a hidden or restored
   page returns or the network comes back `online`.
 
