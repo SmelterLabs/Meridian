@@ -112,29 +112,16 @@ export function McRail({
     // can never overwrite newer state.
     // Failed reads resolve to "no new information" and leave cached data
     // alone; only successful reads — including authoritative empties — land.
+    // Each read lands when it answers: the accounts read waits for sign-in
+    // checks on the host, and the profiles must not wait behind it. The tick
+    // still ends only when both have, so ticks stay single-flight.
     const sequenced = createSequencedTick((isLatest) =>
       Promise.all([
         getProfiles().then(
           (doc) => (Array.isArray(doc?.profiles) ? doc.profiles : undefined),
           () => undefined,
-        ),
-        loadAccountOptions().catch(() => null),
-      ]).then(([profilesList, accountTruth]) => {
-        if (!active || !isLatest()) return;
-        if (accountTruth && Array.isArray(accountTruth.accounts)) {
-          setFetchedAccounts((previous) =>
-            sameShallowRecords(previous, accountTruth.accounts)
-              ? previous
-              : accountTruth.accounts,
-          );
-          setFetchedAccountPolicy((previous) =>
-            previous &&
-            sameShallowRecords(previous.policies, accountTruth.policy.policies)
-              ? previous
-              : accountTruth.policy,
-          );
-        }
-        if (profilesList !== undefined) {
+        ).then((profilesList) => {
+          if (!active || !isLatest() || profilesList === undefined) return;
           const nextProfiles = profilesList.map((profile) => ({
             id: profile.id,
             label: profile.label,
@@ -147,8 +134,23 @@ export function McRail({
           setFetchedProfiles((previous) =>
             sameShallowRecords(previous, nextProfiles) ? previous : nextProfiles,
           );
-        }
-      }),
+        }),
+        loadAccountOptions().catch(() => null).then((accountTruth) => {
+          if (!active || !isLatest()) return;
+          if (!accountTruth || !Array.isArray(accountTruth.accounts)) return;
+          setFetchedAccounts((previous) =>
+            sameShallowRecords(previous, accountTruth.accounts)
+              ? previous
+              : accountTruth.accounts,
+          );
+          setFetchedAccountPolicy((previous) =>
+            previous &&
+            sameShallowRecords(previous.policies, accountTruth.policy.policies)
+              ? previous
+              : accountTruth.policy,
+          );
+        }),
+      ]),
     );
     // Visibility return is an on-demand refresh, not a scheduled tick: it
     // invalidates the current generation so a read pending across hide/show goes

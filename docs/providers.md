@@ -55,6 +55,10 @@ six legacy ids with their original home mappings, health, revision, primary and 
 The former `enabled` flag is ignored. For compatibility the wire policy retains `schemaVersion: 1` and
 returns `enabled: true`. A client can omit `enabled` on save.
 
+The read first checks the sign-in of every account whose last check no longer stands, side by side, and
+answers when the checks have ended. A passing check stands for five minutes and a failed one (signed out,
+or no answer from the CLI) for one minute; callers that arrive during a round of checks share it.
+
 **Account actions.** Send JSON to these authenticated POST routes. Roster edits return
 `{ok, id, policy}`. Refresh the roster on success or a revision conflict. Sign-in and verification
 return `{ok, account}`. Use the returned `identityVerified` to determine sign-in status.

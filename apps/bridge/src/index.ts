@@ -1,6 +1,6 @@
 
 import { createDiscoveringAccountBindingRegistry } from "./account-auth.js";
-import { defaultAccountHomeBindings, refreshAccountIdentities } from "./account-enrollment.js";
+import { defaultAccountHomeBindings, refreshAccountIdentities, shareInFlight } from "./account-enrollment.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { loadDaemonToken } from "./auth.js";
 import { ClaudeModelsLoader } from "./claude-models.js";
@@ -58,14 +58,15 @@ async function main(): Promise<void> {
     discover: () => discover().bindings,
     allowlistedRoots: [config.appDataDir, ...discover().allowlistedRoots],
   });
-  const refreshIdentities = (): Promise<void> =>
+  // Tabs and dialogs read the accounts at the same moments: they share one round of checks.
+  const refreshIdentities = shareInFlight(() =>
     refreshAccountIdentities({
       manager: accountManager,
       bindings: accountBindings,
       env: process.env,
       now: new Date(),
       staleAfterMs: IDENTITY_STALE_AFTER_MS,
-    });
+    }));
 
   const claudeModels = new ClaudeModelsLoader({
     accountManager,

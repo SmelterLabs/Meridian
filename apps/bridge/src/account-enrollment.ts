@@ -22,6 +22,11 @@ import { spawnBoundedProcess, windowsCmdShimInvocation, type ProcessRunner } fro
 
 const execFile = promisify(execFileCallback);
 const DEFAULT_TIMEOUT_MS = 20_000;
+/**
+ * How long a check that found an account signed out, or could not get an answer, stands before a read of
+ * the accounts repeats it. Without it every read restarts the CLI of every such account.
+ */
+export const FAILED_CHECK_HOLD_MS = 60_000;
 const MAX_STDOUT_BYTES = 64 * 1024;
 
 const LEGACY_HOME_NAMES: Partial<Record<AccountId, string>> = {
@@ -206,7 +211,7 @@ interface IdentityServices {
  */
 export async function verifyAccount(
   deps: IdentityServices,
-  account: AccountEntry & { heldUntil?: string | null },
+  account: AccountEntry & { heldUntil?: string | null; checkedAt?: string | null },
   options: { force?: boolean } = {},
 ): Promise<PublicAccount> {
   const home = deps.bindings.resolve(account.id);
@@ -219,6 +224,13 @@ export async function verifyAccount(
     } catch {
       result = { identityVerified: false, state: "temporary_failure" };
     }
+  }
+  if (!options.force) {
+    // Something newer was recorded while this check was out (Verify, Sign in, or a request the provider
+    // refused): that stands. Otherwise an answer from before a sign-in would mark the account signed out
+    // again, and the hold on failed checks would keep it so.
+    const current = (await deps.manager.getAccounts()).find((row) => row.id === account.id);
+    if (current && account.checkedAt !== undefined && current.checkedAt !== account.checkedAt) return current;
   }
   if (!options.force && accountHeld(account, deps.now.getTime())) {
     if (result.state !== "login_required") {
@@ -236,25 +248,36 @@ export async function verifyAccount(
   });
 }
 
+/**
+ * Checks every account whose last check no longer stands, side by side: each check starts that account's
+ * CLI against its own home folder, so the round takes as long as the slowest one, not the sum. A passing
+ * check stands for `staleAfterMs`; a failed one (signed out, or no answer) for `failedHoldMs`, during which
+ * the account stays shown as it was found, never as ready. Verify and Sign in do not come through here and
+ * always check at once.
+ */
 export async function refreshAccountIdentities(deps: IdentityServices & {
   readonly accountIds?: readonly AccountId[];
   readonly staleAfterMs: number;
+  readonly failedHoldMs?: number;
 }): Promise<void> {
   const accounts = await deps.manager.getAccounts();
   const newlyBound = new Set(deps.bindings.rediscover?.() ?? []);
+  const failedHoldMs = deps.failedHoldMs ?? FAILED_CHECK_HOLD_MS;
+  const due: PublicAccount[] = [];
   for (const account of accounts) {
     if (deps.accountIds && !deps.accountIds.includes(account.id)) continue;
     const previous = account.checkedAt ? Date.parse(account.checkedAt) : Number.NaN;
     const resetAt = account.resetAt ? Date.parse(account.resetAt) : Number.NaN;
+    const age = deps.now.getTime() - previous;
     const readyStillFresh =
       account.state === "ready" &&
       Number.isFinite(previous) &&
-      deps.now.getTime() - previous <= deps.staleAfterMs;
+      age <= deps.staleAfterMs;
     const exhaustedStillFresh =
       account.state === "exhausted" && (
         Number.isFinite(resetAt)
           ? deps.now.getTime() < resetAt
-          : Number.isFinite(previous) && deps.now.getTime() - previous <= deps.staleAfterMs
+          : Number.isFinite(previous) && age <= deps.staleAfterMs
       );
     // Left as the failed request left it until its hold ends: checking the login again proves nothing new.
     if (!newlyBound.has(account.id) && accountHeld(account, deps.now.getTime())) continue;
@@ -264,8 +287,36 @@ export async function refreshAccountIdentities(deps: IdentityServices & {
       deps.bindings.resolve(account.id) &&
       (readyStillFresh || exhaustedStillFresh)
     ) continue;
-    await verifyAccount(deps, account);
+    // A check that has just failed is not repeated by every read. A clock set back makes `age` negative,
+    // and then the check runs.
+    if (
+      !newlyBound.has(account.id) &&
+      (account.state === "login_required" || account.state === "temporary_failure") &&
+      Number.isFinite(previous) && age >= 0 && age < failedHoldMs
+    ) continue;
+    due.push(account);
   }
+  // Every check finishes and records its own result before a failure is reported, as when they ran in turn.
+  const results = await Promise.allSettled(due.map((account) => verifyAccount(deps, account)));
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
+/**
+ * Callers that arrive while `run` is in flight wait for that one run instead of starting their own; the
+ * next call after it ends starts a new one.
+ */
+export function shareInFlight(run: () => Promise<void>): () => Promise<void> {
+  let inFlight: Promise<void> | null = null;
+  return () => {
+    if (!inFlight) {
+      const started: Promise<void> = (async () => run())().finally(() => {
+        if (inFlight === started) inFlight = null;
+      });
+      inFlight = started;
+    }
+    return inFlight;
+  };
 }
 
 /** Only the provider's own browser flow handles credentials. Never relay its output. */

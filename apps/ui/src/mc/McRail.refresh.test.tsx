@@ -6,6 +6,7 @@ import {
 } from "./McRail.fixture";
 import { describe, it, expect, vi } from "vitest";
 import { getProfiles } from "../transport/profiles";
+import { loadAccountOptions } from "../transport/accounts";
 import { getCachedLaunchRoster, resetLaunchRosterForTesting } from "./launchRoster";
 
 describe("McRail roster refresh sequencing (R08)", () => {
@@ -59,6 +60,51 @@ describe("McRail roster refresh sequencing (R08)", () => {
       delete (globalThis as { window?: EventTarget }).window;
       (globalThis as unknown as { document?: unknown }).document = previousDocument;
       vi.mocked(getProfiles).mockImplementation(async () => ({ profiles: [] }));
+      resetLaunchRosterForTesting();
+    }
+  });
+
+  it("profiles land while the accounts read is still waiting on sign-in checks, and the accounts land when it answers", async () => {
+    (globalThis as { window?: EventTarget }).window = new EventTarget();
+    const previousDocument = (globalThis as unknown as { document?: unknown }).document;
+    (globalThis as unknown as { document: { visibilityState: string; addEventListener: () => void; removeEventListener: () => void } }).document = {
+      visibilityState: "visible",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const getProfilesMock = vi.mocked(getProfiles);
+    const loadAccountsMock = vi.mocked(loadAccountOptions);
+    try {
+      resetLaunchRosterForTesting();
+      const accounts = deferred<Awaited<ReturnType<typeof loadAccountOptions>>>();
+      getProfilesMock.mockReset();
+      getProfilesMock.mockImplementation(async () => ({
+        profiles: [{ id: "grok", label: "Grok", harness: "grok", model: "grok-4.7" }],
+      }) as never);
+      loadAccountsMock.mockImplementationOnce(() => accounts.promise);
+      renderRail();
+      const cleanups = [runEffects()];
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      rerenderRail();
+      cleanups.push(runEffects());
+      expect(getCachedLaunchRoster().profiles.map((profile) => profile.id)).toEqual(["grok"]);
+      expect(getCachedLaunchRoster().accounts ?? []).toEqual([]);
+      accounts.resolve({
+        accounts: [{ id: "claude_personal", label: "Invented", provider: "claude" }],
+        policy: { policies: [] },
+      } as never);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      rerenderRail();
+      cleanups.push(runEffects());
+      cleanups.forEach((cleanup) => cleanup());
+      expect(getCachedLaunchRoster().accounts?.map((account) => account.id)).toEqual(["claude_personal"]);
+      expect(getCachedLaunchRoster().profiles.map((profile) => profile.id)).toEqual(["grok"]);
+    } finally {
+      delete (globalThis as { window?: EventTarget }).window;
+      (globalThis as unknown as { document?: unknown }).document = previousDocument;
+      getProfilesMock.mockImplementation(async () => ({ profiles: [] }));
+      loadAccountsMock.mockReset();
+      loadAccountsMock.mockImplementation(async () => [] as never);
       resetLaunchRosterForTesting();
     }
   });
