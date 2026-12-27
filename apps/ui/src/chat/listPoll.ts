@@ -12,8 +12,9 @@ export const LIST_POLL_TIMEOUT_MS = 60_000;
  *   a slow link, and a round slower than the period would otherwise always be overtaken and never shown.
  * - A read that hangs is given up after `timeoutMs`, because nothing else would ever start the next one.
  * - A hidden page does not ask, unless `whileHidden` says something still listens there.
- * - Back on the page, the read in flight is given up (the connection may have died while the page was frozen)
- *   and a new one starts at once, not a poll later.
+ * - Back on the page or back online, the read in flight is given up (the connection may have died without an
+ *   error) and a new one starts at once, not a poll or a timeout later; only the page's initial non-persisted
+ *   `pageshow` leaves the opening read alone.
  *
  * `read` must settle when its signal aborts. Returns the stop function.
  */
@@ -35,21 +36,26 @@ export function startListPoll(opts: {
       if (round === mine) round = null;
     }
   });
+  const restart = () => {
+    round?.abort();
+    tick.run();
+  };
   tick.run();
   const timer = setInterval(() => {
     if (isDocumentVisible() || opts.whileHidden?.()) tick.runUnlessInflight();
   }, opts.pollMs ?? SESSION_POLL_MS);
-  const offResume = onPageResume(({ persisted, wasHidden }) => {
-    if (persisted || wasHidden) {
-      round?.abort();
-      tick.run();
-    } else {
-      tick.runUnlessInflight();
-    }
+  const offResume = onPageResume(({ persisted, wasHidden, online }) => {
+    if (persisted || wasHidden || online) restart();
+    else tick.runUnlessInflight();
   });
+  const onHiddenOnline = () => {
+    if (!isDocumentVisible() && opts.whileHidden?.()) restart();
+  };
+  if (typeof window !== "undefined") window.addEventListener("online", onHiddenOnline);
   return () => {
     clearInterval(timer);
     offResume();
+    if (typeof window !== "undefined") window.removeEventListener("online", onHiddenOnline);
     tick.dispose();
     round?.abort();
   };

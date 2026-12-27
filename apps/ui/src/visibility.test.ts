@@ -73,7 +73,7 @@ describe("page resume", () => {
     expect(seen.slice(1)).toEqual([
       { persisted: true, wasHidden: false },
       { persisted: false, wasHidden: false },
-      { persisted: false, wasHidden: false },
+      { persisted: false, wasHidden: false, online: true },
     ]);
 
     stop();

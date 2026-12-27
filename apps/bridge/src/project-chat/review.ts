@@ -2251,7 +2251,7 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
     ...(latest.revision !== undefined ? { revision: latest.revision } : {}),
     commitSha: latest.commitSha,
     sameCommitRereview: Boolean(prior && (prior.commitSha === latest.commitSha || (prior.diffHash && prior.diffHash === latest.diffHash))),
-    ...(latest.cleanMergeVerified && latest.verifiedHeadSha ? { verifiedHeadSha: latest.verifiedHeadSha } : {}),
+    ...(latest.cleanMergeVerified && latest.verifiedHeadSha && !latest.changedDuring ? { verifiedHeadSha: latest.verifiedHeadSha } : {}),
     ...(latest.diffHash ? { diffHash: latest.diffHash } : {}),
     model: latest.model,
     status: latest.status,
@@ -2716,7 +2716,14 @@ export class TaskReviewRunner {
   private persistVerifiedHeadSha(key: string, reviewId: string, headSha: string): void {
     const existing = this.loadTaskHistory(key);
     const target = existing.find((entry) => entry.id === reviewId);
-    if (!target || (target.cleanMergeVerified && target.verifiedHeadSha === headSha)) return;
+    if (
+      !target ||
+      target.status !== "completed" ||
+      target.changedDuring ||
+      (target.cleanMergeVerified && target.verifiedHeadSha === headSha)
+    ) {
+      return;
+    }
     target.cleanMergeVerified = true;
     target.verifiedHeadSha = headSha;
     this.updatePersistedRun(key, target);
@@ -2802,7 +2809,7 @@ export class TaskReviewRunner {
     if (known && !provisional) return known;
     const git = this.deps.git ?? runGit;
     const cleanSync = async () => {
-      if (!latest.diffHash) return false;
+      if (latest.status !== "completed" || latest.changedDuring || !latest.diffHash) return false;
       // Several syncs can land between polls. Only a reconstruction verified for this
       // review can shorten the walk back to the reviewed commit.
       const ref = base?.ref;
@@ -2825,7 +2832,7 @@ export class TaskReviewRunner {
     const matched = await cleanSync().catch(() => false);
     const result = { headSha: head, reviewId: latest.id, stale: !matched, syncedWithBase: matched, confirmed: Boolean(base?.confirmed) };
     // Not remembered as stale on a base that could not be confirmed: the next look may have a better one.
-    if (!this.disposed && (matched || base?.confirmed)) {
+    if (!this.disposed && latest.status === "completed" && (matched || base?.confirmed)) {
       this.setFreshnessCache(key, result);
       if (matched && base?.confirmed) this.persistVerifiedHeadSha(key, latest.id, head);
     }

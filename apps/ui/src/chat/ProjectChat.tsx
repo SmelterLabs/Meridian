@@ -335,6 +335,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     return () => controller.abort();
   }, [attempt, selectTask]);
 
+  const sessionsByProjectRef = useRef(sessionsByProject);
+  sessionsByProjectRef.current = sessionsByProject;
+
   const refreshAll = useCallback(async (list: readonly RegisteredProject[], signal?: AbortSignal) => {
     const seq = ++refreshSeqRef.current;
     const before = lastLiveReview.current;
@@ -348,6 +351,13 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     }));
     if (signal?.aborted || seq !== refreshSeqRef.current) return;
     const pushed = before !== lastLiveReview.current ? lastLiveReview.current : null;
+    if (
+      !pushed &&
+      pendingDraftStartsRef.current.size === 0 &&
+      entries.every((entry) => !entry || entry[1] === sessionsByProjectRef.current[entry[0]])
+    ) {
+      return;
+    }
     setSessionsByProject((prev) => {
       const next = { ...prev };
       for (const entry of entries) {
@@ -388,15 +398,22 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     });
   }, []);
 
-  const sessionsByProjectRef = useRef(sessionsByProject);
-  sessionsByProjectRef.current = sessionsByProject;
+  const lastFullPollAtRef = useRef(Number.NEGATIVE_INFINITY);
   useEffect(() => {
     if (!projects?.length) return;
-    // A hidden page stays quiet once everything is at rest; while work runs and the "Needs you" sound is on,
-    // it watches only the projects with work in flight so the ding still sounds when a task finishes.
-    const hiddenProjects = () => getDingEnabled() ? projectsToPollForDing(projects, sessionsByProjectRef.current) : [];
+    // A hidden page stops completely when the "Needs you" sound is off; with the sound on, it watches running
+    // work every period and checks all projects once a minute when idle so work started elsewhere can still ding.
+    const hiddenProjects = () => getDingEnabled()
+      ? projectsToPollForDing(projects, sessionsByProjectRef.current, {
+        elapsedSinceFullPollMs: Date.now() - lastFullPollAtRef.current,
+      })
+      : [];
     return startListPoll({
-      read: (signal) => refreshAll(isDocumentVisible() ? projects : hiddenProjects(), signal),
+      read: (signal) => {
+        const target = isDocumentVisible() ? projects : hiddenProjects();
+        if (target.length === projects.length) lastFullPollAtRef.current = Date.now();
+        return refreshAll(target, signal);
+      },
       whileHidden: () => hiddenProjects().length > 0,
     });
   }, [projects, refreshAll]);

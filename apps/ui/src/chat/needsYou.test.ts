@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChatSessionSummary } from "./chatClient";
-import { createNeedsYouDingTracker, needsYouStates, projectsToPollForDing, sidebarState, type ActiveTaskRow } from "./needsYou";
+import {
+  createNeedsYouDingTracker, HIDDEN_DING_HEARTBEAT_MS, needsYouStates, projectsToPollForDing, sidebarState, type ActiveTaskRow,
+} from "./needsYou";
 import { markTaskRead, taskReadStamp, type TaskReadMap } from "./projectChatAttention";
 
 function task(id: string, over: Partial<ChatSessionSummary> = {}): ChatSessionSummary {
@@ -94,6 +96,20 @@ describe("projectsToPollForDing", () => {
       alpha: [task("main", { kind: "project-chat", running: true })],
       beta: [task("idle")],
     })).toBe(projects);
+  });
+
+  it("checks every project once the hidden heartbeat falls due, even when everything was idle", () => {
+    const allIdle = { alpha: [task("idle-a")], beta: [task("idle-b")], gamma: [] };
+    expect(projectsToPollForDing(projects, allIdle, { elapsedSinceFullPollMs: HIDDEN_DING_HEARTBEAT_MS - 1 }))
+      .toEqual([]);
+    expect(projectsToPollForDing(projects, allIdle, { elapsedSinceFullPollMs: HIDDEN_DING_HEARTBEAT_MS }))
+      .toBe(projects);
+    // Even while one project is working, the heartbeat still checks the others once a minute.
+    const oneWorking = { alpha: [working("w")], beta: [task("idle-b")], gamma: [] };
+    expect(projectsToPollForDing(projects, oneWorking, { elapsedSinceFullPollMs: 4_000 }))
+      .toEqual([{ key: "alpha" }]);
+    expect(projectsToPollForDing(projects, oneWorking, { elapsedSinceFullPollMs: HIDDEN_DING_HEARTBEAT_MS }))
+      .toBe(projects);
   });
 });
 

@@ -265,6 +265,7 @@ describe("a task's copy that changes while its review runs", () => {
       expect(synced).not.toBe(reviewed);
       expect(s.working()).toBe(false);
       expect(s.chat.workInCopy("shop", s.task.id)!.started).toBeGreaterThan(before.started);
+      expect((await s.runner.snapshot("shop", s.task.id)).syncedWithBase).toBeUndefined();
 
       const { run, snapshot } = await s.finishReview("approve");
       expect(run).toMatchObject({ status: "completed", verdict: "approve", commitSha: reviewed, changedDuring: "task" });

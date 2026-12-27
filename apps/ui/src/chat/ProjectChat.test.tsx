@@ -1,4 +1,4 @@
-import { act, Children, isValidElement, type ReactElement, type ReactNode } from "react";
+import { act, Children, isValidElement, Profiler, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
@@ -17,6 +17,8 @@ import { ProjectChat } from "./ProjectChat";
 import { PHONE_QUERY } from "../smallScreen";
 import type { ChatSession } from "./chatClient";
 import { drafts, SESSION_KEY_PREFIX as SAVED_SESSION_KEY_PREFIX } from "./chatShared";
+import { dingForTests, playDing, setDingEnabled } from "../sound/ding";
+import { HIDDEN_DING_HEARTBEAT_MS } from "./needsYou";
 import { forgetClearChatNudges } from "./ClearChatNudge";
 
 const fixture = vi.hoisted(() => ({
@@ -1221,6 +1223,7 @@ async function mountMainWorkspace(opts: {
   cloneError?: string;
   onPrRequest?: (body: unknown) => Promise<Response> | Response;
   onDoneRequest?: (body: unknown) => Promise<Response> | Response;
+  onSessionsRequest?: (projectKey: string, headers: Headers) => Promise<Response> | Response;
   reviewSnapshot?: Record<string, unknown>;
   /** A phone-width window: the query that asks for one matches. */
   phone?: boolean;
@@ -1360,6 +1363,9 @@ async function mountMainWorkspace(opts: {
     if (url.includes("/project-chat/sessions")) {
       const parsed = new URL(url, "http://localhost");
       const projKey = parsed.searchParams.get("project") ?? "";
+      if (opts.onSessionsRequest) {
+        return await opts.onSessionsRequest(projKey, new Headers(init?.headers));
+      }
       if (opts.tasksByProject) {
         return Response.json({ sessions: [mainSession, ...(opts.tasksByProject[projKey] ?? [])] });
       }
@@ -1491,9 +1497,14 @@ async function mountMainWorkspace(opts: {
     return Response.json({ ok: true });
   }));
 
+  let renders = 0;
   const container = document.createElement("div");
   root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root?.render(<ProjectChat mode="main" onClose={() => {}} />));
+  await act(async () => root?.render(
+    <Profiler id="workspace" onRender={() => { renders++; }}>
+      <ProjectChat mode="main" onClose={() => {}} />
+    </Profiler>,
+  ));
   // Flush the main conversation snapshot so the workspace learns available models.
   await act(async () => {
     writer.enqueue(new TextEncoder().encode(JSON.stringify({
@@ -1527,7 +1538,9 @@ async function mountMainWorkspace(opts: {
     requests,
     transportCalls,
     projectsList,
+    document,
     window,
+    renders: () => renders,
     fire,
     setSessions: (next: Array<Record<string, unknown>>) => { liveSessions = next; },
     emitMain: (event: object) => act(async () => { writer.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n")); }),
@@ -1738,9 +1751,14 @@ it("renders distinct Merging… status and indicator in the task sidebar and act
     return Response.json({ ok: true });
   }));
 
+  let renders = 0;
   const container = document.createElement("div");
   root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root?.render(<ProjectChat mode="main" onClose={() => {}} />));
+  await act(async () => root?.render(
+    <Profiler id="workspace" onRender={() => { renders++; }}>
+      <ProjectChat mode="main" onClose={() => {}} />
+    </Profiler>,
+  ));
   await act(async () => {
     writer.enqueue(new TextEncoder().encode(JSON.stringify({
       ...snapshot,
@@ -3724,9 +3742,14 @@ it("hides the Resume button on a landed (read-only) task", async () => {
     return Response.json({ ok: true });
   }));
 
+  let renders = 0;
   const container = document.createElement("div");
   root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root?.render(<ProjectChat mode="main" onClose={() => {}} />));
+  await act(async () => root?.render(
+    <Profiler id="workspace" onRender={() => { renders++; }}>
+      <ProjectChat mode="main" onClose={() => {}} />
+    </Profiler>,
+  ));
   await act(async () => {
     writer.enqueue(new TextEncoder().encode(JSON.stringify({
       ...snapshot,
@@ -3942,9 +3965,14 @@ it("splits unread Replied tasks (clearing to Idle on view) from actionable Needs
     return Response.json({ ok: true });
   }));
 
+  let renders = 0;
   const container = document.createElement("div");
   root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root?.render(<ProjectChat mode="main" onClose={() => {}} />));
+  await act(async () => root?.render(
+    <Profiler id="workspace" onRender={() => { renders++; }}>
+      <ProjectChat mode="main" onClose={() => {}} />
+    </Profiler>,
+  ));
 
   const findButton = (predicate: (node: TestNode) => boolean) =>
     container.find((n) => n.nodeName === "BUTTON" && predicate(n));
@@ -5492,5 +5520,166 @@ describe("a phone opens the pane the next step is in", () => {
     await chat.tickPoll();
     expect(chat.pane()).toBe("chat");
     expect(chat.detailsMounted()).toBe(false);
+  });
+});
+
+describe("mounted task-list polling across projects", () => {
+  const mkMain = () => ({
+    id: "main", title: "Project chat", model: "codex:gpt", provider: "codex", kind: "project-chat",
+    branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, messageCount: 0, createdAt: null, updatedAt: null,
+  });
+  const mkTask = (id: string, title: string, over: Record<string, unknown> = {}) => ({
+    id, title, model: "codex:gpt", provider: "codex", kind: "task",
+    branch: `task/${id}`, folder: `C:/Tasks/${id}`, running: false, commits: 0, pr: null, landed: false,
+    createdAt: "2026-12-06T00:00:00.000Z", updatedAt: "2026-12-06T00:00:00.000Z", ...over,
+  });
+
+  it("does not re-render the multi-project workspace on unchanged 304 or 200 polls, and re-renders when a row changes", async () => {
+    const state: Record<string, { etag: string; rows: Array<Record<string, unknown>> }> = {
+      "poll-alpha": { etag: 'W/"alpha-1"', rows: [mkMain(), mkTask("a1", "Alpha steady", { commits: 1 })] },
+      "poll-beta": { etag: 'W/"beta-1"', rows: [mkMain(), mkTask("b1", "Beta steady")] },
+    };
+    let force200 = false;
+    const seenIfNoneMatch: Record<string, string | null> = {};
+
+    const chat = await mountMainWorkspace({
+      initialStorage: { "meridian.taskSidebarGroupBy": "project" },
+      projects: [
+        { key: "poll-alpha", name: "Poll Alpha", folder: "C:/Projects/PollAlpha" },
+        { key: "poll-beta", name: "Poll Beta", folder: "C:/Projects/PollBeta" },
+      ],
+      onSessionsRequest: (projKey, headers) => {
+        const entry = state[projKey]!;
+        const inm = headers.get("if-none-match");
+        seenIfNoneMatch[projKey] = inm;
+        if (!force200 && inm === entry.etag) {
+          return new Response(null, { status: 304, headers: { ETag: entry.etag } });
+        }
+        // Clone rows on 200 so fresh object allocations still prove structural preservation.
+        return Response.json(
+          { sessions: entry.rows.map((row) => ({ ...row })) },
+          { headers: { ETag: entry.etag } },
+        );
+      },
+    });
+
+    // Settle mount timers and the first 304 revalidation round, then measure steady-state idle polls.
+    await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+    expect(seenIfNoneMatch).toEqual({ "poll-alpha": 'W/"alpha-1"', "poll-beta": 'W/"beta-1"' });
+    expect(chat.text()).toContain("Alpha steady");
+    expect(chat.text()).toContain("Beta steady");
+    const baselineRenders = chat.renders();
+
+    // Subsequent idle 304 rounds across both projects: zero React commits in the workspace.
+    await chat.tickPoll();
+    await chat.tickPoll();
+    expect(chat.renders()).toBe(baselineRenders);
+
+    // An unchanged 200 round with fresh JSON objects also causes zero React commits.
+    force200 = true;
+    await chat.tickPoll();
+    expect(chat.renders()).toBe(baselineRenders);
+
+    // A real row change on one project updates the DOM within the next poll period.
+    force200 = false;
+    state["poll-beta"] = {
+      etag: 'W/"beta-2"',
+      rows: [mkMain(), mkTask("b1", "Beta updated", { commits: 2 })],
+    };
+    await chat.tickPoll();
+    expect(chat.renders()).toBeGreaterThan(baselineRenders);
+    expect(chat.text()).toContain("Beta updated");
+  });
+
+  it("checks a hidden idle tab once a minute while the ding is on so work started elsewhere still dings, and stops when the ding is off", async () => {
+    dingForTests.reset();
+    let now = 100_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const rows: Record<string, Array<Record<string, unknown>>> = {
+      "ding-alpha": [mkMain(), mkTask("da", "Alpha idle")],
+      "ding-beta": [mkMain(), mkTask("db", "Beta idle")],
+    };
+    let visibility: DocumentVisibilityState = "visible";
+
+    try {
+      const chat = await mountMainWorkspace({
+        projects: [
+          { key: "ding-alpha", name: "Ding Alpha", folder: "C:/Projects/DingAlpha" },
+          { key: "ding-beta", name: "Ding Beta", folder: "C:/Projects/DingBeta" },
+        ],
+        onSessionsRequest: (projKey) => Response.json({ sessions: rows[projKey]!.map((r) => ({ ...r })) }),
+      });
+
+      let tonesPlayed = 0;
+      (chat.window as unknown as { AudioContext: unknown }).AudioContext = class {
+        state = "running";
+        currentTime = 0;
+        destination = {};
+        resume = async () => {};
+        createGain() {
+          return {
+            gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+            connect() {},
+            disconnect() {},
+          };
+        }
+        createOscillator() {
+          return {
+            type: "",
+            frequency: { setValueAtTime() {} },
+            connect() {},
+            start() { tonesPlayed++; },
+            stop() {},
+          };
+        }
+      };
+      // Unlock Web Audio with one gesture, then reset the counter.
+      playDing({ fromGesture: true });
+      expect(tonesPlayed).toBe(2);
+      tonesPlayed = 0;
+
+      Object.defineProperty(chat.document, "visibilityState", { configurable: true, get: () => visibility });
+      const polledProjects = () => chat.requests
+        .filter((r) => r.url.includes("/project-chat/sessions"))
+        .map((r) => new URL(r.url, "http://localhost").searchParams.get("project"));
+
+      chat.requests.length = 0;
+      visibility = "hidden";
+      chat.document.dispatchEvent(new Event("visibilitychange"));
+
+      // Quiet for 56 s while hidden and idle (< HIDDEN_DING_HEARTBEAT_MS).
+      for (let elapsed = 4_000; elapsed < HIDDEN_DING_HEARTBEAT_MS; elapsed += 4_000) {
+        now += 4_000;
+        await chat.tickPoll();
+      }
+      expect(polledProjects()).toEqual([]);
+
+      // Work starts elsewhere on ding-beta while the tab is still hidden.
+      rows["ding-beta"] = [mkMain(), mkTask("db", "Beta running", { running: true })];
+      now += 4_000;
+      await chat.tickPoll();
+      // The 60 s heartbeat checks every project and spots ding-beta working.
+      expect(polledProjects()).toEqual(["ding-alpha", "ding-beta"]);
+      expect(tonesPlayed).toBe(0);
+
+      // Next 4 s tick watches only ding-beta at the normal 4 s cadence, and dings when it lands in Needs you.
+      chat.requests.length = 0;
+      rows["ding-beta"] = [mkMain(), mkTask("db", "Beta finished", { running: false, commits: 2 })];
+      now += 4_000;
+      await chat.tickPoll();
+      expect(polledProjects()).toEqual(["ding-beta"]);
+      expect(tonesPlayed).toBe(2);
+
+      // With the sound switched off, an idle hidden tab makes zero requests even past two full heartbeat intervals.
+      setDingEnabled(false);
+      chat.requests.length = 0;
+      for (let i = 0; i < 30; i++) {
+        now += 4_000;
+        await chat.tickPoll();
+      }
+      expect(polledProjects()).toEqual([]);
+    } finally {
+      dingForTests.reset();
+    }
   });
 });

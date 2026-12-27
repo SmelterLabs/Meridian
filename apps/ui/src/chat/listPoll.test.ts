@@ -4,7 +4,7 @@ import { startListPoll } from "./listPoll";
 describe("the task list poll", () => {
   let visibilityState: DocumentVisibilityState;
   let listeners: Map<string, () => void>;
-  let windowListeners: Map<string, (event?: unknown) => void>;
+  let windowListeners: Map<string, Set<(event?: unknown) => void>>;
   /** Reads started and not yet settled, oldest first. */
   let reads: Array<{ signal: AbortSignal; finish: () => void }>;
   const read = vi.fn((signal: AbortSignal) => new Promise<void>((resolve) => {
@@ -12,6 +12,9 @@ describe("the task list poll", () => {
     reads.push(entry);
     signal.addEventListener("abort", () => resolve());
   }));
+  const fireWindow = (name: string, event?: unknown) => {
+    for (const cb of [...(windowListeners.get(name) ?? [])]) cb(event);
+  };
   const hidePage = () => {
     visibilityState = "hidden";
     listeners.get("visibilitychange")?.();
@@ -35,8 +38,13 @@ describe("the task list poll", () => {
       removeEventListener: (name: string) => listeners.delete(name),
     });
     vi.stubGlobal("window", {
-      addEventListener: (name: string, cb: (event?: unknown) => void) => windowListeners.set(name, cb),
-      removeEventListener: (name: string) => windowListeners.delete(name),
+      addEventListener: (name: string, cb: (event?: unknown) => void) => {
+        if (!windowListeners.has(name)) windowListeners.set(name, new Set());
+        windowListeners.get(name)!.add(cb);
+      },
+      removeEventListener: (name: string, cb: (event?: unknown) => void) => {
+        windowListeners.get(name)?.delete(cb);
+      },
     });
   });
 
@@ -112,16 +120,49 @@ describe("the task list poll", () => {
 
   it("lets the opening read finish on an initial pageshow, and restarts on a restored page", async () => {
     const stop = startListPoll({ read, pollMs: 4000 });
-    windowListeners.get("pageshow")?.({ persisted: false });
+    fireWindow("pageshow", { persisted: false });
     await vi.advanceTimersByTimeAsync(0);
     expect(reads[0]!.signal.aborted).toBe(false);
     expect(read).toHaveBeenCalledTimes(1);
 
-    windowListeners.get("pageshow")?.({ persisted: true });
+    fireWindow("pageshow", { persisted: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(reads[0]!.signal.aborted).toBe(true);
     expect(read).toHaveBeenCalledTimes(2);
     expect(reads[1]!.signal.aborted).toBe(false);
+    stop();
+  });
+
+  it("aborts a stalled read and reads at once when the network comes back online", async () => {
+    let listening = false;
+    const stop = startListPoll({ read, pollMs: 4000, whileHidden: () => listening });
+    // Stalled read on a visible page: `online` replaces it immediately instead of waiting for the 60 s timeout.
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(reads[0]!.signal.aborted).toBe(false);
+    fireWindow("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads[0]!.signal.aborted).toBe(true);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(reads[1]!.signal.aborted).toBe(false);
+
+    // Hidden and idle: `online` stays quiet until the person comes back.
+    reads[1]!.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    hidePage();
+    fireWindow("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // Hidden while watching work: `online` replaces a stalled background read immediately too.
+    listening = true;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(read).toHaveBeenCalledTimes(3);
+    fireWindow("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads[2]!.signal.aborted).toBe(true);
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(reads[3]!.signal.aborted).toBe(false);
     stop();
   });
 
