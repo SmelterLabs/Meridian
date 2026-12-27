@@ -67,14 +67,22 @@ export interface DecisionCardActions {
 export interface TaskRecommendationInput extends Omit<SharedRecommendationInput, "evidence" | "lane" | "pr"> {
   readonly evidence?: ReviewEvidence | undefined;
   readonly lane?: TaskReviewLane | null | undefined;
-  readonly pr?: Pick<ProjectChatPullRequest, "state" | "conflicted" | "base"> | null | undefined;
+  readonly pr?: (Pick<ProjectChatPullRequest, "state" | "conflicted" | "base" | "checks"> & { readonly number?: number | undefined }) | null | undefined;
 }
 
 /** Which right-rail section owns the button an action points at. */
 export function recommendationSection(action: ReviewNextAction, offBranch = false): "pr" | "review" {
   // The Return to task branch button is in the Pull Request section.
   if (offBranch && action === "check_work") return "pr";
-  return action === "ship_merge" || action === "resolve_conflicts" ? "pr" : "review";
+  return action === "ship_merge" || action === "resolve_conflicts" || action === "inspect_checks" ? "pr" : "review";
+}
+
+/** The link that shows a pull request's failed checks, where they ran. */
+export const VIEW_CHECKS_LABEL = "View failed checks";
+
+/** The page of a pull request that lists its checks. */
+export function pullRequestChecksUrl(url: string): string {
+  return `${url.replace(/\/+$/, "")}/checks`;
 }
 
 /** The send button of findings that were sent before, when the task stopped before it worked on them. */
@@ -113,6 +121,8 @@ export function recommendedButtonLabel(
       return input.pr?.state === "open" ? "Merge PR" : "Ship & Merge";
     case "resolve_conflicts":
       return "Resolve conflicts";
+    case "inspect_checks":
+      return VIEW_CHECKS_LABEL;
   }
 }
 

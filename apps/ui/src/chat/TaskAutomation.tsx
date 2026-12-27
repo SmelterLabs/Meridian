@@ -13,6 +13,8 @@ export interface TaskAutomationProps {
   /** As the task's row carries them. */
   readonly automation?: unknown;
   readonly automationPaused?: TaskAutomationPause | null | undefined;
+  /** What has changed since automation stopped, when its reason no longer describes the task as it is. */
+  readonly since?: string | null | undefined;
   readonly automationStatus?: TaskAutomationStatus | undefined;
   /** Told after a change the Bridge accepted, so whoever holds the task list can read it again. */
   readonly onChanged?: (() => void) | undefined;
@@ -42,7 +44,7 @@ function knownDefaults(resolved: ResolvedAutomation): Partial<AutomationSettings
  * the settings for this task only. A change is sent when it is made and the line then shows what the
  * Bridge answered; a refused change leaves the line as it was and says why.
  */
-export function TaskAutomation({ project, session, automation, automationPaused, automationStatus, onChanged }: TaskAutomationProps) {
+export function TaskAutomation({ project, session, automation, automationPaused, automationStatus, since, onChanged }: TaskAutomationProps) {
   const [answer, setAnswer] = useState<TaskAutomationResponse | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -98,6 +100,7 @@ export function TaskAutomation({ project, session, automation, automationPaused,
         </button>
       </div>
       {line.tone === "waiting" && line.reason && <p className="task-automation-detail">Merges once {line.reason === "its checks are still running" ? "its checks have passed" : `${line.reason} is settled`}.</p>}
+      {line.tone === "stopped" && since && <p className="task-automation-detail" data-testid="task-automation-since" role="status">{since}</p>}
       {open && (
         <div className="task-automation-menu" id={menuId} role="group" aria-label="Automation for this task only">
           <AutomationControls compact values={resolved.values} overrides={ownChoices(resolved)} defaults={knownDefaults(resolved)} disabled={busy}
