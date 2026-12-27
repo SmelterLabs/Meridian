@@ -272,11 +272,17 @@ function outsideMergeOf(row: PersistedProject): TaskOutsideMerge | undefined {
 const OUTSIDE_PR_RECHECK_MS = 120_000;
 /** How often, at most, the Details panel's status read has GitHub asked for an open pull request's state. */
 const PR_STATE_RECHECK_MS = 5_000;
+/** How long what a status read worked out from commits is used before git is asked again. The answers follow
+ *  from the commits, but how git prints them also follows from its settings (`KEPT_GIT_ANSWER_MAX_AGE_MS` in
+ *  the technical guide lists them), which no read can watch without a git process of its own. */
+export const KEPT_GIT_ANSWER_MAX_AGE_MS = 60_000;
 const COMMIT_ID = /^[0-9a-f]{40,64}$/;
 
 /** See `ProjectChat.statusDerived`. `stamp` names every commit and name the rest was worked out from. */
 interface StatusDerived {
   stamp: string;
+  /** When it was worked out. */
+  at: number;
   count: number | undefined;
   commits: Array<{ sha: string; subject: string }>;
   changedFiles: Array<{ status: string; path: string }>;
@@ -5132,6 +5138,8 @@ export class ProjectChat {
           ...(now.cleanupError ? { cleanupError: now.cleanupError } : {}),
           ...(now.lastCommitFailure && !isTaskMerged(now) ? { commitFailure: now.lastCommitFailure } : {}),
           ...(offBranch && !isTaskMerged(now) && seenOutside?.found !== "merged" ? { offBranch } : {}),
+          // GitHub is still being asked behind this read: the panel reads again shortly for its answer.
+          ...(background && (this.prStateReads.get(key)?.reading || this.outsidePrLookups.has(key)) ? { githubPending: true } : {}),
           ...(outsideMergeOf(now) ? { outsideMerge: outsideMergeOf(now)! } : {}),
           ...this.taskAutomation(now, await this.projectSettings(project.key).catch(() => null)),
         };
@@ -5184,7 +5192,7 @@ export class ProjectChat {
     const behindKnown = COMMIT_ID.test(originBase);
     const stamp = [row.base ?? "", row.branch, base, headSha, tip, behindKnown ? originBase : ""].join("\u0000");
     let derived = this.statusDerived.get(key);
-    if (derived?.stamp !== stamp) {
+    if (derived?.stamp !== stamp || Date.now() - derived.at >= KEPT_GIT_ANSWER_MAX_AGE_MS) {
       const range = `${row.base}..refs/heads/${row.branch}`;
       const [count, logRes, diffRes, behind] = await Promise.all([
         this.taskCommitCount(row),
@@ -5193,7 +5201,7 @@ export class ProjectChat {
         // Without the commit there is nothing to count: the same "unknown" git would give.
         behindKnown ? branchBehindCount(row.folder, base, git) : undefined,
       ]);
-      derived = { stamp, count, commits: [], changedFiles: [], behind };
+      derived = { stamp, at: Date.now(), count, commits: [], changedFiles: [], behind };
       if (logRes?.code === 0) {
         for (const line of logRes.stdout.split(/\r?\n/).filter(Boolean)) {
           const sepIdx = line.indexOf("\0");

@@ -2388,6 +2388,9 @@ interface TaskGitState {
   suggestedLaneReason: string | null;
 }
 const COMMIT_ID = /^[0-9a-f]{40,64}$/;
+/** How long a kept read of a copy is used before git is asked again: the same limit, for the same reason, as
+ *  the status read's (`KEPT_GIT_ANSWER_MAX_AGE_MS` in `project-chat.ts`). */
+const KEPT_GIT_ANSWER_MAX_AGE_MS = 60_000;
 
 export class TaskReviewRunner {
   /** Bounded LRU cache of full per-task review histories (transcripts + screenshots). */
@@ -2425,7 +2428,7 @@ export class TaskReviewRunner {
   /** Per copy, what `readGitState` worked out for one HEAD commit against one base commit. It follows from
    *  those two commits alone, so it is worked out once for them and again the moment either changes; reads
    *  that arrive together share the one working-out. */
-  private readonly gitStates = new Map<string, { stamp: string; state: Promise<TaskGitState> }>();
+  private readonly gitStates = new Map<string, { stamp: string; at: number; state: Promise<TaskGitState> }>();
   private readonly streams = new Map<string, Set<ServerResponse>>();
   private readonly spawnCli: ChatSpawnFn;
   private disposed = false;
@@ -3507,12 +3510,14 @@ export class TaskReviewRunner {
     }
     // A base that is a branch name can move under the same name: only a commit is kept against.
     const stamp = COMMIT_ID.test(base.ref) ? [headSha, base.ref, base.name, base.confirmed].join("\u0000") : "";
-    const known = stamp ? this.gitStates.get(task.folder) : undefined;
-    if (known?.stamp === stamp) return known.state;
+    // Not for a review that is starting, nor past the age at which git's own settings are taken again: see
+    // `KEPT_GIT_ANSWER_MAX_AGE_MS`.
+    const known = stamp && !opts.freshBase ? this.gitStates.get(task.folder) : undefined;
+    if (known?.stamp === stamp && Date.now() - known.at < KEPT_GIT_ANSWER_MAX_AGE_MS) return known.state;
     // With a stamp the questions name the commit HEAD was read at, so the answers are that commit's.
     const work = this.workOutGitState(task, headSha, base, stamp ? headSha : "HEAD");
     if (!stamp) return (await work).state;
-    const entry = { stamp, state: work.then((done) => done.state) };
+    const entry = { stamp, at: Date.now(), state: work.then((done) => done.state) };
     this.gitStates.delete(task.folder);
     if (this.gitStates.size >= 256) this.gitStates.delete(this.gitStates.keys().next().value!);
     this.gitStates.set(task.folder, entry);

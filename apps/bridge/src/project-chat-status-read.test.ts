@@ -330,6 +330,51 @@ describe("the status read: nothing stale for what is on this computer", () => {
   }, 180_000);
 });
 
+describe("the status read: what is kept is taken again within a minute", () => {
+  it("shows a change to git's own settings once the kept answers are a minute old", async () => {
+    const s = scene([{ session: "a" }]);
+    const [a] = s.tasks as [typeof s.tasks[number]];
+    let skew = 0;
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+    const read = async () => {
+      s.mode.calls = [];
+      return (await s.chat.projectStatus(s.project, "a", { github: "background" })).task!;
+    };
+    try {
+      git(["mv", "a.txt", "moved.txt"], a.folder);
+      git(["commit", "-q", "-m", "a: moved"], a.folder);
+      await until(async () => !(await read()).githubPending, "the lookup for an outside pull request is over");
+      const before = await read();
+      expect(before.commits[0]!.sha).toHaveLength(7);
+      expect(before.changedFiles).toEqual([{ status: "A", path: "moved.txt" }]);
+
+      // A setting that changes how git prints the same commits: the length of a short commit id.
+      git(["config", "core.abbrev", "12"], s.repo);
+      commit(a.folder, "zz.txt", "last\n", "a: another file");
+      const fresh = await read();
+      expect(fresh.commits[0]!.sha).toHaveLength(12);
+
+      git(["config", "core.abbrev", "9"], s.repo);
+      const askedForCommits = () => s.mode.calls.some((args) => args[0] === "log");
+      // Kept: the commits have not moved, so the earlier form is still shown and git is not asked for them...
+      expect((await read()).commits[0]!.sha).toHaveLength(12);
+      expect(askedForCommits()).toBe(false);
+      skew += 59_000;
+      expect((await read()).commits[0]!.sha).toHaveLength(12);
+      expect(askedForCommits()).toBe(false);
+      // ...and a minute after it was worked out, git is asked again and the setting shows.
+      skew += 2_000;
+      expect((await read()).commits[0]!.sha).toHaveLength(9);
+      expect(askedForCommits()).toBe(true);
+      expect((await read()).commits[0]!.sha).toHaveLength(9);
+      expect(askedForCommits()).toBe(false);
+    } finally {
+      await s.chat.dispose();
+    }
+  }, 120_000);
+});
+
 describe("the status read and GitHub", () => {
   it("does not wait for a GitHub that does not answer, asks it once, and shows its answer on a later read", async () => {
     const s = scene([{ session: "a", pr: true }]);
@@ -344,6 +389,8 @@ describe("the status read and GitHub", () => {
       // Three windows polling at once, and again: every read answers from the task's row; GitHub is asked once.
       const reads = await Promise.all([panel(), panel(), panel()]);
       for (const task of reads) expect(task.pr).toMatchObject({ state: "open", number: 40 });
+      // Each says GitHub is still being asked, which is what makes the panel read again a second later.
+      for (const task of reads) expect(task.githubPending).toBe(true);
       expect((await panel()).pr!.conflicted).toBeFalsy();
       expect(s.github.views).toBe(1);
 
@@ -352,6 +399,8 @@ describe("the status read and GitHub", () => {
       s.github.gate = null;
       await until(async () => Boolean((await panel()).pr!.conflicted), "the conflict GitHub reported is shown");
       expect(s.github.views).toBe(1);
+      // Answered: nothing is pending.
+      expect((await panel()).githubPending).toBeUndefined();
 
       // Asked again only once a few seconds have gone by.
       s.github.mergeable = "MERGEABLE";
@@ -418,7 +467,7 @@ describe("the status read and GitHub", () => {
       s.github.gate = new Promise<void>((done) => { release = done; });
       // The panel's read returns with no pull request while GitHub is still being asked...
       expect((await s.chat.projectStatus(s.project, "a", { github: "background" })).task!.pr).toBeNull();
-      expect((await s.chat.projectStatus(s.project, "a", { github: "background" })).task!.pr).toBeNull();
+      expect((await s.chat.projectStatus(s.project, "a", { github: "background" })).task).toMatchObject({ pr: null, githubPending: true });
       await until(() => s.github.lists === 1, "GitHub was asked for the branch's pull requests");
       // ...and has it once GitHub answered, having asked once.
       release();
@@ -468,6 +517,18 @@ describe("a review's read of the copy", () => {
       expect(await kept.snapshot("shop", "a")).toEqual(first);
       expect(calls).toEqual([["rev-parse", "HEAD"]]);
       await same("unchanged");
+
+      // A review that is starting, and automation's read, ask for a fresh base: they take nothing kept.
+      calls.length = 0;
+      expect(await kept.snapshot("shop", "a", { freshBase: true })).toEqual(first);
+      expect(calls.filter((args) => args[0] === "diff")).toHaveLength(2);
+      // And what is kept is taken again once it is a minute old.
+      const realNow = Date.now.bind(Date);
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 61_000);
+      calls.length = 0;
+      expect(await kept.snapshot("shop", "a")).toMatchObject({ headSha: first.headSha, suggestedLane: first.suggestedLane });
+      expect(calls.filter((args) => args[0] === "diff")).toHaveLength(2);
+      clock.mockRestore();
 
       // Reads that arrive together share one working-out.
       const together = runner(s, counted);

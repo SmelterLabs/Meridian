@@ -10,6 +10,8 @@
 // Options (all optional):
 //   --bridge DIR    a built Bridge folder (has dist/project-chat.js); repeat it to compare builds, run in turn
 //   --files N       files in the invented repository (default 20)
+//   --repo DIR      use a copy of the git repository in DIR, with its files and history, in place of the
+//                   invented one; DIR itself is only read, and the copy has no link back to it
 //   --tasks N       open tasks, each with its own copy, three commits and one unsaved edit (default 3)
 //   --pr 0|1        whether each task has an open pull request (default 1)
 //   --gh-ms N       how long the GitHub stand-in takes to answer (default 50)
@@ -40,7 +42,7 @@ else await parent();
 
 // ---- parent: builds the invented repository once, then runs each build in its own process -----------------
 async function parent() {
-  const opts = { bridge: [], files: 20, tasks: 3, pr: 1, "gh-ms": 50, "gh-down": 0, windows: 3, runs: 7, rounds: 1, load: 0, fixture: "" };
+  const opts = { bridge: [], repo: "", files: 20, tasks: 3, pr: 1, "gh-ms": 50, "gh-down": 0, windows: 3, runs: 7, rounds: 1, load: 0, fixture: "" };
   for (let i = 2; i < process.argv.length; i += 2) {
     const name = process.argv[i].replace(/^--/, "");
     const value = process.argv[i + 1];
@@ -49,7 +51,7 @@ async function parent() {
       process.exit(2);
     }
     if (name === "bridge") opts.bridge.push(resolve(value));
-    else if (name === "fixture") opts.fixture = resolve(value);
+    else if (name === "fixture" || name === "repo") opts[name] = resolve(value);
     else opts[name] = Number(value);
   }
   if (!opts.bridge.length) opts.bridge.push(join(repoRoot, "apps", "bridge"));
@@ -62,18 +64,18 @@ async function parent() {
   const dir = opts.fixture || mkdtempSync(join(tmpdir(), "bench-task-status-"));
   const burners = [];
   try {
-    makeFixture(dir, opts);
+    const fixture = makeFixture(dir, opts);
     for (let i = 0; i < opts.load; i++) burners.push(spawn(process.execPath, ["-e", "for(;;){}"], { stdio: "ignore" }));
     const results = new Map();
     for (let round = 0; round < opts.rounds; round++) {
       for (const bridge of opts.bridge) {
-        const out = await runChild({ ...opts, bridge, dir, data: join(dir, `data-${randomUUID().slice(0, 8)}`) });
+        const out = await runChild({ ...opts, marker: fixture.marker, bridge, dir, data: join(dir, `data-${randomUUID().slice(0, 8)}`) });
         if (!results.has(bridge)) results.set(bridge, []);
         results.get(bridge).push(out);
       }
     }
     const pad = (text, width) => String(text).padEnd(width);
-    console.log(`repository: ${opts.files} files, ${opts.tasks} tasks, pull request ${opts.pr ? "open" : "none"}; GitHub ${opts["gh-down"] ? "never answers (fails after" : "answers in"} ${opts["gh-ms"]} ms${opts["gh-down"] ? ")" : ""}; ${opts.runs} reads per case, ${opts.rounds} round(s)${opts.load ? `; ${opts.load} busy processes` : ""}`);
+    console.log(`repository: ${opts.repo ? `a copy of ${opts.repo} (${fixture.files} files, ${fixture.commits} commits)` : `${opts.files} files`}, ${opts.tasks} tasks, pull request ${opts.pr ? "open" : "none"}; GitHub ${opts["gh-down"] ? "never answers (fails after" : "answers in"} ${opts["gh-ms"]} ms${opts["gh-down"] ? ")" : ""}; ${opts.runs} reads per case, ${opts.rounds} round(s)${opts.load ? `; ${opts.load} busy processes` : ""}`);
     const hashes = new Set();
     for (const [bridge, rounds] of results) {
       console.log(`\n${bridge}`);
@@ -83,7 +85,7 @@ async function parent() {
         console.log(`  ${pad(label, 62)}${pad(median(rows.map((row) => row.ms)), 11)}${pad(median(rows.map((row) => row.git)), 6)}${median(rows.map((row) => row.gh))}`);
       }
       console.log(`  a pull request merged outside shows as merged on read number ${rounds[0].mergedOnRead}`);
-      console.log(`  answers at rest: ${rounds[0].hash}`);
+      console.log(`  answers at rest: ${[...new Set(rounds.map((round) => round.hash))].join(", ")}`);
       for (const round of rounds) hashes.add(round.hash);
     }
     if (results.size > 1) console.log(`\nanswers at rest are ${hashes.size === 1 ? "identical across builds and rounds" : "DIFFERENT between builds or rounds"}`);
@@ -116,8 +118,8 @@ function runChild(config) {
 /** One repository with a bare `origin`, and a copy per task on its own branch. Dates are fixed, so the
  *  commit ids and with them the answers are the same every time it is built. */
 function makeFixture(dir, opts) {
-  const marker = join(dir, `fixture-${opts.files}-${opts.tasks}.json`);
-  if (existsSync(marker)) return;
+  const marker = join(dir, `fixture-${opts.repo ? "repo" : opts.files}-${opts.tasks}.json`);
+  if (existsSync(marker)) return { marker, ...JSON.parse(readFileSync(marker, "utf8")).size };
   rmSync(dir, { recursive: true, force: true });
   const home = join(dir, "home");
   const repo = join(dir, "projects", PROJECT);
@@ -129,11 +131,21 @@ function makeFixture(dir, opts) {
     GIT_AUTHOR_DATE: "2026-01-20T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-20T00:00:00Z",
   };
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 }).toString().trim();
-  git(repo, "init", "-q", "-b", "main");
-  for (let i = 0; i < opts.files; i++) {
-    const folder = join(repo, `dir${i % 200}`);
-    if (i < 200) mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, `file${i}.txt`), `file ${i}\n`);
+  if (opts.repo) {
+    // Its own objects, its checked-out commit as `main`, and no remote: nothing here can reach DIR again.
+    rmSync(repo, { recursive: true, force: true });
+    git(dir, "clone", "-q", "--no-hardlinks", "--no-local", opts.repo, repo);
+    git(repo, "checkout", "-q", "-B", "main");
+    git(repo, "remote", "remove", "origin");
+    mkdirSync(join(repo, "dir0"), { recursive: true });
+    writeFileSync(join(repo, "dir0", "file0.txt"), "file 0\n");
+  } else {
+    git(repo, "init", "-q", "-b", "main");
+    for (let i = 0; i < opts.files; i++) {
+      const folder = join(repo, `dir${i % 200}`);
+      if (i < 200) mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, `file${i}.txt`), `file ${i}\n`);
+    }
   }
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "Start");
@@ -163,12 +175,14 @@ function makeFixture(dir, opts) {
   git(repo, "commit", "-q", "-m", "Move on");
   git(repo, "push", "-q", "origin", "main");
   git(repo, "fetch", "-q", "origin");
-  writeFileSync(marker, JSON.stringify({ repo, tasks }));
+  const size = { files: git(repo, "ls-files").split("\n").length, commits: Number(git(repo, "rev-list", "--count", "HEAD")) };
+  writeFileSync(marker, JSON.stringify({ repo, tasks, size }));
+  return { marker, ...size };
 }
 
 // ---- child: one build, loaded into this process, with every git and GitHub call counted ----------------
 async function child(config) {
-  const { repo, tasks } = JSON.parse(readFileSync(join(config.dir, `fixture-${config.files}-${config.tasks}.json`), "utf8"));
+  const { repo, tasks } = JSON.parse(readFileSync(config.marker, "utf8"));
   const load = (file) => import(pathToFileURL(join(config.bridge, "dist", file)).href);
   const { ProjectChat } = await load("project-chat.js");
   const { runGit } = await load("sessions/git-runner.js");
@@ -270,7 +284,15 @@ async function child(config) {
 
     const strip = (value) => JSON.parse(JSON.stringify(value).split(config.dir.replace(/\\/g, "\\\\")).join("<dir>"));
     const answers = [];
-    for (const task of tasks.slice(0, 3)) answers.push(strip(await status(task)), strip(await snapshot(task)));
+    // At rest: a read that says GitHub is still being asked is read again once GitHub has answered.
+    const settled = async (task) => {
+      for (;;) {
+        const answer = await status(task);
+        if (!answer.task?.githubPending) return answer;
+        await rest();
+      }
+    };
+    for (const task of tasks.slice(0, 3)) answers.push(strip(await settled(task)), strip(await snapshot(task)));
     await rest();
     const hash = createHash("sha256").update(JSON.stringify(answers)).digest("hex").slice(0, 16);
 
