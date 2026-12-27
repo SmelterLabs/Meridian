@@ -9,6 +9,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Open the local workspace or a trusted private origin at root or `/chat/`.
 - Bootstrap a browser session and refresh an expired service credential on eligible requests.
 - Install the responsive web app; load fresh pages rather than an offline workspace.
+- Load the app's own files compressed, keep content-hashed files without asking again, and re-check the page, the service worker and the manifest for a few hundred bytes when unchanged ([rules](TECHNICAL-GUIDE.md#browser-behavior), [handler tests](apps/bridge/src/static-ui.test.ts), [build step tests](apps/ui/tools/precompress.test.mjs)).
 - Switch between Tasks and Terminals without ending host processes.
 - Delay loading terminal workspaces on small or touch screens.
 - On a phone, show the task list, the conversation or Details one at a time, moved between with a bar along the bottom; Quick Task opens from the bar as a sheet ([rule](TECHNICAL-GUIDE.md#browser-behavior), [bar](apps/ui/src/chat/PhonePaneBar.test.tsx), checked by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui`).

@@ -388,7 +388,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     }
 
     if (method === "GET") {
-      const handled = await staticUi(res, path);
+      const handled = await staticUi(res, path, req.headers);
       if (handled) return;
     }
 
