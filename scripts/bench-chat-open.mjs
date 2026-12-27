@@ -64,10 +64,11 @@ for (const dir of bridges) {
   }
 }
 
-const HOST_ENV = { ...process.env };
+const homeKeys = ["USERPROFILE", "HOME", "MERIDIAN_APP_DATA", "MERIDIAN_TASK_HOME", "APPDATA", "LOCALAPPDATA"];
+const originalHomes = homeKeys.map((name) => [name, process.env[name]]);
 const scratch = mkdtempSync(join(tmpdir(), "meridian-bench-open-"));
 // Nothing the Bridge code reads from the home or data folders may be the real one.
-for (const name of ["USERPROFILE", "HOME", "MERIDIAN_APP_DATA", "MERIDIAN_TASK_HOME", "APPDATA", "LOCALAPPDATA"]) process.env[name] = scratch;
+for (const name of homeKeys) process.env[name] = scratch;
 
 const builds = [];
 for (const dir of bridges) {
@@ -82,12 +83,15 @@ const median = (values) => {
 
 /** One browser tab, as the Bridge sees it: every line it is sent, stamped on arrival. */
 function openTab() {
-  const res = new EventEmitter();
-  const tab = { res, events: [], waiters: [] };
-  Object.assign(res, {
-    destroyed: false, writableEnded: false, writableLength: 0, socket: { setNoDelay() {} },
-    flushHeaders() {}, writeHead: () => res, end() {},
-    destroy() { tab.leave(); },
+  class TabResponse extends EventEmitter {
+    destroyed = false;
+    writableEnded = false;
+    writableLength = 0;
+    socket = { setNoDelay() {} };
+    flushHeaders() {}
+    writeHead() { return this; }
+    end() {}
+    destroy() { tab.leave(); }
     write(chunk) {
       const at = performance.now();
       for (const line of chunk.split("\n")) {
@@ -101,8 +105,10 @@ function openTab() {
         }
       }
       return true;
-    },
-  });
+    }
+  }
+  const res = new TabResponse();
+  const tab = { res, events: [], waiters: [] };
   /** The first event that passes `test`, one already received included; null after `ms`. */
   tab.next = (test, ms = 30_000) => {
     const seen = tab.events.find(test);
@@ -279,7 +285,8 @@ try {
   console.log(`runs per case: ${runs}; a conversation that has not shown after ${waitMs} ms is reported as "-"\n`);
   for (const [name, spec] of Object.entries(CASES)) {
     if (only && !only.includes(name)) continue;
-    const { title, ...options } = spec;
+    const { title, provider, startMs, fault, chats, turns, kb, send } = spec;
+    const options = { provider, startMs, fault, chats, turns, kb, send };
     const samples = builds.map(() => []);
     for (let run = 0; run < runs; run++) {
       for (const [i, build] of builds.entries()) samples[i].push(await measure(build, options));
@@ -302,7 +309,10 @@ try {
     console.log("");
   }
 } finally {
-  Object.assign(process.env, HOST_ENV);
+  for (const [name, value] of originalHomes) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
   rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 process.exit(0);
