@@ -7,6 +7,18 @@ export interface ProjectChatAttachment {
   mediaType: string;
   base64: string;
 }
+/** An image of a message as a reader that asked for references gets it (`images=ref` on GET
+ *  /project-chat/stream and GET /project-chat/earlier): everything but the bytes. `id` is the SHA-256 of the
+ *  bytes, so one id is always the same picture; `url` is the path on the Bridge where GET returns them. */
+export interface ProjectChatImageRef {
+  name: string;
+  mediaType: string;
+  bytes: number;
+  id: string;
+  url: string;
+}
+/** An image as a page may be sent it: whole, or by reference when it asked for that. */
+export type ProjectChatShownImage = ProjectChatAttachment | ProjectChatImageRef;
 export interface ProjectChatFileRef {
   name: string;
   mediaType: string;
@@ -63,7 +75,7 @@ export interface ProjectChatMessage {
   /** Tool rows only: how long the call ran, in milliseconds, from the Bridge first seeing it to its
    *  result. Absent while it runs, on an interrupted call, and on rows saved before the field existed. */
   durationMs?: number;
-  images?: ProjectChatAttachment[];
+  images?: ProjectChatShownImage[];
   files?: ProjectChatFileRef[];
 }
 /** One earlier session of a Project Chat: the conversation Clear chat set aside. A snapshot lists them
