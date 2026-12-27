@@ -538,7 +538,7 @@ describe("AccountSettings", () => {
     await settle();
     expect(byAttr(container, "role", "dialog").getAttribute("aria-modal")).toBe("true");
     expect(container.textContent).toContain("Multiple logins per provider");
-    expect(container.textContent).toContain("automatic failover");
+    expect(container.textContent).toContain("automatic rollover");
     expect(walk(container, (node) => node.className === "login-row")).toHaveLength(4);
     expect(container.textContent).not.toMatch(/Routing is|Revision|Restart or Open|Opened from|Enable Meridian/);
     expect(container.textContent).toContain("Single-login providers");
@@ -626,6 +626,90 @@ describe("AccountSettings", () => {
       ] }),
     }));
     expect(byAttr(container, "aria-label", "Remove Codex Work1").disabled).toBe(true);
+  });
+
+  it("names a refused payment, and lets a signed-in account that was refused be chosen again", async () => {
+    const initial = truth();
+    const load = vi.fn(async () => ({ ...initial, accounts: accounts.map((row) => row.id === "claude_work"
+      ? { ...row, state: "payment_required" as const, identityVerified: true } : row) }));
+    const service = services(load);
+    const { container } = await mount({ services: service });
+    const row = byTestId(container, "account-row-claude_work");
+    expect(row.textContent).toContain("Payment refused");
+    expect(row.textContent).not.toContain("Verified");
+    expect(row.textContent).not.toContain("Ready");
+    const role = byAttr(container, "aria-label", "Claude Work role");
+    expect(role.disabled).toBe(false);
+    // The person's choice is always tried once: the account is offered as primary and as a fallback.
+    expect(walk(role, (el) => el.tagName === "OPTION").map((el) => [el.textContent, Boolean(el.disabled)])).toEqual([
+      ["Make primary", false], ["Use as fallback", false], ["Manual only", false],
+    ]);
+    // One that is signed out still is not.
+    expect(byAttr(container, "aria-label", "Claude Work 2 role").disabled).toBe(true);
+    await changeValue(role, "primary");
+    expect(service.save).toHaveBeenLastCalledWith(expect.objectContaining({
+      policy: expect.objectContaining({ policies: expect.arrayContaining([expect.objectContaining({ provider: "claude", primary: "claude_work" })]) }),
+    }));
+    expect(container.textContent).toContain("Work is now primary for Claude. Every project uses it from the next message.");
+  });
+
+  it("shows which account is in use, why when rolled over, rollover order, and keeps old primary on Make primary", async () => {
+    const base = truth();
+    const refusedTruth: AccountServiceTruth = {
+      ...base,
+      policy: {
+        schemaVersion: 1,
+        revision: 7,
+        policies: [
+          { provider: "codex", primary: "codex_personal", fallbackOrder: ["codex_work_1"], automaticFallback: true },
+          { provider: "claude", primary: "claude_personal", fallbackOrder: ["claude_work"], automaticFallback: true },
+        ],
+      },
+      accounts: [
+        { id: "codex_personal", provider: "codex", label: "Personal", state: "ready", checkedAt: "2026-09-07T08:00:00.000Z", resetAt: null, identityVerified: true },
+        { id: "codex_work_1", provider: "codex", label: "Work1", state: "exhausted", checkedAt: "2026-09-07T08:01:00.000Z", resetAt: "2026-09-08T17:30:00.000Z", identityVerified: true, heldUntil: "2099-01-01T00:00:00.000Z" },
+        { id: "claude_personal", provider: "claude", label: "Personal", state: "payment_required", checkedAt: "2026-09-07T08:02:00.000Z", resetAt: null, identityVerified: true, heldUntil: "2099-01-01T00:00:00.000Z" },
+        { id: "claude_work", provider: "claude", label: "Work", state: "ready", checkedAt: "2026-09-07T08:02:00.000Z", resetAt: null, identityVerified: true },
+        { id: "claude_work_2", provider: "claude", label: "Work 2", state: "ready", checkedAt: "2026-09-07T08:02:00.000Z", resetAt: null, identityVerified: true },
+      ],
+      launchAccounts: { claude: "claude_work", codex: "codex_personal" },
+    };
+    const service = services(vi.fn(async () => refusedTruth));
+    const { container } = await mount({ services: service });
+
+    // Claude rolled over from Personal (payment refused) to Work.
+    expect(byTestId(container, "provider-in-use-claude").textContent).toBe("Personal: payment refused. Using Work.");
+    expect(byTestId(container, "provider-rollover-claude").textContent).toBe("Rollover order: Personal → Work");
+    // Codex primary is ready, but its only fallback is exhausted.
+    expect(byTestId(container, "provider-in-use-codex").textContent).toBe("In use now: Personal");
+    expect(byTestId(container, "provider-rollover-codex").textContent).toContain("Rollover order: Personal → Work1");
+    expect(byTestId(container, "provider-rollover-codex").textContent).toContain("No fallback currently available.");
+    // Real states on rows.
+    expect(byTestId(container, "account-row-claude_personal").textContent).toContain("Payment refused");
+    expect(byTestId(container, "account-row-claude_work").textContent).toContain("Ready");
+    expect(byTestId(container, "account-row-codex_work_1").textContent).toContain("Limit reached · Resets");
+
+    // Choosing a Manual-only account (Work 2) as primary keeps the old primary (Personal, even while payment_required) as Fallback 1.
+    await changeValue(byAttr(container, "aria-label", "Claude Work 2 role"), "primary");
+    expect(service.save).toHaveBeenLastCalledWith(expect.objectContaining({
+      policy: expect.objectContaining({
+        policies: expect.arrayContaining([
+          { provider: "claude", primary: "claude_work_2", automaticFallback: true, fallbackOrder: ["claude_personal", "claude_work"] },
+        ]),
+      }),
+    }));
+    expect(container.textContent).toContain("Work 2 is now primary for Claude. Every project uses it from the next message.");
+    expect(byTestId(container, "provider-in-use-claude").textContent).toBe("In use now: Work 2");
+    expect(byTestId(container, "provider-rollover-claude").textContent).toBe("Rollover order: Work 2 → Personal → Work");
+  });
+
+  it("says when automatic rollover has no fallback chosen", async () => {
+    const base = truth();
+    base.policy.policies[1] = { provider: "claude", primary: "claude_personal", fallbackOrder: [], automaticFallback: false };
+    const service = services(vi.fn(async () => base));
+    const { container } = await mount({ services: service });
+    expect(byTestId(container, "provider-in-use-claude").textContent).toBe("In use now: Personal");
+    expect(byTestId(container, "provider-rollover-claude").textContent).toBe("Automatic rollover: off (no fallback chosen).");
   });
 
   it.each([

@@ -9,6 +9,7 @@ import {
   type AccountBindingRegistry,
 } from "./account-auth.js";
 import {
+  accountHeld,
   getProviderForAccountId,
   isAccountId,
   type AccountEntry,
@@ -196,9 +197,17 @@ interface IdentityServices {
   readonly now: Date;
 }
 
+/**
+ * Checks an account's sign-in and records it. The check proves the login and nothing else: it cannot see
+ * a usage limit, an ended subscription or a refused payment. So while a failed request's hold is running
+ * (`heldUntil`), a passing check leaves the account as that request left it; only a check that finds the
+ * account signed out is recorded. `force` is the person pressing Verify or Sign in: their choice is tried
+ * once, so the hold is dropped and the next real request finds out.
+ */
 export async function verifyAccount(
   deps: IdentityServices,
-  account: AccountEntry,
+  account: AccountEntry & { heldUntil?: string | null },
+  options: { force?: boolean } = {},
 ): Promise<PublicAccount> {
   const home = deps.bindings.resolve(account.id);
   let result: AccountIdentityProbe = { state: "login_required", identityVerified: false };
@@ -211,10 +220,19 @@ export async function verifyAccount(
       result = { identityVerified: false, state: "temporary_failure" };
     }
   }
+  if (!options.force && accountHeld(account, deps.now.getTime())) {
+    if (result.state !== "login_required") {
+      const current = (await deps.manager.getAccounts()).find((row) => row.id === account.id);
+      if (current) return current;
+    }
+    return deps.manager.updateAccountHealth(account.id, { state: "login_required", identityVerified: false });
+  }
   return deps.manager.updateAccountHealth(account.id, {
     state: result.state,
     identityVerified: result.identityVerified,
     checkedAt: deps.now.toISOString(),
+    resetAt: null,
+    heldUntil: null,
   });
 }
 
@@ -238,6 +256,8 @@ export async function refreshAccountIdentities(deps: IdentityServices & {
           ? deps.now.getTime() < resetAt
           : Number.isFinite(previous) && deps.now.getTime() - previous <= deps.staleAfterMs
       );
+    // Left as the failed request left it until its hold ends: checking the login again proves nothing new.
+    if (!newlyBound.has(account.id) && accountHeld(account, deps.now.getTime())) continue;
     if (
       !newlyBound.has(account.id) &&
       account.identityVerified &&

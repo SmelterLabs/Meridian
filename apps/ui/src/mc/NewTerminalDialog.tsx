@@ -260,8 +260,8 @@ export function NewTerminalDialog({
   const modelOptions = terminalModelOptions(harness, profiles, catalog);
   const model = modelPicks[harness] || defaultTerminalModel(harness, profiles, modelOptions);
   const harnessAccounts = accountsForHarness(accounts, harness);
-  const preferredAccount = project.project_settings?.accounts?.[harness];
-  const accountId = resolveAccountId(accounts, harness, accountPicks[harness] || (typeof preferredAccount === "string" ? preferredAccount : null));
+  // No pick preselects the account chosen for all of Meridian in Settings → Accounts.
+  const accountId = resolveAccountId(accounts, harness, accountPicks[harness] || null);
   const preferred = project.project_settings?.terminalShell;
   const shell = typeof preferred === "string" && Object.prototype.hasOwnProperty.call(SHELL_LABELS, preferred) ? preferred : "cmd";
   const fastHarness = isFastCapableHarness(harness) ? harness : null;

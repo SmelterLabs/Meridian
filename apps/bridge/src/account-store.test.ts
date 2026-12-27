@@ -749,6 +749,7 @@ describe("AccountStore", () => {
         state: "ready",
         checkedAt: null,
         resetAt: null,
+        heldUntil: null,
         identityVerified: true,
       });
       expect(persisted.codex_personal).not.toHaveProperty("token");
@@ -776,7 +777,7 @@ describe("AccountStore", () => {
         await readFile(store.healthFilePath, "utf8"),
       ) as Record<string, Record<string, unknown>>;
       expect(Object.keys(persisted.codex_personal!).sort()).toEqual(
-        ["checkedAt", "identityVerified", "resetAt", "state"].sort(),
+        ["checkedAt", "heldUntil", "identityVerified", "resetAt", "state"].sort(),
       );
     });
   });

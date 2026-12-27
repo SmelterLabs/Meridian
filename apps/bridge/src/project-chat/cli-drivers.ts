@@ -40,7 +40,7 @@ export interface ChatDriverCallbacks {
   /** What the CLI last said about this session's context window (`usage/context-usage.ts`). It can arrive
    *  several times in a turn, once per model request, and outside one. */
   onContext?(reading: ContextReading): void;
-  onMessageDelta(replyKey: string, text: string, mode: "append" | "replace"): void;
+  onMessageDelta(replyKey: string, text: string, mode: "append" | "replace", opts?: { synthetic?: boolean | undefined }): void;
   onToolCall(toolId: string, title: string, status: string, text: string, opts?: { append?: boolean | undefined; editPath?: string | undefined }): void;
   onPermission(req: {
     /** A short label for logs and the review's checks. It can be cut, so a person never decides on it when
@@ -376,6 +376,11 @@ export class ClaudeDriver implements ChatDriver {
       const msg = fields(frame.message);
       const content = Array.isArray(msg?.content) ? msg.content : [];
       const msgId = limitedString(msg?.id, 256) ? msg.id : randomUUID();
+      const synthetic =
+        msg?.model === "<synthetic>" ||
+        frame.is_api_error_message === true ||
+        frame.isApiErrorMessage === true ||
+        typeof frame.error === "string";
       // A subagent's request (`parent_tool_use_id`) fills the subagent's window, not this session's.
       if (frame.parent_tool_use_id === null || frame.parent_tool_use_id === undefined) {
         const reading = claudeRequestContext(msg?.usage, this.contextWindow);
@@ -400,7 +405,7 @@ export class ClaudeDriver implements ChatDriver {
           const editPath = isEdit && limitedString(input.file_path, 4096) ? input.file_path : undefined;
           this.cb.onToolCall(block.id, title, "running", start, { editPath });
         } else if (block.type === "text" && typeof block.text === "string" && block.text && !this.streamedReplies.has(msgId)) {
-          this.cb.onMessageDelta(msgId, block.text, "replace");
+          this.cb.onMessageDelta(msgId, block.text, "replace", synthetic ? { synthetic: true } : undefined);
         }
       }
       return;
@@ -499,7 +504,12 @@ export class ClaudeDriver implements ChatDriver {
         if (failed && !turn.interrupted) {
           const reason = said || "Claude turn failed.";
           if (unsupported) turn.reject(new ClaudeReviewOptionsError());
-          else turn.reject(refused ? new ChatExitError(reason, true) : new ChatBackendError(reason));
+          else turn.reject(refused ? new ChatExitError(reason, true) : new ChatBackendError(reason, {
+            // How Claude classifies an API refusal: a lapsed subscription is 403 `oauth_not_allowed_for_organization`.
+            status: typeof frame.api_error_status === "number" ? frame.api_error_status : undefined,
+            code: limitedString(frame.api_error_code, 128) ? frame.api_error_code : undefined,
+            type: limitedString(frame.api_error_type, 128) ? frame.api_error_type : undefined,
+          }));
         } else {
           const incomplete = this.readOnly && typeof frame.stop_reason === "string" && frame.stop_reason !== "end_turn";
           turn.resolve(turn.interrupted ? "interrupted" : incomplete ? "cut-short" : "finished");
@@ -767,7 +777,17 @@ export class CodexDriver implements ChatDriver {
       if (status === "failed" && !turn.interrupted) {
         const errObj = fields(turnObj?.error);
         const message = typeof errObj?.message === "string" ? sanitizeCliDiagnostic(errObj.message) : "";
-        turn.reject(new ChatBackendError(message || "Codex turn failed."));
+        // Codex names the kind of failure in `codexErrorInfo`: a word, or an object keyed by it that can
+        // carry the HTTP status.
+        const info = errObj?.codexErrorInfo ?? errObj?.codex_error_info;
+        const infoFields = fields(info);
+        const code = typeof info === "string" ? info : infoFields ? Object.keys(infoFields)[0] : undefined;
+        const inner = infoFields && code ? fields(infoFields[code]) : undefined;
+        const status = inner?.httpStatusCode ?? inner?.http_status_code;
+        turn.reject(new ChatBackendError(message || "Codex turn failed.", {
+          code: limitedString(code, 128) ? code : undefined,
+          status: typeof status === "number" ? status : undefined,
+        }));
         return;
       }
       turn.resolve(turn.interrupted || status === "interrupted" ? "interrupted" : "finished");
