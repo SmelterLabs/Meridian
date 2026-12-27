@@ -5802,4 +5802,139 @@ describe("mounted task-list polling across projects", () => {
       dingForTests.reset();
     }
   });
+
+  it("updates a visible tab within one poll period, and catches up rows, Needs you counts, and Project Chat attention immediately on return from hidden", async () => {
+    dingForTests.reset();
+    setDingEnabled(false);
+    let visibility: DocumentVisibilityState = "visible";
+    const state: Record<string, { etag: string; rows: Array<Record<string, unknown>> }> = {
+      "vis-alpha": {
+        etag: 'W/"va-1"',
+        rows: [
+          mkMain(),
+          { ...mkMain(), id: "chat-bg", title: "Chat 2", messageCount: 1, lastAssistantMessageId: "m1" },
+          mkTask("va-t1", "Alpha draft", { draft: true }),
+        ],
+      },
+      "vis-beta": {
+        etag: 'W/"vb-1"',
+        rows: [mkMain(), mkTask("vb-t1", "Beta draft", { draft: true })],
+      },
+    };
+
+    try {
+      const chat = await mountMainWorkspace({
+        initialStorage: { "meridian.taskSidebarGroupBy": "status" },
+        projects: [
+          { key: "vis-alpha", name: "Vis Alpha", folder: "C:/Projects/VisAlpha" },
+          { key: "vis-beta", name: "Vis Beta", folder: "C:/Projects/VisBeta" },
+        ],
+        onSessionsRequest: (projKey, headers) => {
+          const entry = state[projKey]!;
+          if (headers.get("if-none-match") === entry.etag) {
+            return new Response(null, { status: 304, headers: { ETag: entry.etag } });
+          }
+          return Response.json({ sessions: entry.rows.map((r) => ({ ...r })) }, { headers: { ETag: entry.etag } });
+        },
+      });
+      const flushReads = () => act(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      await flushReads();
+      Object.defineProperty(chat.document, "visibilityState", { configurable: true, get: () => visibility });
+      const needsYouPill = () => chat.findAll(byClass("project-chat-filter-pill")).find((n) => n.textContent.startsWith("Needs you"))!;
+      expect(needsYouPill().textContent).toBe("Needs you0");
+
+      // (e.1) Visible tab: a change on the Bridge appears within one 4 s poll period.
+      state["vis-beta"] = {
+        etag: 'W/"vb-2"',
+        rows: [mkMain(), mkTask("vb-t1", "Beta ready for review", { commits: 1 })],
+      };
+      await chat.tickPoll();
+      await flushReads();
+      expect(chat.text()).toContain("Beta ready for review");
+      expect(needsYouPill().textContent).toBe("Needs you1");
+
+      // (a) + (e.2) Hidden tab with sound off makes zero requests across 20 s, then catches up at once (0 ms timer wait)
+      // on visibilitychange back to visible — updating task rows, Needs you counts, and Project Chat unread attention.
+      visibility = "hidden";
+      chat.document.dispatchEvent(new Event("visibilitychange"));
+      chat.requests.length = 0;
+      state["vis-alpha"] = {
+        etag: 'W/"va-2"',
+        rows: [
+          mkMain(),
+          { ...mkMain(), id: "chat-bg", title: "Chat 2", messageCount: 3, lastAssistantMessageId: "m3", needsAttention: true },
+          mkTask("va-t1", "Alpha ready on return", { commits: 2 }),
+        ],
+      };
+      for (let i = 0; i < 5; i++) await chat.tickPoll();
+      expect(chat.requests.filter((r) => r.url.includes("/project-chat/sessions"))).toHaveLength(0);
+
+      visibility = "visible";
+      await act(async () => {
+        chat.document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flushReads();
+      expect(chat.text()).toContain("Alpha ready on return");
+      expect(needsYouPill().textContent).toBe("Needs you2");
+      expect(chat.find(byLabel("1 Project Chat tab needs your attention"))).toBeDefined();
+    } finally {
+      dingForTests.reset();
+    }
+  });
+
+  it("recovers from a dropped connection mid-poll on the next tick with no retry storm and held 304 validators intact", async () => {
+    let dropConnection = false;
+    const seenIfNoneMatch: Array<string | null> = [];
+    const state: Record<string, { etag: string; rows: Array<Record<string, unknown>> }> = {
+      "drop-alpha": { etag: 'W/"da-1"', rows: [mkMain(), mkTask("da1", "Alpha kept", { commits: 1 })] },
+      "drop-beta": { etag: 'W/"db-1"', rows: [mkMain(), mkTask("db1", "Beta kept", { commits: 1 })] },
+    };
+
+    const chat = await mountMainWorkspace({
+      projects: [
+        { key: "drop-alpha", name: "Drop Alpha", folder: "C:/Projects/DropAlpha" },
+        { key: "drop-beta", name: "Drop Beta", folder: "C:/Projects/DropBeta" },
+      ],
+      onSessionsRequest: (projKey, headers) => {
+        if (dropConnection) throw new TypeError("Failed to fetch");
+        const inm = headers.get("if-none-match");
+        seenIfNoneMatch.push(inm);
+        const entry = state[projKey]!;
+        if (inm === entry.etag) return new Response(null, { status: 304, headers: { ETag: entry.etag } });
+        return Response.json({ sessions: entry.rows.map((r) => ({ ...r })) }, { headers: { ETag: entry.etag } });
+      },
+    });
+    const flushReads = () => act(async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    await flushReads();
+    expect(chat.text()).toContain("Alpha kept");
+    expect(chat.text()).toContain("Beta kept");
+
+    // Drop the connection on the next poll round.
+    chat.requests.length = 0;
+    dropConnection = true;
+    await chat.tickPoll();
+    const sessionCalls = () => chat.requests.filter((r) => r.url.includes("/project-chat/sessions"));
+    expect(sessionCalls()).toHaveLength(2);
+    // Existing rows stay intact and zero retry storm occurs across the remaining 3.9 s before the next period.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3900); });
+    expect(sessionCalls()).toHaveLength(2);
+    expect(chat.text()).toContain("Alpha kept");
+    expect(chat.text()).toContain("Beta kept");
+
+    // Connection returns: the very next scheduled tick (100 ms later) sends If-None-Match and recovers cleanly via 304.
+    chat.requests.length = 0;
+    seenIfNoneMatch.length = 0;
+    dropConnection = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    await flushReads();
+    expect(sessionCalls()).toHaveLength(2);
+    expect(seenIfNoneMatch).toEqual(['W/"da-1"', 'W/"db-1"']);
+    expect(chat.text()).toContain("Alpha kept");
+  });
 });

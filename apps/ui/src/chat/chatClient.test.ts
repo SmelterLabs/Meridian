@@ -1311,4 +1311,17 @@ describe("a task list that is asked for again and again", () => {
     expect(shorter).toEqual([a]);
     expect(shorter).not.toBe(prev);
   });
+
+  it("freezes held lists and row objects so a caller cannot mutate cached 304 answers in place", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(list([row], 'W/"frozen-1"'))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    vi.stubGlobal("fetch", fetch);
+    const first = await listChatSessions("project-frozen");
+    expect(() => { (first as unknown as unknown[]).push(other); }).toThrow(TypeError);
+    expect(() => { (first[0] as { title: string }).title = "Mutated"; }).toThrow(TypeError);
+    const revalidated = await listChatSessions("project-frozen");
+    expect(revalidated).toBe(first);
+    expect(revalidated[0]?.title).toBe("Rail");
+  });
 });

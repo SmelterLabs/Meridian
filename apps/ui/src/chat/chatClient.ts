@@ -1029,12 +1029,20 @@ export function keepUnchangedRows(prev: ChatSessionSummary[] | undefined, next: 
   return same ? prev : kept;
 }
 
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  }
+  return value;
+}
+
 /** The last task list each project answered with, and the validator the Bridge gave it. Kept for the life of
  *  the page: the list is asked for every few seconds and is the same nearly every time. */
 const heldSessionLists = new Map<string, { etag: string; rows: ChatSessionSummary[] }>();
 
 /** A project's rows. The same array comes back for as long as the Bridge says the list has not changed, and a
- *  changed list keeps the row objects that read the same: callers treat the rows as read-only. */
+ *  changed list keeps the row objects that read the same: frozen so no caller can mutate a held answer. */
 export async function listChatSessions(project: string, signal?: AbortSignal): Promise<ChatSessionSummary[]> {
   const held = heldSessionLists.get(project);
   const response = await requestBridge(
@@ -1046,7 +1054,7 @@ export async function listChatSessions(project: string, signal?: AbortSignal): P
   if (!object(body) || !Array.isArray(body.sessions) || !body.sessions.every(sessionSummary)) {
     throw new Error("Invalid session list");
   }
-  const rows = keepUnchangedRows(held?.rows, body.sessions.map(normalizeSessionSummary));
+  const rows = deepFreeze(keepUnchangedRows(held?.rows, body.sessions.map(normalizeSessionSummary)));
   const etag = response.headers?.get("ETag");
   if (etag) heldSessionLists.set(project, { etag, rows });
   else heldSessionLists.delete(project);

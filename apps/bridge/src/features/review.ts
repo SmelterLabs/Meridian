@@ -36,6 +36,7 @@ export function createReviewFeature(
     beforeStart: (projectKey, sessionId) => chat.waitForTaskPrune(projectKey, sessionId),
     beforeReview: (projectKey, sessionId) => chat.beforeTaskReview(projectKey, sessionId),
     workInCopy: (projectKey, sessionId) => chat.workInCopy(projectKey, sessionId),
+    onReviewChanged: () => chat.listChanged(),
     onReviewFinished: (projectKey, sessionId) => {
       chat.listChanged();
       chat.scheduleTaskIdlePrune(projectKey, sessionId);

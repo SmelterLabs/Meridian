@@ -1064,6 +1064,15 @@ function openCodeEnvironment(cwd: string): NodeJS.ProcessEnv {
   };
 }
 
+/** Freezes a shared session-list array and every object inside it so no caller can mutate a shared read. */
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  }
+  return value;
+}
+
 /** A set of task keys in which every key added is reported: the work it stands for has begun. */
 class CountedKeys extends Set<string> {
   constructor(private readonly began: (key: string) => void, private readonly changed?: () => void) { super(); }
@@ -4458,7 +4467,10 @@ export class ProjectChat {
     };
     const appendFrom = mode === "append" && previous && text.startsWith(previous.text) ? previous.text.length : null;
     if (previous) previous.text = text;
-    else conversation.messages.push(message);
+    else {
+      conversation.messages.push(message);
+      this.listEpoch++;
+    }
     if (trimHistory(conversation)) publish(state, snapshot(state));
     else if (appendFrom !== null) publish(state, { type: "message", message: { ...message, text: text.slice(appendFrom) }, mode: "append" });
     else publish(state, { type: "message", message, mode: "replace" });
@@ -4486,6 +4498,7 @@ export class ProjectChat {
     }
     if (turn.permission?.toolId === toolId && (status === "completed" || status === "failed")) {
       turn.permission = null;
+      this.listEpoch++;
       publish(state, { type: "permission", permission: null });
     }
     const applied = applyToolCall(conversation.tools, conversation.folder, toolId, title, status, text, opts);
@@ -4941,7 +4954,7 @@ export class ProjectChat {
     const byId = new Map(models.map((model) => [model.id, model]));
     for (const session of sessions) if (!session.landed) session.model = offeredModel(models, session.model) ?? session.model;
     for (const session of sessions) session.effort = chatEffort(byId.get(session.model), session.effort);
-    return sessions;
+    return deepFreeze(sessions) as ChatSessionSummary[];
   }
 
   /** Read-only snapshot of a project's git/worktree health and (when a task session is named) that task's

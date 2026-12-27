@@ -166,6 +166,23 @@ describe("the task list poll", () => {
     stop();
   });
 
+  it("recovers on the next period after a dropped connection mid-poll with no retry storm", async () => {
+    let fail = true;
+    const flaky = vi.fn(async () => {
+      if (fail) throw new TypeError("Failed to fetch");
+    });
+    const stop = startListPoll({ read: flaky, pollMs: 4000 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flaky).toHaveBeenCalledTimes(1);
+    // No extra retries before the next 4 s period.
+    await vi.advanceTimersByTimeAsync(3900);
+    expect(flaky).toHaveBeenCalledTimes(1);
+    fail = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(flaky).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
   it("stops: the read in flight is given up and no timer is left", async () => {
     const stop = startListPoll({ read, pollMs: 4000 });
     stop();

@@ -197,11 +197,13 @@ A draft or a merged task gets a passive snapshot: no CLI is opened, the model li
   `If-None-Match` answers `304` with an empty body; bodies ≥ 1 KiB compress with Brotli (quality 4) or
   gzip when accepted. Loopback CORS exposes `ETag` and permits `If-None-Match`.
 * `ProjectChat.listSessions(projectKey)` shares one in-flight `readSessions(projectKey)` across concurrent
-  callers while `listEpoch` is unchanged. Index saves, merge/close set changes, permission prompts,
-  `setAutomationActivity`, and mutating `/project-chat/*`, `/review/*` and `/projects/settings` requests
-  bump `listEpoch` (`listChanged()`) so post-mutation callers never receive a pre-mutation read.
-* In the browser, `listChatSessions` ([`chatClient.ts`](../apps/ui/src/chat/chatClient.ts)) holds `{ etag, rows }`
-  per project, reuses `rows` on `304`, and preserves unchanged row and array references via
+  callers while `listEpoch` is unchanged and deeply freezes the resolved array and row objects so no caller
+  can mutate a shared read. Index saves, merge/close set changes, new assistant replies, permission prompt
+  changes, `setAutomationActivity`, review history writes/deletes (`onReviewChanged`), and mutating
+  `/project-chat/*`, `/review/*` and `/projects/settings` requests bump `listEpoch` (`listChanged()`) so
+  post-mutation callers never receive a pre-mutation read.
+* In the browser, `listChatSessions` ([`chatClient.ts`](../apps/ui/src/chat/chatClient.ts)) holds deeply frozen
+  `{ etag, rows }` per project, reuses `rows` on `304`, and preserves unchanged row and array references via
   `keepUnchangedRows` so unchanged polls cause no React state updates. `startListPoll`
   ([`listPoll.ts`](../apps/ui/src/chat/listPoll.ts)) runs single-flight (`LIST_POLL_TIMEOUT_MS` = 60 s),
   stops while hidden when the "Needs you" sound is off, polls projects with running work every 4 s plus

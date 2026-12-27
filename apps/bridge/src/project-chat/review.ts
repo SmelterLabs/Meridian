@@ -2117,6 +2117,8 @@ export interface TaskReviewRunnerDeps {
   readonly onFollowUpMessages?: (project: string, session: string, messages: ProjectChatMessage[]) => Promise<void>;
   /** Called when a review or follow-up finishes so idle build-cache pruning can be scheduled. */
   readonly onReviewFinished?: ((projectKey: string, sessionId: string) => void) | undefined;
+  /** Called whenever any task's review history is written or deleted so shared session-list reads refresh. */
+  readonly onReviewChanged?: (() => void) | undefined;
   /** Optional hard timeout per review / follow-up run in ms (defaults to `DEFAULT_REVIEW_TIMEOUT_MS`). */
   readonly reviewTimeoutMs?: number | undefined;
   /** Counts each reviewer's CLI as Meridian's own, and holds a new one while that CLI updates. */
@@ -2432,6 +2434,7 @@ export class TaskReviewRunner {
 
   private bumpKeyVersion(key: string): void {
     this.keyVersion.set(key, (this.keyVersion.get(key) ?? 0) + 1);
+    this.deps.onReviewChanged?.();
   }
 
   private setSidecarEntry(key: string, entry: SummarySidecarEntry): void {
