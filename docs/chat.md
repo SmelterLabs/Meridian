@@ -155,6 +155,13 @@ host, and falls back to the GET when the socket cannot be opened. Only these two
 `?probe=1` in place of `path` is answered `{"status":204,"body":""}` and closed: the page uses it to learn
 that a WebSocket reaches the Bridge again and then moves its fetched streams back onto sockets.
 
+`GET /project-chat/review` and `GET /project-chat/review/stream` take `&transcript=lazy`: every snapshot then
+comes without the reviewers' own transcripts (`TaskReviewRun.messagesOmitted` counts what was left out of
+each run and `messagesOmittedKey` fingerprints it; `latest` is null and the newest run is `history[0]`), and
+`GET /project-chat/review/transcript?project&session&review` returns one run's messages. Without the
+parameter both answer whole. The rules are in the technical guide, "The Review section reads a review
+history without the reviewers' transcripts".
+
 A Project Chat's snapshot also carries `earlier`, the list of its earlier sessions (§5.4), when it has any;
 `GET /project-chat/earlier?project[&session]&id` returns `{ ok, messages }` for one of them.
 
