@@ -486,7 +486,11 @@ async function measureBrowserOnce() {
       source: `(() => {
         try { localStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify(storage)})) localStorage.setItem(k, v); } catch {}
         class InertSocket extends EventTarget {
-          constructor(u) { super(); this.url = String(u); this.readyState = 0; this.bufferedAmount = 0; this.binaryType = "blob"; this.protocol = ""; this.extensions = ""; }
+          constructor(u) {
+            super(); this.url = String(u); this.readyState = 0; this.bufferedAmount = 0; this.binaryType = "blob"; this.protocol = ""; this.extensions = "";
+            // A live stream's socket is refused at once, so the page fetches the stream from this server.
+            if (new URL(this.url).pathname.endsWith("/live-ws")) setTimeout(() => { this.readyState = 3; this.onclose?.({ wasClean: false, code: 1006 }); }, 0);
+          }
           send() {}
           close() { this.readyState = 3; }
         }
