@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use super::health::{health_body_with, parse_lock_pid, tasklist_output_contains_pid};
 use super::admission::{MAX_IN_FLIGHT_REQUESTS, InFlightGuard};
 use super::http::{Route, ROUTE_MAX_BODY_BYTES};
-use super::replay::{truncation_notice_frame, session_backlog_frame, join_neighbours, STREAM_RESET};
+use super::replay::{truncation_notice_frame, session_backlog_frame, join_neighbours, live_frames, live_step, resync_after_lag, LiveStep, LIVE_QUIET, STREAM_RESET};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1816,4 +1816,62 @@ fn joined_frames_pass_ordering_and_can_be_acked() {
     assert_eq!(frame_bytes(&sent), b"abcdef");
     assert_eq!(sent.end, Some(6));
     assert!(sub.validate_and_advance_ack("tile", Some(6), Some(1), Some("g1"), Some(&epoch)));
+}
+
+#[test]
+fn output_the_connection_does_not_take_neither_sends_nor_holds() {
+    let small = live_frame("tile", "g1", b"k", 1);
+    let quiet = LIVE_QUIET;
+    let busy = Duration::from_millis(1);
+    // Another terminal's output left nothing held: no send, no hold timer, and the quiet clock is untouched.
+    assert_eq!(live_step(&[], false, busy), LiveStep::Skip);
+    assert_eq!(live_step(&[], false, quiet), LiveStep::Skip);
+    // A key echo after a quiet moment goes at once; the same frame in a busy stream waits to be joined.
+    assert_eq!(live_step(std::slice::from_ref(&small), false, quiet), LiveStep::Send);
+    assert_eq!(live_step(std::slice::from_ref(&small), false, busy), LiveStep::Hold);
+    assert_eq!(live_step(&[small, TermFrame::exit("tile")], false, busy), LiveStep::Send);
+    // A lagged queue is recovered at once, held frames or not.
+    assert_eq!(live_step(&[], true, busy), LiveStep::Send);
+}
+
+/// A connection at byte 3 of generation g1, holding the next g1 frame.
+fn sub_holding_an_old_generation() -> (ClientSubscription, String, TermFrame) {
+    let mut sub = ClientSubscription::new();
+    sub.set_flow_version(Some(1));
+    sub.apply_sub(["tile".to_string()]);
+    let epoch = sub.session_subscription_epoch("tile").unwrap().to_string();
+    assert!(sub.ordered_frame(&live_frame("tile", "g1", b"abc", 3)).is_some());
+    (sub, epoch, live_frame("tile", "g1", b"d", 4))
+}
+
+/// What a replay of the respawned session does to the subscription (see `recover_skipped_output`).
+fn replay_new_generation(sub: &mut ClientSubscription) {
+    sub.reset_session_dedup("tile", Some("g2"));
+    sub.mark_replayed(&live_frame("tile", "g2", b"xy", 2).into_replay());
+}
+
+#[test]
+fn held_output_of_an_older_generation_is_sent_before_the_newer_one_is_replayed() {
+    let sup = PtySupervisor::default();
+    let (mut sub, epoch, held) = sub_holding_an_old_generation();
+    // The connection loop sends what it holds before a lag recovery, a resync or a new subscription replays.
+    let sent = live_frames(&sup, &mut sub, vec![held], false);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((frame_bytes(&sent[0]), sent[0].generation.as_deref()), (b"d".to_vec(), Some("g1")));
+    replay_new_generation(&mut sub);
+    assert_eq!(sub.session_generation("tile"), Some("g2"));
+    assert_eq!(sub.replay_cursor("tile"), 2);
+    assert!(sub.validate_and_advance_ack("tile", Some(2), Some(1), Some("g2"), Some(&epoch)));
+}
+
+#[test]
+fn an_old_generation_frame_after_the_replay_would_undo_it() {
+    // Why the order above matters: the same frame fed after the replay is taken for a new
+    // generation, which moves the session back to g1 and refuses the viewer's g2 acks.
+    let sup = PtySupervisor::default();
+    let (mut sub, epoch, held) = sub_holding_an_old_generation();
+    replay_new_generation(&mut sub);
+    let _ = live_frames(&sup, &mut sub, vec![held], false);
+    assert_eq!(sub.session_generation("tile"), Some("g1"));
+    assert!(!sub.validate_and_advance_ack("tile", Some(2), Some(1), Some("g2"), Some(&epoch)));
 }

@@ -221,6 +221,31 @@ pub(super) fn holdable(held: &[TermFrame]) -> bool {
         && held.iter().map(|frame| frame.b64.len()).sum::<usize>() < HOLD_MAX_BYTES
 }
 
+/// What a connection does with the live frames it holds after taking from its queue.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LiveStep {
+    /// Nothing is held: the queue only had output this connection does not
+    /// take. Nothing is sent and the connection does not count as busy.
+    Skip,
+    Send,
+    /// Wait up to `LIVE_HOLD` for more to join.
+    Hold,
+}
+
+pub(super) fn live_step(held: &[TermFrame], lagged: bool, since_last_send: Duration) -> LiveStep {
+    if lagged {
+        return LiveStep::Send;
+    }
+    if held.is_empty() {
+        return LiveStep::Skip;
+    }
+    if !holdable(held) || since_last_send >= LIVE_QUIET {
+        LiveStep::Send
+    } else {
+        LiveStep::Hold
+    }
+}
+
 /// What a connection sends for live frames taken from its queue: neighbours
 /// joined, each frame ordered against the client's cursor, a gap or a lagged
 /// queue filled from the ring.
