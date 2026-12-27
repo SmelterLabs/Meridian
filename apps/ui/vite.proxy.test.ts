@@ -13,6 +13,7 @@ it("proxies every retained transport route, including bootstrap and health", () 
   const paths = [...Object.values(httpRouteTable).map((route) => route.path), "/token-bootstrap", "/health"];
   for (const path of paths) expect(Object.keys(proxy).some((prefix) => path.startsWith(prefix)), path).toBe(true);
   expect(proxy["/termhost-ws"]).toMatchObject({ ws: true, changeOrigin: true });
+  expect(proxy["/live-ws"]).toMatchObject({ ws: true, changeOrigin: true });
 });
 
 it("forwards method, synthetic auth/header/body and encoded query to loopback without bypassing auth", async () => {

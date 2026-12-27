@@ -12,8 +12,8 @@ export type AccountOptionsTruth = {
  * need — the account list AND the policy's per-provider primary. The full
  * policy client stays in settings/accountClient; this is the rail's poll.
  */
-export async function loadAccountOptions(): Promise<AccountOptionsTruth> {
-  const truth = await loadAccountServiceTruth();
+export async function loadAccountOptions(options: { timeoutMs?: number } = {}): Promise<AccountOptionsTruth> {
+  const truth = await loadAccountServiceTruth(options);
   return {
     accounts: truth.accounts.map((account) => ({
       id: account.id,
