@@ -4,10 +4,21 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { ProjectChatStreamEvent } from "../../../shared/contracts/project-chat.js";
 import { ProjectChat } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
+
+type EditRead = string | undefined | Promise<string | undefined>;
+const editReads = vi.hoisted(() => ({ next: undefined as (() => EditRead) | undefined }));
+vi.mock("./project-chat/edit-text.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./project-chat/edit-text.js")>();
+  return {
+    ...real,
+    editedFileText: (...args: Parameters<typeof real.editedFileText>): EditRead =>
+      editReads.next ? editReads.next() : real.editedFileText(...args),
+  };
+});
 
 // A live history over a ceiling is cut back to three quarters of it, so a long chat sends its whole
 // transcript to the open pages once per cut, not once per message, and every page still ends up holding
@@ -17,6 +28,7 @@ const tempDirs: string[] = [];
 const chats: ProjectChat[] = [];
 
 afterEach(async () => {
+  editReads.next = undefined;
   await Promise.all(chats.splice(0).map((chat) => chat.dispose()));
   while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
@@ -44,8 +56,60 @@ function fakeClaude(): ChildProcessWithoutNullStreams {
       const content = frame.message?.content;
       const said = typeof content === "string" ? content
         : (content as Array<{ type: string; text?: string }>).find((block) => block.type === "text")?.text ?? "";
-      const [count, chars, letter] = /(\d+) (\d+) (\S)\s*$/.exec(said)?.slice(1) ?? ["1", "4", "a"];
       emit({ type: "system", subtype: "init", session_id: "session-1" });
+      if (said.trim() === "tool-across-trim") {
+        // Outer Agent and Edit tool calls start near the ceiling, then subagent tool calls push past 2 MiB
+        // and cut both outer rows before their results (and a repeated-title update) arrive.
+        emit({
+          type: "assistant",
+          parent_tool_use_id: null,
+          message: {
+            id: `outer-${++replies}`,
+            content: [
+              { type: "tool_use", id: "outer-agent", name: "Agent", input: { prompt: "audit 110 files" } },
+              { type: "tool_use", id: "outer-edit", name: "Edit", input: { file_path: "tracked.txt" } },
+            ],
+          },
+        });
+        emit({
+          type: "user",
+          message: { content: [{ type: "tool_result", tool_use_id: "outer-edit", content: "updated tracked.txt" }] },
+        });
+        for (let i = 0; i < 110; i++) {
+          const id = `sub-read-${i}`;
+          emit({
+            type: "assistant",
+            parent_tool_use_id: "outer-agent",
+            message: { id: `sub-a-${++replies}`, content: [{ type: "tool_use", id, name: "Read", input: { file_path: `f-${i}.ts` } }] },
+          });
+          emit({
+            type: "user",
+            message: { content: [{ type: "tool_result", tool_use_id: id, content: "x".repeat(16_000) }] },
+          });
+        }
+        // A non-empty title update after the cut (as Codex/ACP send on completion) and Claude's tool_result:
+        // neither may resurrect the cut outer-agent row in open pages or in the Bridge's history.
+        emit({
+          type: "assistant",
+          parent_tool_use_id: null,
+          message: {
+            id: `outer-update-${++replies}`,
+            content: [{ type: "tool_use", id: "outer-agent", name: "Agent", input: { prompt: "audit 110 files" } }],
+          },
+        });
+        emit({
+          type: "user",
+          message: { content: [{ type: "tool_result", tool_use_id: "outer-agent", content: "OUTER-AGENT-RESULT" }] },
+        });
+        emit({
+          type: "assistant",
+          parent_tool_use_id: null,
+          message: { id: `done-${++replies}`, content: [{ type: "text", text: "Audit complete." }] },
+        });
+        emit({ type: "result", session_id: "session-1", is_error: false });
+        continue;
+      }
+      const [count, chars, letter] = /(\d+) (\d+) (\S)\s*$/.exec(said)?.slice(1) ?? ["1", "4", "a"];
       for (let i = 0; i < Number(count); i++) {
         emit({ type: "assistant", parent_tool_use_id: null, message: { id: `reply-${++replies}`, content: [{ type: "text", text: letter!.repeat(Number(chars)) }] } });
       }
@@ -211,6 +275,45 @@ it("saves the last 200 messages of the history and shows them when the chat is o
   const shown = (await attach(again)).rows;
   expect(shown.length).toBe(200);
   expect(shown).toEqual(live.slice(-200));
+}, 30_000);
+
+it("keeps a full 200-message saved transcript even when large messages cut live history below 200", async () => {
+  const { chat, first, turn, held, start, attach } = await setup();
+  // At 10,000 characters per reply, ~209 fit under 2 MiB and ~157 fit under the 1.5 MiB low-water mark.
+  await turn("110 10000 a");
+  await turn("110 10000 b");
+  const live = await held();
+  expect(first.snapshots).toBe(2);
+  expect(live.length).toBeLessThan(200);
+  await chat.dispose();
+  const again = await start();
+  const shown = (await attach(again)).rows;
+  expect(shown.length).toBe(200);
+  expect(shown.slice(-live.length)).toEqual(live);
+}, 30_000);
+
+it("does not resurrect a tool row cut by a trim when its result or background diff finishes later", async () => {
+  const { first, turn, held } = await setup();
+  await turn("30 16000 a");
+  let resolveAfterEdit!: (text: string) => void;
+  let calls = 0;
+  editReads.next = () => {
+    calls++;
+    // First read is `takeBefore` ("before\n"); second read is `after` when `outer-edit` completes,
+    // held as a Promise until after subagent tool calls have trimmed `outer-edit` out of live history.
+    if (calls === 1) return "before\n";
+    return new Promise<string>((resolve) => { resolveAfterEdit = resolve; });
+  };
+
+  await turn("tool-across-trim");
+  resolveAfterEdit("after\n");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  const now = await held();
+  expect(first.snapshots).toBeGreaterThanOrEqual(2);
+  expect(now.some((row) => row.text.includes("OUTER-AGENT-RESULT"))).toBe(false);
+  expect(now.some((row) => row.text.includes("-before") || row.text.includes("+after"))).toBe(false);
+  expect(first.rows).toEqual(now);
 }, 30_000);
 
 it("still drops the oldest images past the image budget without dropping their messages", async () => {

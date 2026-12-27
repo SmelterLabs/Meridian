@@ -100,6 +100,10 @@ history over either the message or text ceiling, `trimHistory` cuts it back to `
 `snapshot`, because the stream has no event that drops an older message; the next messages stay
 under both ceilings and go out as small `message` events again instead of sending the whole
 transcript on every update ([trim tests](../apps/bridge/src/project-chat-history-trim.test.ts)).
+When large messages make 1.5 MiB hold fewer than 200 messages, `savedCarry` holds the dropped
+older rows that still fit within `MAX_PERSISTED_MESSAGES` (200) and `MAX_HISTORY` (2 MiB) so the
+saved transcript on disk is unchanged, and completion or async diff updates for a tool row cut out
+of live `messages` are not published to open streams.
 Images past the 8 Mi-character budget are still evicted oldest-first without dropping their
 messages. Idle eviction keeps that live transcript in `evictedTranscripts` (bounded by
 `MAX_PROJECTS` = 48) so reopening does not truncate to 200.
