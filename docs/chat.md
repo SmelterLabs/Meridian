@@ -996,7 +996,11 @@ When a project's settings cannot be read, a task resolves against the defaults, 
 `POST /project-chat/automation/pause {project, session, paused, reason?}` sets or clears
 `automationPaused: { reason, at, by? }` on the row (`setTaskAutomationPaused`). `by: "automation"` marks a
 pause automation made itself when it could not go on; a pause from the route, a message or Stop has none. Pausing a paused task keeps
-the first reason and time. A pause that cannot be read on load is kept as a pause. Both task routes answer
+the first reason and time. A pause that cannot be read on load is kept as a pause. A stop for failed
+checks or for a pull request that still conflicted also carries
+`cause: { kind: "checks_failed", pr, head, failed[] } | { kind: "conflict", pr, head }`
+(`readAutomationPauseCause`; any part unreadable drops the cause and keeps the pause). Only a pause with
+a cause can be lifted without a person (§9.9), and a person's pause replaces one. Both task routes answer
 `{ ok, overrides, automation, automationPaused }`.
 
 ### 9.9 Automation executor
@@ -1010,9 +1014,19 @@ the review feature and presses a task's recommended button when its setting is o
 | Event | Where |
 |---|---|
 | A turn of the task ends; its plan completes; its pull request is first seen conflicted; its automation overrides or pause change | `ProjectChat.emitTaskSettled` → `addTaskSettledListener` |
+| For a task stopped with a saved cause only: what is known of its open pull request changed at a status read (`markPullRequest`); the sweep read that pull request and found it open (`pullRequestReadAgain`) | `ProjectChat.emitTaskSettled` |
 | A review or reviewer question ends | the runner's `onReviewFinished`, which also re-reads every task that was waiting for a review slot |
 | The install's settings are saved (`PUT /review/settings`); a project's are (`PATCH /projects/settings`) | `notifyAll()`, `notifyAll(project)` |
 | The Bridge started | once, after `resumeInterruptedTasks` (`setAfterRestartPass`) |
+
+**A stop whose cause is over** (`recover`, first in every evaluation). For a row paused with
+`by: "automation"` and a `cause`, at rest, with a setting on: read `projectStatus` (the copy's head; the
+pull request must be open, the cause's number, with no refused merge and no conflicts in the copy), then
+`taskPullRequestEvidence` (one `gh pr view` with the checks, asked for this call), and pass both to
+`automaticStopIsOver`. On a yes, read the row again and call `liftAutomaticStop(project, session, pause,
+line)`, which clears the pause only if it is still the one read (same `at`, same `cause`, still
+automation's) and adds the line; then release the stop's `stop:<head>:<reason>` key. Nothing else is done
+there: the evaluation below runs as for any task. Any other pause ends the evaluation as before.
 
 **One evaluation** (`evaluate`), one at a time per task: read the row (`automationTask`); stop if every
 setting is off, the task is paused, running or merging; read `projectStatus` and the review `snapshot`;
@@ -1077,7 +1091,9 @@ sessions already at work are told once.
 a task with any setting on, call `pauseAutomationForPerson`. `POST /project-chat/review/start`,
 `POST /project-chat/send` with a `reviewId`, and `POST /project-chat/pr` call
 `resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`. Each
-adds a line to the transcript. Automation's own calls go to the service, not through these routes, so
+adds a line to the transcript. `pauseAutomationForPerson` leaves a task that is already paused alone,
+except that it replaces a stop with a saved cause by the person's pause, with any settings and before
+anything is awaited. Automation's own calls go to the service, not through these routes, so
 they neither pause nor resume anything.
 
 **What it is doing.** `setAutomationActivity` keeps, in memory, one `TaskAutomationStatus` per task

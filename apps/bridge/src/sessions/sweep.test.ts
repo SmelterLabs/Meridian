@@ -1039,6 +1039,11 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
       const rawStore = JSON.parse(readFileSync(storeFile, "utf8")) as Record<string, Record<string, unknown>>;
       rawStore[`demo\u0000${openA.id}`]!.pr = { number: 101, url: "https://github.com/example/demo/pull/101", state: "open", base: "main" };
       rawStore[`demo\u0000${openB.id}`]!.pr = { number: 102, url: "https://github.com/example/demo/pull/102", state: "open", base: "main" };
+      // Automation stopped itself over A's pull request, for a cause that can be seen to be over.
+      rawStore[`demo\u0000${openA.id}`]!.automationPaused = {
+        reason: "Checks failed on pull request #101: tests.", at: new Date().toISOString(), by: "automation",
+        cause: { kind: "checks_failed", pr: 101, head: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90", failed: ["tests"] },
+      };
       writeFileSync(storeFile, JSON.stringify(rawStore));
 
       await chat.dispose();
@@ -1048,6 +1053,8 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
         closeRetryDelayMs: 1,
         findProcessesInFolder: async (folder) => runningProcs.get(folder) ?? { status: "ok", processes: [] },
       });
+      const lookedAtAgain: string[] = [];
+      reloaded.addTaskSettledListener((_project, session) => lookedAtAgain.push(session));
       const sweeper = new TaskWorktreeSweeper({
         projectChat: reloaded,
         listProjects: async () => [{ key: "demo", folder: projectRoot }],
@@ -1077,6 +1084,9 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
         expect(new Set(checkedPrUrls)).toEqual(
           new Set(["https://github.com/example/demo/pull/101", "https://github.com/example/demo/pull/102"]),
         );
+        // Both pull requests were read and found open: only the task automation stopped over its own is
+        // looked at again for it, once.
+        expect(lookedAtAgain).toEqual([openA.id]);
 
         // Process exits before sweep 3 -> cleanup-only retry succeeds, adds exactly 1 completion notice, and clears cleanupError.
         runningProcs.delete(stuckMerged.folder!);

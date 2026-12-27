@@ -528,3 +528,168 @@ describe("automatic merge, end to end", () => {
     }
   }, 240_000);
 });
+
+describe("a stop whose cause is over, end to end", () => {
+  const ALL = { autoReview: "on", autoResolveConflicts: "on", autoMerge: "on" } as const;
+  type Started = ReturnType<typeof start>;
+  /** Waits until automation has stopped itself for the task, and everything has come to rest. */
+  const stopped = async (s: Started, id: string) => {
+    for (let i = 0; i < 2400 && !(await s.row(id)).automationPaused; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    await s.settle(id);
+    const pause = (await s.row(id)).automationPaused;
+    if (!pause) throw new Error(`automation did not stop: ${JSON.stringify(s.notices(id))}`);
+    return pause;
+  };
+  const check = (name: string, conclusion: string) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion });
+
+  it("carries on by itself, after a restart too, once the failed check passes on a rerun of the same commit", async () => {
+    const world = newWorld({ remote: true });
+    let tests = "FAILURE";
+    const rollup = () => [check("tests", tests), check("docs", "SKIPPED")];
+    const first = start(world, ALL);
+    await first.configure();
+    first.github.control.rollup = rollup;
+    const id = await first.begin("Change line two. [[two:two from the task]]");
+    const pause = await stopped(first, id);
+    expect(pause).toMatchObject({
+      reason: "Checks failed on pull request #101: tests.", by: "automation",
+      cause: { kind: "checks_failed", pr: 101, head: expect.stringMatching(/^[0-9a-f]{40}$/), failed: ["tests"] },
+    });
+    expect(first.saved(id).automationPaused).toEqual(pause);
+    expect(first.notices(id).at(-1)).toBe("Automation paused for this task: Checks failed on pull request #101: tests. " +
+      "It carries on by itself once Meridian sees those checks pass on the pull request's latest commit, or when you resume it.");
+    // Told about the task again while the check still fails: the same stop, said once.
+    first.feature.automation.notifyAll();
+    await first.settle(id);
+    expect((await first.row(id)).automationPaused).toEqual(pause);
+    expect(first.notices(id).filter((text) => text.startsWith("Automation paused"))).toHaveLength(1);
+    await first.stop();
+
+    const second = start(world, ALL);
+    try {
+      second.github.prs.push(...first.github.prs);
+      second.github.control.rollup = rollup;
+      // The Bridge starts with the check still failing: the stop is as it was saved.
+      await second.chat.resumeInterruptedTasks();
+      await second.settle(id);
+      expect((await second.row(id)).automationPaused).toEqual(pause);
+      // The rerun skips the check: nothing passed, so nothing is lifted.
+      tests = "SKIPPED";
+      second.feature.automation.notify("alpha", id);
+      await second.settle(id);
+      expect((await second.row(id)).automationPaused).toEqual(pause);
+      expect(second.github.seen.merges).toEqual([]);
+      // It runs and passes, on the same commit, and the pull request is read again.
+      tests = "SUCCESS";
+      second.chat.pullRequestReadAgain("alpha", id);
+      second.chat.pullRequestReadAgain("alpha", id);
+      const landed = await second.merged(id);
+      expect(landed.pr).toMatchObject({ state: "merged", number: 101 });
+      expect(landed.automationPaused).toBeUndefined();
+      expect(second.github.seen.merges).toHaveLength(1);
+      expect(second.reviewsRun()).toBe(1);
+      const short = pause.cause!.head.slice(0, 7);
+      expect(second.notices(id).slice(-2)).toEqual([
+        `Automation resumed for this task: the checks that had failed on pull request #101 have passed at ${short}.`,
+        expect.stringMatching(new RegExp(`^Automation: merging pull request #101 at ${short}\\. The review approved it and its checks passed `)),
+      ]);
+    } finally {
+      await second.stop();
+    }
+  }, 180_000);
+
+  it("stays paused for a person who stepped in, and reviews their new commit afresh when they hand it back", async () => {
+    const s = start(newWorld({ remote: true }), ALL);
+    try {
+      await s.configure();
+      let tests = "FAILURE";
+      s.github.control.rollup = () => [check("tests", tests)];
+      const id = await s.begin("Change line two. [[two:two from the task]]");
+      await stopped(s, id);
+      expect(s.reviewsRun()).toBe(1);
+      // The person tells the task to fix it. That is them taking the task.
+      const folder = await s.chat.sessionFolder(s.project, id);
+      s.chat.send({ key: "alpha", folder, session: id }, "Fix the failing test. [[write:fix.txt]]", []);
+      await s.chat.pauseAutomationForPerson("alpha", id, "You sent the task a message.");
+      await s.settle(id);
+      const theirs = (await s.row(id)).automationPaused;
+      expect(theirs).toMatchObject({ reason: "You sent the task a message." });
+      expect(theirs).not.toHaveProperty("by");
+      expect(theirs).not.toHaveProperty("cause");
+      expect(s.notices(id).at(-1)).toBe("Automation paused for this task: You sent the task a message. Resume it when you want it to carry on.");
+      // The check passes on the new commit, and everything that could report the task does.
+      tests = "SUCCESS";
+      await s.chat.projectStatus(s.project, id);
+      s.chat.pullRequestReadAgain("alpha", id);
+      s.feature.automation.notifyAll();
+      await s.settle(id);
+      expect((await s.row(id)).automationPaused).toEqual(theirs);
+      expect(s.github.seen.merges).toEqual([]);
+      expect(s.reviewsRun()).toBe(1);
+      // They hand it back: the commit they asked for is reviewed before it merges.
+      await s.chat.setTaskAutomationPaused("alpha", id, null);
+      const landed = await s.merged(id);
+      expect(landed.pr?.state).toBe("merged");
+      expect(s.reviewsRun()).toBe(2);
+      expect(s.github.seen.merges).toHaveLength(1);
+    } finally {
+      await s.stop();
+    }
+  }, 180_000);
+
+  it("carries on when a pull request that was still conflicted after both attempts is mergeable again", async () => {
+    const world = newWorld({ remote: true });
+    const origin = (...args: string[]) => execFileSync("git", args, { cwd: world.origin!, stdio: "pipe" }).toString().trim();
+    let tests: "IN_PROGRESS" | "COMPLETED" = "IN_PROGRESS";
+    const rollup = () => [{ __typename: "CheckRun", name: "tests", status: tests, conclusion: tests === "COMPLETED" ? "SUCCESS" : null }];
+    // The task is approved and its pull request is open, waiting for checks.
+    const first = start(world, ALL);
+    await first.configure();
+    first.github.control.rollup = rollup;
+    const id = await first.begin("Change line two. [[two:two from the task]]");
+    for (let i = 0; i < 2400 && (await first.row(id)).pr?.state !== "open"; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    await first.settle(id);
+    expect((await first.row(id)).pr).toMatchObject({ state: "open", number: 101 });
+    await first.stop();
+
+    // Both automatic attempts are used up, and the base then gains a change to the same line.
+    const path = join(world.dataDir, "project-chat.json");
+    const rows = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, unknown>>;
+    rows[`alpha\u0000${id}`]!.automationResolves = 2;
+    writeFileSync(path, JSON.stringify(rows));
+    const before = origin("rev-parse", "refs/heads/main");
+    const clone = join(world.scripts, "base-clone");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: clone, stdio: "pipe" });
+    execFileSync("git", ["clone", "-q", world.origin!, clone], { stdio: "pipe" });
+    writeFileSync(join(clone, "shared.txt"), "one\ntwo from the base\nthree\n");
+    git("-c", "user.name=Base", "-c", "user.email=base@example.test", "commit", "-q", "-am", "Change line two on the base");
+    git("push", "-q", "origin", "HEAD:main");
+
+    const second = start(world, ALL);
+    try {
+      second.github.prs.push(...first.github.prs);
+      second.github.control.rollup = rollup;
+      await second.chat.resumeInterruptedTasks();
+      const pause = await stopped(second, id);
+      expect(pause).toMatchObject({
+        reason: "The pull request still conflicts after 2 automatic attempts to resolve it.", by: "automation",
+        cause: { kind: "conflict", pr: 101, head: expect.stringMatching(/^[0-9a-f]{40}$/) },
+      });
+      expect(second.taskPrompts().some((text) => text.includes("pull request has merge conflicts with"))).toBe(false);
+      // The base's change is taken back: GitHub finds the pull request mergeable, at the next read of it.
+      origin("update-ref", "refs/heads/main", before);
+      tests = "COMPLETED";
+      await second.chat.projectStatus(second.project, id);
+      const landed = await second.merged(id);
+      expect(landed.pr).toMatchObject({ state: "merged", number: 101 });
+      expect(second.notices(id)).toContain(
+        `Automation resumed for this task: GitHub now reports that pull request #101 has no conflicts with its base at ${pause.cause!.head.slice(0, 7)}.`);
+      expect(second.saved(id).automationResolves).toBe(2);
+      expect(second.taskPrompts().some((text) => text.includes("pull request has merge conflicts with"))).toBe(false);
+      expect(second.github.seen.merges).toHaveLength(1);
+      expect(second.github.mainFile("shared.txt")).toBe("one\ntwo from the task\nthree");
+    } finally {
+      await second.stop();
+    }
+  }, 180_000);
+});
