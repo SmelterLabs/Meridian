@@ -248,6 +248,31 @@ describe("a reply drawn while it is written", () => {
     expect(print(streamedBox)).toBe(whole("First.\n\nSecond with **bold** text.\n\nThird paragraph.\n\nFourth paragraph.\n"));
   });
 
+  it("continues splitting incrementally during Select All or selections anchored outside the moving block", () => {
+    const boxRef = { current: streamedBox as unknown as HTMLElement };
+    const renderWithRef = (value: string, live = true) =>
+      act(() => streamed.render(<MessageMarkdown text={value} live={live} containerRef={boxRef} />));
+
+    // Select All anchors on an outer container (such as document.body or the prose container), not inside a trailing block,
+    // even though containsNode(_, true) would report overlap with every block.
+    Object.assign(container.ownerDocument, {
+      getSelection: () => ({
+        isCollapsed: false,
+        anchorNode: container,
+        focusNode: container,
+        containsNode: () => true,
+      }),
+    });
+
+    const section = [REPLIES.prose, REPLIES["tight and loose lists"], REPLIES.tables].join("\n\n");
+    const longReply = Array.from({ length: 12 }, () => section).join("\n\n");
+    parsed.chars = 0;
+    for (let at = 16; at < longReply.length; at += 16) renderWithRef(longReply.slice(0, at));
+    renderWithRef(longReply, false);
+    expect(parsed.chars / longReply.length).toBeLessThan(12);
+    expect(print(streamedBox)).toBe(whole(longReply));
+  });
+
   it("parses a message that was never live once, whole", () => {
     parsed.chars = 0;
     stream(REPLIES.prose!, false);

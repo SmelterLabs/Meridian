@@ -242,8 +242,9 @@ export function settledCut(text: string, blocks: readonly MarkdownBlock[], minCu
 }
 
 /**
- * True when the reader has highlighted text inside any of the trailing blocks that a cut at `cut` would move into
- * a new `MarkdownPiece` (which would remount those elements and drop the selection).
+ * True when a selection endpoint (`anchorNode` or `focusNode`) sits inside any of the trailing block elements that
+ * a cut at `cut` would move into a new `MarkdownPiece`. Holding only on an endpoint inside the moving block keeps
+ * its DOM nodes in place without stopping splitting during Select All or selections anchored outside it.
  */
 function selectionInMovedBlocks(
   container: HTMLElement | null | undefined,
@@ -253,6 +254,8 @@ function selectionInMovedBlocks(
   if (!container || typeof document === "undefined" || typeof document.getSelection !== "function") return false;
   const selection = document.getSelection();
   if (!selection || selection.isCollapsed) return false;
+  const { anchorNode, focusNode } = selection;
+  if (!anchorNode && !focusNode) return false;
   let movedElements = 0;
   for (const block of blocks) {
     if ((block.position?.start.offset ?? 0) >= cut && block.type !== "html") movedElements++;
@@ -260,12 +263,7 @@ function selectionInMovedBlocks(
   const elements = container.children;
   for (let index = elements.length - 1, end = Math.max(0, elements.length - movedElements); index >= end; index--) {
     const element = elements[index]!;
-    if (typeof selection.containsNode === "function") {
-      if (selection.containsNode(element, true)) return true;
-    } else if ((selection.anchorNode && element.contains(selection.anchorNode))
-      || (selection.focusNode && element.contains(selection.focusNode))) {
-      return true;
-    }
+    if ((anchorNode && element.contains(anchorNode)) || (focusNode && element.contains(focusNode))) return true;
   }
   return false;
 }
