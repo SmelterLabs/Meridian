@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, lstatSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
@@ -121,8 +122,9 @@ function post(path: string, body: Record<string, unknown>, project = "alpha") {
   });
 }
 
-async function connect(project = "alpha") {
-  const response = await fetch(`${base}/stream?project=${project}`, { headers });
+/** `query` is appended to the stream's address as it is (`&images=ref`). */
+async function connect(project = "alpha", query = "") {
+  const response = await fetch(`${base}/stream?project=${project}${query}`, { headers });
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toContain("application/x-ndjson");
   const reader = response.body!.getReader();
@@ -622,14 +624,14 @@ it("persists per-session transcripts, keeps the index lightweight, and evicts ol
   expect(betaUsers[0]).toMatchObject({ text: "older caption" });
   expect(betaUsers[0]?.images).toBeUndefined();
   expect(betaUsers[1]).toMatchObject({ text: "newer caption", images: [{ name: "new.png", mediaType: "image/png" }] });
-  expect(betaUsers[1]?.images?.[0]?.base64 === base64).toBe(true);
+  expect(betaUsers[1]?.images?.[0]).toHaveProperty("base64", base64);
   expect((await post("send", { text: "resume", attachments: [] }, "beta")).status).toBe(200);
   await restoredBeta.until("turn", ({ state }) => state === "finished");
   expect(spawns.at(-1)?.resumeId).toBe(before.beta.sessionId);
 
   const alphaMsg = (await connect("alpha")).first.messages.find(({ role }) => role === "user");
   expect(alphaMsg).toMatchObject({ text: "alpha caption", images: [{ name: "new.png", mediaType: "image/png" }] });
-  expect(alphaMsg?.images?.[0]?.base64 === base64).toBe(true);
+  expect(alphaMsg?.images?.[0]).toHaveProperty("base64", base64);
 });
 
 it("trims old in-memory images without losing their captions", async () => {
@@ -5388,3 +5390,164 @@ it("includes a structured Handoff Brief with commits, changed files, and open re
     await chat.dispose();
   }
 }, 30_000);
+
+describe("images by reference", () => {
+  const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  /** An invented image of `size` bytes: its attachment and what its reference must say. */
+  const picture = (name: string, size: number, fill: number) => {
+    const bytes = Buffer.alloc(size, fill);
+    bytes.writeUInt32BE(size, 0);
+    const id = sha256(bytes);
+    return { bytes, id, attachment: { name, mediaType: "image/png", base64: bytes.toString("base64") } };
+  };
+  const readImage = (url: string, extra: Record<string, string> = {}) =>
+    fetch(new URL(url, base), { headers: { Authorization: headers.Authorization, ...extra } });
+  const hasImage = (message: ProjectChatMessage) => message.role === "user" && Boolean(message.images?.length);
+  const userWithImage = ({ message }: { message: ProjectChatMessage }) => hasImage(message);
+
+  it("sends a reference to a stream that asks for one, the image whole to every other, and the same bytes to the CLI and to disk", async () => {
+    const shot = picture("screen.png", 3000, 7);
+    const plain = await connect();
+    const byRef = await connect("alpha", "&images=ref");
+    const second = await connect("alpha", "&images=ref");
+    expect((await post("send", { text: "upload", attachments: [shot.attachment] })).status).toBe(200);
+
+    // A page from before references reads exactly what it always did.
+    expect((await plain.until("message", userWithImage)).message.images).toEqual([shot.attachment]);
+    const reference = { name: "screen.png", mediaType: "image/png", bytes: 3000, id: shot.id, url: `/project-chat/image?project=alpha&id=${shot.id}` };
+    for (const stream of [byRef, second]) {
+      const sent = await stream.until("message", userWithImage);
+      expect(sent.message.images).toEqual([reference]);
+      expect(JSON.stringify(sent)).not.toContain(shot.attachment.base64);
+    }
+    // The CLI was given the image itself, byte for byte (the test CLI answers with what it received).
+    const reply = await byRef.until("message", ({ message }) => message.role === "assistant");
+    expect(sha256(Buffer.from(reply.message.text.split(" ")[1]!, "base64"))).toBe(shot.id);
+    await byRef.until("turn", ({ state }) => state === "finished");
+
+    // Opened again, each kind of page gets its own form of the same conversation.
+    expect((await connect("alpha", "&images=ref")).first.messages.find(hasImage)?.images).toEqual([reference]);
+    expect((await connect()).first.messages.find(hasImage)?.images).toEqual([shot.attachment]);
+    // What is saved is the image whole, as before.
+    await expect.poll(async () => JSON.parse(await readFile(join(root, TRANSCRIPTS_DIR_NAME, transcriptFileName("alpha")), "utf8"))
+      .find((message: ProjectChatMessage) => message.role === "user")?.images).toEqual([shot.attachment]);
+
+    const read = await readImage(reference.url);
+    expect(read.status).toBe(200);
+    expect(read.headers.get("content-type")).toBe("image/png");
+    expect(read.headers.get("x-content-type-options")).toBe("nosniff");
+    // Kept by the browser that asked, never by a cache shared between people.
+    expect(read.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+    expect(Buffer.from(await read.arrayBuffer()).equals(shot.bytes)).toBe(true);
+    const unchanged = await readImage(reference.url, { "If-None-Match": read.headers.get("etag")! });
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+    expect((await unchanged.arrayBuffer()).byteLength).toBe(0);
+
+    // After a restart the reference is the same and still answers, and reading it starts no CLI.
+    await stopBridge();
+    await startBridge();
+    const started = spawns.length;
+    expect(Buffer.from(await (await readImage(reference.url)).arrayBuffer()).equals(shot.bytes)).toBe(true);
+    expect(spawns).toHaveLength(started);
+    expect((await connect("alpha", "&images=ref")).first.messages.find(hasImage)?.images).toEqual([reference]);
+  });
+
+  it("admits to an image exactly who may read its conversation", async () => {
+    const shot = picture("screen.png", 2000, 9);
+    const stream = await connect("alpha", "&images=ref");
+    expect((await post("send", { text: "look", attachments: [shot.attachment] })).status).toBe(200);
+    await stream.until("turn", ({ state }) => state === "finished");
+    const url = `/project-chat/image?project=alpha&id=${shot.id}`;
+    expect((await readImage(url)).status).toBe(200);
+
+    expect((await fetch(new URL(url, base))).status).toBe(401);
+    expect((await fetch(new URL(url, base), { headers: { Authorization: "Bearer wrong-token" } })).status).toBe(401);
+    expect((await readImage(url, { Origin: "https://other.invalid" })).status).toBe(403);
+    expect((await fetch(new URL(url, base), { method: "POST", headers, body: "{}" })).status).toBe(405);
+    // Another project, another session of the same project, a project that is not registered.
+    expect((await readImage(`/project-chat/image?project=beta&id=${shot.id}`)).status).toBe(404);
+    expect((await readImage(`${url}&session=not-a-session`)).status).toBe(404);
+    expect((await readImage(`${url}&earlier=not-an-earlier-session`)).status).toBe(404);
+    expect((await readImage(`/project-chat/image?project=nowhere&id=${shot.id}`)).status).toBe(400);
+    // An id that is well formed but names nothing in this conversation, and ids that are not ids.
+    expect((await readImage(`/project-chat/image?project=alpha&id=${"0".repeat(64)}`)).status).toBe(404);
+    expect((await readImage("/project-chat/image?project=alpha&id=..%2F..%2Fdaemon-token")).status).toBe(400);
+    expect((await readImage(`/project-chat/image?project=alpha&id=${shot.id.toUpperCase()}`)).status).toBe(400);
+    expect((await readImage("/project-chat/image?project=alpha")).status).toBe(400);
+    const refused = await readImage(`/project-chat/image?project=beta&id=${shot.id}`);
+    expect(refused.headers.get("cache-control")).toBeNull();
+  });
+
+  it("keeps a task's images apart from its project's chat", async () => {
+    await gitRepo(alpha);
+    const { session } = await (await post("session/create", { title: "Pictures" })).json() as { session: { id: string } };
+    const shot = picture("task.png", 2500, 3);
+    const stream = await connect(`alpha&session=${session.id}`, "&images=ref");
+    expect((await post("send", { session: session.id, text: "look", attachments: [shot.attachment] })).status).toBe(200);
+    const sent = await stream.until("message", userWithImage);
+    const url = `/project-chat/image?project=alpha&session=${session.id}&id=${shot.id}`;
+    expect(sent.message.images).toEqual([{ name: "task.png", mediaType: "image/png", bytes: 2500, id: shot.id, url }]);
+    await stream.until("turn", ({ state }) => state === "finished");
+    expect(Buffer.from(await (await readImage(url)).arrayBuffer()).equals(shot.bytes)).toBe(true);
+    // The same id asked of the project's own chat, or of another task, finds nothing.
+    expect((await readImage(`/project-chat/image?project=alpha&id=${shot.id}`)).status).toBe(404);
+    expect((await readImage(`/project-chat/image?project=alpha&session=${session.id.replace(/.$/, "x")}&id=${shot.id}`)).status).toBe(404);
+    expect((await post("session/close", { session: session.id })).status).toBe(200);
+  }, 15000);
+
+  it("shows a tab that attaches mid-turn the image by reference", async () => {
+    const shot = picture("held.png", 2000, 5);
+    const first = await connect("alpha", "&images=ref");
+    expect((await post("send", { text: "wait", attachments: [shot.attachment] })).status).toBe(200);
+    const turn = await first.until("turn", ({ state }) => state === "running");
+    const late = await connect("alpha", "&images=ref");
+    expect(late.first.turnId).toBe(turn.turnId);
+    expect(late.first.messages.find(hasImage)?.images).toEqual([expect.objectContaining({ id: shot.id, bytes: 2000 })]);
+    expect((await readImage(`/project-chat/image?project=alpha&id=${shot.id}`)).status).toBe(200);
+    expect((await post("cancel", { turnId: turn.turnId })).status).toBe(200);
+  });
+
+  it("stops serving an image the conversation's image budget has dropped, and takes it out of the transcript as before", async () => {
+    const older = picture("older.png", 3_300_000, 1);
+    const newer = picture("newer.png", 3_300_000, 2);
+    const stream = await connect("alpha", "&images=ref");
+    expect((await post("send", { text: "older", attachments: [older.attachment] })).status).toBe(200);
+    await stream.until("turn", ({ state }) => state === "finished");
+    const olderUrl = `/project-chat/image?project=alpha&id=${older.id}`;
+    expect((await readImage(olderUrl)).status).toBe(200);
+
+    expect((await post("send", { text: "newer", attachments: [newer.attachment] })).status).toBe(200);
+    // Past the budget every page is sent the transcript again, with the older message's image gone from it.
+    const trimmed = await stream.until("snapshot");
+    const users = trimmed.messages.filter(({ role }) => role === "user");
+    expect(users.map(({ text, images }) => [text, images?.map((image) => "id" in image && image.id)])).toEqual([["older", undefined], ["newer", [newer.id]]]);
+    await stream.until("turn", ({ state }) => state === "finished");
+    // A page still holding the old reference is told plainly that the image is gone.
+    const gone = await readImage(olderUrl);
+    expect(gone.status).toBe(404);
+    expect(await gone.json()).toEqual({ error: "That image is no longer kept." });
+    expect((await readImage(`/project-chat/image?project=alpha&id=${newer.id}`)).status).toBe(200);
+  }, 15000);
+
+  it("sends an earlier session's images by reference too, and serves them from that session only", async () => {
+    const shot = picture("before.png", 2000, 4);
+    const stream = await connect("alpha", "&images=ref");
+    expect((await post("send", { text: "hello", attachments: [shot.attachment] })).status).toBe(200);
+    await stream.until("turn", ({ state }) => state === "finished");
+    expect((await post("new", {})).status).toBe(200);
+    const id = (await stream.until("snapshot", (event) => Boolean(event.earlier?.length))).earlier![0]!.id;
+
+    const whole = await (await fetch(`${base}/earlier?project=alpha&id=${id}`, { headers })).json() as { messages: ProjectChatMessage[] };
+    expect(whole.messages.find(hasImage)?.images).toEqual([shot.attachment]);
+    const read = await fetch(`${base}/earlier?project=alpha&id=${id}&images=ref`, { headers });
+    const url = `/project-chat/image?project=alpha&earlier=${id}&id=${shot.id}`;
+    expect((await read.json() as { messages: ProjectChatMessage[] }).messages.find(hasImage)?.images)
+      .toEqual([{ name: "before.png", mediaType: "image/png", bytes: 2000, id: shot.id, url }]);
+    expect(Buffer.from(await (await readImage(url)).arrayBuffer()).equals(shot.bytes)).toBe(true);
+    // The cleared chat itself no longer holds it, and a session the chat does not list is not read.
+    expect((await readImage(`/project-chat/image?project=alpha&id=${shot.id}`)).status).toBe(404);
+    expect((await readImage(`/project-chat/image?project=alpha&earlier=nope&id=${shot.id}`)).status).toBe(404);
+    expect((await readImage(`/project-chat/image?project=beta&earlier=${id}&id=${shot.id}`)).status).toBe(404);
+  });
+});

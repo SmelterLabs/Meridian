@@ -149,6 +149,47 @@ earlier data is queued. Each stream begins with a full snapshot, so reconnecting
 A Project Chat's snapshot also carries `earlier`, the list of its earlier sessions (§5.4), when it has any;
 `GET /project-chat/earlier?project[&session]&id` returns `{ ok, messages }` for one of them.
 
+**Images go to the page by reference.** A conversation holds each image whole, as base64 text: that is what
+is saved and what the CLI is given, and none of it changes. A stream opened with `images=ref` (the page
+always asks) is sent, in place of that text, `{ name, mediaType, bytes, id, url }` for each image
+(`ProjectChatImageRef`; `imagesByReference` in [`project-chat.ts`](../apps/bridge/src/project-chat.ts)).
+`id` is the SHA-256 of the image's bytes and `url` is
+`GET /project-chat/image?project[&session][&earlier]&id`, which returns the bytes. The reason: every stream
+begins with the whole conversation, so with images inline every open, reconnect and task switch downloaded
+all of them again (about 8 MB for twenty screenshots), and a page that sent a photo received the whole photo
+back before its own message showed. The rules:
+
+* **Opt-in per reader.** A stream or a `GET /project-chat/earlier` that does not send `images=ref` gets
+  every image whole, as before, so an older page keeps working; a page talking to an older Bridge is sent
+  images whole and draws them the old way. `publish` writes each event once per form in use. An image whose
+  type is not one of the four a message can carry (only possible in an old transcript) stays whole.
+* **The image route admits who the conversation admits.** It is one of the `/project-chat` GET routes, so
+  it has the same token and origin rules. It searches only the conversation the request names (its live
+  messages, or its saved transcript, or the one earlier session named by `earlier`), so an id from another
+  project, task or session answers 404, and so does an id that is not 64 hex digits (400). Reading an image
+  starts no CLI.
+* **Kept by the browser, never by a shared cache.** The answer carries
+  `Cache-Control: private, max-age=31536000, immutable` and an `ETag`: an id always names the same bytes, so
+  the browser that asked may keep them for good and a reload reads nothing again. `private` is what stops a
+  proxy or any cache shared between people from keeping a copy. Errors carry no cache header.
+* **An image past the budget.** When the image budget (§3.1) drops an image, the page is sent a fresh
+  snapshot without it, exactly as before, and the route answers 404 for its id from then on. A page that
+  still holds the old reference shows "Image no longer kept" in the thumbnail's place.
+* **The page reads each image once.** [`chatImages.ts`](../apps/ui/src/chat/chatImages.ts) keeps what it
+  has read by id for the life of the page (up to 64 MB, letting go only of pictures no open transcript
+  shows), so a task opened again draws its pictures at once. A read that fails is tried twice more (after
+  1 s and 3 s); then the thumbnail's place says "Couldn’t load image" and a click tries again. The page that
+  sends a file keeps its own copy under the same id, so it does not download its own photo (the browser's
+  SHA-256 exists only on a secure page; elsewhere the photo is read back like any other).
+
+The page's stream reader (`ChatLineReader` in [`chatClient.ts`](../apps/ui/src/chat/chatClient.ts)) looks
+for a line end only in the chunk that just arrived. A snapshot is one line, and joining and splitting
+everything received so far on each chunk cost time in proportion to the square of its length.
+Verify with the [reference tests](../apps/bridge/src/project-chat.test.ts) (`images by reference`), the
+[page's image tests](../apps/ui/src/chat/chatImages.test.tsx), the
+[reader tests](../apps/ui/src/chat/chatClient.test.ts) and
+[the chat-images benchmark](../scripts/bench-chat-images.mjs).
+
 Chat events (`ProjectChatEvent`): `snapshot`, `message` (`append` sends only the new suffix; `replace`
 the whole message), `model`, `title`, `turn` (`running` → `interrupting`? → `finished` | `interrupted` |
 `failed`), `permission`, `error`. A stream whose unsent buffer exceeds 16 MiB is destroyed
