@@ -146,6 +146,15 @@ messages. Idle eviction keeps that live transcript in `evictedTranscripts` (boun
 NDJSON with `TCP_NODELAY`, `flushHeaders()`, and a blank-line keep-alive every 5 s that is skipped while
 earlier data is queued. Each stream begins with a full snapshot, so reconnecting the reader does not require resubmitting a message.
 
+Either stream can also be read over a WebSocket: `GET /live-ws?token=<bridge token>&path=<route and query>`
+([`live-stream-ws.ts`](../apps/bridge/src/live-stream-ws.ts)). The first frame is text, `{"status":200}` or
+`{"status":<n>,"body":"<the JSON body of the refusal>"}` followed by a close; after a 200 every chunk of the
+stream is one binary frame carrying the same bytes as the HTTP body, keep-alive lines included. The page
+uses it on HTTP/1.x, where each open stream would otherwise hold one of the browser's six connections per
+host, and falls back to the GET when the socket cannot be opened. Only these two routes can be named.
+`?probe=1` in place of `path` is answered `{"status":204,"body":""}` and closed: the page uses it to learn
+that a WebSocket reaches the Bridge again and then moves its fetched streams back onto sockets.
+
 `GET /project-chat/review` and `GET /project-chat/review/stream` take `&transcript=lazy`: every snapshot then
 comes without the reviewers' own transcripts (`TaskReviewRun.messagesOmitted` counts what was left out of
 each run and `messagesOmittedKey` fingerprints it; `latest` is null and the newest run is `history[0]`), and
