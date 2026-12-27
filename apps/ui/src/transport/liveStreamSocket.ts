@@ -47,12 +47,16 @@ function pageIsOnHttp1(): boolean {
   return globalThis.location?.protocol === "http:";
 }
 
-/** `/health` is answered to anybody who can reach the Bridge, so it needs no token and renews none. */
+/** `/health` is answered to anybody who can reach the Bridge, so it is asked with no token and renews none. */
 async function bridgeAnswers(signal: AbortSignal): Promise<boolean> {
   try {
-    const response = await fetch(meridianPath("/health", globalThis.location?.pathname), { signal, cache: "no-store" });
+    const response = await http.requestBridge(
+      meridianPath("/health", globalThis.location?.pathname),
+      { signal, cache: "no-store" },
+      { token: null },
+    );
     void response.body?.cancel().catch(() => {});
-    return response.ok;
+    return true;
   } catch {
     return false;
   }

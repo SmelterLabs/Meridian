@@ -346,14 +346,23 @@ describe("a live stream carried over a WebSocket", () => {
   it("asks the Bridge's open health route whether it is answering", async () => {
     vi.stubGlobal("performance", { getEntriesByType: () => [{ nextHopProtocol: "http/1.1" }] });
     vi.stubGlobal("WebSocket", FakeSocket);
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}", { status: 503 }));
-    vi.stubGlobal("fetch", fetchMock);
+    request.mockImplementation(async (url) => {
+      if (url === "/health") throw new HttpTransportError("Daemon HTTP 503", 503);
+      return fetched();
+    });
     const opening = openLiveStream(URL_, signal());
     last().end(false);
     await expect(opening).rejects.toBeInstanceOf(TypeError);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]![0]).toBe("/health");
-    // No token goes with it.
-    expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).has("authorization")).toBe(false);
+    // Asked through the Bridge seam with no token, so a refusal cannot start a token renewal; the stream is not fetched.
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith("/health", expect.objectContaining({ cache: "no-store" }), { token: null });
+
+    // A Bridge that answers: the socket is tried once more.
+    request.mockImplementation(async () => fetched());
+    void openLiveStream(URL_, signal()).catch(() => {});
+    const before = FakeSocket.opened.length;
+    last().end(false);
+    await settle();
+    expect(FakeSocket.opened.length).toBe(before + 1);
   });
 });
