@@ -3,7 +3,7 @@ import { automationStopReason } from "../automation/automationText";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatEarlierSession, ProjectChatFileRef,
   ProjectChatInterrupt,
-  ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice,
+  ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice, ProjectChatShownImage,
   ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
   ProjectChatStreamEvent, TaskPlanRun, TaskPlanStep, TaskPlanStepInput, TaskPlanStepLog, TaskOffBranch, TaskOutsideMerge,
 } from "../../../../shared/contracts/project-chat";
@@ -15,7 +15,8 @@ import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFinding
 import { isDocumentVisible } from "../visibility";
 import { COMMIT_BLOCKED_LABEL, COMMIT_HOLD_LABEL, isCommitFailure, isCommitHold } from "./commitBlocked";
 import { OFF_BRANCH_LABEL, blockedStepLabel } from "../../../../shared/task-branch.js";
-import { requestBridge } from "../transport/http";
+import { STATUS_READ_TIMEOUT_MS, requestBridge } from "../transport/http";
+import { openLiveStream } from "../transport/liveStreamSocket";
 import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
 import { HttpTransportError } from "../transport/types";
 
@@ -25,9 +26,10 @@ export const MAIN_SESSION = "main";
 const string = (value: unknown): value is string => typeof value === "string";
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
-const image = (value: unknown): value is ProjectChatAttachment =>
+/** An image whole, as every Bridge sends it to a page that did not ask otherwise, or by reference. */
+const image = (value: unknown): value is ProjectChatShownImage =>
   object(value) && string(value.name) && string(value.mediaType) && value.mediaType.startsWith("image/") &&
-  string(value.base64);
+  (string(value.base64) || (string(value.id) && string(value.url) && typeof value.bytes === "number"));
 const fileRef = (value: unknown): value is ProjectChatFileRef =>
   object(value) && string(value.name) && string(value.mediaType);
 const message = (value: unknown): value is ProjectChatMessage =>
@@ -134,6 +136,36 @@ class InvalidChatStream extends Error {
   constructor() { super("Invalid chat stream"); }
 }
 
+/**
+ * Splits the stream into its lines as the chunks arrive. Only the new chunk is searched for a line end, and
+ * the unfinished line is kept as the pieces it came in and joined once, when it ends: joining and splitting
+ * everything received so far on every chunk made one long line (a whole conversation is one line) cost time
+ * in proportion to the square of its length.
+ */
+export class ChatLineReader {
+  private readonly decoder = new TextDecoder();
+  private pieces: string[] = [];
+
+  /** The lines completed by this chunk, in order. At the end of the stream what is left is the last line. */
+  read(chunk: Uint8Array | undefined, done: boolean): string[] {
+    const text = this.decoder.decode(chunk, { stream: !done });
+    const lines: string[] = [];
+    let from = 0;
+    for (let end = text.indexOf("\n"); end >= 0; end = text.indexOf("\n", from)) {
+      this.pieces.push(text.slice(from, end));
+      lines.push(this.pieces.length === 1 ? this.pieces[0]! : this.pieces.join(""));
+      this.pieces = [];
+      from = end + 1;
+    }
+    if (from < text.length) this.pieces.push(from ? text.slice(from) : text);
+    if (done) {
+      lines.push(this.pieces.join(""));
+      this.pieces = [];
+    }
+    return lines;
+  }
+}
+
 /** How long the chat reconnects quietly before it shows the "Chat disconnected" bar and its button. */
 export const RECONNECT_GRACE_MS = 15_000;
 
@@ -151,26 +183,23 @@ async function readChat(
   const query = new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session, planSteps: "1" });
   // Context readings are asked for by name: a page from before them must not be sent an event it rejects.
   query.set("context", "1");
+  // Images come by reference, each read once from its own address, where the stream sent every image again
+  // on each open. A Bridge from before references ignores this and sends them whole, which still draws.
+  query.set("images", "ref");
   // Reconnect asks the Bridge to start a failed chat's CLI again, not only to send the stream again.
   if (recover) query.set("recover", "1");
-  const response = await requestBridge(
-    `${meridianPath("/project-chat/stream")}?${query}`,
-    { signal, headers: { Accept: "application/x-ndjson" } },
-  );
+  const response = await openLiveStream(`${meridianPath("/project-chat/stream")}?${query}`, signal);
   if (!response.body) throw new Error("Missing chat stream");
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
-  const decoder = new TextDecoder();
-  let tail = "";
+  const lineReader = new ChatLineReader();
   let hasSnapshot = false;
   signal.addEventListener("abort", cancel);
   try {
     while (!signal.aborted) {
       const { done, value } = await reader.read();
       if (signal.aborted) return;
-      tail += decoder.decode(value, { stream: !done });
-      const lines = tail.split("\n");
-      tail = done ? "" : lines.pop()!;
+      const lines = lineReader.read(value, done);
       if (!done) beat(lines.some((line) => !line.trim()));
       const events: ProjectChatStreamEvent[] = [];
       try {
@@ -948,6 +977,8 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
       ...(review.state === "unworked" && recommendation?.reason ? { detail: recommendation.reason } : {}),
     };
     if (open) {
+      // The work is ready and its checks are not: the row says so in place of "approved".
+      if (action === "inspect_checks") return { kind: "pr", label: `PR #${open.number} · checks failed`, detail: recommendation?.reason };
       const head = latestReview?.headSha ?? latestReview?.commitSha;
       if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
         return { kind: "pr", label: `PR #${open.number} · approved · check PR`, review: "check" };
@@ -1011,10 +1042,11 @@ async function postSession(route: string, body: Record<string, unknown>, fallbac
   }
 }
 
-export async function listChatSessions(project: string, signal?: AbortSignal): Promise<ChatSessionSummary[]> {
+export async function listChatSessions(project: string, signal?: AbortSignal, options: { timeoutMs?: number } = {}): Promise<ChatSessionSummary[]> {
   const response = await requestBridge(
     `${meridianPath("/project-chat/sessions")}?${new URLSearchParams({ project })}`,
     signal ? { signal } : {},
+    options,
   );
   const body: unknown = await response.json();
   if (!object(body) || !Array.isArray(body.sessions) || !body.sessions.every(sessionSummary)) {
@@ -1146,6 +1178,8 @@ export async function fetchPlanStep(project: string, session: string, stepIndex:
 export async function fetchEarlierSession(project: string, session: string, id: string, signal?: AbortSignal): Promise<ProjectChatMessage[]> {
   const fallback = "Couldn’t load this earlier session.";
   const query = new URLSearchParams(session === MAIN_SESSION ? { project, id } : { project, session, id });
+  // As on the stream: images by reference, read one by one as the session is shown.
+  query.set("images", "ref");
   let reply: unknown;
   try {
     const response = await requestBridge(`${meridianPath("/project-chat/earlier")}?${query}`, { ...(signal ? { signal } : {}) });
@@ -1180,6 +1214,7 @@ export async function fetchChatStatus(project: string, session?: string, signal?
   const response = await requestBridge(
     `${meridianPath("/project-chat/status")}?${params}`,
     signal ? { signal } : {},
+    { timeoutMs: STATUS_READ_TIMEOUT_MS },
   );
   const body: unknown = await response.json();
   if (!object(body) || !object(body.project)) throw new Error("Invalid status response");

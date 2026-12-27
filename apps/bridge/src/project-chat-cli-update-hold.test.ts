@@ -4,6 +4,7 @@
  * starting. The CLI is the fake one the other chat tests use.
  */
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -180,6 +181,37 @@ describe("ProjectChat while its CLI is held for an update", () => {
     expect(after.at(-1)).toMatchObject({ role: "assistant" });
     expect(t.savedTranscript().filter((message) => message.text === "the held message")).toHaveLength(1);
     expect(t.savedTranscript().some((message) => message.id === HOLD_NOTICE)).toBe(false);
+  });
+
+  it("serves a chat's images by reference while its CLI is held, before and after a message is sent into the hold", async () => {
+    const t = await taskWithStream();
+    const bytes = Buffer.alloc(1500, 6);
+    const id = createHash("sha256").update(bytes).digest("hex");
+    t.chat.send(t.project, "look", [{ name: "held.png", mediaType: "image/png", base64: bytes.toString("base64") }]);
+    await t.turnEnded(0);
+    t.registry.hold("claude", "updating");
+    t.registry.closeIdle("claude");
+    await eventually(() => t.registry.open("claude") === 0, "the idle CLI to end");
+
+    const opened = async () => {
+      const chunks: string[] = [];
+      await t.chat.stream(t.project, streamRes(chunks) as never, { imageRefs: true });
+      const snapshot = JSON.parse(chunks.join("").split("\n")[0]!) as Extract<ProjectChatEvent, { type: "snapshot" }>;
+      return snapshot.messages.flatMap((message) => message.images ?? []);
+    };
+    const reference = { name: "held.png", mediaType: "image/png", bytes: 1500, id, url: `/project-chat/image?project=alpha&session=${t.created.id}&id=${id}` };
+    expect(await opened()).toEqual([reference]);
+    expect(t.chat.image("alpha", t.created.id, id)?.bytes.equals(bytes)).toBe(true);
+
+    const from = t.events().length;
+    t.chat.send(t.project, "the held message", []);
+    await eventually(() => t.registry.waitingStarts("claude") === 1, "the turn to wait");
+    expect(await opened()).toEqual([reference]);
+    expect(t.chat.image("alpha", t.created.id, id)?.bytes.equals(bytes)).toBe(true);
+
+    t.registry.release("claude");
+    await t.turnEnded(from);
+    expect(t.chat.image("alpha", t.created.id, id)?.bytes.equals(bytes)).toBe(true);
   });
 
   it("never cuts off a running reply, and holds the turn that follows it on the same live CLI", async () => {

@@ -7,6 +7,7 @@ import {
   writeDismissedFreeBytes,
 } from "./diskWarningDismissal";
 import { createSequencedTick, startVisiblePoll } from "./mc/visiblePoll";
+import { PERIODIC_READ_TIMEOUT_MS } from "./transport/http";
 import { openSettings } from "./settings/settingsStore";
 import {
   formatDiskBytes,
@@ -67,7 +68,7 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
 
   const fetchDrive = useCallback(async () => {
     try {
-      const next = await getTaskDisk({ ...clientOptions, driveOnly: true });
+      const next = await getTaskDisk({ ...clientOptions, driveOnly: true, timeoutMs: PERIODIC_READ_TIMEOUT_MS });
       setData(next);
       return next;
     } catch {
@@ -79,7 +80,7 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
   useEffect(() => {
     const sequencer = createSequencedTick(async (isLatest) => {
       try {
-        const next = await getTaskDisk({ ...clientOptions, driveOnly: true });
+        const next = await getTaskDisk({ ...clientOptions, driveOnly: true, timeoutMs: PERIODIC_READ_TIMEOUT_MS });
         if (isLatest()) {
           setData(next);
         }
