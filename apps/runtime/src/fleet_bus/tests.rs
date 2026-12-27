@@ -40,6 +40,27 @@ fn opencode_models_is_not_a_get_route() {
     assert_eq!(status, 400);
     assert_eq!(json_body(&body), json!({ "error": "unknown route" }));
 }
+
+#[cfg(windows)]
+#[test]
+fn host_processes_lists_this_runtime_on_get_only() {
+    let sup = PtySupervisor::default();
+    let (status, body, _) = route(&Method::POST, "/host/processes", "", &sup);
+    assert_eq!(status, 400);
+    assert_eq!(json_body(&body), json!({ "error": "unknown route" }));
+
+    let (status, body, effect) = route(&Method::GET, "/host/processes", "", &sup);
+    assert_eq!(status, 200);
+    assert_eq!(effect, Effect::None);
+    let parsed = json_body(&body);
+    let list = parsed.get("processes").and_then(Value::as_array).expect("processes array");
+    let me = list
+        .iter()
+        .find(|row| row.get("pid").and_then(Value::as_u64) == Some(u64::from(std::process::id())))
+        .expect("this process is in /host/processes");
+    assert!(me.get("name").and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
+    assert!(me.get("executablePath").and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
+}
 #[test]
 fn wildcard_address_is_not_an_allowed_browser_origin() {
     let origin = "http://0.0.0.0:8750";

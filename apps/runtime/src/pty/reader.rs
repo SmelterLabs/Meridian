@@ -49,11 +49,24 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
         generation_id,
         writer,
     } = *ctx;
-    let mut buf = [0u8; 65536];
+    let mut buf = [0u8; READ_CHUNK_BYTES];
+    let mut window = AckWindow::default();
     // A query can arrive split across reads. The parser keeps only a short prefix.
     let mut startup_queries = StartupQueryParser::default();
     loop {
-        match reader.read(&mut buf) {
+        // With a viewer attached, a read is no larger than what is left of the
+        // window (and never tiny), so output in flight to the viewer stays near
+        // one window. On a slow link everything in flight is ahead of the next
+        // key echo.
+        let room = if sink.should_wait_for_ack(id) {
+            let unacked = output_bytes
+                .load(Ordering::Relaxed)
+                .saturating_sub(highest_acked.load(Ordering::Acquire));
+            (ACK_WINDOW_BYTES.saturating_sub(unacked) as usize).clamp(MIN_READ_BYTES, READ_CHUNK_BYTES)
+        } else {
+            READ_CHUNK_BYTES
+        };
+        match reader.read(&mut buf[..room]) {
             Ok(0) | Err(_) => {
                 eprintln!("[pty] exit id={id}");
                 return ReaderStop::Eof;
@@ -67,7 +80,7 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
                 }
                 let end = {
                     let mut rolling = buffer.lock().unwrap_or_else(|p| p.into_inner());
-                    push_capped(&mut rolling, &buf[..n], 262_144);
+                    push_capped(&mut rolling, &buf[..n], REPLAY_RING_BYTES);
                     output_bytes.fetch_add(n as u64, Ordering::Relaxed) + n as u64
                 };
                 last_output_ms.store(now_ms(), Ordering::Relaxed);
@@ -85,14 +98,17 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
                         write_startup_replies(writer, &queries);
                     }
                 }
-                if sink.should_wait_for_ack(id) && highest_acked.load(Ordering::Acquire) < end {
+                // Sliding window: read on until the viewer is a bounded amount
+                // behind, then wait for it. The viewer acks after it has drawn.
+                let target = window.push(end, highest_acked.load(Ordering::Acquire));
+                if sink.should_wait_for_ack(id) && highest_acked.load(Ordering::Acquire) < target {
                     while ack_rx.try_recv().is_ok() {}
-                    if highest_acked.load(Ordering::Acquire) < end
+                    if highest_acked.load(Ordering::Acquire) < target
                         && !wait_for_output_ack(
                             id,
                             sink,
                             highest_acked,
-                            end,
+                            target,
                             ack_rx,
                             ack_wait_max,
                             drain_requested,
@@ -103,6 +119,34 @@ pub(super) fn read_pty_output<R: Read + ?Sized>(
                 }
             }
         }
+    }
+}
+
+/// Unacked output of one reader. `push` records a chunk and returns the cursor
+/// the viewer must have acked before the next read: the chunk's end less
+/// `ACK_WINDOW_BYTES`, or the end of the chunk `ACK_WINDOW_FRAMES` back,
+/// whichever is later.
+#[derive(Default)]
+pub(super) struct AckWindow {
+    /// End cursors of chunks the viewer has not acked, oldest first.
+    pub(super) unacked: std::collections::VecDeque<u64>,
+}
+
+impl AckWindow {
+    pub(super) fn push(&mut self, end: u64, acked: u64) -> u64 {
+        while self.unacked.front().is_some_and(|chunk_end| *chunk_end <= acked) {
+            self.unacked.pop_front();
+        }
+        self.unacked.push_back(end);
+        let mut target = end.saturating_sub(ACK_WINDOW_BYTES);
+        // A viewer that never acks leaves the wait on its timeout, so the
+        // queue is trimmed here and never grows past the frame bound.
+        while self.unacked.len() > ACK_WINDOW_FRAMES {
+            if let Some(oldest) = self.unacked.pop_front() {
+                target = target.max(oldest);
+            }
+        }
+        target
     }
 }
 
@@ -412,7 +456,7 @@ impl PtySupervisor {
         let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(s) = sessions.get(id) {
             if let Ok(mut buf) = s.buffer.lock() {
-                push_capped(&mut buf, data, 262_144);
+                push_capped(&mut buf, data, REPLAY_RING_BYTES);
                 s.output_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
             }
         }
@@ -441,6 +485,8 @@ impl PtySupervisor {
             let last = session.lifecycle.highest_acked_cursor.load(Ordering::Relaxed);
             if end > last {
                 session.lifecycle.highest_acked_cursor.store(end, Ordering::Relaxed);
+                // An ack short of the newest byte can still reopen the window.
+                let _ = session.ack_tx.try_send(());
             }
             return false;
         }

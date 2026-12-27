@@ -15,6 +15,28 @@ use super::close::CloseAttempt;
 /// The timeout preserves rendered-tile backpressure while degrading tile-less sessions to
 /// throttled streaming instead of deadlocking them after their first output chunk.
 pub(super) const ACK_WAIT_MAX: Duration = Duration::from_millis(500);
+/// Retained output per session. Replay after a reload, and a lagging viewer's
+/// catch-up, are served from this ring.
+pub(super) const REPLAY_RING_BYTES: usize = 262_144;
+/// Largest single PTY read.
+pub(super) const READ_CHUNK_BYTES: usize = 65_536;
+/// Flow control is a sliding window: the reader keeps reading until the viewer
+/// is this many bytes behind, then waits for an ack. A window of one chunk
+/// (stop-and-wait) tied a program's output to the viewer's screen refresh.
+/// It is the viewer's 64 KiB write batch: the reader stops only once more than
+/// that is unacked, so a viewer whose frame timer is not running (a hidden
+/// tab) has a full batch, writes it at once and acks. It is no larger, because
+/// on a slow link the whole window is in flight ahead of the next key echo.
+pub(super) const ACK_WINDOW_BYTES: u64 = 65_536;
+/// Smallest read when the window is nearly full. It is also what a viewer that
+/// stopped acking lets through per `ACK_WAIT_MAX`.
+pub(super) const MIN_READ_BYTES: usize = 16_384;
+/// The window also ends at this many unacked chunks, so a run of tiny reads
+/// stays well inside a viewer's 1,024-frame broadcast queue.
+pub(super) const ACK_WINDOW_FRAMES: usize = 768;
+// A viewer at the edge of the window, plus the read that follows, must still
+// be inside the ring: that is what lets a lagging viewer catch up losslessly.
+const _: () = assert!(ACK_WINDOW_BYTES as usize + READ_CHUNK_BYTES < REPLAY_RING_BYTES);
 /// Bound on a reader that never reaches EOF after the child exits (Windows
 /// ConPTY often does not). This is not an ack timeout. The reader leaves its
 /// ack wait when drain is requested, so bytes it can still read are emitted

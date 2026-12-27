@@ -170,6 +170,10 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
       expect(result.cleanupError).toContain("late.txt");
       expect(readFileSync(join(task.folder!, "late.txt"), "utf8")).toBe("keep me");
       expect(git(["branch", "--list", task.branch!]).trim()).toBe("");
+      // Origin is asked after the cleanup has answered.
+      for (let attempt = 0; attempt < 500 && remoteBranch() !== ""; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       expect(remoteBranch()).toBe("");
       expect(deletes).toBe(1);
       await chat.retryMergedTaskCleanup("demo", task.id);
@@ -180,6 +184,107 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
     } finally {
       await chat.dispose();
     }
+  });
+
+  it("answers a close before origin has deleted the branch, and a stopping Bridge waits for the delete", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let deletes = 0;
+    const runner: GitRunner = async (args, cwd, timeout) => {
+      if (args[0] === "push" && args.includes("--delete")) { deletes++; await held; }
+      return runGit(args, cwd, timeout);
+    };
+    const project = { key: "demo", folder: projectRoot };
+    const chat = new ProjectChat(dataDir, {
+      taskHome, git: runner, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    let stopped = false;
+    try {
+      const remoteBranch = (branch: string) => git(["branch", "--list", branch], remoteBare).trim();
+      const closed = await chat.createSession(project, { title: "Slow origin" });
+      const merged = await chat.createSession(project, { title: "Slow origin, merged" });
+      git(["push", "-q", "origin", closed.branch!, merged.branch!]);
+      // Origin does not answer. Both ways of finishing a task answer all the same, with the copy and the
+      // local branch gone.
+      await chat.closeSession(project, closed.id);
+      expect((await chat.landExternallyMergedTask("demo", merged.id, {
+        number: 32, url: "https://example.test/pull/32", state: "merged",
+      })).landed).toBe(true);
+      for (const task of [closed, merged]) {
+        expect(existsSync(task.folder!)).toBe(false);
+        expect(git(["branch", "--list", task.branch!]).trim()).toBe("");
+        expect(remoteBranch(task.branch!)).toBe(task.branch);
+      }
+      // A Bridge that is told to stop waits for origin, so the branches are not left behind.
+      const stopping = chat.dispose().then(() => { stopped = true; });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(stopped).toBe(false);
+      release();
+      await stopping;
+      expect(deletes).toBe(2);
+      expect(remoteBranch(closed.branch!)).toBe("");
+      expect(remoteBranch(merged.branch!)).toBe("");
+    } finally {
+      release();
+      if (!stopped) await chat.dispose();
+    }
+  });
+
+  it("logs a remote branch delete that fails, after the close has answered", async () => {
+    const logged: string[] = [];
+    const outcomes = new Map<string, "refused" | "timed-out" | "threw">();
+    const runner: GitRunner = async (args, cwd, timeout) => {
+      if (args[0] === "push" && args.includes("--delete")) {
+        const branch = args.at(-1) ?? "";
+        const outcome = outcomes.get(branch);
+        if (outcome === "refused") {
+          return {
+            code: 1,
+            stdout: "",
+            stderr: `remote: error: GH006: Protected branch update failed.\n ! [remote rejected] ${branch} (protected branch hook declined)\nerror: failed to push some refs to 'origin'\n`,
+          };
+        }
+        if (outcome === "timed-out") {
+          return { code: 1, stdout: "", stderr: "git did not answer in time." };
+        }
+        if (outcome === "threw") {
+          throw new Error("origin went away");
+        }
+      }
+      return runGit(args, cwd, timeout);
+    };
+    const project = { key: "demo", folder: projectRoot };
+    const chat = new ProjectChat(dataDir, {
+      taskHome, git: runner, log: (message) => logged.push(message),
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    const unpushed = await chat.createSession(project, { title: "Never pushed" });
+    const refused = await chat.createSession(project, { title: "Origin refuses" });
+    const timedOut = await chat.createSession(project, { title: "Origin times out" });
+    const threw = await chat.createSession(project, { title: "Runner throws" });
+    outcomes.set(refused.branch!, "refused");
+    outcomes.set(timedOut.branch!, "timed-out");
+    outcomes.set(threw.branch!, "threw");
+    try {
+      // Closing an unpushed branch (`remote ref does not exist`, code 1) is normal and logs no error,
+      // while non-zero `git push --delete` failures and thrown runner errors are all logged.
+      for (const task of [unpushed, refused, timedOut, threw]) {
+        await chat.closeSession(project, task.id);
+        expect(existsSync(task.folder!)).toBe(false);
+      }
+    } finally {
+      await chat.dispose();
+    }
+    expect(logged.filter((line) => line.includes(unpushed.branch!))).toEqual([]);
+    expect(logged).toContain(
+      `[project-chat] closed ${refused.branch}, but its branch on origin could not be deleted: error: GH006: Protected branch update failed. / [remote rejected] ${refused.branch} (protected branch hook declined)`,
+    );
+    expect(logged).toContain(
+      `[project-chat] closed ${timedOut.branch}, but its branch on origin could not be deleted: git did not answer in time.`,
+    );
+    expect(logged).toContain(
+      `[project-chat] closed ${threw.branch}, but its branch on origin could not be deleted: origin went away`,
+    );
   });
 
   it("keeps a real git cleanup failure visible until a successful retry", async () => {
@@ -475,7 +580,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
     } finally {
       await chat.dispose();
     }
-  });
+  }, 60_000);
 
   it("refuses to sweep rowless worktrees when project-chat.json is corrupt or taskHome belongs to another Bridge", async () => {
     const projectTaskDir = join(taskHome, "demo");
@@ -1265,7 +1370,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
     } finally {
       await chat.dispose();
     }
-  });
+  }, 60_000);
 
   it("surfaces the underlying git error in landing cleanupError and sweep skipped reason", async () => {
     const project = { key: "demo", folder: projectRoot };

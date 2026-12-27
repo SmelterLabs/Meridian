@@ -268,10 +268,11 @@ describe("a task's copy that changes while its review runs", () => {
 
       // Polled while the review is still running on the older commit, the clean sync neither carries it
       // forward nor stamps cleanMergeVerified onto the unfinished run.
+      await s.runner.prepareSession("shop", s.task.id, synced);
       const whileRunning = await s.runner.snapshot("shop", s.task.id);
       expect(whileRunning).toMatchObject({ headSha: synced, stale: true, comparisonConfirmed: false });
       expect(whileRunning.syncedWithBase).toBeUndefined();
-      expect(whileRunning.latest?.status).toBe("running");
+      expect(whileRunning.latest).toMatchObject({ status: "running", commitSha: reviewed });
       expect(whileRunning.latest?.cleanMergeVerified).toBeUndefined();
 
       const { run, snapshot } = await s.finishReview("approve");

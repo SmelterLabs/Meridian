@@ -460,7 +460,7 @@ request conflicted shows the conflict notice again.
 Called with the merged PR record (from Ship & Merge, a chat-driven merge seen at turn end, Merge PR, or
 the sweeper). Stops the task's preview (reason `merge`), then writes `pr.state = merged` with `mergedAt` and `mergeCommitSha` (falling back to the fast-forwarded
 HEAD SHA when available), then `closeSession(..., { landing: true })`
-(§8.3). After Git releases the copy and branch, cleanup attempts remote branch deletion. Landing
+(§8.3). After Git releases the copy and branch, cleanup starts remote branch deletion in the background (`deleteRemoteBranchSoon`, tracked for `dispose()`). Landing
 also tries a clean base-branch fast-forward and calls `onLanded` when the project HEAD moves
 (`pullProjectFolder`, shared with Undo ship). The one exception is the checkout this Bridge is served from:
 it is left on the running commit and the updater is asked to check, so the merge arrives as
@@ -576,7 +576,7 @@ Live tasks, in order:
 2. Close the driver and wait for every child this chat ever spawned (`exits`), up to 20 s, else 409.
 3. Checks (`check`), repeated before every removal retry:
    * folder missing and task home missing → 409 (drive away is not "nothing to lose");
-   * process probe (`findProcessesInFolder`, 10 s, fail-closed on `unknown`), overridable on manual
+   * process probe (`findProcessesInFolder`, 10 s, fail-closed on `unknown`, asking the Runtime's native `GET /host/processes` first on Windows and falling back to PowerShell `Win32_Process`), overridable on manual
      close with `ignoreProcesses: true` (409 carries `processCheckBlocked: true`);
    * `checkSessionClose`: tracked or untracked changes always refuse; ignored entries refuse unless they
      are seeded files with their recorded SHA-256, folders of only such files, paths behind a still-linked
@@ -593,7 +593,7 @@ Live tasks, in order:
 6. `settleClosedFolder` asks git what is left: `worktree` → task restored (`closing` removed);
    `unknown` → mark stays, next read retries; `gone` → `forgetTask` (prune only if still registered,
    `branch -D`, verify, remove empty sibling folders not held by a task).
-7. Landing keeps the row (read-only); a normal close deletes the remote branch, the row, the transcript
+7. Once Git releases the worktree and local branch, starts `deleteRemoteBranch` in the background (`deleteRemoteBranchSoon`, tracked in `operations` so `dispose()` awaits it, logging any failure). Landing keeps the row (read-only); a normal close deletes the row, the transcript
    and the review file.
 
 ### 8.4 Settling interrupted state

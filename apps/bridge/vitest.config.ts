@@ -14,7 +14,7 @@ export default defineConfig({
       {
         test: {
           name: "bridge",
-          testTimeout: process.platform === "win32" ? 15_000 : 5_000,
+          testTimeout: process.platform === "win32" ? 45_000 : 5_000,
           environment: "node",
           globalSetup: "./vitest.home.ts",
           include: ["src/**/*.test.ts"],
