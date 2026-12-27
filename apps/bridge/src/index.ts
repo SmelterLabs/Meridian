@@ -6,6 +6,7 @@ import { loadDaemonToken } from "./auth.js";
 import { ClaudeModelsLoader } from "./claude-models.js";
 import { CodexModelsLoader } from "./codex-models.js";
 import { loadConfig } from "./config.js";
+import { takeLauncherStart } from "./launcher-restart.js";
 import { LocalModelCatalog, localInventoryModels } from "./local-models/catalog.js";
 import { LocalModelsService } from "./local-models/service.js";
 import { createModelFleet, type ModelFleet } from "./model-fleet.js";
@@ -39,6 +40,8 @@ const runGit: RegistryRouteDeps["git"] = async (args, cwd) => {
 };
 
 async function main(): Promise<void> {
+  // Read before anything is started, so no child process inherits what the launcher said to this one.
+  const launcherStart = takeLauncherStart();
   const config = loadConfig();
   const token = await loadDaemonToken(config.tokenFile);
 
@@ -167,6 +170,11 @@ async function main(): Promise<void> {
     clockSettings,
     ...(registryPath ? { registryPath } : {}),
     termhostOrigin,
+    launcherStart,
+    exitForRestart: (code) => {
+      console.log(`[bridge] closed for a restart, exiting with code ${code} for the launcher`);
+      process.exit(code);
+    },
   });
 
   await new Promise<void>((resolve, reject) => {

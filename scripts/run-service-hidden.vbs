@@ -29,6 +29,24 @@ If service <> "runtime" And service <> "bridge" Then WScript.Quit 2
 preferredNode = ""
 If WScript.Arguments.Count > 1 Then preferredNode = WScript.Arguments(1)
 
+' A Bridge that wants to be restarted (a new build is ready) exits with this code, and the loop at
+' the end starts it again at once. The Bridge only does that when it knows this launcher is running
+' and understands the code: MERIDIAN_LAUNCHER_RESTART names a file this launcher keeps open for as
+' long as it lives, which no other process can then open for writing. Without the variable, or once
+' the launcher is gone, the Bridge restarts through restart-service.ps1 instead.
+' The same value is in apps\bridge\src\launcher-restart.ts.
+Const RESTART_EXIT_CODE = 75
+Set processEnv = shell.Environment("PROCESS")
+restartLog = logDir & "\bridge-restart.log"
+If service = "bridge" Then
+  lockFile = logDir & "\bridge-launcher.lock"
+  On Error Resume Next
+  Set launcherLock = fso.OpenTextFile(lockFile, 8, True)
+  If Err.Number = 0 Then processEnv("MERIDIAN_LAUNCHER_RESTART") = lockFile
+  Err.Clear
+  On Error GoTo 0
+End If
+
 ' The node.exe that runs the Bridge: the one named on the command line while it exists, then the
 ' first node.exe on PATH. Empty when there is none.
 ' Node is installed in different folders on different computers (the installer, a version
@@ -76,6 +94,19 @@ Sub WriteLog(text)
   On Error GoTo 0
 End Sub
 
+' One line in the restart log, in the form restart-service.ps1 writes there.
+Sub WriteRestartLog(text)
+  stamp = Year(Now) & "-" & Right("0" & Month(Now), 2) & "-" & Right("0" & Day(Now), 2) & "T" & Right("0" & Hour(Now), 2) & ":" & Right("0" & Minute(Now), 2) & ":" & Right("0" & Second(Now), 2)
+  On Error Resume Next
+  Set note = fso.OpenTextFile(restartLog, 8, True)
+  If Err.Number = 0 Then
+    note.WriteLine "[" & stamp & "] " & text
+    note.Close
+  End If
+  Err.Clear
+  On Error GoTo 0
+End Sub
+
 ' Keep the service up. A crash, or the system refusing it memory, ends the process without
 ' ending this launcher, and the scheduled task has only a logon trigger: without this loop the
 ' service stays down until someone restarts it by hand. Stopping the scheduled task ends this
@@ -84,30 +115,58 @@ End Sub
 ' 5 min), so a start that cannot succeed (port taken, build missing) does not spin.
 ' Node is looked for again before every start, so installing or moving it is picked up without
 ' restarting this launcher; while there is none the wait grows the same way.
+' A Bridge that exits with RESTART_EXIT_CODE asked to be started again and is, with no wait. If the
+' start after that exits within a minute, the restart failed: that is written to the restart log,
+' and the usual growing wait applies. MERIDIAN_RESTART_ATTEMPT tells the Bridge which start of a
+' requested restart it is (0: none was requested), so the one that stays up can report the others.
+' A Bridge that asks again within two seconds of starting is treated as any other exit, so a build
+' that only ever asks cannot spin.
 quickFailures = 0
+restartAttempt = 0
 Do
   started = Now
   command = ServiceCommand()
+  exitCode = -1
   If command = "" Then
     outcome = "Node.js (node.exe) was not found on PATH at " & Now & ", so the Bridge was not started"
   Else
+    If service = "bridge" Then processEnv("MERIDIAN_RESTART_ATTEMPT") = CStr(restartAttempt)
     exitCode = shell.Run(command, 0, True)
     outcome = service & " exited with code " & exitCode & " at " & Now
   End If
-  If DateDiff("s", started, Now) < 60 Then
-    quickFailures = quickFailures + 1
-  Else
+  ranFor = DateDiff("s", started, Now)
+  If service = "bridge" And exitCode = RESTART_EXIT_CODE And ranFor >= 2 Then
     quickFailures = 0
-  End If
-  delay = 5
-  For i = 2 To quickFailures
-    If delay < 300 Then delay = delay * 2
-  Next
-  If delay > 300 Then delay = 300
-  If command = "" Then
-    WriteLog outcome & "; looking again in " & delay & " s"
+    restartAttempt = 1
+    WriteLog outcome & ": restart requested; starting it again now"
   Else
-    WriteLog outcome & "; starting it again in " & delay & " s"
+    If ranFor < 60 Then
+      quickFailures = quickFailures + 1
+    Else
+      quickFailures = 0
+    End If
+    delay = 5
+    For i = 2 To quickFailures
+      If delay < 300 Then delay = delay * 2
+    Next
+    If delay > 300 Then delay = 300
+    If restartAttempt > 0 Then
+      If ranFor < 60 Then
+        If command = "" Then
+          WriteRestartLog "Bridge restart failed: Node.js (node.exe) was not found on PATH (start " & restartAttempt & "). Looking again in " & delay & " s."
+        Else
+          WriteRestartLog "Bridge restart failed: the new build exited with code " & exitCode & " after " & ranFor & " s (start " & restartAttempt & "). Starting it again in " & delay & " s. Its output is in " & logFile & "."
+        End If
+        restartAttempt = restartAttempt + 1
+      Else
+        restartAttempt = 0
+      End If
+    End If
+    If command = "" Then
+      WriteLog outcome & "; looking again in " & delay & " s"
+    Else
+      WriteLog outcome & "; starting it again in " & delay & " s"
+    End If
+    WScript.Sleep delay * 1000
   End If
-  WScript.Sleep delay * 1000
 Loop

@@ -3,7 +3,12 @@
 Runs the real run-service-hidden.vbs from a throwaway copy of the repository layout, with a
 stand-in Bridge that writes down which node.exe ran it. Nothing here touches the real services:
 the copy has its own folder, its own log folder and no ports.
+
+The second half covers the restart a Bridge asks for by exiting with the launcher's restart code:
+started again at once, a start that fails afterwards written to the restart log and retried on the
+usual wait, and the lock file by which a Bridge can tell its launcher is still running.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -119,6 +124,166 @@ class LauncherFindsNodeTest(unittest.TestCase):
                          ["ran=True", "found=1", "other=0", "left=0"], out)
         with open(self.marker, encoding="utf-8") as handle:
             self.assertTrue(same_file(handle.read(), NODE))
+
+
+# A stand-in Bridge that writes down each start (what the launcher told it, and whether the launcher's
+# lock file refuses it write access), then does what its turn in MERIDIAN_TEST_PLAN says.
+PLANNED_BRIDGE = r"""
+const fs = require('node:fs');
+const dir = process.env.MERIDIAN_TEST_DIR;
+const runs = dir + '/runs.jsonl';
+const n = fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8').split('\n').filter(Boolean).length : 0;
+const plan = (process.env.MERIDIAN_TEST_PLAN || 'stay').split(',');
+const step = plan[Math.min(n, plan.length - 1)];
+const lock = process.env.MERIDIAN_LAUNCHER_RESTART || '';
+let refused = null;
+if (lock) { try { fs.closeSync(fs.openSync(lock, 'r+')); refused = false; } catch (e) { refused = e.code; } }
+fs.appendFileSync(runs, JSON.stringify({ pid: process.pid, step, started: Date.now(), lock, refused,
+  attempt: process.env.MERIDIAN_RESTART_ATTEMPT === undefined ? null : process.env.MERIDIAN_RESTART_ATTEMPT }) + '\n');
+const leave = (code) => { fs.appendFileSync(dir + '/exits.jsonl', JSON.stringify({ at: Date.now(), code }) + '\n'); process.exit(code); };
+if (step === 'restart') setTimeout(() => leave(75), 2500);
+else if (step === 'quick-restart') leave(75);
+else if (step === 'crash') leave(3);
+else setInterval(() => {}, 1000);
+"""
+
+
+@unittest.skipUnless(os.name == "nt" and CSCRIPT and NODE, "needs Windows Script Host and Node.js")
+class LauncherRestartTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="meridian-launcher-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        os.makedirs(os.path.join(self.root, "scripts"))
+        os.makedirs(os.path.join(self.root, "apps", "bridge", "dist"))
+        os.makedirs(os.path.join(self.root, "local"))
+        shutil.copy(LAUNCHER, os.path.join(self.root, "scripts"))
+        with open(os.path.join(self.root, "apps", "bridge", "dist", "index.js"), "w", encoding="utf-8") as handle:
+            handle.write(PLANNED_BRIDGE)
+        logs = os.path.join(self.root, "local", "com.smelterlabs.meridian")
+        self.log = os.path.join(logs, "bridge.log")
+        self.restart_log = os.path.join(logs, "bridge-restart.log")
+        self.lock = os.path.join(logs, "bridge-launcher.lock")
+        # Registered first, so it runs last: the stand-ins are stopped after their launchers.
+        self.addCleanup(self.stop_stand_ins)
+
+    def stop_stand_ins(self):
+        for run in self.runs():
+            subprocess.run(["taskkill", "/F", "/PID", str(run["pid"])], capture_output=True)
+
+    def read_lines(self, name):
+        path = os.path.join(self.root, name)
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle.read().splitlines() if line.strip()]
+
+    def runs(self):
+        return self.read_lines("runs.jsonl")
+
+    def exits(self):
+        return self.read_lines("exits.jsonl")
+
+    def text(self, path):
+        if not os.path.exists(path):
+            return ""
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+
+    def launch(self, plan):
+        env = dict(os.environ)
+        env.update({
+            "PATH": os.pathsep.join([os.path.dirname(NODE), SYSTEM32]),
+            "LOCALAPPDATA": os.path.join(self.root, "local"),
+            "MERIDIAN_TEST_DIR": self.root,
+            "MERIDIAN_TEST_PLAN": plan,
+        })
+        # A launcher started from a Bridge's own shell must not hand the outer launcher's word on.
+        env.pop("MERIDIAN_LAUNCHER_RESTART", None)
+        env.pop("MERIDIAN_RESTART_ATTEMPT", None)
+        proc = subprocess.Popen(
+            [CSCRIPT, "//B", "//Nologo", os.path.join(self.root, "scripts", "run-service-hidden.vbs"), "bridge"],
+            env=env, cwd=self.root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.wait, 10)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def wait_for_runs(self, count, seconds=60):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            runs = self.runs()
+            if len(runs) >= count:
+                return runs
+            time.sleep(0.1)
+        self.fail(f"only {len(self.runs())} of {count} starts within {seconds} s\n{self.text(self.log)}")
+
+    def test_the_restart_code_starts_the_bridge_again_at_once(self):
+        self.launch("restart,stay")
+        runs = self.wait_for_runs(2)
+        gap = (runs[1]["started"] - self.exits()[0]["at"]) / 1000
+        # Any other exit waits 5 s first.
+        self.assertLess(gap, 4, self.text(self.log))
+        self.assertIn("exited with code 75", self.text(self.log))
+        self.assertIn("restart requested; starting it again now", self.text(self.log))
+        self.assertEqual([run["attempt"] for run in runs], ["0", "1"])
+        self.assertNotIn("failed", self.text(self.restart_log))
+        time.sleep(1)
+        self.assertEqual(len(self.runs()), 2, "exactly one Bridge was started for the restart")
+
+    def test_a_new_build_that_cannot_start_is_reported_and_retried_on_the_usual_wait(self):
+        self.launch("restart,crash,stay")
+        runs = self.wait_for_runs(3)
+        exits = self.exits()
+        self.assertEqual([item["code"] for item in exits], [75, 3])
+        self.assertLess((runs[1]["started"] - exits[0]["at"]) / 1000, 4)
+        # The failed start is followed by the launcher's first wait, not by an immediate start.
+        self.assertGreaterEqual((runs[2]["started"] - exits[1]["at"]) / 1000, 4.5)
+        restart_log = self.text(self.restart_log)
+        self.assertRegex(restart_log, r"^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\] Bridge restart failed: the new build exited with code 3 after \d+ s \(start 1\)\. Starting it again in 5 s\.")
+        self.assertIn("bridge.log", restart_log)
+        self.assertEqual(restart_log.count("Bridge restart failed"), 1)
+        # The start that stays up is told it is the second of this restart, so it can report the first.
+        self.assertEqual([run["attempt"] for run in runs], ["0", "1", "2"])
+        self.assertIn("exited with code 3", self.text(self.log))
+        self.assertIn("starting it again in 5 s", self.text(self.log))
+
+    def test_a_bridge_that_asks_again_as_it_starts_waits_like_any_other_exit(self):
+        self.launch("quick-restart,stay")
+        runs = self.wait_for_runs(2)
+        self.assertGreaterEqual((runs[1]["started"] - self.exits()[0]["at"]) / 1000, 4.5)
+        self.assertIn("exited with code 75", self.text(self.log))
+        self.assertIn("starting it again in 5 s", self.text(self.log))
+        self.assertNotIn("restart requested", self.text(self.log))
+        self.assertEqual(runs[1]["attempt"], "0")
+
+    def test_the_bridge_can_tell_its_launcher_is_running_and_when_it_is_gone(self):
+        launcher = self.launch("stay")
+        run = self.wait_for_runs(1)[0]
+        self.assertTrue(same_file(run["lock"], self.lock))
+        # While the launcher lives nothing else may open its lock file for writing.
+        self.assertIn(run["refused"], ("EBUSY", "EPERM", "EACCES"))
+        with self.assertRaises(OSError):
+            open(self.lock, "r+").close()
+        # Ending the launcher alone leaves the Bridge running, and the lock file opens.
+        launcher.kill()
+        launcher.wait(10)
+        deadline = time.time() + 10
+        while True:
+            try:
+                open(self.lock, "r+").close()
+                break
+            except OSError:
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.1)
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_a_second_launcher_does_not_tell_its_bridge_it_restarts_on_exit(self):
+        self.launch("stay")
+        first = self.wait_for_runs(1)[0]
+        self.launch("stay")
+        second = self.wait_for_runs(2)[1]
+        self.assertTrue(first["lock"])
+        self.assertEqual(second["lock"], "")
 
 
 if __name__ == "__main__":

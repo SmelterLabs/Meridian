@@ -116,6 +116,13 @@
   font-size: 12px;
 }
 
+/* A notice written to be read whole: it wraps instead of being cut short. */
+.deploy-banner-error-text--whole {
+  max-width: none;
+  overflow: visible;
+  white-space: normal;
+}
+
 .deploy-banner-btn {
   display: inline-flex;
   align-items: center;
