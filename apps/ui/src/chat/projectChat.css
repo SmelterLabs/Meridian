@@ -6568,8 +6568,25 @@ button.project-chat-plan-drawer-step:hover {
   flex-shrink: 0;
 }
 
+.plan-recovery {
+  overflow-wrap: anywhere;
+}
+
+.task-review-banner.plan-recovery {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.plan-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .plan-track-btn,
 .plan-track-step-retry {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 4px 10px;
   border: 1px solid var(--panel-border);
   border-radius: 6px;
@@ -6667,6 +6684,7 @@ button.plan-track-step-open:hover {
 }
 
 .plan-track-step-body {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -6686,6 +6704,7 @@ button.plan-track-step-open:hover {
 }
 
 .plan-track-step-error {
+  overflow-wrap: anywhere;
   color: var(--err);
   font-size: 11.5px;
 }

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TaskPlanRun, TaskPlanStep, TaskPlanStepLog } from "../../../../shared/contracts/project-chat";
 import {
-  fetchPlanStep, planParallelProgress, planProgressLabel, planProgressTitle, retryPlanStep, type ChatSessionSummary,
+  fetchPlanStep, planParallelProgress, planProgressLabel, planProgressTitle, type ChatSessionSummary,
 } from "./chatClient";
+import { usePlanActions } from "./PlanActions";
 import { providerName } from "./ChatModelPicker";
 import { MessageRow, ToolActivity, groupTranscript } from "./TranscriptView";
 
@@ -91,8 +92,8 @@ export function PlanStepInspector({
   const [fetched, setFetched] = useState<{ key: string; log: TaskPlanStepLog } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const actions = usePlanActions(projectKey, sessionId, plan, runningTurn || plan.state === "running", onPlanUpdated, stepIndex);
+  const busy = actions.busy === "retry" && actions.activeHere;
   const scroller = useRef<HTMLDivElement | null>(null);
 
   const stepKey = `${projectKey}\0${sessionId}\0${stepIndex}`;
@@ -112,7 +113,7 @@ export function PlanStepInspector({
     return () => controller.abort();
   }, [projectKey, sessionId, stepIndex, stepKey, status, commitSha, isDraft]);
 
-  useEffect(() => { setBriefOpen(null); setActionError(null); }, [stepKey]);
+  useEffect(() => { setBriefOpen(null); }, [stepKey]);
 
   const read = fetched?.key === stepKey && fetched.log.stepId === step?.id ? fetched.log : undefined;
   const live = liveLog && liveLog.stepId === step?.id ? liveLog : undefined;
@@ -142,21 +143,6 @@ export function PlanStepInspector({
   const error = status === "failed" ? (step.error ?? log?.error) : undefined;
   const showBrief = briefOpen ?? items.length === 0;
   const canAct = !readOnly && !isDraft && (status === "failed" || status === "done");
-  const actionLocked = busy || runningTurn || plan.state === "running";
-
-  async function rerun() {
-    if (actionLocked) return;
-    setBusy(true);
-    setActionError(null);
-    try {
-      onPlanUpdated?.(await retryPlanStep(projectKey, sessionId, stepIndex));
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Plan action failed.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const emptyText = isDraft || status === "pending" && !log?.attempt
     ? "This step has not run yet."
     : status === "skipped" && !log?.attempt
@@ -184,11 +170,11 @@ export function PlanStepInspector({
             <button
               type="button"
               className={`plan-track-btn${status === "failed" ? " is-primary" : ""}`}
-              disabled={actionLocked}
+              disabled={actions.disabled}
               title={status === "done"
                 ? "Run this finished step again on the plan’s branch"
                 : `Run this ${step.blocked ? "blocked" : "failed"} step again on the plan’s branch`}
-              onClick={() => void rerun()}
+              onClick={() => void actions.run("retry", stepIndex)}
             >
               {status === "failed" ? (busy ? "Retrying…" : "Retry step") : (busy ? "Starting…" : "Re-run step")}
             </button>
@@ -249,7 +235,7 @@ export function PlanStepInspector({
             <pre>{error}</pre>
           </div>
         )}
-        {actionError && <p className="plan-track-error" role="alert">{actionError}</p>}
+        {actions.error && <p className="plan-track-error" role="alert">{actions.error}</p>}
 
         <section className="plan-step-section">
           <button

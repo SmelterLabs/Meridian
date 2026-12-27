@@ -149,6 +149,7 @@ async function mountRail(opts: {
   snapshot?: TaskReviewSnapshot;
   models?: { id: string; label: string }[];
   onInsertComposerText?: (text: string, reviewId?: string) => void;
+  onPlanUpdated?: (updated: chatClient.ChatSessionSummary) => void;
   onShip?: () => Promise<void>;
   onRevertCompleted?: (result: ProjectChatPrRevertResponse) => void;
 }) {
@@ -182,6 +183,7 @@ async function mountRail(opts: {
       project={{ key: "proj", name: "Proj", folder: "/projects/proj" }}
       sessionId={task.id}
       task={task}
+      onPlanUpdated={opts.onPlanUpdated ?? (() => {})}
       models={models}
       signalKey={`signal-${signal}`}
       onInsertComposerText={opts.onInsertComposerText ?? (() => {})}
@@ -936,12 +938,62 @@ describe("an incomplete plan in the task rail", () => {
   };
   const sentence = "Plan incomplete (3/4): 1 step failed and is not finished on this branch — retry, mark done, or skip it before";
 
+  it.each([
+    ["failed", "Retry step", "retryPlanStep"],
+    ["failed", "Mark done", "markPlanStepDone"],
+    ["failed", "Skip step", "skipPlanStep"],
+    ["paused", "Resume", "startPlanRun"],
+    ["paused", "Skip step", "skipPlanStep"],
+    ["idle", "Start plan", "startPlanRun"],
+  ] as const)("runs %s recovery via %s from both cards", async (state, label, endpoint) => {
+    const plan = state === "failed" ? failedPlan : { state, currentStepIndex: 0, steps: [step(1, "Schema", "pending"), step(2, "Docs", "pending")] };
+    const task = makeTask({ plan });
+    const updated = makeTask({ running: true });
+    const onPlanUpdated = vi.fn();
+    const spy = vi.spyOn(chatClient, endpoint).mockResolvedValue(updated);
+    await mountRail({ task, onPlanUpdated });
+    expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn");
+    expect(findAll(container, n => n.getAttribute("data-recommended") === "true").map(n => n.textContent))
+      .toEqual([state === "failed" ? "Retry step" : state === "paused" ? "Resume" : "Start plan"]);
+    for (const id of ["pr-plan-incomplete", "review-plan-incomplete"]) {
+      await press(findOne(byTestId(container, id), n => n.tagName === "BUTTON" && n.textContent === label));
+      expect(spy).toHaveBeenCalledWith("proj", task.id);
+      expect(onPlanUpdated).toHaveBeenCalledWith(updated);
+    }
+    expect(onPlanUpdated).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["running", "merging"] as const)("locks both warnings while the task is %s", async (flag) => {
+    await mountRail({ task: makeTask({ plan: failedPlan, [flag]: true }) });
+    for (const id of ["pr-plan-incomplete", "review-plan-incomplete"]) {
+      const buttons = findAll(byTestId(container, id), n => n.tagName === "BUTTON");
+      expect(buttons).toHaveLength(3);
+      expect(buttons.every(n => n.disabled)).toBe(true);
+    }
+  });
+
+  it("shares the operation lock and inline error across both warnings", async () => {
+    let reject!: (err: Error) => void;
+    vi.spyOn(chatClient, "retryPlanStep").mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
+    await mountRail({ task: makeTask({ plan: failedPlan }) });
+    const pr = byTestId(container, "pr-plan-incomplete");
+    const review = byTestId(container, "review-plan-incomplete");
+    expect(pr.textContent).toContain("Cart page");
+    expect(pr.textContent).toContain("Merge conflict in cart.ts");
+    await press(findOne(review, n => n.textContent === "Retry step"));
+    expect(findOne(pr, n => n.textContent === "Retrying…").disabled).toBe(true);
+    expect(findOne(review, n => n.textContent === "Skip step").disabled).toBe(true);
+    await act(async () => reject(new Error("Step changed")));
+    expect(findOne(review, n => n.getAttribute("role") === "alert").textContent).toBe("Step changed");
+    expect(findOne(pr, n => n.textContent === "Retry step").disabled).toBe(false);
+  });
+
   it("names the missing step beside the pull request and review buttons", async () => {
     await mountRail({ task: makeTask({ plan: failedPlan }) });
     const callout = byTestId(container, "pr-plan-incomplete");
-    expect(callout.textContent).toBe(`!${sentence} merging.`);
+    expect(callout.textContent).toContain(`!${sentence} merging.`);
     expect(findAll(byTestId(container, "right-rail-section-pr"), (n) => n === callout)).toHaveLength(1);
-    expect(byTestId(container, "review-plan-incomplete").textContent).toBe(`${sentence} spending a review round on this branch.`);
+    expect(byTestId(container, "review-plan-incomplete").textContent).toContain(`${sentence} spending a review round on this branch.`);
     // The buttons stay usable: the warning asks, it does not lock.
     expect(byTestId(container, "pr-ship-btn").disabled).toBe(false);
     expect(byTestId(container, "review-run-btn").disabled).toBe(false);
@@ -989,8 +1041,9 @@ describe("an incomplete plan in the task rail", () => {
     };
     const rail = await mountRail({ task: makeTask({ plan: paused, pr }), status: makeStatus({ pr }) });
     expect(byTestId(container, "pr-plan-incomplete").textContent)
-      .toBe("!Plan incomplete (1/3): 2 steps have not run yet — run or skip them before merging.");
+      .toContain("!Plan incomplete (1/3): 2 steps have not run yet — run or skip them before merging.");
 
+    expect(byTestId(container, "pr-merge-btn").getAttribute("class")).toBe("project-chat-pill-btn");
     await press(byTestId(container, "pr-merge-btn"));
     expect(inDialog("meridian-confirm-title").textContent).toBe("Merge an incomplete plan?");
     expect(inDialog("meridian-confirm-path").textContent)
@@ -1061,9 +1114,9 @@ describe("an incomplete plan in the task rail", () => {
     for (const state of ["paused", "idle"] as const) {
       await rail.show({ task: makeTask({ plan: withState(state) }) });
       expect(byTestId(container, "pr-plan-incomplete").textContent)
-        .toBe("!Plan incomplete (1/3): 2 steps have not run yet — run or skip them before merging.");
+        .toContain("!Plan incomplete (1/3): 2 steps have not run yet — run or skip them before merging.");
       expect(byTestId(container, "review-plan-incomplete").textContent)
-        .toBe("Plan incomplete (1/3): 2 steps have not run yet — run or skip them before spending a review round on this branch.");
+        .toContain("Plan incomplete (1/3): 2 steps have not run yet — run or skip them before spending a review round on this branch.");
     }
   });
 
