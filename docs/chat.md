@@ -172,13 +172,23 @@ back before its own message showed. The rules:
   `Cache-Control: private, max-age=31536000, immutable` and an `ETag`: an id always names the same bytes, so
   the browser that asked may keep them for good and a reload reads nothing again. `private` is what stops a
   proxy or any cache shared between people from keeping a copy. Errors carry no cache header.
+* **A deleted conversation stops answering; a browser's copy does not go with it.** Closing a task or a
+  Project Chat tab deletes its conversation, and the route answers 404 for its images from then on (a
+  cleared chat's images answer only under their earlier session; a merged task keeps its conversation, so
+  its images keep answering while it is listed). A browser that already read a picture keeps its own copy
+  in its cache until that cache drops it or is cleared: nothing the Bridge does can remove it, and a page
+  can no longer be led to show it, because no listed conversation refers to it. This is deliberate. Asking
+  the browser to check each picture on every page load would not remove the copy either, and would add a
+  request per picture per load; clearing the site's whole cache on a close would throw away the app's own
+  files in that one browser and leave every other browser untouched.
 * **An image past the budget.** When the image budget (§3.1) drops an image, the page is sent a fresh
   snapshot without it, exactly as before, and the route answers 404 for its id from then on. A page that
   still holds the old reference shows "Image no longer kept" in the thumbnail's place.
 * **The page reads each image once.** [`chatImages.ts`](../apps/ui/src/chat/chatImages.ts) keeps what it
   has read by id for the life of the page (up to 64 MB, letting go only of pictures no open transcript
   shows), so a task opened again draws its pictures at once. A read that fails is tried twice more (after
-  1 s and 3 s); then the thumbnail's place says "Couldn’t load image" and a click tries again. The page that
+  1 s and 3 s); then the thumbnail's place says "Couldn’t load image" and a click tries again, which brings
+  back every copy of that picture on screen, since one id is one picture. The page that
   sends a file keeps its own copy under the same id, so it does not download its own photo (the browser's
   SHA-256 exists only on a secure page; elsewhere the photo is read back like any other).
 

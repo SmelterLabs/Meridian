@@ -24,6 +24,9 @@ type Kept = {
 };
 /** By image id, least recently used first. */
 const kept = new Map<string, Kept>();
+/** Thumbnails on screen, by the id they show: each is told the moment its picture's bytes are here, whoever
+ *  asked for them. One id is one picture, so "Try again" on one copy brings back every copy of it. */
+const watchers = new Map<string, Set<(src: string) => void>>();
 
 /** The Bridge no longer holds the image (it left the conversation's image budget): asking again cannot help. */
 export class ImageGoneError extends Error {
@@ -55,6 +58,7 @@ function keep(id: string, blob: Blob): string {
     entry.src = URL.createObjectURL(blob);
     entry.bytes = blob.size;
     letGoOfUnused();
+    for (const tell of watchers.get(id) ?? []) tell(entry.src);
   }
   return entry.src;
 }
@@ -127,12 +131,17 @@ export function useChatImage(image: ProjectChatImageRef): ChatImageView {
     let live = true;
     const entry = touch(image.id);
     entry.users++;
+    const arrived = (src: string) => { if (live) setResult({ id: image.id, src }); };
+    const watching = watchers.get(image.id) ?? new Set();
+    watchers.set(image.id, watching.add(arrived));
     loadChatImage(image).then(
       (src) => { if (live) setResult({ id: image.id, src }); },
       (failure) => { if (live) setResult({ id: image.id, failed: failure instanceof ImageGoneError ? "gone" : "failed" }); },
     );
     return () => {
       live = false;
+      watching.delete(arrived);
+      if (watching.size === 0 && watchers.get(image.id) === watching) watchers.delete(image.id);
       entry.users--;
       if (!entry.src && !entry.loading && entry.users === 0 && kept.get(image.id) === entry) kept.delete(image.id);
     };
@@ -153,4 +162,5 @@ export function useChatImage(image: ProjectChatImageRef): ChatImageView {
 export function resetChatImages(): void {
   for (const entry of kept.values()) if (entry.src) URL.revokeObjectURL(entry.src);
   kept.clear();
+  watchers.clear();
 }

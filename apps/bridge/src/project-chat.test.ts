@@ -5494,7 +5494,52 @@ describe("images by reference", () => {
     expect((await readImage(`/project-chat/image?project=alpha&id=${shot.id}`)).status).toBe(404);
     expect((await readImage(`/project-chat/image?project=alpha&session=${session.id.replace(/.$/, "x")}&id=${shot.id}`)).status).toBe(404);
     expect((await post("session/close", { session: session.id })).status).toBe(200);
+    // Closing the task deletes its conversation, and from then on the address answers nothing.
+    const closed = await readImage(url);
+    expect(closed.status).toBe(404);
+    expect(closed.headers.get("cache-control")).toBeNull();
   }, 15000);
+
+  it("refuses every request the conversation's own stream refuses, with the same answer", async () => {
+    const shot = picture("screen.png", 2000, 8);
+    const stream = await connect("alpha", "&images=ref");
+    expect((await post("send", { text: "look", attachments: [shot.attachment] })).status).toBe(200);
+    await stream.until("turn", ({ state }) => state === "finished");
+    const token = { Authorization: headers.Authorization };
+    /** The same request made of the conversation's stream and of one of its images. */
+    const both = async (query: string, sent: Record<string, string>, method = "GET") => {
+      const answers = [];
+      for (const path of [`stream?${query}`, `image?${query}&id=${shot.id}`]) {
+        const answer = await fetch(`${base}/${path}`, { method, headers: sent, ...(method === "POST" ? { body: "{}" } : {}) });
+        answers.push(answer.status);
+        await answer.body?.cancel();
+      }
+      return answers;
+    };
+    // Admitted alike first, so the refusals below are not both refusing for some other reason.
+    expect(await both("project=alpha", token)).toEqual([200, 200]);
+    expect(await both("project=alpha", {})).toEqual([401, 401]);
+    expect(await both("project=alpha", { Authorization: "Bearer wrong-token" })).toEqual([401, 401]);
+    expect(await both("project=alpha", { Authorization: "Basic dGVzdC1jaGF0LXRva2Vu" })).toEqual([401, 401]);
+    expect(await both("project=alpha", { ...token, Origin: "https://other.invalid" })).toEqual([403, 403]);
+    expect(await both("project=alpha", { ...token, Origin: "null" })).toEqual([403, 403]);
+    expect(await both("project=nowhere", token)).toEqual([400, 400]);
+    expect(await both(`project=${encodeURIComponent(alpha)}`, token)).toEqual([400, 400]);
+    expect(await both("", token)).toEqual([400, 400]);
+    expect(await both(`project=alpha&session=${"s".repeat(65)}`, token)).toEqual([400, 400]);
+    expect(await both("project=alpha", { ...token, "Content-Type": "application/json" }, "POST")).toEqual([405, 405]);
+    // The token in the address is not a way in for either.
+    expect(await both("project=alpha&token=test-chat-token", {})).toEqual([401, 401]);
+
+    // What only an image request can get wrong: an id from elsewhere, or one this conversation never held.
+    expect((await readImage(`/project-chat/image?project=beta&id=${shot.id}`)).status).toBe(404);
+    expect((await readImage(`/project-chat/image?project=alpha&session=not-a-session&id=${shot.id}`)).status).toBe(404);
+    expect((await readImage(`/project-chat/image?project=alpha&id=${"f".repeat(64)}`)).status).toBe(404);
+    // And the one answer that is admitted is marked for the asking browser alone.
+    const admitted = await readImage(`/project-chat/image?project=alpha&id=${shot.id}`);
+    expect(admitted.headers.get("cache-control")?.split(", ")).toContain("private");
+    expect(admitted.headers.get("cache-control")).not.toContain("public");
+  });
 
   it("shows a tab that attaches mid-turn the image by reference", async () => {
     const shot = picture("held.png", 2000, 5);

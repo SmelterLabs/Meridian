@@ -122,6 +122,28 @@ it("says so when an image cannot be loaded, never draws a broken picture, and lo
   expect(missing("failed")).toBeUndefined();
 });
 
+it("brings back every copy of a picture when one of them is asked to try again", async () => {
+  vi.useFakeTimers();
+  requests.mockReset().mockRejectedValue(new TypeError("Failed to fetch"));
+  // The same picture in two messages, and a different one that also failed.
+  show([ref("a"), ref("a"), ref("b")]);
+  await flush();
+  for (const wait of IMAGE_RETRY_DELAYS_MS) await act(async () => { await vi.advanceTimersByTimeAsync(wait); });
+  await flush();
+  const failed = () => findAll(container, (node) => node.getAttribute("data-state") === "failed");
+  expect(failed()).toHaveLength(3);
+  // One request per try serves both copies: the two share a read.
+  expect(requests.mock.calls.filter(([url]) => String(url).endsWith("id=a"))).toHaveLength(IMAGE_RETRY_DELAYS_MS.length + 1);
+
+  requests.mockReset().mockResolvedValue(answer());
+  click(failed()[0]!);
+  await flush();
+  // Both copies of the picture are drawn from the one read; the other picture is still as it was.
+  expect(requests).toHaveBeenCalledExactlyOnceWith("/project-chat/image?project=alpha&id=a", {});
+  expect(thumbs().map((node) => node.getAttribute("src"))).toEqual(["blob:kept-1", "blob:kept-1"]);
+  expect(failed()).toHaveLength(1);
+});
+
 it("says an image is no longer kept when the Bridge has dropped it, without asking again", async () => {
   vi.useFakeTimers();
   requests.mockReset().mockRejectedValue(new HttpTransportError("That image is no longer kept.", 404));
