@@ -12,8 +12,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountApi } from "./account-api.js";
 import { launchAccountId } from "./account-auth.js";
 import {
+  boundedLaunchRetry,
   checkAccount,
   FAILED_CHECK_HOLD_MS,
+  probeAccountIdentity,
   refreshAccountIdentities,
   shareInFlight,
   verifyAccount,
@@ -86,6 +88,81 @@ async function launchAccounts(store: AccountStore, registry = bindings()) {
 }
 
 describe("a round of sign-in checks", () => {
+  it.runIf(process.platform === "win32")("stops the status process behind a timed-out Windows shim", async () => {
+    const { dir } = await storeWith();
+    const script = join(dir, "hung.cjs");
+    const command = join(dir, "hung.cmd");
+    await writeFile(script, `
+      require("node:fs").writeFileSync(require("node:path").join(__dirname, "pid"), String(process.pid));
+      setTimeout(() => process.exit(0), 15_000);
+    `);
+    await writeFile(command, `@"${process.execPath}" "${script}" %*\r\n`);
+    const result = await probeAccountIdentity({
+      accountId: "claude_personal", provider: "claude", home: dir,
+      env: { ...process.env, MERIDIAN_CLAUDE_CLI: command }, timeoutMs: 3_000,
+    });
+    expect(result).toEqual(NO_ANSWER);
+    const pid = Number(await readFile(join(dir, "pid"), "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow();
+  }, 10_000);
+
+  it("gives launches one shared deadline without cutting short a poll or losing a late recovery", async () => {
+    const { store } = await storeWith({ claude_personal: { ...NO_ANSWER, checkedAt: ago(61_000) } });
+    const primary = (await store.getAccounts()).find((row) => row.id === "claude_personal")!;
+    let answer!: () => void;
+    const probe = vi.fn<Probe>(() => new Promise((resolve) => { answer = () => resolve(READY); }));
+    const deps = { manager: store, bindings: bindings(), env: {}, now: NOW, probe };
+    let answered = false;
+    const poll = refreshAccountIdentities({ ...deps, staleAfterMs: STALE_AFTER_MS, accountIds: [primary.id] })
+      .then(() => { answered = true; });
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+    const run = vi.fn(() => checkAccount(deps, primary));
+    const retry = boundedLaunchRetry(run);
+    vi.useFakeTimers();
+    try {
+      let released = false;
+      const first = retry(primary);
+      void first.then(() => { released = true; });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(released).toBe(false);
+      expect(retry(primary)).toBe(first);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(released).toBe(true);
+      expect(retry(primary)).toBe(first);
+      expect(run).toHaveBeenCalledOnce();
+      expect(probe).toHaveBeenCalledOnce();
+      expect(answered).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      answer();
+      await poll;
+    }
+    expect((await store.getAccounts()).find((row) => row.id === primary.id)).toMatchObject(READY);
+  });
+
+  it("releases a timed-out launch retry after a late failure and clears an early finish's timer", async () => {
+    const { store } = await storeWith();
+    const account = (await store.getAccounts())[0]!;
+    let reject!: (reason: Error) => void;
+    const run = vi.fn<() => Promise<void>>()
+      .mockReturnValueOnce(new Promise<void>((_, fail) => { reject = fail; }))
+      .mockResolvedValue(undefined);
+    const retry = boundedLaunchRetry(run);
+    vi.useFakeTimers();
+    try {
+      const first = retry(account);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await first;
+      reject(new Error("health write failed"));
+      await vi.advanceTimersByTimeAsync(0);
+      await retry(account);
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("runs both status commands through the default probe in overlapping child processes", async () => {
     const { store, dir } = await storeWith();
     const accountIds = ["claude_personal", "codex_personal"] as const;

@@ -271,6 +271,38 @@ async function startHarness(opts: {
 }
 
 describe("ProjectChat account switching", () => {
+  it("continues sequential turns on the verified fallback while one primary check is hung", async () => {
+    const h = await startHarness();
+    const policy = await h.accountStore.getPolicy();
+    const claude = policy.policies.find((p) => p.provider === "claude")!;
+    claude.automaticFallback = true;
+    claude.fallbackOrder = ["claude_work"];
+    await h.accountStore.savePolicy(policy, policy.revision);
+    const stream = await h.openStream();
+    let finish!: () => void;
+    const hung = new Promise<void>((resolve) => { finish = resolve; });
+    const check = vi.spyOn(enrollment, "checkAccount").mockReturnValue(hung);
+    try {
+      await stream.nextEvent();
+      await h.accountStore.updateAccountHealth("claude_personal", {
+        state: "temporary_failure", identityVerified: false, checkedAt: new Date().toISOString(),
+      });
+      for (let turn = 0; turn < 2; turn++) {
+        const send = await h.api("/project-chat/send", {
+          method: "POST", body: JSON.stringify({ project: "demo", text: "env", attachments: [] }),
+        });
+        expect(send.status).toBe(200);
+        await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+        expect(h.spawns.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
+      }
+      expect(check).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      check.mockRestore();
+      stream.close();
+    }
+  });
+
   it.each([
     ["temporary_failure", true, false, "claudePersonal"],
     ["login_required", true, false, "claudePersonal"],

@@ -59,7 +59,8 @@ The read first checks the sign-in of every account whose last check no longer st
 answers when the checks have ended. A passing check stands for five minutes and a failed one (signed out,
 or no answer from the CLI) for one minute. Callers that arrive during a round share it. Up to six
 automatic checks run at once. Before routing new work to a fallback, the Bridge retries a failed
-primary sign-in check even within that minute. A hold from a refused request still takes precedence.
+primary sign-in check even within that minute. Launches share a two-second wait for that retry.
+The accounts read still waits for the full result. A hold from a refused request still takes precedence.
 
 **Account actions.** Send JSON to these authenticated POST routes. Roster edits return
 `{ok, id, policy}`. Refresh the roster on success or a revision conflict. Sign-in and verification
@@ -90,7 +91,8 @@ a restart.
 
 **Identity.** `GET /accounts` first refreshes identities: for each bound account not verified in the last
 five minutes it runs `claude auth status` or `codex login status` with that home (20-second timeout) and
-records `ready`, `login_required` or `temporary_failure`. The CLI is `MERIDIAN_CLAUDE_CLI` /
+records `ready`, `login_required` or `temporary_failure`. On Windows a timed-out command shim gets up to
+two additional seconds for process-tree cleanup. The CLI is `MERIDIAN_CLAUDE_CLI` /
 `MERIDIAN_CODEX_CLI`, else the npm shim in `%APPDATA%\npm`, else `~\.local\bin\<cli>.exe`, else `PATH`.
 The refresh is skipped silently while a CLI update runs. The response is audited for secrets and paths
 before it is sent (`auditSecretFree`).

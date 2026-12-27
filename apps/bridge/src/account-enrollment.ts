@@ -18,10 +18,11 @@ import {
   type AccountProvider,
   type PublicAccount,
 } from "./account-types.js";
-import { spawnBoundedProcess, windowsCmdShimInvocation, type ProcessRunner } from "./bounded-spawn.js";
+import { killProcessTreeAndWait, spawnBoundedProcess, windowsCmdShimInvocation, type ProcessRunner } from "./bounded-spawn.js";
 
 const execFile = promisify(execFileCallback);
 const DEFAULT_TIMEOUT_MS = 20_000;
+const LAUNCH_WAIT_MS = 2_000;
 /**
  * How long a check that found an account signed out, or could not get an answer, stands before a read of
  * the accounts repeats it. Without it every read restarts the CLI of every such account.
@@ -130,15 +131,29 @@ function cliInvocation(command: string, args: readonly string[], shell: boolean)
 }
 
 const defaultRun: AccountProbeRun = async ({ command, args, shell, env, timeoutMs }) => {
+  let timer: NodeJS.Timeout | undefined;
+  let cleanup: Promise<void> | undefined;
   try {
     const invocation = cliInvocation(command, args, shell);
-    const result = await execFile(invocation.executable, [...invocation.args], {
+    const shim = process.platform === "win32" && shell && timeoutMs > 0;
+    const running = execFile(invocation.executable, [...invocation.args], {
       windowsHide: true,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       env,
-      timeout: timeoutMs,
+      // Give tree termination a chance before execFile's last-resort kill of just cmd.exe.
+      timeout: shim ? timeoutMs + 2_000 : timeoutMs,
       maxBuffer: MAX_STDOUT_BYTES,
     });
+    if (shim) {
+      const child = running.child;
+      timer = setTimeout(() => {
+        if (child.pid && child.exitCode === null && child.signalCode === null) {
+          cleanup = killProcessTreeAndWait(child.pid, { timeoutMs: 2_000 });
+        }
+      }, timeoutMs);
+    }
+    const result = await running;
+    if (cleanup) return { code: 1, stdout: "", stderr: "" };
     return { code: 0, stdout: result.stdout, stderr: result.stderr };
   } catch (error: unknown) {
     const child = error as { code?: number; stdout?: string; stderr?: string };
@@ -147,6 +162,9 @@ const defaultRun: AccountProbeRun = async ({ command, args, shell, env, timeoutM
       stdout: child.stdout ?? "",
       stderr: child.stderr ?? "",
     };
+  } finally {
+    clearTimeout(timer);
+    await cleanup;
   }
 };
 
@@ -285,6 +303,28 @@ export function checkAccount(deps: IdentityServices, account: PublicAccount): Pr
     automaticChecks.set(deps.manager, checks);
   }
   return checks.check(deps, account);
+}
+
+/**
+ * A launch can wait briefly for a recovered primary. Keep the same deadline, even once elapsed,
+ * until the check finishes, so sequential turns don't each wait on the same hung CLI. The full
+ * check still owns its process slot and update guard, and a poll still waits for its real result.
+ */
+export function boundedLaunchRetry(run: (account: PublicAccount) => Promise<void>) {
+  const waits = new Map<AccountId, Promise<void>>();
+  return (account: PublicAccount): Promise<void> => {
+    const existing = waits.get(account.id);
+    if (existing) return existing;
+    let timer: NodeJS.Timeout;
+    const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, LAUNCH_WAIT_MS); });
+    const check = run(account).finally(() => {
+      clearTimeout(timer);
+      waits.delete(account.id);
+    });
+    const wait = Promise.race([check, deadline]);
+    waits.set(account.id, wait);
+    return wait;
+  };
 }
 
 /**

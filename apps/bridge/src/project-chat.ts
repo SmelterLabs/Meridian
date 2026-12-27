@@ -2503,7 +2503,7 @@ export class ProjectChat {
           (primary.state === "login_required" || primary.state === "temporary_failure")) {
         // The poll cooldown must not steer a launch. A failed write leaves the stored choice in force.
         await this.deps.retryPrimary(primary).catch(() => undefined);
-        // Policy and health can both change during the probe. Select again without a second retry.
+        // Read current policy and health after the probe or the launch deadline. Never retry twice.
         return this.resolveAccount(provider);
       }
       return bindAccountRuntime(launchAccountId(row, accounts, this.deps.accountBindings), this.deps.accountBindings);

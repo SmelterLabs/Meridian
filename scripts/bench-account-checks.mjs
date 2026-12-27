@@ -10,7 +10,7 @@
 // Options (all optional):
 //   --runs N       Bridge starts per case; times are medians over the runs (default 3)
 //   --cases LIST   comma-separated; default normal,slow,crash,signedout,twelve,tabs
-//                  also available, each taking minutes: hang, idle
+//                  also available for slower runs: hang, hang12, idle
 //   --bridge DIR   a built Bridge folder (has dist/index.js); repeat it to compare builds, run in turn
 //
 // Cases (six accounts unless said; every case starts a Bridge with no sign-in check on record):
@@ -21,6 +21,7 @@
 //   twelve     twelve accounts, 300 ms
 //   tabs       three callers ask at the same moment, 300 ms
 //   hang       the stand-in never answers within the Bridge's 20 s limit
+//   hang12     twelve hanging commands, to catch children left running into the second wave
 //   idle       one account of six signed out; one caller asks every 5 s for two minutes, as a visible tab does
 //
 // Reported per case: how long the first read took, how long a second read straight after took, how many
@@ -63,6 +64,7 @@ const CASES = {
   twelve: { accounts: 12, delayMs: 300 },
   tabs: { accounts: 6, delayMs: 300, callers: 3 },
   hang: { accounts: 6, delayMs: 25_000 },
+  hang12: { accounts: 12, delayMs: 25_000 },
   idle: { accounts: 6, delayMs: 300, signedOutFirst: true, pollSeconds: 120 },
 };
 const wanted = opts.cases.split(",").map((name) => name.trim()).filter(Boolean);
@@ -78,18 +80,26 @@ const median = (list) => [...list].sort((a, b) => a - b)[list.length >> 1];
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 // ---- the stand-in CLI -----------------------------------------------------------------------------------
-// Logs its start and its end, waits, then answers `claude auth status` or `codex login status`.
+// Logs its start and counts live peers, waits, then answers the status command.
 const STAND_IN = String.raw`
 const { appendFileSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const [name, ...args] = process.argv.slice(2);
 const ctl = JSON.parse(readFileSync(join(__dirname, "ctl.json"), "utf8"));
-const log = (mark) => appendFileSync(join(__dirname, "starts.log"), mark + " " + Date.now() + " " + process.pid + "\n");
+const log = join(__dirname, "starts.log");
 const home = (process.env.CLAUDE_CONFIG_DIR || process.env.CODEX_HOME || "").replace(/\\/g, "/");
 const signedOut = ctl.mode === "signedout" || (ctl.signedOutHome && home.endsWith(ctl.signedOutHome));
-log("S");
+// A killed stand-in cannot log an end. Sample live PIDs at each start instead.
+const started = Date.now();
+appendFileSync(log, "S " + started + " " + process.pid + "\n");
+const peers = new Set(readFileSync(log, "utf8").split("\n").filter(line => line.startsWith("S ")).map(line => Number(line.split(" ")[2])));
+let live = 0;
+for (const pid of peers) {
+  if (!Number.isInteger(pid) || pid <= 0) continue;
+  try { process.kill(pid, 0); live++; } catch { /* exited */ }
+}
+appendFileSync(log, "L " + started + " " + live + "\n");
 setTimeout(() => {
-  log("E");
   if (ctl.mode === "crash") { console.error("stand-in crashed"); process.exit(3); }
   if (name === "claude" && args.join(" ") === "auth status") {
     console.log(JSON.stringify({ loggedIn: !signedOut, authMethod: "stand-in", email: "person@example.invalid" }));
@@ -140,18 +150,15 @@ function makeFixture(dir, accountCount) {
 function starts(fixture, since) {
   let text = "";
   try { text = readFileSync(join(fixture.bin, "starts.log"), "utf8"); } catch { /* none started */ }
-  const marks = [];
-  const begun = new Set();
-  for (const line of text.split("\n")) {
-    const [mark, at, pid] = line.split(" ");
-    if (mark === "S" && Number(at) >= since) { begun.add(pid); marks.push([Number(at), 1]); }
-    if (mark === "E" && begun.has(pid)) marks.push([Number(at), -1]);
-  }
-  marks.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  let live = 0;
+  let count = 0;
   let most = 0;
-  for (const [, step] of marks) { live += step; most = Math.max(most, live); }
-  return { count: begun.size, most };
+  for (const line of text.split("\n")) {
+    const [mark, at, value] = line.split(" ");
+    if (Number(at) < since) continue;
+    if (mark === "S") count++;
+    if (mark === "L") most = Math.max(most, Number(value));
+  }
+  return { count, most };
 }
 
 function freePort() {
