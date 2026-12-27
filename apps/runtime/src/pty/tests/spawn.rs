@@ -681,7 +681,7 @@ fn reservation_commit_and_drop_revoke_only_their_own_generation() {
         let rejected = reservation_a
             .commit(session_a)
             .expect_err("the closed reservation must not steal the newer one");
-        kill_child_tree(&rejected.child, Instant::now() + Duration::from_secs(1))
+        kill_child_tree(&rejected.child, rejected.job.as_deref(), Instant::now() + Duration::from_secs(1))
             .expect("the canceled child is confirmed gone");
         assert!(
             killed_a.load(Ordering::Acquire),
