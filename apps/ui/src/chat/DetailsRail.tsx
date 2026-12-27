@@ -32,9 +32,12 @@ import {
 import type { LiveSubagent } from "./subagents";
 import { TaskPreviewControl } from "./TaskPreview";
 import { hasCurrentVisualProof, useTaskVisualProof } from "./VisualProof";
-import { RecommendationLine, recommendationSection, recommendForTask, type DecisionCardActions } from "./reviewRecommendation";
+import { pullRequestChecksUrl, RecommendationLine, recommendationSection, recommendForTask, VIEW_CHECKS_LABEL, type DecisionCardActions } from "./reviewRecommendation";
 import { reviewFindingCounts } from "./reviewStatus";
 import { TaskAutomation } from "./TaskAutomation";
+import { automationStopReason } from "../automation/automationText";
+import { isChecksFailedReason } from "../../../../shared/review-recommendation.js";
+import type { TaskPullRequest } from "./chatClient";
 import {
   TaskReviewPanel,
   describeReviewStatus,
@@ -161,6 +164,11 @@ const DECISION_CARD = "decision-card";
 
 const RECOMMENDED_BUTTON = '[data-recommended="true"], [data-next-step="true"]';
 
+/** Everything about a task's pull request that an action's error could have been about. */
+function prStateKey(headSha: string | null | undefined, pr: TaskPullRequest | null): string {
+  return JSON.stringify([headSha ?? null, pr?.number ?? null, pr?.state ?? null, Boolean(pr?.conflicted), pr?.mergeError ?? null, pr?.checks?.state ?? null, pr?.checks?.headSha ?? null]);
+}
+
 interface RecommendedButtonState { present: boolean; disabled: boolean; reason?: string | undefined }
 
 function recommendedButtons(root: HTMLElement | null): HTMLButtonElement[] {
@@ -221,6 +229,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const [expandedSubagents, setExpandedSubagents] = useState<Record<string, boolean>>({});
   const [actingBySession, setActingBySession] = useState<Record<string, ActivePrAction>>({});
   const [actionErrorBySession, setActionErrorBySession] = useState<Record<string, string>>({});
+  /** What the pull request looked like at the first read after each such error: see `prStateKey`. */
+  const actionErrorSeen = useRef<Record<string, { message: string; state: string }>>({});
   const [revertingBySession, setRevertingBySession] = useState<Record<string, boolean>>({});
   const [revertNoticeBySession, setRevertNoticeBySession] = useState<Record<string, string>>({});
   const [switchingModelSession, setSwitchingModelSession] = useState<string | null>(null);
@@ -380,6 +390,26 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const currentActing = actingBySession[sessionKey] ?? null;
   const actionError = actionErrorBySession[sessionKey] ?? null;
 
+  // A button's error is the answer to one press. It stays while the pull request is as that press left it
+  // and goes when a later read finds it changed (a push, a conflict settled, checks that moved on): an old
+  // "has merge conflicts" beside a pull request GitHub now calls mergeable would send the person the wrong way.
+  const prState = statusCurrent && taskStatusData ? prStateKey(taskStatusData.headSha, pr) : null;
+  useEffect(() => {
+    const seen = actionErrorSeen.current;
+    if (!actionError) { delete seen[sessionKey]; return; }
+    if (currentActing || prState === null) return;
+    const before = seen[sessionKey];
+    if (!before || before.message !== actionError) { seen[sessionKey] = { message: actionError, state: prState }; return; }
+    if (before.state === prState) return;
+    delete seen[sessionKey];
+    setActionErrorBySession((prev) => {
+      if (prev[sessionKey] !== actionError) return prev;
+      const next = { ...prev };
+      delete next[sessionKey];
+      return next;
+    });
+  }, [actionError, currentActing, prState, sessionKey]);
+
   const hasLocalOtherMerge = Object.entries(actingBySession).some(([key, entry]) =>
     key !== sessionKey && key.startsWith(projectPrefix) && isMergePrAction(entry.action),
   );
@@ -424,8 +454,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const mergeRefused = Boolean(pr?.state === "open" && pr.mergeError && !pr.conflicted);
   const planActions = usePlanActions(project.key, sessionId, planStalled ? task?.plan : undefined, !canAct || !!offBranch, onPlanUpdated);
   const recommendPlan = !!planActions.primary && !commitFailure && !mergeRefused && !offBranch;
-  const recommendation = task && !planInProgress && !planIncomplete && !mergeRefused && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
+  const ruleSays = task && !planInProgress && !planIncomplete && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
     ? recommendForTask({
+      headSha: taskStatusData.headSha,
       commits: task.commits,
       lane: currentLive.lane,
       visualProof: hasCurrentVisualProof(visualProof.status),
@@ -448,6 +479,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       review: effectiveReviewSummary,
     })
     : null;
+  // A refused merge is answered in the Pull Request section and nothing else is advised over it, except
+  // looking at failed checks: they are the likeliest reason GitHub refused, and where to read why.
+  const recommendation = mergeRefused && ruleSays?.action !== "inspect_checks" ? null : ruleSays;
+  const inspectChecks = recommendation?.action === "inspect_checks" && pr?.state === "open" && pr.url ? pullRequestChecksUrl(pr.url) : null;
   const alternateModel = task
     ? pickAlternateModel(task.model, models, currentLive?.latestRun?.model)
     : null;
@@ -513,6 +548,13 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const canShip = canAct && !offBranch;
   const shipTitle = offBranch ? OFF_BRANCH_DISABLED : undefined;
   const mergeBlocked = planIncomplete || planInProgress || commitFailure || offBranch || mergeRefused;
+  // What has become of the checks automation stopped for, when they are no longer failing: the stop keeps
+  // its reason and stays a stop until the person resumes it, and this says the reason is in the past.
+  const stoppedForChecks = isChecksFailedReason(task ? automationStopReason(task) : null) && statusCurrent && pr?.state === "open"
+    && pr.checks && (!taskStatusData?.headSha || pr.checks.headSha === taskStatusData.headSha) ? pr.checks.state : null;
+  const automationSince = stoppedForChecks === "passed" ? "Those checks have passed since. Resume automation to let it go on, or merge it yourself."
+    : stoppedForChecks === "pending" ? "Those checks are running again. Resume automation to let it go on when they pass."
+    : null;
   const recommendsMerge = !mergeBlocked && !advisory && recommendation?.action === "ship_merge" && !recommendation.blocked;
   // Blockers the latest review left open on the commit the task is on, sent back or not: merging now ships them.
   const reviewedHere = !isMerged && effectiveReviewSummary?.status === "completed" && !effectiveReviewSummary.stale
@@ -1083,7 +1125,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                       {label("resolve", "Resolve conflicts")}
                     </button>
                   )}
-                  {pr?.url && pr.state === "open" && (
+                  {inspectChecks ? (
+                    <a className="project-chat-pill-btn project-chat-pr-primary" data-testid="pr-checks-link" data-recommended="true" href={inspectChecks} target="_blank" rel="noreferrer">{VIEW_CHECKS_LABEL}</a>
+                  ) : pr?.url && pr.state === "open" && (
                     <a className="project-chat-pill-btn" href={pr.url} target="_blank" rel="noreferrer">View PR</a>
                   )}
                 </div>
@@ -1465,6 +1509,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
             automation={task.automation}
             automationPaused={task.automationPaused}
             automationStatus={task.automationStatus}
+            since={automationSince}
             onChanged={onAutomationChanged}
           />
         )}
