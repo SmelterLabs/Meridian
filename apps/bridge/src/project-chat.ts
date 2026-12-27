@@ -834,6 +834,66 @@ function resolveEffort(models: ProjectChatModel[], model: string, requested?: st
   return effort;
 }
 
+// Images by reference. A conversation holds each image whole, as base64 text, and that is what is saved and
+// what the CLI is given. A page that asks for references (`images=ref`) is sent, in place of the text, the
+// image's name, type, size and an address that returns its bytes: the page then reads each image once and its
+// browser keeps it, where the text was sent again on every open, reconnect and task switch.
+
+/** The id of a stored image (the SHA-256 of its bytes) and its size, worked out once per image object. */
+const imageIds = new WeakMap<ProjectChatAttachment, { id: string; bytes: number }>();
+function imageId(image: ProjectChatAttachment): { id: string; bytes: number } {
+  let known = imageIds.get(image);
+  if (!known) {
+    const raw = Buffer.from(image.base64, "base64");
+    known = { id: createHash("sha256").update(raw).digest("hex"), bytes: raw.length };
+    imageIds.set(image, known);
+  }
+  return known;
+}
+
+/** Where the images of one conversation (or of one of its earlier sessions) are read: the whole address but
+ *  the image's id, which goes on the end. */
+function imageAddress(projectKey: string, session: string | undefined, earlier?: string): string {
+  const query = new URLSearchParams({ project: projectKey });
+  if (session && session !== MAIN_SESSION) query.set("session", session);
+  if (earlier) query.set("earlier", earlier);
+  return `/project-chat/image?${query}&id=`;
+}
+
+/** The same messages with each image replaced by a reference to it. Nothing held is changed: a message with
+ *  images is copied and every other one is passed through. An image of a type the image route does not
+ *  serve stays whole, so it is shown the way it always was. */
+function imagesByReference(messages: readonly ProjectChatMessage[], address: string): ProjectChatMessage[] {
+  return messages.map((message) => message.images?.length ? {
+    ...message,
+    images: message.images.map((image) => {
+      if (!("base64" in image) || !IMAGE_TYPES.has(image.mediaType)) return image;
+      const { id, bytes } = imageId(image);
+      return { name: image.name, mediaType: image.mediaType, bytes, id, url: address + id };
+    }),
+  } : message);
+}
+
+/** The event as a stream that asked for references is sent it; the event itself when it carries no image. */
+function eventByReference<T extends ProjectChatStreamEvent>(event: T, address: string): T {
+  if (event.type === "snapshot" && event.messages.some((message) => message.images?.length)) {
+    return { ...event, messages: imagesByReference(event.messages, address) };
+  }
+  if (event.type === "message" && event.message.images?.length) {
+    return { ...event, message: imagesByReference([event.message], address)[0]! };
+  }
+  return event;
+}
+
+/** How long the earlier session read last stays in memory for the image requests that follow it. */
+const EARLIER_HELD_MS = 30_000;
+
+/** The streams that asked for images by reference, each with its conversation's image address. */
+const referenceStreams = new WeakMap<ServerResponse, string>();
+
+/** How much of the image budget one image takes. A conversation only ever holds images whole. */
+const budgetChars = (image: NonNullable<ProjectChatMessage["images"]>[number]): number => "base64" in image ? image.base64.length : 0;
+
 function snapshot(state: ProjectState): Snapshot {
   const conversation = state.conversation;
   return {
@@ -863,11 +923,25 @@ function publish(state: ProjectState, event: ProjectChatStreamEvent, only?: Weak
     }
   }
   if (!state.streams.size) return;
-  const line = JSON.stringify(event) + "\n";
+  const line = streamLines([event]);
   for (const stream of state.streams) {
-    if (only && !only.has(stream)) continue;
-    writeLine(state, stream, line);
+    if (!only || only.has(stream)) writeLine(state, stream, line(stream));
   }
+}
+
+/** Serialize only the forms actually needed. Streams on one conversation share an image address.
+ *  Keep the saved and live snapshots whole for comparison, even when every reader wants references. */
+function streamLines(events: ProjectChatStreamEvent[]): (stream: ServerResponse) => string {
+  let whole: string | undefined;
+  let byReference: string | undefined;
+  const encode = (items: ProjectChatStreamEvent[]) => items.map((item) => JSON.stringify(item) + "\n").join("");
+  return (stream) => {
+    const address = referenceStreams.get(stream);
+    if (address === undefined) return whole ??= encode(events);
+    if (byReference !== undefined) return byReference;
+    const refs = events.map((event) => eventByReference(event, address));
+    return byReference = refs.every((event, i) => event === events[i]) ? (whole ??= encode(events)) : encode(refs);
+  };
 }
 
 /** A stream that is gone, or that reads too slowly to hold what is waiting for it, is cut off. */
@@ -946,7 +1020,7 @@ function trimHistory(conversation: Conversation): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
     if (!message.images) continue;
-    imageChars += message.images.reduce((total, image) => total + image.base64.length, 0);
+    imageChars += message.images.reduce((total, image) => total + budgetChars(image), 0);
     if (imageChars <= MAX_HISTORY_IMAGE_CHARS) continue;
     conversation.imageOrder.delete(message);
     delete message.images;
@@ -955,7 +1029,7 @@ function trimHistory(conversation: Conversation): boolean {
   for (let i = savedCarry.length - 1; i >= 0; i--) {
     const message = savedCarry[i]!;
     if (!message.images) continue;
-    imageChars += message.images.reduce((total, image) => total + image.base64.length, 0);
+    imageChars += message.images.reduce((total, image) => total + budgetChars(image), 0);
     if (imageChars <= MAX_HISTORY_IMAGE_CHARS) continue;
     conversation.imageOrder.delete(message);
     delete message.images;
@@ -1192,6 +1266,8 @@ export class ProjectChat {
   private contextWindowsSeeded = false;
   /** In-memory transcripts preserved across idle driver eviction so long chats (> MAX_PERSISTED_MESSAGES)
    *  do not visibly truncate to the 200 persisted messages when their idle CLI is closed and later reopened. */
+  /** The earlier session read last, for the image requests that follow it (`readEarlierSession`). */
+  private earlierHeld: { key: string; id: string; messages: PersistedMessage[]; timer: NodeJS.Timeout } | undefined;
   private readonly evictedTranscripts = new Map<string, { messages: ProjectChatMessage[]; savedCarry: ProjectChatMessage[]; imageOrder: WeakMap<ProjectChatMessage, number> }>();
   /** Monotonic activity counter for deterministic LRU ordering of idle live CLI drivers. */
   private useSeq = 0;
@@ -2237,17 +2313,16 @@ export class ProjectChat {
     state.behind = undefined;
     const added = behind && addedByStart(behind.shown, live);
     if (!behind || !added) return publish(state, live);
-    const lines = (events: ProjectChatStreamEvent[]) => events.map((event) => JSON.stringify(event) + "\n").join("");
-    const whole = lines([live]);
-    const rest = lines([
+    const whole = streamLines([live]);
+    const rest = streamLines([
       ...added.messages.map((message): ProjectChatStreamEvent => ({ type: "message", message, mode: "replace" })),
       ...(added.model ? [{ type: "model", model: live.model, effort: live.effort } satisfies ProjectChatStreamEvent] : []),
+      ...(added.context ? [{ type: "context", context: live.context ?? null } satisfies ProjectChatStreamEvent] : []),
     ]);
-    const reading = added.context ? lines([{ type: "context", context: live.context ?? null }]) : "";
     for (const stream of [...state.streams]) {
       // A stream that did not ask for context readings learns of a changed one from a snapshot only.
       const caughtUp = behind.streams.has(stream) && (!added.context || this.contextStreams.has(stream));
-      const line = caughtUp ? rest + reading : whole;
+      const line = caughtUp ? rest(stream) : whole(stream);
       if (line) writeLine(state, stream, line);
     }
   }
@@ -3052,8 +3127,11 @@ export class ProjectChat {
 
   /** `recover` is the person pressing Reconnect: a chat whose last turn failed gets its CLI started again
    *  (resuming its session when it still has one) instead of being handed the same process back. */
-  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean; planSteps?: boolean; localModels?: boolean; context?: boolean } = {}): Promise<void> {
+  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean; planSteps?: boolean; localModels?: boolean; context?: boolean; imageRefs?: boolean } = {}): Promise<void> {
     const state = this.state(project);
+    // Set before the stream can be sent anything, so no event reaches it with an image whole.
+    const imagesAt = opts.imageRefs ? imageAddress(project.key, project.session) : undefined;
+    if (imagesAt !== undefined) referenceStreams.set(res, imagesAt);
     if (state.turn && state.conversation && state.conversation.folder !== project.folder) {
       throw new ProjectChatError(409, "The project folder changed during a turn.");
     }
@@ -3110,7 +3188,7 @@ export class ProjectChat {
       // No CLI session is open for a draft or a merged task, so there is nothing to read.
       context: null,
     } : snapshot(state));
-    res.write(JSON.stringify(shown) + "\n");
+    res.write(streamLines([shown])(res));
     // After the saved conversation is written, so nothing the start publishes can come before it.
     if (behind && !state.conversation) {
       if (state.behind && isDeepStrictEqual(state.behind.shown, shown)) state.behind.streams.add(res);
@@ -3821,10 +3899,11 @@ export class ProjectChat {
             }
             if (row && !opened && row.pr?.state === "open") {
               // A push supersedes what GitHub said before it: the next status read asks again.
-              if (pushedOpen && (row.pr.conflicted || row.pr.mergeError || row.pr.mergeableHead)) {
+              if (pushedOpen && (row.pr.conflicted || row.pr.mergeError || row.pr.mergeableHead || row.pr.checks)) {
                 row.pr = { ...row.pr, conflicted: false };
                 delete row.pr.mergeError;
                 delete row.pr.mergeableHead;
+                delete row.pr.checks;
                 changed = true;
               } else if (!pushedOpen && conflicting && !row.pr.conflicted) {
                 row.pr = { ...row.pr, conflicted: true };
@@ -4304,25 +4383,39 @@ export class ProjectChat {
       const afterRetry = await pullRequestState(root, url, this.deps.gh);
       return { refused, conflicted: afterRetry?.mergeable === "CONFLICTING" };
     }
-    return { refused, conflicted: !synced && isMergeConflict(refused) };
+    if (synced || !isMergeConflict(refused)) return { refused, conflicted: false };
+    // GitHub words a merge it refuses for failed checks or a branch rule much as it words a conflict ("not
+    // mergeable"), so the wording is held against what GitHub says of the pull request now. Only a clear
+    // "mergeable" overrules it: when GitHub is still working it out, or cannot be asked, it stays a conflict.
+    const now = await pullRequestState(root, url, this.deps.gh).catch(() => null);
+    return { refused, conflicted: !(now?.state === "open" && now.mergeable === "MERGEABLE") };
   }
 
   /** Records what is known of an open pull request's mergeability on the task's row and saves it at once,
    *  so the task list and the status rail both show it. Does nothing when nothing changes. */
   /** `headSha`: the pull request's head as GitHub just reported it. It is recorded with the mark, so the mark
    *  and the known head never name different commits. */
-  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined; mergeableHead?: string | undefined; headSha?: string | undefined }): boolean {
+  /** `checks`: what a read of the checks answered. One that could not be read changes nothing, so a known
+   *  failure is not forgotten over a hiccup; and checks of another commit than the known head are dropped. */
+  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined; mergeableHead?: string | undefined; headSha?: string | undefined; checks?: PullRequestChecks | undefined }): boolean {
     const row = this.loadStore().get(key);
     if (!row?.pr || row.pr.state !== "open") return false;
     const error = seen.conflicted ? seen.mergeError ?? row.pr.mergeError : seen.mergeError;
     const head = seen.headSha ?? row.pr.headSha;
     // A mark for another commit than the known head says nothing about the pull request as it is.
     const mergeableHead = seen.mergeableHead && (!head || head === seen.mergeableHead) ? seen.mergeableHead : undefined;
-    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head) return false;
+    const read = seen.checks && seen.checks.state !== "unreadable"
+      ? { state: seen.checks.state, headSha: seen.checks.headSha, failed: seen.checks.failed.slice(0, 100) }
+      : row.pr.checks;
+    const checks = read && (!head || head === read.headSha) ? read : undefined;
+    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head &&
+        JSON.stringify(row.pr.checks ?? null) === JSON.stringify(checks ?? null)) return false;
     const becameConflicted = seen.conflicted && !row.pr.conflicted;
     row.pr = { ...row.pr, conflicted: seen.conflicted, ...(head ? { headSha: head } : {}) };
     if (mergeableHead) row.pr.mergeableHead = mergeableHead;
     else delete row.pr.mergeableHead;
+    if (checks) row.pr.checks = checks;
+    else delete row.pr.checks;
     if (error) row.pr.mergeError = error;
     else delete row.pr.mergeError;
     this.trySave();
@@ -4386,11 +4479,62 @@ export class ProjectChat {
   }
 
   /** The messages of one of a Project Chat's earlier sessions, to read. */
-  earlierSession(projectKey: string, session: string | undefined, id: string): ProjectChatMessage[] {
+  earlierSession(projectKey: string, session: string | undefined, id: string, imageRefs = false): ProjectChatMessage[] {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
-    const messages = this.chatStore.readEarlier(storeKey(projectKey, session), id);
+    const messages = this.readEarlierSession(storeKey(projectKey, session), id);
     if (!messages) throw new ProjectChatError(404, "That earlier session is not available.");
-    return messages.map(({ imageOrder: _order, ...message }) => message);
+    const shown = messages.map(({ imageOrder: _order, ...message }) => message);
+    return imageRefs ? imagesByReference(shown, imageAddress(projectKey, session, id)) : shown;
+  }
+
+  /** An earlier session's messages. The one read last is held for a short while: a page that asks for the
+   *  session by reference asks for each of its images straight after, and each of those would otherwise
+   *  read and parse the whole file again. An earlier session never changes; one the chat no longer lists
+   *  is not answered from here. */
+  private readEarlierSession(key: string, id: string): PersistedMessage[] | undefined {
+    const held = this.earlierHeld;
+    if (held?.key === key && held.id === id && this.loadStore().get(key)?.earlier?.some((entry) => entry.id === id)) {
+      return held.messages;
+    }
+    const messages = this.chatStore.readEarlier(key, id);
+    if (messages) {
+      if (held) clearTimeout(held.timer);
+      const timer = setTimeout(() => { if (this.earlierHeld?.timer === timer) this.earlierHeld = undefined; }, EARLIER_HELD_MS);
+      timer.unref();
+      this.earlierHeld = { key, id, messages, timer };
+    }
+    return messages;
+  }
+
+  /** One image of a conversation, or of one of its earlier sessions, by the id its reference carries. Only
+   *  that conversation is searched, so an id from another project, task or session finds nothing. Reading
+   *  an image opens no CLI and creates no chat state. */
+  image(projectKey: string, session: string | undefined, id: string, earlier?: string): { mediaType: string; bytes: Buffer } | undefined {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    const key = storeKey(projectKey, session);
+    let messages: readonly ProjectChatMessage[];
+    if (earlier !== undefined) {
+      messages = this.readEarlierSession(key, earlier) ?? [];
+    } else {
+      // The same places, in the same order, a snapshot of this conversation is put together from: the live
+      // conversation, the transcript held while its CLI is being updated, the one set aside when it went
+      // idle, the saved one. Only the first that exists is searched, so an image the live conversation has
+      // dropped is not found in an older copy.
+      const state = this.projects.get(key);
+      const live = state?.conversation ?? (state?.held ? undefined : this.evictedTranscripts.get(key));
+      messages = live ? [...(live.savedCarry ?? []), ...live.messages]
+        : state?.held ? state.held.messages
+        // A chat with no saved row has no transcript to read, and asking for one would start a cache entry.
+        : this.loadStore().has(key) ? this.chatStore.getMessages(key) : [];
+    }
+    for (const message of messages) {
+      for (const image of message.images ?? []) {
+        if ("base64" in image && IMAGE_TYPES.has(image.mediaType) && imageId(image).id === id) {
+          return { mediaType: image.mediaType, bytes: Buffer.from(image.base64, "base64") };
+        }
+      }
+    }
+    return undefined;
   }
 
   /** `model` undefined is Clear chat: the conversation is archived and the CLI starts with an empty context. */
@@ -5127,9 +5271,13 @@ export class ProjectChat {
         // shows it too. Not while a turn runs, which may be resolving it; UNKNOWN cannot certify a mergeable head.
         if (!row.landed && row.pr?.state === "open" && !this.projects.get(key)?.turn) {
           const url = row.pr.url;
-          const seen = await pullRequestState(row.root, url, this.deps.gh);
+          // The checks come with the same question: the recommendation never advises a merge over a known failure.
+          const seen = await pullRequestState(row.root, url, this.deps.gh, { checks: true });
           // Report an external close or merge to the open inspector without initiating cleanup.
-          if (seen && seen.state !== "open" && seen.number === row.pr?.number) observedPr = seen;
+          if (seen && seen.state !== "open" && seen.number === row.pr?.number) {
+            const { checks: _checks, ...closed } = seen;
+            observedPr = closed;
+          }
           if (row.pr?.url === url && !seen && row.pr.mergeableHead) {
             this.markPullRequest(key, { conflicted: Boolean(row.pr.conflicted), mergeError: row.pr.mergeError });
           }
@@ -5140,6 +5288,7 @@ export class ProjectChat {
               mergeableHead: seen.mergeable === "MERGEABLE" ? seen.headSha : undefined,
               headSha: seen.headSha || undefined,
               mergeError: unknown || !row.pr.conflicted ? row.pr.mergeError : undefined,
+              checks: seen.checks,
             });
           }
         }

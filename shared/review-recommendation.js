@@ -22,6 +22,7 @@ export const REVIEW_NEXT_ACTIONS = Object.freeze([
   "send_findings",
   "ship_merge",
   "resolve_conflicts",
+  "inspect_checks",
 ]);
 
 /** Longest reviewer-written reason that is kept. */
@@ -149,6 +150,43 @@ export function sendBackStoppedReason(standing) {
 export const SEND_BACK_IDLE_REASON =
   "The task is no longer working on the findings and made no new commit. Check its reply against the open findings.";
 
+/** What a stop for failed checks begins with: `isChecksFailedReason` reads back what `checksFailedReason` wrote. */
+const CHECKS_FAILED_PREFIX = "Checks failed on pull request #";
+/** How many failed checks are named before the rest are counted. */
+export const MAX_CHECK_NAMES = 5;
+
+/**
+ * "Checks failed on pull request #7: build, lint." One sentence for the recommendation and for the reason
+ * automation stops with, so the two never word the same fact differently.
+ * @param {number} pr @param {readonly string[]} failed
+ */
+export function checksFailedReason(pr, failed) {
+  const names = failed.map((name) => String(name).replace(/\s+/g, " ").trim()).filter(Boolean);
+  const shown = names.slice(0, MAX_CHECK_NAMES).join(", ");
+  const more = names.length > MAX_CHECK_NAMES ? ` and ${names.length - MAX_CHECK_NAMES} more` : "";
+  return shown ? `${CHECKS_FAILED_PREFIX}${pr}: ${shown}${more}.` : `${CHECKS_FAILED_PREFIX}${pr}.`;
+}
+
+/** Whether a stop's reason is the one written for failed checks. @param {unknown} reason */
+export function isChecksFailedReason(reason) {
+  return typeof reason === "string" && reason.startsWith(CHECKS_FAILED_PREFIX);
+}
+
+/**
+ * The names of the checks known to have failed on what would merge, or `null`. Known means GitHub was
+ * read, every check had finished, and the commit they ran on is the one the task is on (when the caller
+ * knows that commit). Anything else (running, none, unreadable, another commit) is not a known failure.
+ * @param {{ state?: string, checks?: { state?: unknown, headSha?: unknown, failed?: unknown } | null } | null | undefined} pr
+ * @param {string | null | undefined} headSha
+ * @returns {string[] | null}
+ */
+export function knownFailedChecks(pr, headSha) {
+  const checks = pr?.state === "open" ? pr.checks : null;
+  if (!checks || checks.state !== "failed" || !Array.isArray(checks.failed)) return null;
+  if (headSha && typeof checks.headSha === "string" && checks.headSha && checks.headSha !== headSha) return null;
+  return checks.failed.filter((name) => typeof name === "string");
+}
+
 /** @param {string} action @param {string} reason @param {"reviewer" | "rule"} [source] @param {boolean} [blocked] */
 function rec(action, reason, source = "rule", blocked = false) {
   return blocked ? { action, reason, source, blocked: true } : { action, reason, source };
@@ -160,6 +198,23 @@ function rec(action, reason, source = "rule", blocked = false) {
  * @returns {import("./review-recommendation.js").ReviewRecommendation | null}
  */
 export function recommendNextAction(state) {
+  const found = nextAction(state);
+  // A merge is never the advice while the pull request's checks are known to have failed. The step is to
+  // look at them where they ran; the merge button stays where it is, for a person who decides otherwise.
+  const failed = found?.action === "ship_merge" && state.pr?.state === "open" ? state.pr.failedChecks : undefined;
+  if (failed) {
+    const said = checksFailedReason(state.pr?.number ?? 0, failed).replace(" #0", "");
+    return rec("inspect_checks", `${said} Open the pull request to see why. Merge once they pass: ask the task for a fix, or run them again on GitHub.`);
+  }
+  return found;
+}
+
+/**
+ * The rule itself, before what the pull request's checks say of a merge.
+ * @param {import("./review-recommendation.js").RecommendationState} state
+ * @returns {import("./review-recommendation.js").ReviewRecommendation | null}
+ */
+function nextAction(state) {
   const base = (state.baseBranch && state.baseBranch.trim()) || "main";
   const review = state.review ?? null;
   const prOpen = state.pr?.state === "open";
@@ -472,7 +527,16 @@ export function recommendationStateForTask(input) {
     taskRunning: Boolean(input.taskRunning),
     merging: Boolean(input.merging),
     resolvingConflicts: Boolean(input.resolvingConflicts),
-    pr: input.pr ? { state: input.pr.state, conflicted: Boolean(input.pr.conflicted) } : null,
+    pr: input.pr
+      ? (() => {
+        const failedChecks = knownFailedChecks(input.pr, input.headSha);
+        return {
+          state: input.pr.state, conflicted: Boolean(input.pr.conflicted),
+          ...(typeof input.pr.number === "number" ? { number: input.pr.number } : {}),
+          ...(failedChecks ? { failedChecks } : {}),
+        };
+      })()
+      : null,
     hasLocalConflicts: Boolean(input.hasLocalConflicts),
     ...(input.reviewerAvailable !== undefined ? { reviewerAvailable: input.reviewerAvailable } : {}),
     baseBranch: input.baseBranch ?? input.pr?.base ?? null,
