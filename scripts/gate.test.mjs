@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import { detectRuntimeChanged, formatSummary, runSteps, selectSteps } from './gate.mjs';
+import { compareBridgeEmit } from './emit-parity.mjs';
+import { detectRuntimeChanged, formatSummary, repoRoot, runClassicChecks, runSteps, runTypecheck, selectSteps, typecheckPackages } from './gate.mjs';
 
 function names(steps) {
   return steps.map((step) => step.name);
@@ -15,7 +18,8 @@ test('quick keeps typecheck and the private-terms check', () => {
 
 test('full gate adds the UI and Bridge suites and skips Rust when runtime matches origin/main', () => {
   const steps = selectSteps({ quick: false, runtimeChanged: false });
-  assert.deepEqual(names(steps), ['typecheck', 'ui', 'bridge', 'private-terms']);
+  assert.deepEqual(names(steps), ['typecheck', 'classic-compiler', 'ui', 'bridge', 'private-terms']);
+  assert.equal(steps.find((step) => step.name === 'classic-compiler').classic, typecheckPackages);
   assert.deepEqual(steps.find((step) => step.name === 'ui').args, ['--filter', '@meridian/ui', 'test']);
   assert.deepEqual(steps.find((step) => step.name === 'bridge').args, [
     '--filter',
@@ -31,6 +35,7 @@ test('full gate adds Rust in apps/runtime when that tree differs', () => {
   const steps = selectSteps({ quick: false, runtimeChanged: true });
   assert.deepEqual(names(steps), [
     'typecheck',
+    'classic-compiler',
     'ui',
     'bridge',
     'private-terms',
@@ -106,4 +111,173 @@ test('runtime diff treats unreadable origin/main as changed and an empty diff as
   });
   assert.equal(dirty.changed, true);
   assert.equal(dirty.uncertain, false);
+});
+
+test('the typecheck step checks every package that has a typecheck script, with that script\'s arguments', () => {
+  assert.equal(selectSteps({ quick: true })[0].typecheck, typecheckPackages);
+  const scripted = ['shared', ...readdirSync(path.join(repoRoot, 'apps')).map((name) => `apps/${name}`)].flatMap((cwd) => {
+    let script;
+    try {
+      script = JSON.parse(readFileSync(path.join(repoRoot, cwd, 'package.json'), 'utf8')).scripts?.typecheck;
+    } catch {
+      return [];
+    }
+    return script ? [{ cwd, script }] : [];
+  });
+  assert.deepEqual(
+    scripted.sort((a, b) => a.cwd.localeCompare(b.cwd)),
+    typecheckPackages.map((pkg) => ({ cwd: pkg.cwd, script: ['node ../../scripts/tsc.mjs', ...pkg.args].join(' ') })),
+  );
+});
+
+test('packages are typechecked side by side and each one\'s output is printed whole', async () => {
+  const started = [];
+  let release;
+  const bothStarted = new Promise((resolve) => (release = resolve));
+  const written = [];
+  const code = await runTypecheck(
+    [
+      { name: 'one', cwd: 'apps/one', args: ['--noEmit'] },
+      { name: 'two', cwd: 'apps/two', args: ['-p', 'x'] },
+    ],
+    async (args, { cwd, out }) => {
+      started.push(path.basename(cwd));
+      if (started.length === 2) release();
+      await bothStarted;
+      out(`${path.basename(cwd)} first\n`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      out(`${path.basename(cwd)} second ${args.join(' ')}\n`);
+      return 0;
+    },
+    (text) => written.push(text),
+  );
+  assert.equal(code, 0);
+  assert.deepEqual(started, ['one', 'two']);
+  assert.deepEqual(written, ['one first\none second --noEmit\n', 'two first\ntwo second -p x\n']);
+});
+
+test('a type error in either package fails the typecheck, and the other package is still reported', async () => {
+  for (const failing of ['one', 'two']) {
+    const written = [];
+    const code = await runTypecheck(
+      [
+        { name: 'one', cwd: 'apps/one', args: [] },
+        { name: 'two', cwd: 'apps/two', args: [] },
+      ],
+      async (_args, { cwd, out }) => {
+        const name = path.basename(cwd);
+        if (name !== failing) return 0;
+        out('src/a.ts(1,1): error TS2322: wrong');
+        return 2;
+      },
+      (text) => written.push(text),
+    );
+    assert.equal(code, 2);
+    assert.deepEqual(written, ['src/a.ts(1,1): error TS2322: wrong\n', `typecheck failed in apps/${failing}\n`]);
+  }
+});
+
+test('a compiler run that throws or returns no exit code fails the typecheck', async () => {
+  const pkg = [{ name: 'one', cwd: 'apps/one', args: [] }];
+  const written = [];
+  assert.equal(await runTypecheck(pkg, async () => { throw new Error('could not start'); }, (text) => written.push(text)), 1);
+  assert.deepEqual(written, ['could not start\n', 'typecheck failed in apps/one\n']);
+  assert.equal(await runTypecheck(pkg, async () => undefined, () => {}), 1);
+});
+
+const onePackage = [{ name: 'one', cwd: 'apps/one', args: ['--noEmit'] }];
+const sameBuild = async () => ({ code: 0, text: '' });
+
+test('the quick gate does not run the classic compiler', () => {
+  assert.equal(selectSteps({ quick: true }).some((step) => step.classic), false);
+});
+
+test('the classic step typechecks with the classic compiler and passes when the builds match', async () => {
+  const seen = [];
+  const written = [];
+  const code = await runClassicChecks(onePackage, {
+    compile: async (args, { env }) => {
+      seen.push([args, env.MERIDIAN_TSC]);
+      return 0;
+    },
+    compareEmit: sameBuild,
+    write: (text) => written.push(text),
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(seen, [[['--noEmit'], 'classic']]);
+  assert.deepEqual(written, []);
+});
+
+test('an error only the classic compiler reports fails the classic step', async () => {
+  const written = [];
+  const code = await runClassicChecks(onePackage, {
+    compile: async (_args, { out }) => {
+      out('src/a.ts(1,1): error TS2322: wrong\n');
+      return 2;
+    },
+    compareEmit: sameBuild,
+    write: (text) => written.push(text),
+  });
+  assert.equal(code, 2);
+  assert.deepEqual(written, [
+    'src/a.ts(1,1): error TS2322: wrong\n',
+    'typecheck failed in apps/one\n',
+    'the classic compiler reports errors the native compiler did not\n',
+  ]);
+});
+
+test('a build that differs between the compilers, or a comparison that breaks, fails the classic step', async () => {
+  const written = [];
+  const options = { compile: async () => 0, write: (text) => written.push(text) };
+  assert.equal(await runClassicChecks(onePackage, { ...options, compareEmit: async () => ({ code: 1, text: 'index.js differs' }) }), 1);
+  assert.deepEqual(written, ['index.js differs\n']);
+  written.length = 0;
+  assert.equal(await runClassicChecks(onePackage, { ...options, compareEmit: async () => { throw new Error('no temp folder'); } }), 1);
+  assert.deepEqual(written, ['build comparison failed: no temp folder\n']);
+  assert.equal(await runClassicChecks(onePackage, { ...options, compareEmit: async () => ({ text: '' }) }), 1);
+});
+
+// The two "compilers" here write the files they are told to, so the comparison itself is what is tested.
+function fakeCompiler(outputs) {
+  return async (args, { env }) => {
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const dir = args[args.indexOf('--outDir') + 1];
+    const mine = outputs[env.MERIDIAN_TSC === 'classic' ? 'classic' : 'native'];
+    if (typeof mine === 'number') return mine;
+    mkdirSync(dir, { recursive: true });
+    for (const [name, text] of Object.entries(mine)) writeFileSync(path.join(dir, name), text);
+    return 0;
+  };
+}
+
+test('the build comparison passes on the same JavaScript and ignores source maps', async () => {
+  const result = await compareBridgeEmit({
+    env: {},
+    compile: fakeCompiler({ native: { 'a.js': 'x', 'a.js.map': '{}' }, classic: { 'a.js': 'x', 'a.js.map': '{"sourceRoot":""}' } }),
+  });
+  assert.deepEqual(result, { code: 0, text: '', files: ['a.js', 'a.js.map'] });
+});
+
+test('a shell override to classic cannot hide a difference in native output', async () => {
+  const result = await compareBridgeEmit({
+    env: Object.freeze({ MERIDIAN_TSC: 'classic' }),
+    compile: fakeCompiler({ native: { 'a.js': 'x' }, classic: { 'a.js': 'y' } }),
+  });
+  assert.equal(result.code, 1);
+  assert.match(result.text, /differently in 1 file\(s\):\n  a\.js\n$/);
+});
+
+test('the build comparison fails on one differing byte, a missing file, an extra file, a failed build and an empty build', async () => {
+  const cases = [
+    [{ native: { 'a.js': 'x ' }, classic: { 'a.js': 'x' } }, /differently in 1 file\(s\):\n  a\.js\n$/],
+    [{ native: { 'a.js': 'x' }, classic: { 'a.js': 'x', 'b.js': 'y' } }, /b\.js \(written only by the classic compiler\)/],
+    [{ native: { 'a.js': 'x', 'c.js': 'z' }, classic: { 'a.js': 'x' } }, /c\.js \(written only by the native compiler\)/],
+    [{ native: 2, classic: { 'a.js': 'x' } }, /the native compiler could not build the Bridge/],
+    [{ native: {}, classic: {} }, /nothing was built/],
+  ];
+  for (const [outputs, message] of cases) {
+    const result = await compareBridgeEmit({ env: {}, compile: fakeCompiler(outputs) });
+    assert.notEqual(result.code, 0);
+    assert.match(result.text, message);
+  }
 });

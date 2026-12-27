@@ -94,10 +94,12 @@ function scene(seeds: TaskSeed[]) {
   const github = {
     state: "OPEN" as "OPEN" | "MERGED" | "CLOSED", mergeable: "MERGEABLE", down: false,
     views: 0, lists: 0, listed: [] as Array<Record<string, unknown>>,
+    checks: [] as Array<{ __typename: string; name: string; status: string; conclusion: string }>,
     /** While set, no call is answered until it is released. */
     gate: null as Promise<void> | null,
   };
   const gh: GitRunner = async (args) => {
+    const statusCheckRollup = args.at(-1)?.includes("statusCheckRollup") ? github.checks : undefined;
     if (args[1] === "view") github.views++;
     if (args[1] === "list") github.lists++;
     await github.gate;
@@ -111,7 +113,7 @@ function scene(seeds: TaskSeed[]) {
     return {
       code: 0, stderr: "",
       stdout: JSON.stringify({
-        number: task.number, url: task.url, state: github.state, baseRefName: "main", mergeable: github.mergeable,
+        number: task.number, url: task.url, state: github.state, baseRefName: "main", mergeable: github.mergeable, statusCheckRollup,
         headRefOid: git(["rev-parse", `refs/heads/${task.branch}`], repo),
         mergedAt: github.state === "MERGED" ? "2026-01-21T00:00:00Z" : null, mergeCommit: null,
       }),
@@ -414,6 +416,37 @@ describe("the status read: what is kept is taken again within a minute", () => {
 });
 
 describe("the status read and GitHub", () => {
+  it("shows failed checks from the background read and ignores an older reply after an acting read", async () => {
+    const s = scene([{ session: "a", pr: true }]);
+    const panel = async () => (await s.chat.projectStatus(s.project, "a", { github: "background" })).task!;
+    const check = { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "FAILURE" };
+    let release!: () => void;
+    try {
+      s.github.checks = [check];
+      await panel();
+      await until(async () => !(await panel()).githubPending, "the background check finished");
+      expect((await panel()).pr?.checks).toMatchObject({ state: "failed", failed: ["build"] });
+      expect(s.github.views).toBe(1);
+
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6_000);
+      s.github.checks = [{ ...check, conclusion: "SUCCESS" }];
+      s.github.gate = new Promise<void>((done) => { release = done; });
+      expect((await panel()).githubPending).toBe(true);
+      s.github.gate = null;
+      s.github.checks = [check];
+      const fresh = await s.chat.projectStatus(s.project, "a");
+      expect(fresh.task?.pr?.checks?.state).toBe("failed");
+      expect(s.github.views).toBe(3);
+      release();
+      await new Promise<void>((done) => setImmediate(done));
+      const tasks = await s.chat.listSessions("shop");
+      expect(tasks.find((task) => task.id === "a")?.pr?.checks?.state).toBe("failed");
+    } finally {
+      release?.();
+      await s.chat.dispose();
+    }
+  }, 120_000);
+
   it("does not wait for a GitHub that does not answer, asks it once, and shows its answer on a later read", async () => {
     const s = scene([{ session: "a", pr: true }]);
     let skew = 0;

@@ -16,7 +16,7 @@ import {
   readStoredActiveWorkspace, type ProjectsChangedDetail,
 } from "../mc/workspaceStorage";
 import { getTransport } from "../transport";
-import { requestBridge } from "../transport/http";
+import { PERIODIC_READ_TIMEOUT_MS, requestBridge } from "../transport/http";
 import { onPageResume } from "../visibility";
 import { NEW_TASK_DRAFT_KEY, readNewTaskProject, writeNewTaskProject } from "./draftStore";
 import { sentReviewHeader } from "../../../../shared/review-recommendation.js";
@@ -334,12 +334,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     return () => controller.abort();
   }, [attempt, selectTask]);
 
-  const refreshAll = useCallback(async (list: RegisteredProject[], signal?: AbortSignal) => {
+  const refreshAll = useCallback(async (list: RegisteredProject[], signal?: AbortSignal, options?: { timeoutMs?: number }) => {
     const seq = ++refreshSeqRef.current;
     const before = lastLiveReview.current;
     const entries = await Promise.all(list.map(async (proj) => {
       try {
-        const rows = await listChatSessions(proj.key, signal);
+        const rows = await listChatSessions(proj.key, signal, options);
         return [proj.key, rows] as const;
       } catch {
         return null;
@@ -385,10 +385,11 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   useEffect(() => {
     if (!projects?.length) return;
     const controller = new AbortController();
-    void refreshAll(projects, controller.signal);
-    const timer = setInterval(() => void refreshAll(projects, controller.signal), SESSION_POLL_MS);
+    const poll = () => void refreshAll(projects, controller.signal, { timeoutMs: PERIODIC_READ_TIMEOUT_MS });
+    poll();
+    const timer = setInterval(poll, SESSION_POLL_MS);
     // Back on the page (a phone froze it in the background): the task list is refreshed now, not a poll later.
-    const offResume = onPageResume(() => void refreshAll(projects, controller.signal));
+    const offResume = onPageResume(poll);
     return () => { controller.abort(); clearInterval(timer); offResume(); };
   }, [projects, refreshAll]);
 
@@ -1580,10 +1581,10 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
   // Only the newest request may set the list: an older answer could predate a task just created here
   // and bounce the selection back to the project chat.
   const listRequest = useRef(0);
-  const refresh = useCallback(async (signal?: AbortSignal) => {
+  const refresh = useCallback(async (signal?: AbortSignal, options?: { timeoutMs?: number }) => {
     const mine = ++listRequest.current;
     try {
-      const rows = await listChatSessions(project.key, signal);
+      const rows = await listChatSessions(project.key, signal, options);
       if (!signal?.aborted && mine === listRequest.current) {
         setSessions(rows);
         setListFailed(false);
@@ -1596,9 +1597,10 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
 
   useEffect(() => {
     const controller = new AbortController();
-    void refresh(controller.signal);
-    const timer = setInterval(() => void refresh(controller.signal), SESSION_POLL_MS);
-    const offResume = onPageResume(() => void refresh(controller.signal));
+    const poll = () => void refresh(controller.signal, { timeoutMs: PERIODIC_READ_TIMEOUT_MS });
+    poll();
+    const timer = setInterval(poll, SESSION_POLL_MS);
+    const offResume = onPageResume(poll);
     return () => { controller.abort(); clearInterval(timer); offResume(); };
   }, [refresh]);
 

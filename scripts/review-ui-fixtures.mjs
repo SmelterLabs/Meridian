@@ -461,7 +461,9 @@ const SESSIONS = [
   }),
   session(TASK_AUTO_STOPPED, "Delivery slots", {
     commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(40), autoBase: AUTOMATION_ALL, latestReview: AUTO_APPROVED_SUMMARY,
-    pr: { number: 233, url: "https://example.com/orchard/pull/233", state: "open", base: "main", mergeableHead: REVIEW_RUN.commitSha },
+    // Approved and mergeable, and the checks of that commit failed: the step is the checks, not the merge.
+    pr: { number: 233, url: "https://example.com/orchard/pull/233", state: "open", base: "main", mergeableHead: REVIEW_RUN.commitSha,
+      checks: { state: "failed", headSha: REVIEW_RUN.commitSha, failed: ["unit tests"] } },
     autoPaused: { reason: "Checks failed on pull request #233: unit tests.", at: ago(38), by: "automation" },
   }),
   session(TASK_AUTO_HELD, "Wishlist badge in the header", {
@@ -2901,6 +2903,24 @@ export const SHOTS = [
       if (seen.marked !== (tone !== "paused" && tone !== "stopped")) throw new Error(`The row's automation marker is ${seen.marked ? "shown" : "missing"}.`);
       const buttons = stopped || tone === "paused" ? "Resume automation, Change" : "Pause, Change";
       if (seen.buttons !== buttons) throw new Error(`The line offers "${seen.buttons}".`);
+      if (!stopped) return;
+      // Stopped for failed checks: Details recommends looking at them on the pull request, never the merge,
+      // and nothing speaks of a conflict.
+      await page.waitFor("[data-testid='pr-checks-link']");
+      const step = await page.evaluate(`(() => {
+        const marked = [...document.querySelectorAll("[data-recommended='true']")].map((el) => el.textContent.trim() + " -> " + (el.getAttribute("href") ?? "button"));
+        return {
+          line: document.querySelector("[data-testid='next-action-recommendation']")?.textContent ?? "",
+          marked: marked.join(" | "),
+          merge: document.querySelector("[data-testid='pr-merge-btn']")?.className ?? "missing",
+          conflict: /conflict/i.test(document.querySelector("[data-testid='right-rail-section-pr']")?.textContent ?? ""),
+        };
+      })()`);
+      const line = "Recommended: View failed checks. Checks failed on pull request #233: unit tests. Open the pull request to see why. Merge once they pass: ask the task for a fix, or run them again on GitHub.";
+      if (step.line !== line) throw new Error(`The recommendation reads "${step.line}".`);
+      if (step.marked !== "View failed checks -> https://example.com/orchard/pull/233/checks") throw new Error(`The highlighted control is "${step.marked}".`);
+      if (step.merge !== "project-chat-pill-btn") throw new Error(`The merge button is "${step.merge}".`);
+      if (step.conflict) throw new Error("The Pull Request section speaks of a conflict.");
     },
   })),
   {

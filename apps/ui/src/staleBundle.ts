@@ -1,4 +1,5 @@
 import { meridianPath } from "./appPath";
+import { PERIODIC_READ_TIMEOUT_MS, readDeadline } from "./transport/readDeadline";
 
 /** How often an already-open window re-checks the served index for a newer bundle. */
 export const STALE_BUNDLE_POLL_MS = 30_000;
@@ -93,13 +94,20 @@ export function defaultStaleBundleCheck(
     return detectStaleBundle({
       runningHref,
       fetchHtml: async () => {
-        const response = await fetchImpl(`${url}${separator}t=${Date.now()}`, {
-          cache: "no-store",
-        });
-        if (!response.ok) {
-          throw new Error(`stale-bundle check HTTP ${response.status}`);
+        // Repeated on a timer: given up when the Bridge does not answer.
+        const deadline = readDeadline(PERIODIC_READ_TIMEOUT_MS);
+        try {
+          const response = await fetchImpl(`${url}${separator}t=${Date.now()}`, {
+            cache: "no-store",
+            signal: deadline.signal,
+          });
+          if (!response.ok) {
+            throw new Error(`stale-bundle check HTTP ${response.status}`);
+          }
+          return await response.text();
+        } finally {
+          deadline.done();
         }
-        return response.text();
       },
     });
   };

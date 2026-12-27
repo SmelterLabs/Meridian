@@ -906,3 +906,23 @@ describe("TaskAutomation: merging", () => {
     expect(off.notices).toEqual(["Ready to merge. Automatic merge is off."]);
   });
 });
+
+describe("checks that failed at the last status read", () => {
+  const pr = { number: 7, url: "https://example.test/pull/7", state: "open" as const, checks: { state: "failed" as const, headSha: HEAD, failed: ["unit tests"] } };
+
+  it("turn a person's advice into looking at the checks, and leave automation's own gate as it was", () => {
+    const snapshot = snapshotOf([run()]);
+    const detail = detailOf({ pr });
+    // What the cockpit builds from the same read: the checks are in it.
+    expect(recommendNextAction(recommendationStateForTask({ commits: 2, pr: detail.pr, headSha: HEAD, review: null }))?.action).toBe("run_review");
+    const input = automationRecommendationInput({ commits: 2, running: false, latestReview: snapshot.latest }, detail, snapshot);
+    expect(recommendNextAction(recommendationStateForTask({ ...input, pr: detail.pr, headSha: HEAD }))?.action).toBe("inspect_checks");
+    // Automation is given the pull request without that reading: it goes to its merge, where the checks
+    // are asked for again and a failure stops it with their names (`judgeChecks`).
+    expect(input.pr).toEqual({ number: 7, url: "https://example.test/pull/7", state: "open" });
+    expect(choose({ settings: on({ autoReview: "on", autoMerge: "on", holdUiChanges: "off" }), history: [run()], detail: { pr } }))
+      .toEqual({ recommendation: "ship_merge", choice: { kind: "merge", key: `merge:${HEAD}` } });
+    expect(judgeChecks({ state: "failed", headSha: HEAD, total: 2, failed: ["unit tests"] }, HEAD, 0, 7))
+      .toEqual({ go: false, wait: false, reason: "Checks failed on pull request #7: unit tests." });
+  });
+});

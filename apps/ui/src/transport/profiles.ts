@@ -6,6 +6,7 @@ import { setLiveHarnessModels } from "../mc/modelDisplayName";
 /** Options for the lightweight profile-list fetch the rail, roster dialog and
  *  spawn popover use (the full editor lives in AccountSettings). */
 export interface ProfilesFetchOptions {
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
   readonly token?: string | null;
   readonly baseUrl?: string;

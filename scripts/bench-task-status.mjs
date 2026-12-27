@@ -30,6 +30,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { lazyTranscriptSnapshot } from "../shared/review-transcript.js";
 
 const self = fileURLToPath(import.meta.url);
 const repoRoot = resolve(dirname(self), "..");
@@ -204,7 +205,8 @@ async function child(config) {
         code: 0, stderr: "",
         stdout: JSON.stringify({
           number: prNumber(task), url: prUrl(task), state: github.merged ? "MERGED" : "OPEN", baseRefName: "main", mergeable: "MERGEABLE", headRefOid: task.tip,
-          mergedAt: github.merged ? "2026-01-21T00:00:00Z" : null, mergeCommit: github.merged ? { oid: "a".repeat(40) } : null,
+        statusCheckRollup: [{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" }],
+        mergedAt: github.merged ? "2026-01-21T00:00:00Z" : null, mergeCommit: github.merged ? { oid: "a".repeat(40) } : null,
         }),
       };
     } finally {
@@ -243,8 +245,10 @@ async function child(config) {
   const project = { key: PROJECT, folder: repo };
   // The Details panel's read. An older build takes no third argument and waits for GitHub in the read.
   const status = (task) => chat.projectStatus(project, task.session, { github: "background" });
-  const snapshot = (task) => feature.runner.snapshot(PROJECT, task.session);
-  const open = (task) => Promise.all([status(task), snapshot(task), snapshot(task), snapshot(task)]);
+  // The review GET and the stream's opening snapshot both omit transcripts. A matching status HEAD
+  // does not trigger a third read. Measure the Bridge work, excluding transport and rendering time.
+  const snapshot = async (task) => lazyTranscriptSnapshot(await feature.runner.snapshot(PROJECT, task.session));
+  const open = (task) => Promise.all([status(task), snapshot(task), snapshot(task)]);
   const measure = async (fn) => {
     const before = { ...counts };
     const start = performance.now();
@@ -268,14 +272,14 @@ async function child(config) {
 
   try {
     const [first] = tasks;
-    // Each task looked at once, straight after a start: the status and the three review reads a selection makes.
+    // Each task looked at once, straight after a start.
     record(`first look at each of ${tasks.length} tasks after a start, in turn (total)`, [await measure(async () => { for (const task of tasks) await open(task); })]);
     await rest();
     record(`second look at each of ${tasks.length} tasks, in turn (total)`, [await measure(async () => { for (const task of tasks) await open(task); })]);
     await rest();
     record("poll: status of the selected task", await repeat(() => status(first)));
     await rest();
-    record("select a task: status and three review reads", await repeat(() => open(first)));
+    record("select a task: status and two slim review reads", await repeat(() => open(first)));
     await rest();
     record("one review read", await repeat(() => snapshot(first)));
     await rest();
