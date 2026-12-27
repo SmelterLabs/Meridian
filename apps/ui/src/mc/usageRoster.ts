@@ -98,6 +98,8 @@ export interface AccountChipModel {
   readonly reason: string | null;
   /** Set when the roster supplied no usage for this account at all. */
   readonly blindNote: string | null;
+  /** Set on a stale account whose figures carry their own time: how long ago the provider last answered. */
+  readonly ageNote: string | null;
   /**
    * The cap line, when the account is capped: what the PROVIDER said about the
    * reset, and the roster's own horizon labelled apart whenever the two are not
@@ -125,6 +127,25 @@ export function sortAccounts(
       return a.index - b.index;
     })
     .map((row) => row.account);
+}
+
+/** How long ago, in the largest unit that fits: "12 min", "3 h", "2 d". */
+export function formatAge(ageMs: number): string {
+  const min = Math.max(0, Math.floor(ageMs / 60_000));
+  if (min < 60) return `${min} min`;
+  const hours = Math.floor(min / 60);
+  if (hours < 48) return `${hours} h`;
+  return `${Math.floor(hours / 24)} d`;
+}
+
+/**
+ * How old the roster's figures were when the Bridge answered, by the Bridge's
+ * own clock on both ends, so a wrong clock on this device cannot hide it. Null
+ * when the roster does not say.
+ */
+export function rosterAgeMs(roster: Pick<UsageRoster, "at" | "refreshedAt">): number | null {
+  const age = Date.parse(roster.at) - Date.parse(roster.refreshedAt);
+  return Number.isFinite(age) ? Math.max(0, age) : null;
 }
 
 /** Exact remaining time — hours never roll up into days. Used in details. */
@@ -339,16 +360,31 @@ function blindNoteFor(state: AccountState, account: AccountMeter): string | null
   return `the roster did not report the ${list} window${missing.length > 1 ? "s" : ""}`;
 }
 
+/**
+ * A stale account shows the figures of its last good answer, which can be days
+ * old after a restart with no network. Say how old, when the Bridge said when.
+ * `answeredAtMs` is the Bridge's own time of the answer, so the age is measured
+ * on one clock.
+ */
+export function staleAgeMs(account: AccountMeter, answeredAtMs: number): number | null {
+  if (account.status !== "stale" || !account.readAt) return null;
+  const readMs = Date.parse(account.readAt);
+  if (!Number.isFinite(readMs) || !Number.isFinite(answeredAtMs)) return null;
+  return Math.max(0, answeredAtMs - readMs);
+}
+
 function buildDetailLines(
   displayName: string,
   state: AccountState,
   account: AccountMeter,
   windows: readonly AccountWindowModel[],
+  ageNote: string | null,
 ): string[] {
   const lines = [`${displayName} · ${STATE_TEXT[state].label}`];
   for (const window of windows) lines.push(window.detail);
   const reason = accountReason(account);
   if (reason) lines.push(reason);
+  if (ageNote) lines.push(ageNote);
   if (account.capped) lines.push(cappedDetailLine(account.capped));
   const blind = blindNoteFor(state, account);
   if (blind) lines.push(blind);
@@ -359,6 +395,8 @@ export function accountChipModel(
   account: AccountMeter,
   profiles: readonly ProfileQuota[],
   nowMs: number,
+  /** The roster's `at`. Defaults to `nowMs` for a caller that has only a meter. */
+  answeredAtMs: number = nowMs,
 ): AccountChipModel {
   const state = accountState(account, profiles);
   const displayName = accountDisplayName(account);
@@ -366,7 +404,9 @@ export function accountChipModel(
   const fiveHour = windowModel("fiveHour", account.fiveHour, nowMs);
   const windows: readonly AccountWindowModel[] = [weekly, fiveHour];
   const reason = accountReason(account);
-  const lines = buildDetailLines(displayName, state, account, windows);
+  const age = staleAgeMs(account, answeredAtMs);
+  const ageNote = age === null ? null : `figures last read ${formatAge(age)} ago`;
+  const lines = buildDetailLines(displayName, state, account, windows, ageNote);
   return {
     accountId: account.accountId,
     provider: account.provider,
@@ -382,6 +422,7 @@ export function accountChipModel(
     missingWindows: missingWindows(account),
     reason,
     blindNote: blindNoteFor(state, account),
+    ageNote,
     cappedDetail: account.capped ? cappedDetailLine(account.capped) : null,
     detailLines: lines,
     title: reason
@@ -401,5 +442,5 @@ export function tileAccountForProfile(
   if (!quota?.accountId) return null;
   const account = roster.accounts.find((row) => row.accountId === quota.accountId);
   if (!account) return null;
-  return accountChipModel(account, roster.profiles, nowMs);
+  return accountChipModel(account, roster.profiles, nowMs, Date.parse(roster.at));
 }

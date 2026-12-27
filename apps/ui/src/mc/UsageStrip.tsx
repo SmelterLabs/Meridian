@@ -7,12 +7,55 @@ import {
 } from "../transport/usage";
 import {
   accountChipModel,
+  formatAge,
+  rosterAgeMs,
   sortAccounts,
+  staleAgeMs,
   tileAccountForProfile,
   type AccountChipModel,
 } from "./usageRoster";
 
 export const USAGE_REFRESH_MS = 5 * 60_000;
+// Allow for variation in request transit time so a poll doesn't just miss cache expiry.
+export const USAGE_POLL_MS = USAGE_REFRESH_MS + 5_000;
+
+/**
+ * The Bridge answers with its last reading at once, however old, and asks the
+ * providers behind the answer. A reading at least one refresh period old is
+ * therefore read again after each of these waits, until a newer one arrives or
+ * the waits run out; the next timed read starts over. Every two seconds at
+ * first, because a refresh of a few accounts takes a few seconds, then further
+ * apart for slow providers. A re-read is answered from memory.
+ */
+export const USAGE_REREAD_DELAYS_MS: readonly number[] = [
+  2_000, 2_000, 2_000, 2_000, 2_000, 5_000, 10_000, 20_000, 40_000,
+];
+
+/**
+ * Past this age a reading is shown as old: the strip says how old, and the
+ * task tiles are not handed it. A minute over the refresh period, so the
+ * routine read that arrives a few seconds late is not flagged.
+ */
+export const USAGE_OLD_MS = USAGE_REFRESH_MS + 60_000;
+
+/** True when the Bridge has started a refresh behind this answer. */
+function refreshIsBehind(roster: UsageRoster): boolean {
+  const age = rosterAgeMs(roster);
+  return age !== null && age >= USAGE_REFRESH_MS;
+}
+
+/** A failed attempt advances refreshedAt, but the meters retain their last successful readAt. */
+export function oldReadingLabel(roster: UsageRoster): string | null {
+  const answeredAt = Date.parse(roster.at);
+  let oldest: number | null = null;
+  for (const account of roster.accounts) {
+    const age = staleAgeMs(account, answeredAt);
+    if (age !== null && (oldest === null || age > oldest)) oldest = age;
+  }
+  if (oldest !== null) return `Some figures last read ${formatAge(oldest)} ago`;
+  const age = rosterAgeMs(roster);
+  return age !== null && age > USAGE_OLD_MS ? `Last updated ${formatAge(age)} ago` : null;
+}
 
 /**
  * Its own key, in the strip namespace.
@@ -203,6 +246,11 @@ export function AccountDetailRow({ chip, key }: { chip: AccountChipModel; key?: 
           {chip.cappedDetail}
         </span>
       ) : null}
+      {chip.ageNote ? (
+        <span className="mc-usage-detail-age" data-testid="mc-usage-detail-age">
+          {chip.ageNote}
+        </span>
+      ) : null}
       {chip.blindNote ? (
         <span className="mc-usage-detail-blind" data-testid="mc-usage-detail-blind">
           {chip.blindNote}
@@ -221,42 +269,62 @@ export function UsageStrip({
   const [view, setView] = useState<StripView>({ kind: "idle" });
   const [open, setOpen] = useState<boolean>(readStoredOpen);
 
-  async function load(force: boolean): Promise<void> {
+  async function load(force: boolean): Promise<UsageRoster | null> {
     try {
       const roster = force ? await api.refreshUsageRoster() : await api.getUsageRoster();
-      publishUsageRoster(roster);
+      // A current roster must still replace a tile's previous "ok" with "stale" after a failure.
+      if ((rosterAgeMs(roster) ?? 0) <= USAGE_OLD_MS) publishUsageRoster(roster);
       if (!roster.accounts.length) {
         setView({ kind: "empty" });
-        return;
+        return roster;
       }
       setView({ kind: "roster", roster });
+      return roster;
     } catch (err) {
       publishUsageRoster(null);
       if (isQuietUnavailable(err)) {
         setView({ kind: "unavailable" });
-        return;
+        return null;
       }
       setView({ kind: "unavailable" });
+      return null;
     }
   }
 
   useEffect(() => {
     if (!active) return;
-    void load(false);
-    const timer = setInterval(() => {
-      void load(false);
-    }, USAGE_REFRESH_MS);
+    let stopped = false;
+    let round = 0;
+    let reread: ReturnType<typeof setTimeout> | null = null;
+    const read = async (mine: number, attempt: number): Promise<void> => {
+      const roster = await load(false);
+      if (stopped || mine !== round || !roster || !refreshIsBehind(roster)) return;
+      const wait = USAGE_REREAD_DELAYS_MS[attempt];
+      if (wait === undefined) return;
+      reread = setTimeout(() => void read(mine, attempt + 1), wait);
+    };
+    const start = (): void => {
+      if (reread) clearTimeout(reread);
+      reread = null;
+      round += 1;
+      void read(round, 0);
+    };
+    start();
+    const timer = setInterval(start, USAGE_POLL_MS);
     return () => {
+      stopped = true;
       clearInterval(timer);
+      if (reread) clearTimeout(reread);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, api]);
 
   const nowMs = now();
+  const oldLabel = view.kind === "roster" ? oldReadingLabel(view.roster) : null;
   const chips =
     view.kind === "roster"
       ? sortAccounts(view.roster.accounts).map((account) =>
-          accountChipModel(account, view.roster.profiles, nowMs),
+          accountChipModel(account, view.roster.profiles, nowMs, Date.parse(view.roster.at)),
         )
       : [];
 
@@ -283,6 +351,15 @@ export function UsageStrip({
           >
             {open ? "▾ Quota" : "▸ Quota"}
           </button>
+        ) : null}
+        {oldLabel ? (
+          <span
+            className="mc-usage-age"
+            data-testid="mc-usage-age"
+            title="Open Quota for details about each account."
+          >
+            {oldLabel}
+          </span>
         ) : null}
         {view.kind === "unavailable" ? (
           <span className="mc-usage-unavailable" data-testid="mc-usage-unavailable">
