@@ -366,11 +366,11 @@ function blindNoteFor(state: AccountState, account: AccountMeter): string | null
  * `answeredAtMs` is the Bridge's own time of the answer, so the age is measured
  * on one clock.
  */
-function ageNoteFor(account: AccountMeter, answeredAtMs: number): string | null {
+export function staleAgeMs(account: AccountMeter, answeredAtMs: number): number | null {
   if (account.status !== "stale" || !account.readAt) return null;
   const readMs = Date.parse(account.readAt);
   if (!Number.isFinite(readMs) || !Number.isFinite(answeredAtMs)) return null;
-  return `figures last read ${formatAge(answeredAtMs - readMs)} ago`;
+  return Math.max(0, answeredAtMs - readMs);
 }
 
 function buildDetailLines(
@@ -404,7 +404,8 @@ export function accountChipModel(
   const fiveHour = windowModel("fiveHour", account.fiveHour, nowMs);
   const windows: readonly AccountWindowModel[] = [weekly, fiveHour];
   const reason = accountReason(account);
-  const ageNote = ageNoteFor(account, answeredAtMs);
+  const age = staleAgeMs(account, answeredAtMs);
+  const ageNote = age === null ? null : `figures last read ${formatAge(age)} ago`;
   const lines = buildDetailLines(displayName, state, account, windows, ageNote);
   return {
     accountId: account.accountId,

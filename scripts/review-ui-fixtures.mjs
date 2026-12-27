@@ -1474,11 +1474,11 @@ async function pressInSettings(page, name) {
 }
 
 /**
- * What a section holds beyond its first view: a project's five categories, and the forms that open
+ * What a section holds beyond its first view: a project's four categories, and the forms that open
  * inside a section. Each is opened with a finger and held to the same rules as the section itself.
  */
 const PHONE_SETTINGS_MORE = {
-  projects: ["Automation", "Models", "Accounts", "Workspace", "Review"],
+  projects: ["Automation", "Models", "Workspace", "Review"],
   accounts: ["+ Add account"],
   "local-models": ["Add endpoint", "Start/stop commands for osprey-9b"],
 };
@@ -3894,6 +3894,7 @@ export const SHOTS = [
         states: [...document.querySelectorAll("[data-testid='mc-usage-chip']")].map((el) => el.dataset.state),
         age: document.querySelector("[data-testid='mc-usage-age']")?.textContent ?? null,
       })`);
+      if (seen.age !== "Some figures last read 2 d ago") throw new Error(`The strip lost the age after a failed refresh: ${seen.age}`);
       if (seen.notes.length !== 3 || seen.notes.some((note) => note !== "figures last read 2 d ago")) throw new Error(`The detail says ${JSON.stringify(seen.notes)} of figures two days old.`);
       if (seen.states.some((state) => state !== "stale")) throw new Error(`The chips read ${seen.states.join(", ")}, not stale.`);
     },

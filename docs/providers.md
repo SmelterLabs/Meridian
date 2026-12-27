@@ -200,23 +200,26 @@ the ChatGPT usage endpoint. Each call has a 10-second timeout; Claude calls are 
   policy primary. A profile on a [local model](#local-models) has no account and no window: it is never near
   cap and reports no unknown windows. What makes it local is its provider id, never the model's name.
 
-The quota strip loads on mount and every five minutes while the Terminals screen is active. Chip states are
+The quota strip loads on mount and every five minutes and five seconds while Terminals is active.
+The extra five seconds let the Bridge's cache expire even when one request arrives a little faster
+than the previous one. Chip states are
 words, not glyphs: `ok`, `near cap`, `capped`, `stale`, `error`, `login required`, `unknown`.
 
 - **An old reading is never shown as current.** The strip works out a reading's age from the answer's own
   `at` and `refreshedAt` (the Bridge's clock on both ends, so a wrong clock on the device cannot hide it).
   Past six minutes, the refresh period plus a minute's grace for the routine read, it shows an amber
   **Last updated 12 min ago** line in front of the chips (`min`, `h` up to 48 hours, then `d`).
-- **The task tiles are only handed a current reading.** A tile's account chip has no room for an age, so a
-  reading that would carry the age line is not published to the tiles; they keep the last current one, or
-  show nothing until one arrives, as they did while the request was waiting.
+- **The task tiles only receive current rosters.** While a roster older than six minutes is on the
+  strip, the tiles keep the last current one or stay empty. A new roster still updates the tiles
+  after a provider failure so the affected chips change to `stale` and other accounts keep updating.
 - **The strip reads again after an old answer.** An answer five minutes old or more means a refresh is running
   behind it, so the strip reads again every two seconds for ten seconds, then after 5, 10, 20 and 40 more,
   and stops at the first reading inside the period. The waits add up to 85 seconds, less than one period,
   and the next timed read starts over, so a Bridge that cannot refresh is never polled without end. A
   re-read is answered from memory and costs no provider call.
-- A `stale` account whose meter has a `readAt` says **figures last read 2 d ago** in its detail row and in
-  its chip's description.
+- **A failed attempt advances `refreshedAt`.** The strip uses the oldest valid `readAt` among stale
+  meters for the amber **Some figures last read 2 d ago** line. Each stale account shows its own
+  age in the detail row and chip description. Only the roster's age triggers another request.
 
 ## Profiles
 

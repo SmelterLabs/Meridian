@@ -10,11 +10,14 @@ import {
   formatAge,
   rosterAgeMs,
   sortAccounts,
+  staleAgeMs,
   tileAccountForProfile,
   type AccountChipModel,
 } from "./usageRoster";
 
 export const USAGE_REFRESH_MS = 5 * 60_000;
+// Allow for variation in request transit time so a poll doesn't just miss cache expiry.
+export const USAGE_POLL_MS = USAGE_REFRESH_MS + 5_000;
 
 /**
  * The Bridge answers with its last reading at once, however old, and asks the
@@ -41,8 +44,15 @@ function refreshIsBehind(roster: UsageRoster): boolean {
   return age !== null && age >= USAGE_REFRESH_MS;
 }
 
-/** The strip's own line for a reading older than the normal refresh period, or null. */
+/** A failed attempt advances refreshedAt, but the meters retain their last successful readAt. */
 export function oldReadingLabel(roster: UsageRoster): string | null {
+  const answeredAt = Date.parse(roster.at);
+  let oldest: number | null = null;
+  for (const account of roster.accounts) {
+    const age = staleAgeMs(account, answeredAt);
+    if (age !== null && (oldest === null || age > oldest)) oldest = age;
+  }
+  if (oldest !== null) return `Some figures last read ${formatAge(oldest)} ago`;
   const age = rosterAgeMs(roster);
   return age !== null && age > USAGE_OLD_MS ? `Last updated ${formatAge(age)} ago` : null;
 }
@@ -262,8 +272,8 @@ export function UsageStrip({
   async function load(force: boolean): Promise<UsageRoster | null> {
     try {
       const roster = force ? await api.refreshUsageRoster() : await api.getUsageRoster();
-      // The tiles carry no age line, so they are only ever handed a current reading.
-      if (oldReadingLabel(roster) === null) publishUsageRoster(roster);
+      // A current roster must still replace a tile's previous "ok" with "stale" after a failure.
+      if ((rosterAgeMs(roster) ?? 0) <= USAGE_OLD_MS) publishUsageRoster(roster);
       if (!roster.accounts.length) {
         setView({ kind: "empty" });
         return roster;
@@ -300,7 +310,7 @@ export function UsageStrip({
       void read(round, 0);
     };
     start();
-    const timer = setInterval(start, USAGE_REFRESH_MS);
+    const timer = setInterval(start, USAGE_POLL_MS);
     return () => {
       stopped = true;
       clearInterval(timer);
@@ -342,11 +352,11 @@ export function UsageStrip({
             {open ? "▾ Quota" : "▸ Quota"}
           </button>
         ) : null}
-        {oldLabel && view.kind === "roster" ? (
+        {oldLabel ? (
           <span
             className="mc-usage-age"
             data-testid="mc-usage-age"
-            title={`These figures were read at ${view.roster.refreshedAt}. Newer ones are being fetched.`}
+            title="Open Quota for details about each account."
           >
             {oldLabel}
           </span>
