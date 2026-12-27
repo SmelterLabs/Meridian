@@ -26,7 +26,7 @@ fn shell_request(id: &str) -> SpawnSessionRequest {
         kickoff: String::new(),
         fast: false,
         pass_api_keys: false,
-        env: std::collections::HashMap::new(),
+        env: [("PROMPT".into(), "MERIDIAN_READY$G".into())].into(),
     }
 }
 
@@ -50,18 +50,19 @@ fn has_job(sup: &PtySupervisor, id: &str) -> bool {
     sup.sessions.lock().unwrap().get(id).expect("session").job.is_some()
 }
 
-/// Type a line once the shell has printed its prompt: text sent while the console is still
-/// starting is lost.
+/// Each nested cmd inherits PROMPT. Wait for its own prompt, even on a busy runner.
 fn type_line(sup: &PtySupervisor, id: &str, line: &str) {
-    let printed = || sup.sessions.lock().unwrap().get(id).expect("session").output_bytes.load(Ordering::Relaxed);
-    let mut last = (printed(), Instant::now());
-    wait_for(Duration::from_secs(10), || {
-        let now = printed();
-        if now != last.0 {
-            last = (now, Instant::now());
-        }
-        now > 0 && last.1.elapsed() >= Duration::from_millis(250)
-    });
+    type_at_prompt(sup, id, line, 1);
+}
+
+fn type_at_prompt(sup: &PtySupervisor, id: &str, line: &str, count: usize) {
+    let buffer = sup.sessions.lock().unwrap().get(id).expect("session").buffer.clone();
+    assert!(
+        wait_for(Duration::from_secs(10), || {
+            String::from_utf8_lossy(&buffer.lock().unwrap()).matches("MERIDIAN_READY>").count() >= count
+        }),
+        "cmd did not print prompt {count} in {id}"
+    );
     sup.send_text(id, &format!("{line}\r")).expect("type into the terminal");
 }
 
@@ -140,7 +141,7 @@ fn all_gone(pids: &[u32]) -> bool {
 fn grow_three_deep(sup: &PtySupervisor, id: &str, root: u32) -> Vec<u32> {
     type_line(sup, id, "cmd /k");
     assert!(wait_for(Duration::from_secs(10), || descendants(root).len() == 1), "second level started");
-    type_line(sup, id, "cmd /k");
+    type_at_prompt(sup, id, "cmd /k", 2);
     assert!(wait_for(Duration::from_secs(10), || descendants(root).len() == 2), "third level started");
     descendants(root)
 }
@@ -166,6 +167,32 @@ fn a_close_through_the_job_ends_a_three_deep_tree() {
 }
 
 #[test]
+fn refused_middle_process_leaves_the_whole_tree_for_taskkill() {
+    use crate::pty::job::REFUSE_OPEN;
+    with_temp_data_dir(|_| {
+        let sup = supervisor();
+        let id = unique("job-refused");
+        let root = start_shell(&sup, &id);
+        let tree = grow_three_deep(&sup, &id, root);
+        let job = sup.sessions.lock().unwrap().get(&id).unwrap().job.clone().expect("job");
+        // Only native OpenProcess is refused. The real taskkill can still walk all three levels.
+        REFUSE_OPEN.set(tree[0]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let result = job.end_tree(root);
+        let intact = runs(root) && tree.iter().all(|pid| runs(*pid));
+        // Run the teardown on this thread so it sees the same injected refusal.
+        let child = sup.sessions.lock().unwrap().get(&id).unwrap().child.clone();
+        let close = kill_child_tree(&child, Some(&job), deadline);
+        REFUSE_OPEN.set(0);
+        sup.close_session(&id).expect("remove the session");
+        assert!(result.unwrap_err().contains(&format!("open {}", tree[0])));
+        assert!(intact, "native discovery must leave the chain intact");
+        close.expect("fallback closed the terminal");
+        assert!(!runs(root) && all_gone(&tree));
+    });
+}
+
+#[test]
 fn a_close_through_the_job_ends_a_running_child_that_ignores_requests_to_stop() {
     with_temp_data_dir(|_| {
         let sup = supervisor();
@@ -175,9 +202,13 @@ fn a_close_through_the_job_ends_a_running_child_that_ignores_requests_to_stop() 
         type_line(
             &sup,
             &id,
-            "powershell -NoProfile -Command \"[Console]::TreatControlCAsInput=$true; Start-Sleep 600\"",
+            "powershell -NoProfile -Command \"[Console]::TreatControlCAsInput=$true; Write-Host ('CTRL'+'READY'); Start-Sleep 600\"",
         );
-        assert!(wait_for(Duration::from_secs(30), || !descendants(root).is_empty()), "child started");
+        let buffer = sup.sessions.lock().unwrap().get(&id).unwrap().buffer.clone();
+        assert!(
+            wait_for(Duration::from_secs(30), || String::from_utf8_lossy(&buffer.lock().unwrap()).contains("CTRLREADY")),
+            "the child enabled Ctrl+C handling"
+        );
         let tree = descendants(root);
         sup.send_text(&id, "\u{3}\u{3}").expect("ctrl+c");
         std::thread::sleep(Duration::from_millis(200));
@@ -523,21 +554,29 @@ fn close_bench() {
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
         sorted.get(sorted.len() / 2).copied().unwrap_or(f64::NAN)
     }
-    fn close_together(sup: &PtySupervisor, ids: &[String]) -> f64 {
+    fn close_together(sup: &PtySupervisor, ids: &[String], errors: &mut Vec<String>) -> Option<f64> {
+        let before = errors.len();
         let started = Instant::now();
         let closers: Vec<_> = ids
             .iter()
             .map(|id| {
                 let (sup, id) = (sup.clone(), id.clone());
-                std::thread::spawn(move || sup.close_session(&id).expect("closed"))
+                std::thread::spawn(move || sup.close_session(&id).map_err(|err| format!("{id}: {err:?}")))
             })
             .collect();
-        closers.into_iter().for_each(|closer| closer.join().unwrap());
-        ms(started)
+        // A timeout in the baseline must not hide the other mode's measurements.
+        // Exclude failed samples and fail the benchmark after printing both rows.
+        for closer in closers {
+            if let Err(error) = closer.join().unwrap() {
+                errors.push(error);
+            }
+        }
+        (errors.len() == before).then(|| ms(started))
     }
 
     let rounds: usize =
         std::env::var("MERIDIAN_CLOSE_BENCH_ROUNDS").ok().and_then(|text| text.parse().ok()).unwrap_or(5);
+    let mut errors = Vec::new();
     let mut results = [("taskkill", Times::default()), ("job", Times::default())];
     with_temp_data_dir(|_| {
         for round in 0..rounds {
@@ -580,25 +619,26 @@ fn close_bench() {
                     std::thread::sleep(Duration::from_millis(300));
                     times.survivors += tree.iter().filter(|pid| runs(**pid)).count();
                 }
-                for (count, into) in [(10usize, &mut times.ten), (50, &mut times.fifty)] {
-                    let ids: Vec<String> = (0..count).map(|at| name(&format!("many{count}-{at}"))).collect();
-                    let roots: Vec<u32> = ids.iter().map(|id| start_shell(&sup, id)).collect();
-                    std::thread::sleep(Duration::from_millis(1000));
-                    into.push(close_together(&sup, &ids));
-                    std::thread::sleep(Duration::from_millis(300));
-                    times.survivors += roots.iter().filter(|pid| runs(**pid)).count();
-                }
                 {
                     let id = name("restart");
                     start_shell(&sup, &id);
                     std::thread::sleep(Duration::from_millis(500));
-                    sink.armed.store(true, Ordering::Release);
                     let started = Instant::now();
                     sup.close_session(&id).expect("closed");
+                    // Include close time, but never count output from the old shell.
+                    sink.armed.store(true, Ordering::Release);
                     sup.spawn_session(shell_request(&id)).expect("restarted");
                     assert!(wait_for(Duration::from_secs(10), || sink.at.lock().unwrap().is_some()));
                     times.restart.push(sink.at.lock().unwrap().unwrap().duration_since(started).as_secs_f64() * 1000.0);
                     sup.close_session(&id).expect("closed");
+                }
+                for (count, into) in [(10usize, &mut times.ten), (50, &mut times.fifty)] {
+                    let ids: Vec<String> = (0..count).map(|at| name(&format!("many{count}-{at}"))).collect();
+                    let roots: Vec<u32> = ids.iter().map(|id| start_shell(&sup, id)).collect();
+                    std::thread::sleep(Duration::from_millis(1000));
+                    into.extend(close_together(&sup, &ids, &mut errors));
+                    std::thread::sleep(Duration::from_millis(300));
+                    times.survivors += roots.iter().filter(|pid| runs(**pid)).count();
                 }
             }
         }
@@ -619,4 +659,5 @@ fn close_bench() {
         );
         println!("          idle samples: {:?}", times.idle.iter().map(|t| t.round()).collect::<Vec<_>>());
     }
+    assert!(errors.is_empty(), "failed concurrent closes: {errors:?}");
 }

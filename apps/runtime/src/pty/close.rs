@@ -36,6 +36,20 @@ pub(super) fn lock_child_until(
     }
 }
 
+// Windows can publish an exit code before the process handle signals. Poll without
+// blocking under the child lock, using the same close deadline for both kill paths.
+fn exit_signaled(child: &dyn Child) -> bool {
+    #[cfg(windows)]
+    if let Some(raw) = child.as_raw_handle() {
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        return unsafe { WaitForSingleObject(HANDLE(raw as _), 0) } == WAIT_OBJECT_0;
+    }
+    #[cfg(not(windows))]
+    let _ = child;
+    true
+}
+
 /// `Some(true)` exited, `Some(false)` running, `None` when the lock is busy or
 /// the status could not be read.
 pub(super) fn child_exited_now(child: &Mutex<Box<dyn Child + Send + Sync>>) -> Option<bool> {
@@ -45,7 +59,7 @@ pub(super) fn child_exited_now(child: &Mutex<Box<dyn Child + Send + Sync>>) -> O
         Err(TryLockError::WouldBlock) => return None,
     };
     match guard.try_wait() {
-        Ok(status) => Some(status.is_some()),
+        Ok(status) => Some(status.is_some() && exit_signaled(guard.as_ref())),
         Err(_) => None,
     }
 }
@@ -56,7 +70,7 @@ pub(super) fn child_exited_now(child: &Mutex<Box<dyn Child + Send + Sync>>) -> O
 pub(super) fn child_exited_until(child: &Mutex<Box<dyn Child + Send + Sync>>, deadline: Instant) -> Option<bool> {
     let mut guard = lock_child_until(child, deadline)?;
     match guard.try_wait() {
-        Ok(status) => Some(status.is_some()),
+        Ok(status) => Some(status.is_some() && exit_signaled(guard.as_ref())),
         Err(_) => None,
     }
 }
@@ -214,11 +228,14 @@ pub(super) fn kill_child_tree(
     {
         let mut guard = lock_child_until(child, deadline).ok_or_else(busy)?;
         if matches!(guard.try_wait(), Ok(Some(_))) {
-            return Ok(());
-        }
-        match guard.kill() {
-            Ok(()) => any_kill_reported_success = true,
-            Err(e) => failures.push(format!("kill: {e}")),
+            if exit_signaled(guard.as_ref()) {
+                return Ok(());
+            }
+        } else {
+            match guard.kill() {
+                Ok(()) => any_kill_reported_success = true,
+                Err(e) => failures.push(format!("kill: {e}")),
+            }
         }
     }
     let confirm_until = if any_kill_reported_success {

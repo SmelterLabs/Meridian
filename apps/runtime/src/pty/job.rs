@@ -24,7 +24,7 @@ impl TerminalJob {
 }
 
 #[cfg(all(test, windows))]
-pub(super) use imp::process_table;
+pub(super) use imp::{process_table, REFUSE_OPEN};
 #[cfg(windows)]
 pub(super) use imp::TerminalJob;
 
@@ -50,8 +50,7 @@ mod imp {
 
     use crate::host_processes::NtQueryInformationProcess;
 
-    /// Bound on repeated looks at one process list. A look that finds no new descendant ends the
-    /// loop, so a tree that is not growing costs two looks at the job and one at the process table.
+    /// Bound the final job sweeps if descendants keep spawning during close.
     const MAX_PASSES: usize = 4;
 
     pub(in crate::pty) struct TerminalJob {
@@ -87,8 +86,17 @@ mod imp {
         }
     }
 
+    #[cfg(test)]
+    thread_local! {
+        pub(in crate::pty) static REFUSE_OPEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
     impl Opened {
         fn process(pid: u32) -> Result<Self, windows_core::Error> {
+            #[cfg(test)]
+            if REFUSE_OPEN.get() == pid {
+                return Err(windows_core::Error::from_hresult(E_ACCESSDENIED));
+            }
             let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
             unsafe { OpenProcess(rights, false, pid) }.map(Self)
         }
@@ -138,95 +146,85 @@ mod imp {
     #[derive(Default)]
     struct Tree {
         members: HashMap<u32, Member>,
-        /// Why a process in the tree could not be ended.
-        refused: Vec<String>,
+        // Keep the handles from discovery until termination, parents before children.
+        pending: Vec<(Member, Opened)>,
     }
 
     impl Tree {
-        fn is_child(&self, candidate: &Member) -> bool {
-            !self.members.contains_key(&candidate.pid)
-                && self
-                    .members
-                    .get(&candidate.parent)
-                    .is_some_and(|parent| candidate.created >= parent.created)
+        fn join(&mut self, member: Member, opened: Opened) {
+            self.members.insert(member.pid, member);
+            self.pending.push((member, opened));
         }
 
-        /// Take in the candidates whose chain of parents reaches the tree and end them, the deepest
-        /// first as taskkill does. Returns how many joined.
-        fn end_descendants(&mut self, mut candidates: Vec<(Member, Opened)>) -> usize {
-            let mut joined: Vec<(Member, Opened)> = Vec::new();
+        fn is_child(&self, candidate: &Member) -> bool {
+            !self.members.contains_key(&candidate.pid)
+                && self.members.get(&candidate.parent).is_some_and(|parent| candidate.created >= parent.created)
+        }
+
+        fn collect_job(&mut self, job: &TerminalJob) -> Result<(), String> {
+            let mut candidates: Vec<_> = job
+                .process_ids()?
+                .into_iter()
+                .filter(|pid| !self.members.contains_key(pid))
+                // The table identifies whether an unreadable process belongs to this tree.
+                .filter_map(Opened::member)
+                .collect();
             loop {
-                let before = joined.len();
-                let mut rest = Vec::with_capacity(candidates.len());
+                let before = self.pending.len();
+                let mut rest = Vec::new();
                 for (member, opened) in candidates {
                     if self.is_child(&member) {
-                        self.members.insert(member.pid, member);
-                        joined.push((member, opened));
+                        self.join(member, opened);
                     } else {
                         rest.push((member, opened));
                     }
                 }
+                if self.pending.len() == before {
+                    return Ok(());
+                }
                 candidates = rest;
-                if joined.len() == before {
-                    break;
-                }
-            }
-            for (member, opened) in joined.iter().rev() {
-                self.end(member, opened);
-            }
-            joined.len()
-        }
-
-        fn end(&mut self, member: &Member, opened: &Opened) {
-            if let Err(error) = unsafe { TerminateProcess(opened.0, 1) } {
-                // Ending a process that has just exited is refused too; that is not a failure.
-                if unsafe { WaitForSingleObject(opened.0, 0) } != WAIT_OBJECT_0 {
-                    self.refused.push(format!("end {}: {error}", member.pid));
-                }
             }
         }
 
-        /// Descendants among the job's processes. No process table is read.
-        fn end_in_job(&mut self, job: &TerminalJob) -> Result<(), String> {
-            for _ in 0..MAX_PASSES {
-                let candidates = job
-                    .process_ids()?
-                    .into_iter()
-                    .filter(|pid| !self.members.contains_key(pid))
-                    // One that cannot be opened is left for the process table pass to judge.
-                    .filter_map(Opened::member)
-                    .collect();
-                if self.end_descendants(candidates) == 0 {
-                    break;
+        /// Check the entire snapshot before ending anything. In particular, taskkill needs
+        /// a live chain through a child we cannot open to reach that child's descendants.
+        fn collect_remaining(&mut self) -> Result<(), String> {
+            let mut children = HashMap::<u32, Vec<u32>>::new();
+            for (pid, parent) in process_table()? {
+                if !self.members.contains_key(&pid) {
+                    children.entry(parent).or_default().push(pid);
+                }
+            }
+            let mut next = 0;
+            while next < self.pending.len() {
+                let parent = self.pending[next].0.pid;
+                next += 1;
+                for &pid in children.get(&parent).into_iter().flatten() {
+                    let opened = match Opened::process(pid) {
+                        Ok(opened) => opened,
+                        Err(error) if error.code() == E_ACCESSDENIED => return Err(format!("open {pid}: {error}")),
+                        Err(_) => continue, // exited between snapshot and open
+                    };
+                    let member = Member {
+                        pid,
+                        parent: opened.parent().ok_or_else(|| format!("read parent of {pid}"))?,
+                        created: opened.created().ok_or_else(|| format!("read creation time of {pid}"))?,
+                    };
+                    if self.is_child(&member) {
+                        self.join(member, opened);
+                    }
                 }
             }
             Ok(())
         }
 
-        /// Descendants that are in the chain of parents but not in the job. Only a process whose
-        /// parent is already in the tree is opened, so with none this is one read of the table.
-        fn end_outside_job(&mut self) -> Result<(), String> {
-            for _ in 0..MAX_PASSES {
-                let mut candidates = Vec::new();
-                for (pid, parent) in process_table()? {
-                    if self.members.contains_key(&pid) || !self.members.contains_key(&parent) {
-                        continue;
+        fn end_pending(&mut self) -> Result<(), String> {
+            while let Some((member, opened)) = self.pending.pop() {
+                if let Err(error) = unsafe { TerminateProcess(opened.0, 1) } {
+                    // Ending a process that has just exited is refused too.
+                    if unsafe { WaitForSingleObject(opened.0, 0) } != WAIT_OBJECT_0 {
+                        return Err(format!("end {}: {error}", member.pid));
                     }
-                    match Opened::process(pid) {
-                        Ok(opened) => {
-                            if let (Some(parent), Some(created)) = (opened.parent(), opened.created()) {
-                                candidates.push((Member { pid, parent, created }, opened));
-                            }
-                        }
-                        // Refused rather than gone: taskkill gets its turn at this one.
-                        Err(error) if error.code() == E_ACCESSDENIED => {
-                            self.refused.push(format!("open {pid}: {error}"));
-                        }
-                        Err(_) => {}
-                    }
-                }
-                if self.end_descendants(candidates) == 0 {
-                    break;
                 }
             }
             Ok(())
@@ -305,17 +303,19 @@ mod imp {
             let (root_member, root_process) =
                 Opened::member(root).ok_or_else(|| format!("process {root} could not be opened"))?;
             let mut tree = Tree::default();
-            tree.members.insert(root, root_member);
-            tree.end_in_job(self)?;
-            tree.end(&root_member, &root_process);
-            // What a member started while the tree was being ended.
-            tree.end_in_job(self)?;
-            tree.end_outside_job()?;
-            if tree.refused.is_empty() {
-                Ok(())
-            } else {
-                Err(tree.refused.join("; "))
+            tree.join(root_member, root_process);
+            tree.collect_job(self)?;
+            tree.collect_remaining()?;
+            tree.end_pending()?;
+            // Catch processes started while discovering and ending the tree.
+            for _ in 0..MAX_PASSES {
+                tree.collect_job(self)?;
+                if tree.pending.is_empty() {
+                    break;
+                }
+                tree.end_pending()?;
             }
+            Ok(())
         }
     }
 

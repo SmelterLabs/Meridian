@@ -102,9 +102,9 @@ The tile ([`TerminalTile.tsx`](../apps/ui/src/mc/TerminalTile.tsx), [`terminal/t
 
 *What a close ends, and how.* The tree is the terminal's root process and every process whose chain of parents leads to it: what `taskkill /PID <pid> /T /F` ends. A program that detached itself and whose launcher has exited (an editor, a build daemon) is not in that chain and keeps running. On Windows each terminal's root process is put in a job object when it starts ([`pty/job.rs`](../apps/runtime/src/pty/job.rs)), and a close ends the tree with native calls:
 
-1. list the job's processes, read each one's parent and creation time from the process itself, and end those whose chain of parents reaches the root, deepest first (a child is never older than its parent, so a process that was handed a dead parent's id is not taken for its child);
-2. end the root, then look at the job again for anything a member started meanwhile;
-3. read the system's process table once and end any descendant that is in the chain but not in the job: one started in the moment before the job was attached (the PTY library starts the process running, so the job is attached just after), or one created with `CREATE_BREAKAWAY_FROM_JOB`, which the job allows so that such a start succeeds as it does without a job.
+1. List the job's processes and keep open handles to those whose parent chain reaches the root. Check creation times so an older process cannot be mistaken for a child of a newer process with a reused id.
+2. Check one system process snapshot for the rest of the tree, including descendants started before job attachment or with `CREATE_BREAKAWAY_FROM_JOB`. If access is denied, hand the intact tree to `taskkill` so it can still reach children through the refused process.
+3. End children before parents, stopping on a termination failure while the ancestors are still available for fallback. Wait for the root process handle to signal within the close deadline, then check the job again for processes started during teardown.
 
 The job is only the fast list of candidates. It is never ended as a whole (`TerminateJobObject`), because that would also end the detached program, and closing its handle ends nobody. `taskkill` still runs, with the same deadline, when a terminal has no job (Windows refused to create or attach one) or when a step above reports a failure (a process that could not be opened or ended, an unreadable list). Starting `taskkill.exe` is what a close used to wait for: about 0.3 s on a quiet computer and 0.5 to 1 s on a busy one, against about 30 ms now, nearly all of it the one read of the process table. A Runtime that itself runs inside a job gives each terminal a nested job. `cargo test --release close_bench -- --ignored --nocapture --test-threads=1` in `apps/runtime` times both paths.
 
@@ -206,12 +206,12 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Routes, auth, ownership over HTTP, freeform start | [`fleet_bus/tests.rs`](../apps/runtime/src/fleet_bus/tests.rs) |
 | Spawn, argv, env policy, reservations, factory faults | [`pty/tests/spawn.rs`](../apps/runtime/src/pty/tests/spawn.rs) |
 | Close outcomes, retries, manifest pruning | [`pty/tests/close.rs`](../apps/runtime/src/pty/tests/close.rs) |
-| What a close ends, with real processes: a three-deep tree, a child that ignores Ctrl+C, a detached program (survives, with and without a job), a descendant outside the job, no job (taskkill), a nested job, a flood of output, ten at once, restart, shutdown | [`pty/tests/job.rs`](../apps/runtime/src/pty/tests/job.rs) |
+| What a close ends, with real processes: a three-deep tree, a child that ignores Ctrl+C, a detached program (survives, with and without a job), a descendant outside the job, no job and denied access to a middle process (taskkill), a nested job, a flood of output, ten at once, restart, shutdown | [`pty/tests/job.rs`](../apps/runtime/src/pty/tests/job.rs) |
 | Reader, drain, sealing | [`pty/tests/reader.rs`](../apps/runtime/src/pty/tests/reader.rs) |
 | Ownership and fenced input | [`pty/tests/input.rs`](../apps/runtime/src/pty/tests/input.rs) |
 | Harness adapters, queries, history and launcher | Tests alongside the corresponding Rust modules |
 
-Not covered by a Rust test: the `serve_ws` loop itself (its grace, legacy and `sub` branches are tested through helper functions and one copied condition), `run_blocking`, and the real `taskkill` path.
+Not covered by a Rust test: the `serve_ws` loop itself (its grace, legacy and `sub` branches are tested through helper functions and one copied condition) and `run_blocking`.
 
 Cockpit coverage lives beside the code: `TerminalTile.*.test.tsx`, `TerminalStage.*.test.tsx`, `viewerOwnership*.test.ts`, `ptyAckLedger.test.ts`, `transport/http.test.ts` (the `WsHub`), and `transport/routeContract.test.ts`, which checks every cockpit route against the Runtime's dispatcher and the Bridge's own route table.
 
