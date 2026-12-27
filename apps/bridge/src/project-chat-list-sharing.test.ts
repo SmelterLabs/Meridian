@@ -374,6 +374,29 @@ describe("task list reads asked for at the same time", () => {
       expect(rows.find((r) => r.id === "main")?.running).toBe(true);
       await prompted;
 
+      const hints: string[] = [];
+      let permSnapshotId: string | null = null;
+      const permStream = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        writableLength: 0,
+        writeHead: () => permStream,
+        flushHeaders: () => {},
+        write: (chunk: string) => {
+          for (const line of String(chunk).split("\n")) {
+            if (!line.trim()) continue;
+            const parsed = JSON.parse(line) as { type?: string; permission?: { id?: string } | null };
+            if (parsed.type === "list-changed") hints.push(parsed.type);
+            if ((parsed.type === "snapshot" || parsed.type === "permission") && parsed.permission?.id) {
+              permSnapshotId = parsed.permission.id;
+            }
+          }
+          return true;
+        },
+        end: () => permStream,
+        destroy: () => permStream,
+      }) as unknown as ServerResponse;
+      await chat.stream({ key: "alpha", folder: rootDir }, permStream, { list: true });
+
       // 2. live-permission (permission requested, then auto-cleared by tool completion, then requested & answered):
       rows = await expectFreshReadAfter(() =>
         sendCli({
@@ -383,6 +406,9 @@ describe("task list reads asked for at the same time", () => {
         }),
       );
       expect(rows.find((r) => r.id === "main")?.needsAttention).toBe(true);
+
+      expect(hints.length).toBeGreaterThan(0);
+      hints.length = 0;
 
       // 3. live-messages (new tool call row created before the 2.5 s save timer fires) + permission auto-clear:
       const countBeforeTool = rows.find((r) => r.id === "main")?.messageCount ?? 0;
@@ -394,6 +420,8 @@ describe("task list reads asked for at the same time", () => {
       );
       expect(rows.find((r) => r.id === "main")?.messageCount).toBe(countBeforeTool + 1);
 
+      expect(hints).toHaveLength(0);
+
       rows = await expectFreshReadAfter(() =>
         sendCli({
           type: "user",
@@ -402,27 +430,9 @@ describe("task list reads asked for at the same time", () => {
       );
       expect(rows.find((r) => r.id === "main")?.needsAttention).toBeUndefined();
 
+      expect(hints.length).toBeGreaterThan(0);
+
       // Explicit user permission answer also invalidates in-flight list reads:
-      let permSnapshotId: string | null = null;
-      const permStream = Object.assign(new EventEmitter(), {
-        destroyed: false,
-        writableLength: 0,
-        writeHead: () => permStream,
-        flushHeaders: () => {},
-        write: (chunk: string) => {
-          for (const line of String(chunk).split("\n")) {
-            if (!line.trim()) continue;
-            const parsed = JSON.parse(line) as { type?: string; permission?: { id?: string } | null };
-            if ((parsed.type === "snapshot" || parsed.type === "permission") && parsed.permission?.id) {
-              permSnapshotId = parsed.permission.id;
-            }
-          }
-          return true;
-        },
-        end: () => permStream,
-        destroy: () => permStream,
-      }) as unknown as ServerResponse;
-      await chat.stream({ key: "alpha", folder: rootDir }, permStream);
       rows = await expectFreshReadAfter(() =>
         sendCli({
           type: "control_request",
@@ -436,7 +446,7 @@ describe("task list reads asked for at the same time", () => {
         chat.permission({ key: "alpha", folder: rootDir }, permSnapshotId!, "allow");
       });
       expect(rows.find((r) => r.id === "main")?.needsAttention).toBeUndefined();
-      permStream.emit("close");
+      hints.length = 0;
 
       // First assistant message chunk (live-messages lastAssistantMessageId) before the 2.5 s save timer fires:
       rows = await expectFreshReadAfter(() =>
@@ -447,6 +457,8 @@ describe("task list reads asked for at the same time", () => {
         }),
       );
       expect(rows.find((r) => r.id === "main")?.lastAssistantMessageId).not.toBeNull();
+
+      expect(hints).toHaveLength(0);
 
       // 4. live-turn (end of turn): running becomes false and invalidates an in-flight read.
       const beforeFinish = chat.listSessions("alpha");
@@ -459,6 +471,8 @@ describe("task list reads asked for at the same time", () => {
       const afterFinish = chat.listSessions("alpha");
       expect(afterFinish).not.toBe(beforeFinish);
       expect((await afterFinish).find((r) => r.id === "main")?.running).toBe(false);
+      expect(hints.length).toBeGreaterThan(0);
+      permStream.emit("close");
 
       // 5. live-automation (set and clear):
       rows = await expectFreshReadAfter(() => {

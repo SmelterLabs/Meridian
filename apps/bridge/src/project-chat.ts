@@ -236,13 +236,13 @@ export interface ChatSessionSummary extends ProjectChatSessionSummary {
   done?: boolean;
 }
 
-/** Categories of state that populate `ChatSessionSummary`, each tied to its `listChanged()` invalidation path:
+/** Categories of state that populate `ChatSessionSummary`, each tied to its list invalidation path:
  *  - `"store"`: persisted in `project-chat.json` (`saveStore()` calls `this.listChanged(...)`).
  *  - `"settings"`: derived from project/review settings or model catalog (`onSettingsChanged` and `PUT /review/settings` call `listChanged`).
  *  - `"live-turn"`: derived from `ProjectState.turn` or `parallelPlanWorkers` (`send`, turn teardown, and wave start/end call `this.listChanged(key)`).
  *  - `"live-merging"`: derived from `this.merging` or `turn.merge` (`CountedKeys` on `merging` and `state.turn` call `this.listChanged(key)`).
  *  - `"live-permission"`: derived from `turn.permission` (`handlePermission`, `clearPermission`, and tool auto-clear call `this.listChanged(key)`).
- *  - `"live-messages"`: derived from `live.conversation.messages` (`handleMessageDelta`, `flushPendingAutoTitle`, `handleToolCall`, and `persistConversation` call `this.listChanged(key)`).
+ *  - `"live-messages"`: derived from `live.conversation.messages` (`handleMessageDelta`, `flushPendingAutoTitle` and `handleToolCall` invalidate reads directly while `persistConversation` saves the store).
  *  - `"live-automation"`: derived from `this.automationActivity` (`setAutomationActivity` and `saveAutomationRow` call `this.listChanged(key)`).
  *  - `"live-review"`: derived from `TaskReviewRunner` (`onReviewChanged` and `onReviewFinished` call `chat.listChanged(projectKey)`).
  *  - `"worktree-git"`: read from `git status` on each unshared `readSessions` call (and invalidated by any Meridian turn/branch/check POST via `listChanged`).
@@ -4506,7 +4506,7 @@ export class ProjectChat {
     if (previous) previous.text = reply.raw;
     else {
       conversation.messages.push(message);
-      this.listChanged(auto.key);
+      this.invalidateListReads();
     }
     if (trimHistory(conversation)) publish(state, snapshot(state));
     else publish(state, { type: "message", message, mode: "replace" });
@@ -4561,7 +4561,7 @@ export class ProjectChat {
     if (previous) previous.text = text;
     else {
       conversation.messages.push(message);
-      this.listChanged(key);
+      this.invalidateListReads();
     }
     if (trimHistory(conversation)) publish(state, snapshot(state));
     else if (appendFrom !== null) publish(state, { type: "message", message: { ...message, text: text.slice(appendFrom) }, mode: "append" });
@@ -4597,7 +4597,7 @@ export class ProjectChat {
     if (!applied) return;
     if (applied.created) {
       conversation.messages.push(applied.message);
-      this.listChanged(key);
+      this.invalidateListReads();
     }
     if (applied.silent) return;
     const shown = applied.appended !== undefined ? { ...applied.message, text: applied.appended } : applied.message;
@@ -4909,14 +4909,18 @@ export class ProjectChat {
     return changed;
   }
 
-  /** Counts changes to what the list shows (a save of the task index, a request or live state transition that
-   *  changes a row): a list read that began before one is not handed to a later caller, and any open chat
-   *  stream with `list=1` is told once per microtask burst so hidden tabs can ding without fast polling. */
+  /** A new transcript row changes the count or last reply ID, so later readers need fresh rows.
+   *  It cannot change Needs you on its own. Avoid waking hidden tabs for every tool call. */
   private listEpoch = 0;
+  private invalidateListReads(): void {
+    this.listEpoch++;
+  }
+
   private listChangedScheduled = false;
   private pendingListProjects: Set<string> | "all" | null = null;
+  /** Also wake opted-in streams once per microtask burst for changes that may need attention. */
   listChanged(keyOrProject?: string): void {
-    this.listEpoch++;
+    this.invalidateListReads();
     if (this.disposed) return;
     const project = keyOrProject ? keyOrProject.split("\u0000")[0] : undefined;
     if (!project || this.pendingListProjects === "all") {
