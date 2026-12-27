@@ -1,5 +1,5 @@
 #!/bin/sh
-# Quick gate on every push. A hand-run push whose pushed range changes apps/ runs
+# Quick gate on every push that sends something. A hand-run push whose pushed range changes apps/ runs
 # the full gate; the per-commit auto-push does not. Git's stdin is one line per ref:
 # <local ref> <local sha> <remote ref> <remote sha>
 zero=0000000000000000000000000000000000000000
@@ -25,13 +25,23 @@ changes_apps() {
 }
 
 full=0
-while read -r local_ref local_sha remote_ref remote_sha; do
+refs=0
+# The last test keeps a final line that has no newline after it.
+while read -r local_ref local_sha remote_ref remote_sha || [ -n "$local_ref" ]; do
   [ -n "$local_ref" ] || continue
+  refs=$((refs + 1))
   [ "$local_sha" = "$zero" ] && continue
   if changes_apps "$remote_sha" "$local_sha"; then
     full=1
   fi
 done
+
+# Git runs this hook even when the remote already has everything ("Everything up-to-date"),
+# with no line on its input. Nothing leaves the machine then, so there is nothing to gate.
+# A push that names any ref, a delete included, still runs the gate below.
+if [ "$refs" -eq 0 ]; then
+  exit 0
+fi
 
 # Run the gate script with node directly. Going through cmd.exe and pnpm failed silently
 # when the hook was started by the background auto-push (MSYS argument conversion is off
