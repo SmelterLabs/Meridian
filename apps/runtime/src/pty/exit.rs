@@ -1,5 +1,27 @@
 //! Noticing that a session's program has ended, and closing its console so
 //! the reader sees the end of the output instead of waiting out the drain bound.
+//!
+//! Closing a console ends every program attached to it, whoever started it, so
+//! one question decides what happens at exit: does a program other than the
+//! child still use the child's console? `ExitSignal::occupancy` is the only
+//! place that answers it, and the console is closed only on `Occupancy::Free`.
+//! `InUse` and `Unknown` both leave the console open, and the exit then ends
+//! through the drain bound as it did before the console could be closed.
+//!
+//! There are two ways to answer, and a session uses one of them:
+//!
+//! - **Its job object, when it has one** (`ExitSignal::with_job`). Windows
+//!   counts the processes running in a job, and that count is a documented
+//!   call. Nothing running in the job, and nothing running that the child
+//!   created, is `Free`.
+//! - **Otherwise, the console host each process reports.** A process attached
+//!   to a console reports the id of the console host that serves it. That
+//!   report comes from `NtQueryInformationProcess`, which Microsoft documents
+//!   as subject to change, with an information class (49) that its headers
+//!   name and its documentation does not describe. So the report is believed
+//!   only when it has exactly the shape seen to be right, and every other
+//!   outcome is `Unknown`: the call failing, an answer of another shape, a host
+//!   that is not a console host this process started, a host that changes.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -13,19 +35,202 @@ use super::types::{Console, SharedChild};
 /// during the drain bound.
 const CONSOLE_RECHECK: Duration = Duration::from_millis(20);
 
+/// How soon a child that has not connected to its console yet is asked again.
+#[cfg(windows)]
+const HOST_ASK_AGAIN: Duration = Duration::from_millis(25);
+
+/// Whether a program other than the child still uses the child's console.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Occupancy {
+    /// Nothing else uses it: closing it ends no program.
+    Free,
+    /// Another program uses it, or may be about to.
+    InUse,
+    /// The question could not be answered. Treated as `InUse`.
+    Unknown,
+}
+
+/// What a process answers when asked which console host serves it.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostAnswer {
+    /// The call failed, or this Windows does not have it.
+    Failed,
+    /// Attached to the console that the console host with this id serves.
+    Attached(u32),
+    /// Not attached to a console.
+    Unattached,
+    /// No console yet: it names the process with this id, as a process does
+    /// from its creation until it connects to a console, and as a program with
+    /// a window does for good. The id is then the process that created it.
+    NotConnected(u32),
+    /// An answer of a shape that has not been seen to mean either.
+    Unexpected,
+}
+
+/// Asks one process, by handle, which console host serves it.
+#[cfg(windows)]
+pub(super) type HostQuery = fn(*mut std::ffi::c_void) -> HostAnswer;
+
+/// Read the call's result. The value is a process id (a multiple of four)
+/// with two flag bits below it. These shapes have been seen, on every process
+/// of a busy computer and on new processes from their first microseconds, and
+/// only they are given a meaning:
+///
+/// - first flag set, second clear, an id: attached to that console host;
+/// - first flag set, second clear, no id: a console program with no console;
+/// - no flag, an id: not connected to a console, or not yet (the id is the
+///   process that created it; a new console program answers this way for its
+///   first tens of milliseconds);
+/// - second flag set, first clear: no console.
+#[cfg(windows)]
+pub(super) fn decode_host_answer(status: i32, value: usize) -> HostAnswer {
+    if status < 0 {
+        return HostAnswer::Failed;
+    }
+    let Ok(id) = u32::try_from(value & !3) else {
+        return HostAnswer::Unexpected;
+    };
+    match value & 3 {
+        1 if id != 0 => HostAnswer::Attached(id),
+        0 if id != 0 => HostAnswer::NotConnected(id),
+        3 => HostAnswer::Unexpected,
+        _ => HostAnswer::Unattached,
+    }
+}
+
+/// What a session's child has said about its console host over its life. A
+/// child connects to its console as it starts, so it is asked on every poll
+/// tick and at exit. Once an answer cannot be trusted, none is for the session.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostSeen {
+    NotYet,
+    Is(u32),
+    Unusable,
+}
+
+#[cfg(windows)]
+impl HostSeen {
+    /// `me` is this process: a child that names it as its console host is wrong.
+    pub(super) fn note(self, answer: HostAnswer, me: u32) -> Self {
+        match (self, answer) {
+            (Self::Unusable, _) | (_, HostAnswer::Failed | HostAnswer::Unexpected) => Self::Unusable,
+            (seen, HostAnswer::Unattached | HostAnswer::NotConnected(_)) => seen,
+            (_, HostAnswer::Attached(id)) if id == me => Self::Unusable,
+            (Self::Is(before), HostAnswer::Attached(id)) if before != id => Self::Unusable,
+            (_, HostAnswer::Attached(id)) => Self::Is(id),
+        }
+    }
+}
+
+/// One row of the process table, with what the process answered.
+#[cfg(windows)]
+#[derive(Clone, Debug)]
+pub(super) struct ProcessRow {
+    pub(super) id: u32,
+    /// The process that created it.
+    pub(super) creator: u32,
+    /// Its program is a console host (`conhost.exe`, `OpenConsole.exe`).
+    pub(super) console_host_program: bool,
+    /// `None` when the process could not be opened, and so not asked.
+    pub(super) answer: Option<HostAnswer>,
+    pub(super) running: bool,
+    /// Created so recently that it may not have connected to its console yet.
+    pub(super) just_started: bool,
+}
+
+/// The console-host way. `host` is what the child reported; `me` is this
+/// process, which starts every session's console host.
+///
+/// `InUse` when a running process reports `host`, and when one may be about
+/// to: a process that has just started and still names the process that
+/// created it counts when the child created it or when whatever created it is
+/// gone (a wrapper that started it and ended). A process that cannot be opened counts when the
+/// child created it. `Unknown` when `host` is not a console host that `me`
+/// started, or when any process that was asked failed to answer or answered in
+/// a shape with no meaning: the call is then not behaving as it was seen to.
+#[cfg(windows)]
+pub(super) fn occupancy_by_host(rows: &[ProcessRow], me: u32, child: u32, host: u32) -> Occupancy {
+    let host_is_ours = rows
+        .iter()
+        .any(|row| row.id == host && row.creator == me && row.console_host_program);
+    if !host_is_ours {
+        return Occupancy::Unknown;
+    }
+    let mut in_use = false;
+    for row in rows.iter().filter(|row| row.id != 0 && row.id != child && row.id != host) {
+        match row.answer {
+            None => in_use |= row.creator == child,
+            Some(HostAnswer::Failed | HostAnswer::Unexpected) => return Occupancy::Unknown,
+            Some(HostAnswer::Attached(id)) => in_use |= row.running && id == host,
+            Some(HostAnswer::Unattached) => {}
+            Some(HostAnswer::NotConnected(named)) => {
+                // An ended process stays in the table while anything holds a handle to it, so
+                // "gone" is "not running", and a creator that cannot be opened counts as running.
+                let creator_gone = !rows
+                    .iter()
+                    .any(|other| other.id == row.creator && (other.running || other.answer.is_none()));
+                let may_connect = named == row.creator && row.just_started && (row.creator == child || creator_gone);
+                in_use |= row.running && may_connect;
+            }
+        }
+    }
+    if in_use {
+        Occupancy::InUse
+    } else {
+        Occupancy::Free
+    }
+}
+
+/// The job way. `active` is the number of processes running in the session's
+/// job, `None` when the job could not be asked. The child itself has ended, so
+/// any process still counted is another program. A process the child created
+/// in the moment before the job was attached is outside the job, so the
+/// process table is read as well for running processes the child created.
+/// `rows` is `None` when the table could not be read.
+#[cfg(windows)]
+pub(super) fn occupancy_by_job(active: Option<u32>, rows: Option<&[ProcessRow]>, child: u32) -> Occupancy {
+    match (active, rows) {
+        (None, _) | (Some(0), None) => Occupancy::Unknown,
+        (Some(0), Some(rows)) => {
+            let child_left_one = rows
+                .iter()
+                .any(|row| row.creator == child && row.id != child && (row.answer.is_none() || row.running));
+            if child_left_one {
+                Occupancy::InUse
+            } else {
+                Occupancy::Free
+            }
+        }
+        (Some(_), _) => Occupancy::InUse,
+    }
+}
+
+/// The job a session's processes run in, as the exit watcher holds it.
+#[cfg(windows)]
+enum SessionJob {
+    /// The session has no job: the console-host way answers.
+    None,
+    Held(std::os::windows::io::OwnedHandle),
+    /// A job was given and could not be kept. Nothing answers for this session.
+    Lost,
+}
+
 /// The exit watcher's view of one child. On Windows it holds its own handle to
-/// the process, so a wait ends the moment the child does, and it learns which
-/// console host serves the child, which is how the processes attached to the
-/// child's console are told from every other process. Without a handle, or
-/// without the console host, every answer is the careful one: `wait` sleeps the
-/// whole time and the console counts as in use, which is the path taken before
-/// the watcher could wait on a process.
+/// the process, so a wait ends the moment the child does. Without a handle
+/// every answer is the careful one: `wait` sleeps the whole time and the
+/// console's occupancy is unknown, which is the path taken before the watcher
+/// could wait on a process.
 pub(super) struct ExitSignal {
     #[cfg(windows)]
     process: Option<std::os::windows::io::OwnedHandle>,
-    /// Process id of the child's console host; 0 until it is known.
     #[cfg(windows)]
-    console_host: std::sync::atomic::AtomicU32,
+    job: SessionJob,
+    #[cfg(windows)]
+    ask: HostQuery,
+    #[cfg(windows)]
+    host: Mutex<HostSeen>,
 }
 
 impl ExitSignal {
@@ -39,7 +244,12 @@ impl ExitSignal {
                 .as_raw_handle()
                 .filter(|raw| !raw.is_null())
                 .and_then(|raw| unsafe { BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned().ok());
-            Self { process, console_host: std::sync::atomic::AtomicU32::new(0) }
+            Self {
+                process,
+                job: SessionJob::None,
+                ask: host_query_for_new_signals(),
+                host: Mutex::new(HostSeen::NotYet),
+            }
         }
         #[cfg(not(windows))]
         {
@@ -48,18 +258,29 @@ impl ExitSignal {
         }
     }
 
-    /// The child's console host. A child connects to its console as it
-    /// starts, and until then the answer is not its own, so the question is
-    /// asked again on every poll tick and at exit, and the newest answer wins.
+    /// Answer from the job the session's processes run in, and never from the
+    /// console host a process reports. The handle is copied, and needs the
+    /// right to query the job.
     #[cfg(windows)]
-    fn console_host(&self) -> Option<u32> {
+    #[allow(dead_code)] // Spawn gives no job yet: a session has none until it is put in one.
+    pub(super) fn with_job(mut self, job: std::os::windows::io::BorrowedHandle<'_>) -> Self {
+        self.job = job.try_clone_to_owned().map_or(SessionJob::Lost, SessionJob::Held);
+        self
+    }
+
+    /// Ask the child which console host serves it, and keep the answer.
+    #[cfg(windows)]
+    fn note_console_host(&self) -> HostSeen {
         use std::os::windows::io::AsRawHandle;
-        if let Some(process) = &self.process {
-            if let Some(host) = unsafe { windows_calls::console_host_of(process.as_raw_handle()) } {
-                self.console_host.store(host, Ordering::Release);
+        use windows::Win32::Foundation::HANDLE;
+        let mut seen = self.host.lock().unwrap_or_else(|p| p.into_inner());
+        if let (Some(process), SessionJob::None) = (&self.process, &self.job) {
+            // Only a running child is asked: what an ended one answers is not relied on.
+            if unsafe { windows_calls::is_running(HANDLE(process.as_raw_handle())) } {
+                *seen = seen.note((self.ask)(process.as_raw_handle()), std::process::id());
             }
         }
-        Some(self.console_host.load(Ordering::Acquire)).filter(|host| *host != 0)
+        *seen
     }
 
     /// Return when the child has ended, or after `max` at the latest.
@@ -67,34 +288,129 @@ impl ExitSignal {
         #[cfg(windows)]
         if let Some(process) = &self.process {
             use std::os::windows::io::AsRawHandle;
-            use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
+            use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_TIMEOUT};
             use windows::Win32::System::Threading::WaitForSingleObject;
-            let _ = self.console_host();
             let started = Instant::now();
-            let millis = u32::try_from(max.as_millis()).unwrap_or(u32::MAX - 1);
-            let outcome = unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), millis) };
-            if outcome == WAIT_FAILED {
-                // Never spin on a handle that cannot be waited on.
-                std::thread::sleep(max.saturating_sub(started.elapsed()));
+            loop {
+                // A child that has not said yet is asked again soon, so one that ends
+                // within its first poll tick has still been asked while it ran.
+                let left = max.saturating_sub(started.elapsed());
+                let slice = if self.note_console_host() == HostSeen::NotYet { left.min(HOST_ASK_AGAIN) } else { left };
+                let millis = u32::try_from(slice.as_millis()).unwrap_or(u32::MAX - 1);
+                let outcome = unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), millis) };
+                if outcome == WAIT_FAILED {
+                    // Never spin on a handle that cannot be waited on.
+                    std::thread::sleep(max.saturating_sub(started.elapsed()));
+                    return;
+                }
+                if outcome != WAIT_TIMEOUT || started.elapsed() >= max {
+                    return;
+                }
             }
-            return;
         }
         std::thread::sleep(max);
     }
 
-    /// Whether a running process other than the child is attached to the
-    /// child's console. Closing a console ends every program attached to it,
-    /// whoever started it, so anything that cannot be ruled out counts as in
-    /// use. A program with a window or a console of its own is not attached.
-    pub(super) fn console_in_use(&self) -> bool {
+    /// Whether a program other than the child still uses the child's console:
+    /// the one question the exit path asks, answered in the one way this
+    /// session has (see the module text).
+    pub(super) fn occupancy(&self) -> Occupancy {
         #[cfg(windows)]
-        if let (Some(process), Some(host)) = (&self.process, self.console_host()) {
+        if let Some(process) = &self.process {
             use std::os::windows::io::AsRawHandle;
-            return unsafe { windows_calls::console_has_another_program(process.as_raw_handle(), host) }
-                .unwrap_or(true);
+            let child = unsafe { windows_calls::process_id(process.as_raw_handle()) };
+            if child == 0 {
+                return Occupancy::Unknown;
+            }
+            return match &self.job {
+                SessionJob::Lost => Occupancy::Unknown,
+                SessionJob::Held(job) => {
+                    let active = unsafe { windows_calls::running_in_job(job.as_raw_handle()) };
+                    // Nobody is asked for a console host on this path, and only the
+                    // processes the child created are looked at.
+                    let rows = unsafe { windows_calls::process_rows(|_| HostAnswer::Unattached, child, true) };
+                    occupancy_by_job(active, rows.as_deref(), child)
+                }
+                SessionJob::None => match self.note_console_host() {
+                    HostSeen::Is(host) => {
+                        let look = || {
+                            unsafe { windows_calls::process_rows(self.ask, child, false) }
+                                .map_or(Occupancy::Unknown, |rows| occupancy_by_host(&rows, std::process::id(), child, host))
+                        };
+                        // The table is read row by row while processes come and go: a program
+                        // created during one look, by a wrapper that ended during it, is in
+                        // neither state that look can see. It is there for the next one.
+                        match look() {
+                            Occupancy::Free => {
+                                std::thread::sleep(CONSOLE_RECHECK);
+                                look()
+                            }
+                            other => other,
+                        }
+                    }
+                    HostSeen::NotYet | HostSeen::Unusable => Occupancy::Unknown,
+                },
+            };
         }
-        true
+        Occupancy::Unknown
     }
+
+    /// Only `Occupancy::Free` lets the console be closed.
+    pub(super) fn console_in_use(&self) -> bool {
+        self.occupancy() != Occupancy::Free
+    }
+}
+
+/// The query a new signal asks with. A test can put another in its place for
+/// the sessions it starts on its own thread.
+#[cfg(windows)]
+fn host_query_for_new_signals() -> HostQuery {
+    #[cfg(test)]
+    if let Some(query) = HOST_QUERY_FOR_TEST.with(|query| query.get()) {
+        return query;
+    }
+    windows_calls::ask_console_host
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static HOST_QUERY_FOR_TEST: std::cell::Cell<Option<HostQuery>> = const { std::cell::Cell::new(None) };
+}
+
+/// Scoped test-only replacement of the console-host query. Drop restores it.
+#[cfg(all(test, windows))]
+pub(super) struct HostQueryGuard {
+    previous: Option<HostQuery>,
+}
+
+#[cfg(all(test, windows))]
+impl HostQueryGuard {
+    pub(super) fn arm(query: HostQuery) -> Self {
+        Self { previous: HOST_QUERY_FOR_TEST.with(|current| current.replace(Some(query))) }
+    }
+}
+
+#[cfg(all(test, windows))]
+impl Drop for HostQueryGuard {
+    fn drop(&mut self) {
+        HOST_QUERY_FOR_TEST.with(|current| current.set(self.previous));
+    }
+}
+
+/// The real query, and the same call with another information class, for tests.
+#[cfg(all(test, windows))]
+pub(super) fn ask_console_host(process: *mut std::ffi::c_void) -> HostAnswer {
+    windows_calls::ask_console_host(process)
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn ask_with_class(process: *mut std::ffi::c_void, class: u32) -> HostAnswer {
+    unsafe { windows_calls::ask(process, class) }
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn process_id_of(process: *mut std::ffi::c_void) -> u32 {
+    unsafe { windows_calls::process_id(process) }
 }
 
 /// The child has ended: let the reader run to the end of the output. The
@@ -146,15 +462,24 @@ mod windows_calls {
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
+    use windows::Win32::System::JobObjects::{
+        JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    };
     use windows::Win32::System::Threading::{
         GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
+    use super::{decode_host_answer, HostAnswer, ProcessRow};
+
     /// `STILL_ACTIVE`: the exit code of a process that has not ended.
     const STILL_ACTIVE: u32 = 259;
-    /// `ProcessConsoleHostProcess`: the id of the console host a process is
-    /// attached to. The two low bits of the answer are flags, not part of the id.
-    const PROCESS_CONSOLE_HOST_PROCESS: u32 = 49;
+    /// The information class whose answer is the console host of a process.
+    /// Microsoft's driver-kit headers give it a name (`ProcessConsoleHostProcess`
+    /// in the Windows 7 kit) and its documentation says nothing about it.
+    const CONSOLE_HOST_CLASS: u32 = 49;
+    /// A process connects to its console as it starts. For this long after it
+    /// is created, a process attached to nothing may still be about to attach.
+    const STARTING: std::time::Duration = std::time::Duration::from_secs(3);
 
     #[link(name = "ntdll")]
     extern "system" {
@@ -167,25 +492,45 @@ mod windows_calls {
         ) -> i32;
     }
 
-    /// The console host `process` is attached to. `None` when it has none, or
-    /// when this Windows does not answer the question.
-    pub(super) unsafe fn console_host_of(process: *mut c_void) -> Option<u32> {
-        let mut host = 0usize;
+    pub(super) unsafe fn ask(process: *mut c_void, class: u32) -> HostAnswer {
+        let mut value = 0usize;
         let status = NtQueryInformationProcess(
             process,
-            PROCESS_CONSOLE_HOST_PROCESS,
-            (&mut host as *mut usize).cast(),
+            class,
+            (&mut value as *mut usize).cast(),
             std::mem::size_of::<usize>() as u32,
             std::ptr::null_mut(),
         );
-        let id = u32::try_from(host & !3).ok()?;
-        (status >= 0 && id != 0).then_some(id)
+        decode_host_answer(status, value)
     }
 
-    /// A process connects to its console as it starts. For this long after it
-    /// is created, a process that is not attached to anything yet may still be
-    /// about to attach.
-    const STARTING: std::time::Duration = std::time::Duration::from_secs(3);
+    pub(super) fn ask_console_host(process: *mut c_void) -> HostAnswer {
+        unsafe { ask(process, CONSOLE_HOST_CLASS) }
+    }
+
+    pub(super) unsafe fn process_id(process: *mut c_void) -> u32 {
+        GetProcessId(HANDLE(process))
+    }
+
+    /// Whether the process has not ended. One that cannot be asked counts as running.
+    pub(super) unsafe fn is_running(process: HANDLE) -> bool {
+        let mut code = 0u32;
+        GetExitCodeProcess(process, &mut code).is_err() || code == STILL_ACTIVE
+    }
+
+    /// How many processes are running in `job`. `None` when it cannot be asked.
+    pub(super) unsafe fn running_in_job(job: *mut c_void) -> Option<u32> {
+        let mut counts = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        QueryInformationJobObject(
+            Some(HANDLE(job)),
+            JobObjectBasicAccountingInformation,
+            (&mut counts as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            None,
+        )
+        .ok()?;
+        Some(counts.ActiveProcesses)
+    }
 
     /// Whether `process` was created less than `STARTING` ago. A process whose
     /// age cannot be read counts as new.
@@ -204,70 +549,59 @@ mod windows_calls {
         now.saturating_sub(created) < STARTING.as_nanos() as u64 / 100
     }
 
-    /// Whether a running process other than `child` is attached to the console
-    /// that `host` serves, or may be about to attach to it.
-    ///
-    /// Attached is what the process itself reports. About to attach covers a
-    /// process still starting: until it connects to a console it reports the
-    /// process that created it, so a new, unconnected process counts when
-    /// `child` created it or when whatever created it is gone (a wrapper that
-    /// started it and exited). A process
-    /// that cannot be opened cannot be asked: it counts when `child` created
-    /// it, and is otherwise left out, because a process this user may not even
-    /// examine did not join this user's console.
-    ///
-    /// `None` when the process table could not be read, or when `host` is not
-    /// a process this process started, as a session's console host is: then
-    /// the answer about `host` is not to be trusted.
-    pub(super) unsafe fn console_has_another_program(child: *mut c_void, host: u32) -> Option<bool> {
-        let child_id = GetProcessId(HANDLE(child));
-        if child_id == 0 {
-            return None;
-        }
+    /// The process table, each process asked with `ask`. `child` is not asked,
+    /// and with `only_created_by_child` neither is any process it did not
+    /// create: those rows say nothing but who created them. `None` when the
+    /// table could not be read.
+    pub(super) unsafe fn process_rows(
+        ask: impl Fn(*mut c_void) -> HostAnswer,
+        child: u32,
+        only_created_by_child: bool,
+    ) -> Option<Vec<ProcessRow>> {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        // (process id, the id of the process that created it)
-        let mut processes: Vec<(u32, u32)> = Vec::with_capacity(1024);
+        let mut rows: Vec<ProcessRow> = Vec::with_capacity(1024);
         let mut read = Process32FirstW(snapshot, &mut entry).is_ok();
         let complete = read;
         while read {
-            processes.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            let length = entry.szExeFile.iter().position(|&unit| unit == 0).unwrap_or(entry.szExeFile.len());
+            let program = String::from_utf16_lossy(&entry.szExeFile[..length]);
+            rows.push(ProcessRow {
+                id: entry.th32ProcessID,
+                creator: entry.th32ParentProcessID,
+                console_host_program: program.eq_ignore_ascii_case("conhost.exe")
+                    || program.eq_ignore_ascii_case("OpenConsole.exe"),
+                answer: None,
+                running: false,
+                just_started: false,
+            });
             read = Process32NextW(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);
         if !complete {
             return None;
         }
-        let running: std::collections::HashSet<u32> = processes.iter().map(|(id, _)| *id).collect();
-        let host_is_ours = processes.iter().any(|(id, creator)| *id == host && *creator == std::process::id());
-        for (id, creator) in processes {
-            if id == 0 || id == child_id || id == host {
+        let examined = |row: &&mut ProcessRow| {
+            row.id != 0 && row.id != child && (!only_created_by_child || row.creator == child)
+        };
+        for row in rows.iter_mut().filter(examined) {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, row.id) else {
                 continue;
-            }
-            let in_use = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) {
-                Ok(process) => {
-                    let mut code = 0u32;
-                    let alive = GetExitCodeProcess(process, &mut code).is_err() || code == STILL_ACTIVE;
-                    let reported = console_host_of(process.0);
-                    let attached = reported == Some(host);
-                    // Not connected to any console yet: it still reports its creator, or nothing.
-                    let unconnected = reported.is_none_or(|id| id == creator);
-                    let may_attach = unconnected
-                        && (creator == child_id || !running.contains(&creator))
-                        && just_started(process);
-                    let _ = CloseHandle(process);
-                    alive && (attached || may_attach)
-                }
-                Err(_) => creator == child_id,
             };
-            if in_use {
-                // An attached program is reported whether or not the host checks out.
-                return Some(true);
+            // A process that has ended stays in the table while anything holds a handle to it. It is
+            // attached to nothing and is not asked; one that ends while being asked is the same.
+            row.running = is_running(process);
+            row.answer = Some(if row.running { ask(process.0) } else { HostAnswer::Unattached });
+            if matches!(row.answer, Some(HostAnswer::Failed)) && !is_running(process) {
+                row.running = false;
+                row.answer = Some(HostAnswer::Unattached);
             }
+            row.just_started = row.running && just_started(process);
+            let _ = CloseHandle(process);
         }
-        host_is_ours.then_some(false)
+        Some(rows)
     }
 }

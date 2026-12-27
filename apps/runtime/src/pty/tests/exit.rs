@@ -2,6 +2,8 @@
 //! from the real end of the output, nothing printed before it is lost, and a
 //! console another program still uses is left open.
 
+#![cfg(windows)]
+
 use super::*;
 
 /// A viewer that is attached and never acknowledges anything.
@@ -245,7 +247,8 @@ fn the_exit_signal_ends_with_the_child_and_sees_its_running_children() {
     let child = Arc::clone(&sup.sessions.lock().unwrap().get("exit-signal").expect("session").child);
     let signal = ExitSignal::of(&child);
 
-    assert!(!signal.console_in_use(), "an idle shell has no running child");
+    // Another program that is just starting somewhere, with its creator gone, counts for a moment.
+    assert!(wait_until(Duration::from_secs(10), || !signal.console_in_use()), "an idle shell has no running child");
     let waited = Instant::now();
     signal.wait(Duration::from_millis(50));
     assert!(waited.elapsed() >= Duration::from_millis(40), "a running child holds the wait for its whole length");
@@ -363,4 +366,337 @@ fn a_console_whose_close_does_not_return_cannot_hold_up_the_exit() {
 
     release.send(()).expect("let the close finish");
     assert!(wait_until(Duration::from_secs(5), || closed.load(Ordering::Acquire)));
+}
+
+// ---- The question "does another program still use this console" -------------------------------
+
+fn row(id: u32, creator: u32, answer: Option<HostAnswer>) -> ProcessRow {
+    ProcessRow { id, creator, console_host_program: false, answer, running: true, just_started: false }
+}
+
+/// This process is 10, the child 20, its console host 30, and 40 an unrelated program with a window.
+fn table(more: Vec<ProcessRow>) -> Vec<ProcessRow> {
+    let mut rows = vec![
+        row(10, 1, Some(HostAnswer::Unattached)),
+        ProcessRow { console_host_program: true, ..row(30, 10, Some(HostAnswer::Unattached)) },
+        row(40, 1, Some(HostAnswer::Unattached)),
+        row(1, 0, None),
+    ];
+    rows.extend(more);
+    rows
+}
+
+#[test]
+fn only_the_shapes_of_answer_that_were_seen_are_given_a_meaning() {
+    // Attached to a console host; a console program with no console; not connected (yet); no console.
+    assert_eq!(decode_host_answer(0, 0x44D8 | 1), HostAnswer::Attached(0x44D8));
+    assert_eq!(decode_host_answer(0, 1), HostAnswer::Unattached);
+    assert_eq!(decode_host_answer(0, 0x2128), HostAnswer::NotConnected(0x2128));
+    assert_eq!(decode_host_answer(0, 0), HostAnswer::Unattached);
+    assert_eq!(decode_host_answer(0, 0x0C94 | 2), HostAnswer::Unattached);
+    // The call failing, whatever it left in the value.
+    assert_eq!(decode_host_answer(0xC000_0003_u32 as i32, 0x44D8 | 1), HostAnswer::Failed);
+    assert_eq!(decode_host_answer(-1, 0), HostAnswer::Failed);
+    // Shapes never seen: both flags, and an id too large to be one.
+    assert_eq!(decode_host_answer(0, 0x44D8 | 3), HostAnswer::Unexpected);
+    assert_eq!(decode_host_answer(0, 3), HostAnswer::Unexpected);
+    assert_eq!(decode_host_answer(0, (1usize << 40) | 1), HostAnswer::Unexpected);
+}
+
+#[test]
+fn a_childs_console_host_is_believed_only_while_every_answer_agrees() {
+    let me = 10;
+    let seen = HostSeen::NotYet;
+    // Not connected yet, then connected: that is a child starting.
+    // In its first moments a child names the process that created it.
+    let seen = seen.note(HostAnswer::NotConnected(me), me);
+    assert_eq!(seen, HostSeen::NotYet);
+    let seen = seen.note(HostAnswer::Attached(30), me);
+    assert_eq!(seen, HostSeen::Is(30));
+    assert_eq!(seen.note(HostAnswer::Attached(30), me), HostSeen::Is(30));
+    assert_eq!(seen.note(HostAnswer::Unattached, me), HostSeen::Is(30));
+    assert_eq!(seen.note(HostAnswer::NotConnected(me), me), HostSeen::Is(30));
+    // Anything else spoils it, and it stays spoiled.
+    for bad in [HostAnswer::Failed, HostAnswer::Unexpected, HostAnswer::Attached(34), HostAnswer::Attached(me)] {
+        let spoiled = seen.note(bad, me);
+        assert_eq!(spoiled, HostSeen::Unusable, "{bad:?}");
+        assert_eq!(spoiled.note(HostAnswer::Attached(30), me), HostSeen::Unusable);
+    }
+    assert_eq!(HostSeen::NotYet.note(HostAnswer::Failed, me), HostSeen::Unusable);
+}
+
+#[test]
+fn the_console_is_free_only_when_every_process_answered_and_none_is_attached() {
+    let (me, child, host) = (10, 20, 30);
+    assert_eq!(occupancy_by_host(&table(vec![]), me, child, host), Occupancy::Free);
+
+    // Attached to this console, whoever created it; and attached to another console is not this one.
+    let attached = table(vec![row(50, 999, Some(HostAnswer::Attached(30)))]);
+    assert_eq!(occupancy_by_host(&attached, me, child, host), Occupancy::InUse);
+    let elsewhere = table(vec![ProcessRow { just_started: true, ..row(50, 20, Some(HostAnswer::Attached(31))) }]);
+    assert_eq!(occupancy_by_host(&elsewhere, me, child, host), Occupancy::Free);
+    let ended = table(vec![ProcessRow { running: false, ..row(50, 20, Some(HostAnswer::Attached(30))) }]);
+    assert_eq!(occupancy_by_host(&ended, me, child, host), Occupancy::Free);
+
+    // Still starting: created by the child, or by something that is gone.
+    let starting = |creator| table(vec![ProcessRow { just_started: true, ..row(50, creator, Some(HostAnswer::NotConnected(creator))) }]);
+    assert_eq!(occupancy_by_host(&starting(20), me, child, host), Occupancy::InUse);
+    assert_eq!(occupancy_by_host(&starting(999), me, child, host), Occupancy::InUse);
+    assert_eq!(occupancy_by_host(&starting(40), me, child, host), Occupancy::Free, "its creator is running and is not the child");
+    // A creator that has ended but is still listed is gone; one that cannot be opened may be running.
+    let with_creator = |creator: ProcessRow| table(vec![creator, ProcessRow { just_started: true, ..row(50, 60, Some(HostAnswer::NotConnected(60))) }]);
+    let ended_creator = ProcessRow { running: false, ..row(60, 20, Some(HostAnswer::Unattached)) };
+    assert_eq!(occupancy_by_host(&with_creator(ended_creator), me, child, host), Occupancy::InUse);
+    assert_eq!(occupancy_by_host(&with_creator(row(60, 1, None)), me, child, host), Occupancy::Free);
+
+    // Not starting: it has been running a while, or it has no console and will have none.
+    let settled = table(vec![row(50, 20, Some(HostAnswer::NotConnected(20)))]);
+    assert_eq!(occupancy_by_host(&settled, me, child, host), Occupancy::Free, "a program with a window, started long ago");
+    let no_console = table(vec![ProcessRow { just_started: true, ..row(50, 20, Some(HostAnswer::Unattached)) }]);
+    assert_eq!(occupancy_by_host(&no_console, me, child, host), Occupancy::Free);
+
+    // Cannot be opened: counts when the child created it.
+    assert_eq!(occupancy_by_host(&table(vec![row(50, 20, None)]), me, child, host), Occupancy::InUse);
+    assert_eq!(occupancy_by_host(&table(vec![row(50, 40, None)]), me, child, host), Occupancy::Free);
+
+    // The call not behaving as it was seen to: no answer is trusted, even with nothing attached.
+    for bad in [HostAnswer::Failed, HostAnswer::Unexpected] {
+        assert_eq!(occupancy_by_host(&table(vec![row(50, 1, Some(bad))]), me, child, host), Occupancy::Unknown, "{bad:?}");
+    }
+    // The host the child named is not a console host this process started.
+    assert_eq!(occupancy_by_host(&table(vec![]), me, child, 40), Occupancy::Unknown, "not a console host");
+    assert_eq!(occupancy_by_host(&table(vec![]), me, child, 77), Occupancy::Unknown, "not running");
+    let someone_elses = vec![ProcessRow { console_host_program: true, ..row(30, 40, Some(HostAnswer::Unattached)) }];
+    assert_eq!(occupancy_by_host(&someone_elses, me, child, host), Occupancy::Unknown, "started by another process");
+}
+
+#[test]
+fn a_job_is_free_only_when_it_is_empty_and_the_child_left_nothing_running() {
+    let child = 20;
+    assert_eq!(occupancy_by_job(Some(0), Some(&table(vec![])), child), Occupancy::Free);
+    assert_eq!(occupancy_by_job(Some(1), Some(&table(vec![])), child), Occupancy::InUse);
+    assert_eq!(occupancy_by_job(Some(1), None, child), Occupancy::InUse);
+    // Outside the job, created by the child before the job was attached.
+    let before_the_job = table(vec![row(50, 20, Some(HostAnswer::Unattached))]);
+    assert_eq!(occupancy_by_job(Some(0), Some(&before_the_job), child), Occupancy::InUse);
+    assert_eq!(occupancy_by_job(Some(0), Some(&table(vec![row(50, 20, None)])), child), Occupancy::InUse);
+    let ended = table(vec![ProcessRow { running: false, ..row(50, 20, Some(HostAnswer::Unattached)) }]);
+    assert_eq!(occupancy_by_job(Some(0), Some(&ended), child), Occupancy::Free);
+    // The job or the process table could not be read.
+    assert_eq!(occupancy_by_job(None, Some(&table(vec![])), child), Occupancy::Unknown);
+    assert_eq!(occupancy_by_job(Some(0), None, child), Occupancy::Unknown);
+}
+
+// ---- When the console-host call cannot be trusted, the exit is the one from before -----------
+
+/// A clean shell exit with `query` in place of the real call. Nothing else uses
+/// the console, so with a call that could be trusted the console would be
+/// closed and the exit clean. It must instead be the exit from before: the
+/// console left open, the whole drain bound waited, the truncated notice sent.
+fn exit_is_the_one_from_before(id: &str, query: HostQuery) {
+    let sink = Arc::new(CaptureSink::default());
+    let events = Arc::clone(&sink.events);
+    let sup = PtySupervisor::with_event_sink(sink);
+    {
+        let _query = HostQueryGuard::arm(query);
+        start_cmd(&sup, id);
+    }
+    wait_for_prompt(&events, id);
+    // Long enough for the watcher to have asked the running shell on a poll tick.
+    std::thread::sleep(EXIT_POLL + Duration::from_millis(100));
+
+    sup.send_text(id, "echo TAIL_^MARK& exit\r").expect("type exit");
+    let typed = Instant::now();
+    wait_for_exit(&events, id, Duration::from_secs(20));
+    assert!(typed.elapsed() >= EXIT_DRAIN_GRACE, "{id}: the exit came before the drain bound");
+    assert!(console_open(&sup, id), "{id}: the console was closed");
+    assert_eq!(truncation_notices(&events), 1, "{id}");
+    assert!(sup.replay_snapshot(id).expect("snapshot").truncated, "{id}");
+    assert!(printed(&events, id).contains("TAIL_MARK"), "{id}");
+    sup.close_session(id).expect("close");
+}
+
+fn the_call_fails(_process: *mut std::ffi::c_void) -> HostAnswer {
+    HostAnswer::Failed
+}
+
+/// The real call, asked for an information class this Windows does not have.
+fn the_call_is_missing(process: *mut std::ffi::c_void) -> HostAnswer {
+    ask_with_class(process, 0x7FFF)
+}
+
+fn the_answer_has_no_known_shape(_process: *mut std::ffi::c_void) -> HostAnswer {
+    HostAnswer::Unexpected
+}
+
+fn nothing_is_ever_attached(_process: *mut std::ffi::c_void) -> HostAnswer {
+    HostAnswer::Unattached
+}
+
+fn the_host_is_this_process(_process: *mut std::ffi::c_void) -> HostAnswer {
+    HostAnswer::Attached(std::process::id())
+}
+
+/// Every process names itself: for the shell, a process this one started that is not a console host.
+fn the_host_is_not_a_console_host(process: *mut std::ffi::c_void) -> HostAnswer {
+    HostAnswer::Attached(process_id_of(process))
+}
+
+/// The System process: running, and not started by this process.
+fn the_host_was_started_by_someone_else(_process: *mut std::ffi::c_void) -> HostAnswer {
+    HostAnswer::Attached(4)
+}
+
+/// Right for every process attached to a console, the shell included; fails for the rest.
+fn the_call_fails_for_other_processes(process: *mut std::ffi::c_void) -> HostAnswer {
+    match ask_console_host(process) {
+        attached @ HostAnswer::Attached(_) => attached,
+        _ => HostAnswer::Failed,
+    }
+}
+
+static ANSWERS_GIVEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Right the first time, another host after that.
+fn the_host_changes(process: *mut std::ffi::c_void) -> HostAnswer {
+    match ask_console_host(process) {
+        HostAnswer::Attached(host) if ANSWERS_GIVEN.fetch_add(1, Ordering::AcqRel) > 0 => HostAnswer::Attached(host + 4),
+        answer => answer,
+    }
+}
+
+#[test]
+fn a_call_that_fails_or_is_missing_leaves_the_exit_as_it_was() {
+    let this_process = unsafe { windows::Win32::System::Threading::GetCurrentProcess() }.0;
+    assert_eq!(the_call_is_missing(this_process), HostAnswer::Failed, "this Windows answers a class it should not have");
+    exit_is_the_one_from_before("exit-call-fails", the_call_fails);
+    exit_is_the_one_from_before("exit-call-missing", the_call_is_missing);
+    exit_is_the_one_from_before("exit-call-fails-for-others", the_call_fails_for_other_processes);
+}
+
+#[test]
+fn an_answer_that_is_not_the_expected_one_leaves_the_exit_as_it_was() {
+    exit_is_the_one_from_before("exit-answer-shape", the_answer_has_no_known_shape);
+    exit_is_the_one_from_before("exit-answer-never", nothing_is_ever_attached);
+    exit_is_the_one_from_before("exit-answer-self", the_host_is_this_process);
+    exit_is_the_one_from_before("exit-answer-not-host", the_host_is_not_a_console_host);
+    exit_is_the_one_from_before("exit-answer-foreign", the_host_was_started_by_someone_else);
+    exit_is_the_one_from_before("exit-answer-changes", the_host_changes);
+}
+
+// ---- A session that has a job is answered from the job --------------------------------------
+
+fn new_job() -> std::os::windows::io::OwnedHandle {
+    use std::os::windows::io::FromRawHandle;
+    let job = unsafe { windows::Win32::System::JobObjects::CreateJobObjectW(None, windows::core::PCWSTR::null()) }
+        .expect("create a job");
+    unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(job.0) }
+}
+
+fn put_in_job(job: &std::os::windows::io::OwnedHandle, child: &SharedChild) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    let process = lock_child(child).as_raw_handle().expect("the shell's process");
+    unsafe { windows::Win32::System::JobObjects::AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(process)) }
+        .expect("put the shell in the job");
+}
+
+fn session_parts(sup: &PtySupervisor, id: &str) -> (SharedChild, Arc<Mutex<Console>>) {
+    let sessions = sup.sessions.lock().unwrap();
+    let session = sessions.get(id).expect("session");
+    (Arc::clone(&session.child), Arc::clone(&session.master))
+}
+
+static ASKED_FOR_A_CONSOLE_HOST: AtomicBool = AtomicBool::new(false);
+
+fn nobody_may_be_asked(_process: *mut std::ffi::c_void) -> HostAnswer {
+    ASKED_FOR_A_CONSOLE_HOST.store(true, Ordering::Release);
+    HostAnswer::Failed
+}
+
+#[test]
+fn a_session_with_a_job_is_answered_from_the_job_and_asks_no_process_for_its_console_host() {
+    use std::os::windows::io::AsHandle;
+    let sink = Arc::new(CaptureSink::default());
+    let events = Arc::clone(&sink.events);
+    let sup = PtySupervisor::with_event_sink(sink);
+    start_cmd(&sup, "exit-job");
+    wait_for_prompt(&events, "exit-job");
+    let (child, console) = session_parts(&sup, "exit-job");
+    let job = new_job();
+    put_in_job(&job, &child);
+    let signal = {
+        let _query = HostQueryGuard::arm(nobody_may_be_asked);
+        ExitSignal::of(&child).with_job(job.as_handle())
+    };
+    signal.wait(Duration::from_millis(20));
+    assert_eq!(signal.occupancy(), Occupancy::InUse, "the shell itself is running in the job");
+
+    // A program started through a wrapper that ends at once: nothing links it to the shell, and it is in the job.
+    sup.send_text("exit-job", "start /b cmd /c start /b ping -n 4 127.0.0.1 >nul & exit\r").expect("type exit");
+    wait_for_exit(&events, "exit-job", Duration::from_secs(20));
+    assert_eq!(signal.occupancy(), Occupancy::InUse, "the program is still running in the job");
+    assert!(console_open(&sup, "exit-job"));
+
+    // When the program ends the job is empty, and the same signal lets the console be closed.
+    assert!(wait_until(Duration::from_secs(20), || signal.occupancy() == Occupancy::Free));
+    let (drain_requested, reader_finished) = (AtomicBool::new(false), AtomicBool::new(false));
+    assert!(close_console_when_unused(&signal, &console, &drain_requested, &reader_finished, Duration::from_secs(5)));
+    assert!(!console_open(&sup, "exit-job"));
+    assert!(!ASKED_FOR_A_CONSOLE_HOST.load(Ordering::Acquire));
+    sup.close_session("exit-job").expect("close");
+}
+
+#[test]
+fn a_program_started_before_the_job_was_attached_still_holds_the_console() {
+    use std::os::windows::io::AsHandle;
+    let sink = Arc::new(CaptureSink::default());
+    let events = Arc::clone(&sink.events);
+    let sup = PtySupervisor::with_event_sink(sink);
+    start_cmd(&sup, "exit-job-late");
+    wait_for_prompt(&events, "exit-job-late");
+    let (child, _console) = session_parts(&sup, "exit-job-late");
+
+    sup.send_text("exit-job-late", "start /b ping -n 5 127.0.0.1 >nul\r").expect("start a program");
+    std::thread::sleep(Duration::from_millis(800));
+    let job = new_job();
+    put_in_job(&job, &child); // the program above is already running, outside the job
+    let signal = ExitSignal::of(&child).with_job(job.as_handle());
+
+    sup.send_text("exit-job-late", "exit\r").expect("type exit");
+    wait_for_exit(&events, "exit-job-late", Duration::from_secs(20));
+    assert_eq!(signal.occupancy(), Occupancy::InUse, "the job is empty, and the shell left a program running");
+    assert!(wait_until(Duration::from_secs(20), || signal.occupancy() == Occupancy::Free));
+    sup.close_session("exit-job-late").expect("close");
+}
+
+#[test]
+fn a_job_that_cannot_be_asked_leaves_the_console_alone() {
+    use std::os::windows::io::{AsHandle, BorrowedHandle};
+    let sink = Arc::new(CaptureSink::default());
+    let events = Arc::clone(&sink.events);
+    let sup = PtySupervisor::with_event_sink(sink);
+    start_cmd(&sup, "exit-job-broken");
+    wait_for_prompt(&events, "exit-job-broken");
+    let (child, console) = session_parts(&sup, "exit-job-broken");
+    // A handle that is not a job: the shell's own process.
+    let not_a_job = lock_child(&child).as_raw_handle().expect("the shell's process");
+    let signal = ExitSignal::of(&child).with_job(unsafe { BorrowedHandle::borrow_raw(not_a_job) });
+    // And a real job that this signal can use, for contrast.
+    let job = new_job();
+    put_in_job(&job, &child);
+    let working = ExitSignal::of(&child).with_job(job.as_handle());
+
+    sup.send_text("exit-job-broken", "exit\r").expect("type exit");
+    wait_for_exit(&events, "exit-job-broken", Duration::from_secs(20));
+    assert!(wait_until(Duration::from_secs(5), || working.occupancy() == Occupancy::Free));
+    assert_eq!(signal.occupancy(), Occupancy::Unknown);
+    assert!(signal.console_in_use());
+    // The console is already closed by the session's own exit; a console of the test's own shows the refusal.
+    let (drain_requested, reader_finished) = (AtomicBool::new(false), AtomicBool::new(false));
+    let untouched = Mutex::new(Console::new(native_pty_system().openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 }).expect("openpty").master));
+    assert!(!close_console_when_unused(&signal, &untouched, &drain_requested, &reader_finished, Duration::from_millis(100)));
+    assert!(untouched.lock().unwrap().is_open());
+    drop(console);
+    sup.close_session("exit-job-broken").expect("close");
 }
