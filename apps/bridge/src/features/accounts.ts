@@ -1,9 +1,9 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { ACCOUNT_ACTION_PATHS } from "../routes-table.js";
-import { signInAccount, verifyAccount } from "../account-enrollment.js";
+import { checkAccount, signInAccount, verifyAccount } from "../account-enrollment.js";
 import { PolicyValidationError } from "../account-store.js";
 import { AccountApi } from "../account-api.js";
-import type { AccountPolicyDocument } from "../account-types.js";
+import type { AccountPolicyDocument, PublicAccount } from "../account-types.js";
 import { sendJson } from "../http-util.js";
 import { CliUpdatesManager } from "../cli-updates.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
@@ -18,19 +18,15 @@ export function createAccounts(
   onPolicySaved?: (previous: AccountPolicyDocument, next: AccountPolicyDocument) => void,
 ) {
   const originalRefreshIdentities = options.refreshIdentities;
-  const wrappedRefreshIdentities = originalRefreshIdentities
-    ? async (): Promise<void> => {
-        if (cliUpdatesManager.holdsStarts()) {
-          return;
-        }
-        cliUpdatesManager.incrementInFlightStarts();
-        try {
-          await originalRefreshIdentities();
-        } finally {
-          cliUpdatesManager.decrementInFlightStarts();
-        }
-      }
-    : undefined;
+  async function whileStartsAllowed(run: () => Promise<void>): Promise<void> {
+    if (cliUpdatesManager.holdsStarts()) return;
+    cliUpdatesManager.incrementInFlightStarts();
+    try {
+      await run();
+    } finally {
+      cliUpdatesManager.decrementInFlightStarts();
+    }
+  }
 
   const accountApi = new AccountApi({
     accountManager: options.accountManager,
@@ -54,10 +50,17 @@ export function createAccounts(
         cliUpdatesManager.decrementInFlightStarts();
       }
     },
-    ...(wrappedRefreshIdentities ? { refreshIdentities: wrappedRefreshIdentities } : {}),
+    ...(originalRefreshIdentities ? { refreshIdentities: () => whileStartsAllowed(originalRefreshIdentities) } : {}),
     ...(onPolicySaved ? { onPolicySaved } : {}),
   });
   return {
+    async retryPrimary(account: PublicAccount) {
+      const bindings = options.accountBindings;
+      if (!bindings?.resolve(account.id)) return;
+      await whileStartsAllowed(() => checkAccount({
+        manager: options.accountManager, bindings, env: process.env, now: new Date(),
+      }, account));
+    },
     async handle(req: IncomingMessage, res: ServerResponse, { method, path }: FeatureRoute): Promise<boolean> {
       if (isAccountRoutePath(path)) {
         if (!requireAuth(req, res)) return true;

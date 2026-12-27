@@ -248,9 +248,47 @@ export async function verifyAccount(
   });
 }
 
+// Keep the six original homes in one wave, but bound process pressure on larger installations.
+// Launches and polls join the same automatic check. Manual Verify and Sign in must get a new answer.
+const MAX_AUTOMATIC_CHECKS = 6;
+class AutomaticChecks {
+  private readonly pending = new Map<AccountId, Promise<void>>();
+  private readonly waiting: Array<() => void> = [];
+  private running = 0;
+
+  check(deps: IdentityServices, account: PublicAccount): Promise<void> {
+    const existing = this.pending.get(account.id);
+    if (existing) return existing;
+    const started = this.run(deps, account).finally(() => this.pending.delete(account.id));
+    this.pending.set(account.id, started);
+    return started;
+  }
+
+  private async run(deps: IdentityServices, account: PublicAccount): Promise<void> {
+    if (this.running < MAX_AUTOMATIC_CHECKS) this.running++;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    try {
+      await verifyAccount(deps, account);
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.running--;
+    }
+  }
+}
+
+const automaticChecks = new WeakMap<AccountManager, AutomaticChecks>();
+export function checkAccount(deps: IdentityServices, account: PublicAccount): Promise<void> {
+  let checks = automaticChecks.get(deps.manager);
+  if (!checks) {
+    checks = new AutomaticChecks();
+    automaticChecks.set(deps.manager, checks);
+  }
+  return checks.check(deps, account);
+}
+
 /**
- * Checks every account whose last check no longer stands, side by side: each check starts that account's
- * CLI against its own home folder, so the round takes as long as the slowest one, not the sum. A passing
+ * Checks every account whose last check no longer stands, up to six at once. A passing
  * check stands for `staleAfterMs`; a failed one (signed out, or no answer) for `failedHoldMs`, during which
  * the account stays shown as it was found, never as ready. Verify and Sign in do not come through here and
  * always check at once.
@@ -297,7 +335,7 @@ export async function refreshAccountIdentities(deps: IdentityServices & {
     due.push(account);
   }
   // Every check finishes and records its own result before a failure is reported, as when they ran in turn.
-  const results = await Promise.allSettled(due.map((account) => verifyAccount(deps, account)));
+  const results = await Promise.allSettled(due.map((account) => checkAccount(deps, account)));
   const failed = results.find((result) => result.status === "rejected");
   if (failed) throw failed.reason;
 }

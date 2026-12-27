@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountApi } from "./account-api.js";
 import { launchAccountId } from "./account-auth.js";
 import {
+  checkAccount,
   FAILED_CHECK_HOLD_MS,
   refreshAccountIdentities,
   shareInFlight,
@@ -85,6 +86,63 @@ async function launchAccounts(store: AccountStore, registry = bindings()) {
 }
 
 describe("a round of sign-in checks", () => {
+  it("runs both status commands through the default probe in overlapping child processes", async () => {
+    const { store, dir } = await storeWith();
+    const accountIds = ["claude_personal", "codex_personal"] as const;
+    const resolve = (id: AccountId) => join(dir, id);
+    for (const id of accountIds) await mkdir(resolve(id));
+    // Each child needs the other child's marker to answer. Serial execution cannot pass.
+    const script = join(dir, "status.cjs");
+    await writeFile(script, `
+      const fs = require("node:fs");
+      const { join } = require("node:path");
+      const claude = process.argv.slice(2).join(" ") === "auth status";
+      if (!claude && process.argv.slice(2).join(" ") !== "login status") process.exit(2);
+      const home = claude ? process.env.CLAUDE_CONFIG_DIR : process.env.CODEX_HOME;
+      fs.writeFileSync(join(home, "started"), String(process.pid));
+      const peer = join(__dirname, claude ? "codex_personal" : "claude_personal", "started");
+      const deadline = Date.now() + 5000;
+      const timer = setInterval(() => {
+        if (Date.now() > deadline) process.exit(3);
+        if (!fs.existsSync(peer)) return;
+        clearInterval(timer);
+        if (claude) console.log(JSON.stringify({ loggedIn: true }));
+        else console.error("Logged in using a stand-in");
+      }, 10);
+    `);
+    const windows = process.platform === "win32";
+    const command = join(dir, windows ? "status.cmd" : "status");
+    await writeFile(command, windows
+      ? `@"${process.execPath}" "${script}" %*\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+    await refreshAccountIdentities({
+      manager: store, bindings: { resolve, allowlistedRoots: () => [dir] }, accountIds,
+      env: { ...process.env, MERIDIAN_CLAUDE_CLI: command, MERIDIAN_CODEX_CLI: command },
+      now: NOW, staleAfterMs: STALE_AFTER_MS,
+    });
+    const health = await healthFile(dir);
+    for (const id of accountIds) expect(health[id]).toMatchObject(READY);
+  }, 15_000);
+
+  it("shares a launch check with a poll and admits the seventh account only when a slot opens", async () => {
+    const { store } = await storeWith();
+    await store.changeAccount({ action: "add", provider: "claude", label: "Seventh" }, 1);
+    const answers: Array<() => void> = [];
+    const probe = vi.fn<Probe>(() => new Promise((resolve) => answers.push(() => resolve(READY))));
+    const deps = { manager: store, bindings: bindings(), env: {}, probe, now: NOW };
+    const round = refreshAccountIdentities({ ...deps, staleAfterMs: STALE_AFTER_MS });
+    await vi.waitFor(() => expect(answers).toHaveLength(6));
+    const first = (await store.getAccounts()).find((row) => row.id === probe.mock.calls[0]![0].accountId)!;
+    const launch = checkAccount(deps, first);
+    answers[0]!();
+    await launch;
+    await vi.waitFor(() => expect(answers).toHaveLength(7));
+    for (const answer of answers.slice(1)) answer();
+    await round;
+    expect(new Set(probe.mock.calls.map(([input]) => input.accountId)).size).toBe(7);
+    expect(probe).toHaveBeenCalledTimes(7);
+  });
+
   it("starts every due check before any has answered, and ends when the last one does", async () => {
     const { store } = await storeWith();
     const answers: Array<() => void> = [];

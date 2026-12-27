@@ -209,6 +209,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     localModels.gate,
     localModels.sessionCatalog,
     processSnapshot,
+    accounts.retryPrimary,
   );
   // Each phase of a model being loaded, swapped or unloaded goes to the chat streams that asked for it.
   localModels.lifecycle.subscribe((progress) => projectChat.chat.broadcastLocalModel(progress));
