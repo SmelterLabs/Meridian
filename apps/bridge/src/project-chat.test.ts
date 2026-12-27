@@ -3900,14 +3900,13 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
 
     // Let the merge and landing finish; once landed, merging is cleared.
     releaseMerge();
-    for (let attempt = 0; attempt < 400; attempt++) {
-      const current = await findRow(task.id);
-      if (current?.landed) break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    const afterLanded = await findRow(task.id);
-    expect(afterLanded).toMatchObject({ landed: true, running: false });
-    expect(afterLanded?.merging).toBeUndefined();
+    // Real Git subprocesses can take longer under load. Wait for the whole
+    // transition, not just the first poll after the landed flag changes.
+    await vi.waitFor(async () => {
+      const afterLanded = await findRow(task.id);
+      expect(afterLanded).toMatchObject({ landed: true, running: false });
+      expect(afterLanded?.merging).toBeUndefined();
+    }, { timeout: 30_000, interval: 100 });
     expect(previewStops).toContain("merge");
     expect(previewKills).toEqual([9_100]);
     expect(previews.activePids()).toEqual([]);
