@@ -113,8 +113,14 @@ messages. Idle eviction keeps that live transcript in `evictedTranscripts` (boun
 * `task-reviews/<reviewFileName(key)>.json`: newest-first array of at most 5 `TaskReviewRun`s,
   16 MiB cap. Over the cap, tool transcripts of older rounds go first, then oldest screenshots, then the
   latest round's tool transcript; verdicts, findings and send-back fields are never dropped.
-* Caches: full histories (LRU 16), latest-run summaries (LRU 512), negative cache of unreadable files
-  keyed by `(mtimeMs, size)`, freshness cache (256).
+* `task-review-summaries.json`: small `(mtimeMs, size)`-validated summary sidecar mirrored atomically
+  from settled per-task review files so cold Bridge starts avoid re-reading every full review history.
+  In-progress runs (`running` / `followUpRunning`) are excluded so restarts always recover from the
+  per-task file; any mismatch, deletion or corruption falls back to reading that per-task file.
+* Caches: full histories (LRU 16); small per-task list caches — latest-run summaries, negative cache
+  of unreadable files keyed by `(mtimeMs, size)`, freshness, lane, comparison and head caches — each
+  bounded at `MAX_PER_TASK_CACHE_ENTRIES` (50,000) so polls past 512 tasks never evict and re-read
+  every file. Cold starts warm summaries asynchronously (`warmSummaries`) before building session rows.
 * A corrupt file is renamed to `<name>.corrupt-<ms>` before the first new write. An I/O read failure
   skips that write. A later save can use the cached run instead of rereading the file; do not rely on the cache for recovery.
 * On load, a run left `running` becomes `failed` ("Interrupted by Bridge restart.") or, when it already
