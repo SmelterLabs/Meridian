@@ -36,9 +36,9 @@ export function createReviewFeature(
     beforeStart: (projectKey, sessionId) => chat.waitForTaskPrune(projectKey, sessionId),
     beforeReview: (projectKey, sessionId) => chat.beforeTaskReview(projectKey, sessionId),
     workInCopy: (projectKey, sessionId) => chat.workInCopy(projectKey, sessionId),
-    onReviewChanged: () => chat.listChanged(),
+    onReviewChanged: (projectKey) => chat.listChanged(projectKey),
     onReviewFinished: (projectKey, sessionId) => {
-      chat.listChanged();
+      chat.listChanged(projectKey);
       chat.scheduleTaskIdlePrune(projectKey, sessionId);
       automation.reviewFinished(projectKey, sessionId);
     },
@@ -98,7 +98,8 @@ export function createReviewFeature(
       return true;
     }
 
-    if (method === "POST" || method === "PUT") chat.listChanged();
+    let changedProjectKey: string | undefined;
+    let changedAllProjects = false;
     try {
       if (isClosing() || res.destroyed) {
         throw new ProjectChatError(503, "Review service is unavailable.");
@@ -121,6 +122,8 @@ export function createReviewFeature(
         if (!validated.ok) {
           throw new ProjectChatError(400, validated.error);
         }
+        changedAllProjects = true;
+        chat.listChanged();
         const saved = settingsStore.save(validated.settings);
         sendJson(res, 200, { ...saved });
         automation.notifyAll();
@@ -157,6 +160,8 @@ export function createReviewFeature(
 
       const key = await assertValidProjectKey(body.project);
       const session = assertValidSessionId(body.session);
+      changedProjectKey = key;
+      chat.listChanged(key);
 
       if (path === "/project-chat/review/start") {
         if (body.model !== undefined && !limitedString(body.model, 512)) {
@@ -251,7 +256,8 @@ export function createReviewFeature(
         sendJson(res, 500, { error: "Review request failed." });
       }
     } finally {
-      if (method === "POST" || method === "PUT") chat.listChanged();
+      if (changedAllProjects) chat.listChanged();
+      else if (changedProjectKey !== undefined) chat.listChanged(changedProjectKey);
     }
     return true;
   };

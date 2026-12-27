@@ -177,6 +177,10 @@ loaded, swapped or unloaded on a local server, whichever chat or setting asked f
 ([Local models](providers.md#local-models)). A turn that had to load its model also shows the phases in its
 own transcript as one notice line, which needs no opt-in.
 
+With `list=1` it also carries microtask-coalesced `{ type: "list-changed", project? }` lines whenever
+`ProjectChat.listChanged()` fires, so a hidden Tasks tab with the "Needs you" sound on refreshes the hinted
+project at once without polling every four seconds while idle.
+
 **A chat on a local model.** A model on a local server is an OpenCode model, `opencode:<provider>/<model>`,
 and is in the chat's model list with `local: { endpointId, endpointName, available }`; it stays in the list,
 with `available: false`, while its server is off. When the chat's `opencode acp` process is started the
@@ -204,16 +208,19 @@ A draft or a merged task gets a passive snapshot: no CLI is opened, the model li
   gzip when accepted. Loopback CORS exposes `ETag` and permits `If-None-Match`.
 * `ProjectChat.listSessions(projectKey)` shares one in-flight `readSessions(projectKey)` across concurrent
   callers while `listEpoch` is unchanged and deeply freezes the resolved array and row objects so no caller
-  can mutate a shared read. Index saves, merge/close set changes, new assistant replies, permission prompt
-  changes, `setAutomationActivity`, review history writes/deletes (`onReviewChanged`), and mutating
-  `/project-chat/*`, `/review/*` and `/projects/settings` requests bump `listEpoch` (`listChanged()`) so
-  post-mutation callers never receive a pre-mutation read.
+  can mutate a shared read. Index saves, turn and parallel-wave starts/ends, merge/close set changes, new
+  assistant or tool messages, permission prompt changes, `setAutomationActivity`, review history
+  writes/deletes (`onReviewChanged`), and mutating `/project-chat/*`, `/review/*` and `/projects/settings`
+  requests bump `listEpoch` (`listChanged()`) and push `{ type: "list-changed", project? }` to `list=1`
+  streams; `SUMMARY_FIELD_EPOCH_SOURCES` enforces at compile time that every `ChatSessionSummary` field maps
+  to an invalidation source.
 * In the browser, `listChatSessions` ([`chatClient.ts`](../apps/ui/src/chat/chatClient.ts)) holds deeply frozen
   `{ etag, rows }` per project, reuses `rows` on `304`, and preserves unchanged row and array references via
   `keepUnchangedRows` so unchanged polls cause no React state updates. `startListPoll`
   ([`listPoll.ts`](../apps/ui/src/chat/listPoll.ts)) runs single-flight (`LIST_POLL_TIMEOUT_MS` = 60 s),
-  stops while hidden when the "Needs you" sound is off, polls projects with running work every 4 s plus
-  a once-a-minute full check (`HIDDEN_DING_HEARTBEAT_MS` = 60 s, stamped only once at least one project
+  stops while hidden when the "Needs you" sound is off, wakes at once on `list-changed` stream hints (or falls
+  back to 4 s polling when no `list=1` stream is connected) while watching running work every 4 s plus a
+  once-a-minute full safety check (`HIDDEN_DING_HEARTBEAT_MS` = 60 s, stamped only once at least one project
   answers so a failed check retries on the next tick or `online`) when the sound is on
   (`projectsToPollForDing`), and aborts any stalled read to refresh immediately when a hidden or restored
   page returns or the network comes back `online`.

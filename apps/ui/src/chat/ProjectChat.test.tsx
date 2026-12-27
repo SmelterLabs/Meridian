@@ -5683,6 +5683,124 @@ describe("mounted task-list polling across projects", () => {
     }
   });
 
+  it("dings at once in a hidden idle tab when list-changed arrives on the stream, and falls back to 4 s polling when no stream is open", async () => {
+    dingForTests.reset();
+    let now = 300_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const rows: Record<string, Array<Record<string, unknown>>> = {
+      "stream-alpha": [mkMain(), mkTask("sa", "Alpha idle", { messageCount: 0, lastAssistantMessageId: null })],
+      "stream-beta": [mkMain(), mkTask("sb", "Beta idle", { messageCount: 0, lastAssistantMessageId: null })],
+    };
+    let visibility: DocumentVisibilityState = "visible";
+
+    try {
+      const chat = await mountMainWorkspace({
+        projects: [
+          { key: "stream-alpha", name: "Stream Alpha", folder: "C:/Projects/StreamAlpha" },
+          { key: "stream-beta", name: "Stream Beta", folder: "C:/Projects/StreamBeta" },
+        ],
+        onSessionsRequest: (projKey) => Response.json({ sessions: rows[projKey]!.map((r) => ({ ...r })) }),
+      });
+
+      let tonesPlayed = 0;
+      (chat.window as unknown as { AudioContext: unknown }).AudioContext = class {
+        state = "running";
+        currentTime = 0;
+        destination = {};
+        resume = async () => {};
+        createGain() {
+          return {
+            gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+            connect() {},
+            disconnect() {},
+          };
+        }
+        createOscillator() {
+          return {
+            type: "",
+            frequency: { setValueAtTime() {} },
+            connect() {},
+            start() { tonesPlayed++; },
+            stop() {},
+          };
+        }
+      };
+      playDing({ fromGesture: true });
+      expect(tonesPlayed).toBe(2);
+      tonesPlayed = 0;
+
+      const flushReads = () => act(async () => {
+        for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      const needsYouPill = () => chat.findAll(byClass("project-chat-filter-pill")).find((n) => n.textContent.startsWith("Needs you"))!;
+      await flushReads();
+      expect(needsYouPill().textContent).toBe("Needs you0");
+      expect(chat.text()).toContain("Alpha idle");
+
+      // Main workspace stream opted into list=1.
+      const streamReq = chat.requests.find((r) => r.url.includes("/project-chat/stream"));
+      expect(streamReq?.url).toContain("list=1");
+
+      Object.defineProperty(chat.document, "visibilityState", { configurable: true, get: () => visibility });
+      const polledProjects = () => chat.requests
+        .filter((r) => r.url.includes("/project-chat/sessions"))
+        .map((r) => new URL(r.url, "http://localhost").searchParams.get("project"));
+
+      visibility = "hidden";
+      chat.document.dispatchEvent(new Event("visibilitychange"));
+      chat.requests.length = 0;
+
+      // 2 s into hiding (long before the 4 s tick or 60 s heartbeat), work starts AND finishes in stream-beta
+      // and the Bridge emits `{ type: "list-changed", project: "stream-beta" }`.
+      now += 2_000;
+      rows["stream-beta"] = [mkMain(), mkTask("sb", "Beta ready now", { commits: 2 })];
+      await chat.emitMain({ type: "list-changed", project: "stream-beta" });
+      await flushReads();
+
+      // Only the hinted project is polled, Needs you updates to 1, and the Needs you ding fires immediately with zero timer delay.
+      expect(polledProjects()).toEqual(["stream-beta"]);
+      expect(needsYouPill().textContent).toBe("Needs you1");
+      expect(tonesPlayed).toBe(2);
+
+      // With the sound switched off, list-changed hints on a hidden tab are ignored (zero polls).
+      setDingEnabled(false);
+      chat.requests.length = 0;
+      rows["stream-alpha"] = [mkMain(), mkTask("sa", "Alpha silent while off", { commits: 1 })];
+      await chat.emitMain({ type: "list-changed", project: "stream-alpha" });
+      await flushReads();
+      expect(polledProjects()).toEqual([]);
+
+      // When no Conversation stream is mounted (e.g. user opened New task and then hid the tab with sound on),
+      // hidden polling falls back to the 4 s cadence so arrivals still ding within one 4 s period.
+      setDingEnabled(true);
+      visibility = "visible";
+      await act(async () => { chat.document.dispatchEvent(new Event("visibilitychange")); });
+      await flushReads();
+      tonesPlayed = 0;
+      await chat.click(chat.find(byLabel("New task"))!);
+
+      visibility = "hidden";
+      chat.document.dispatchEvent(new Event("visibilitychange"));
+      chat.requests.length = 0;
+      rows["stream-alpha"] = [mkMain(), mkTask("sa", "Alpha back to idle", { commits: 0, messageCount: 0, lastAssistantMessageId: null })];
+      now += 4_000;
+      await chat.tickPoll();
+      await flushReads();
+      expect(polledProjects()).toEqual(["stream-alpha", "stream-beta"]);
+
+      chat.requests.length = 0;
+      rows["stream-alpha"] = [mkMain(), mkTask("sa", "Alpha needs you on fallback", { commits: 3, messageCount: 2, lastAssistantMessageId: "m-fb" })];
+      now += 4_000;
+      await chat.tickPoll();
+      await flushReads();
+      expect(polledProjects()).toEqual(["stream-alpha", "stream-beta"]);
+      expect(tonesPlayed).toBe(2);
+    } finally {
+      dingForTests.reset();
+    }
+  });
+
   it("retries a failed hidden heartbeat on the next tick or immediately when the network comes back online", async () => {
     dingForTests.reset();
     let now = 200_000;
@@ -5739,7 +5857,7 @@ describe("mounted task-list polling across projects", () => {
         .map((r) => new URL(r.url, "http://localhost").searchParams.get("project"));
 
       const flushReads = () => act(async () => {
-        await new Promise((resolve) => setImmediate(resolve));
+        for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
         await vi.advanceTimersByTimeAsync(10);
       });
       // Let the opening visible full poll finish so baselines and lastFullPollAtRef are recorded.
@@ -5838,7 +5956,7 @@ describe("mounted task-list polling across projects", () => {
         },
       });
       const flushReads = () => act(async () => {
-        await new Promise((resolve) => setImmediate(resolve));
+        for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
         await vi.advanceTimersByTimeAsync(10);
       });
       await flushReads();

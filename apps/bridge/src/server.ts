@@ -215,7 +215,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle, localModels.gate);
   // A project's settings or automation overrides changed: its task list and tasks are looked at again.
   projects.onSettingsChanged((projectKey) => {
-    projectChat.chat.listChanged();
+    projectChat.chat.listChanged(projectKey);
     review.automation.notifyAll(projectKey);
   });
   const preview = createPreviewFeature(context, projectChat.chat);

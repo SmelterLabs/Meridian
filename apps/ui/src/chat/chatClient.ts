@@ -91,6 +91,8 @@ function isChatEvent(value: unknown): value is ProjectChatStreamEvent {
   switch (value.type) {
     case "context":
       return value.context === null || contextUsage(value.context);
+    case "list-changed":
+      return value.project === undefined || string(value.project);
     case "plan-step":
       return planStepLog(value.step, true);
     case "plan-step-settled":
@@ -146,11 +148,13 @@ async function readChat(
   apply: (events: ProjectChatStreamEvent[]) => void,
   recover = false,
   beat: (keepAlive: boolean) => void = () => {},
+  list = false,
 ): Promise<void> {
   // Only a task can hold a Grouped Plan Run: its stream also asks for each running step's own output.
   const query = new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session, planSteps: "1" });
-  // Context readings are asked for by name: a page from before them must not be sent an event it rejects.
+  // Context readings and task-list change hints are asked for by name: older pages must not receive unknown events.
   query.set("context", "1");
+  if (list) query.set("list", "1");
   // Reconnect asks the Bridge to start a failed chat's CLI again, not only to send the stream again.
   if (recover) query.set("recover", "1");
   const response = await requestBridge(
@@ -274,6 +278,7 @@ export class ChatSession {
     private readonly isSelected: () => boolean,
     private readonly session: string = MAIN_SESSION,
     private readonly env?: LiveStreamEnv,
+    private readonly onListChanged?: ((project?: string) => void) | undefined,
   ) {
     this.stream = new LiveStream({
       open: (signal, beat) => {
@@ -283,11 +288,15 @@ export class ChatSession {
           if (signal.aborted || !this.isSelected()) return;
           let state = this.state;
           for (const event of events) {
+            if (event.type === "list-changed") {
+              this.onListChanged?.(event.project);
+              continue;
+            }
             const patch = this.apply(event, state);
             if (patch) state = { ...state, ...patch };
           }
           if (state !== this.state) this.publish(state);
-        }, recover, beat);
+        }, recover, beat, Boolean(this.onListChanged));
       },
       onDrop: (failure) => this.dropped(failure),
       onAttempt: (kind) => this.reopening(kind),

@@ -183,6 +183,52 @@ describe("the task list poll", () => {
     stop();
   });
 
+  it("reads at once on an external signal, queues one follow-up after an in-flight read without aborting it, and unsubscribes on stop", async () => {
+    let nudge!: () => void;
+    let unsubscribed = false;
+    let listening = false;
+    const stop = startListPoll({
+      read,
+      pollMs: 4000,
+      whileHidden: () => listening,
+      subscribe: (cb) => {
+        nudge = cb;
+        return () => { unsubscribed = true; };
+      },
+    });
+    // Opening read is in flight: a burst of signals neither aborts it nor overlaps, and runs once right after it finishes.
+    expect(read).toHaveBeenCalledTimes(1);
+    nudge();
+    nudge();
+    nudge();
+    expect(reads[0]!.signal.aborted).toBe(false);
+    expect(read).toHaveBeenCalledTimes(1);
+    reads[0]!.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    reads[1]!.finish();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Hidden with nothing listening: signal is ignored.
+    hidePage();
+    nudge();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // Hidden while listening (e.g. Needs you sound on): signal reads at once without waiting for the timer.
+    listening = true;
+    nudge();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(3);
+    reads[2]!.finish();
+
+    stop();
+    expect(unsubscribed).toBe(true);
+    nudge();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it("stops: the read in flight is given up and no timer is left", async () => {
     const stop = startListPoll({ read, pollMs: 4000 });
     stop();

@@ -1253,6 +1253,31 @@ describe("context readings on a session's stream", () => {
     await vi.waitFor(() => expect(session.getState().connection).toBe("disconnected"));
     expect(session.getState().context).toBeUndefined();
   });
+
+  it("asks for list=1 only when given an onListChanged callback, and forwards list-changed hints without touching transcript state", async () => {
+    const wire = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(wire.body));
+    vi.stubGlobal("fetch", fetch);
+    const seen: Array<string | undefined> = [];
+    const session = new ChatSession("project-a", () => true, MAIN_SESSION, undefined, (project) => seen.push(project));
+    sessions.push(session);
+    const notifications = vi.fn();
+    session.subscribe(notifications);
+    session.connect();
+
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(String(fetch.mock.calls[0]![0]).split("?")[1]).toBe("project=project-a&context=1&list=1");
+    wire.event(snapshot);
+    await vi.waitFor(() => expect(session.getState().connection).toBe("connected"));
+    const stateAfterSnapshot = session.getState();
+    notifications.mockClear();
+
+    wire.event({ type: "list-changed", project: "project-b" });
+    wire.event({ type: "list-changed" });
+    await vi.waitFor(() => expect(seen).toEqual(["project-b", undefined]));
+    expect(session.getState()).toBe(stateAfterSnapshot);
+    expect(notifications).not.toHaveBeenCalled();
+  });
 });
 
 describe("a task list that is asked for again and again", () => {

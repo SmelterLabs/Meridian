@@ -10,6 +10,8 @@ export const LIST_POLL_TIMEOUT_MS = 60_000;
  *
  * - One read at a time. A tick that finds the last read still running is skipped: reads that overlap pile up on
  *   a slow link, and a round slower than the period would otherwise always be overtaken and never shown.
+ * - An out-of-band change hint (`subscribe`) reads at once when idle, or queues one follow-up read right after
+ *   the read in flight finishes without aborting it.
  * - A read that hangs is given up after `timeoutMs`, because nothing else would ever start the next one.
  * - A hidden page does not ask, unless `whileHidden` says something still listens there.
  * - Back on the page or back online, the read in flight is given up (the connection may have died without an
@@ -21,11 +23,15 @@ export const LIST_POLL_TIMEOUT_MS = 60_000;
 export function startListPoll(opts: {
   read: (signal: AbortSignal) => Promise<unknown>;
   whileHidden?: () => boolean;
+  subscribe?: (nudge: () => void) => () => void;
   pollMs?: number;
   timeoutMs?: number;
 }): () => void {
   let round: AbortController | null = null;
+  let opened = false;
   const tick = createSequencedTick(async () => {
+    if (opened && !isDocumentVisible() && !opts.whileHidden?.()) return;
+    opened = true;
     const mine = new AbortController();
     round = mine;
     const timeout = setTimeout(() => mine.abort(), opts.timeoutMs ?? LIST_POLL_TIMEOUT_MS);
@@ -40,7 +46,11 @@ export function startListPoll(opts: {
     round?.abort();
     tick.run();
   };
+  const nudge = () => {
+    if (isDocumentVisible() || opts.whileHidden?.()) tick.run();
+  };
   tick.run();
+  const offSignal = opts.subscribe?.(nudge);
   const timer = setInterval(() => {
     if (isDocumentVisible() || opts.whileHidden?.()) tick.runUnlessInflight();
   }, opts.pollMs ?? SESSION_POLL_MS);
@@ -53,6 +63,7 @@ export function startListPoll(opts: {
   };
   if (typeof window !== "undefined") window.addEventListener("online", onHiddenOnline);
   return () => {
+    offSignal?.();
     clearInterval(timer);
     offResume();
     if (typeof window !== "undefined") window.removeEventListener("online", onHiddenOnline);

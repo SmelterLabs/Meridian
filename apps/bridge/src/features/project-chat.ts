@@ -57,8 +57,7 @@ export function createProjectChatFeature(
       return true;
     }
 
-    // A request that can change a task: a list read already running is not handed to callers that ask after it.
-    if (method === "POST") chat.listChanged();
+    let postProjectKey: string | undefined;
     try {
       let body: Record<string, unknown> | undefined;
       if (method === "POST") {
@@ -87,6 +86,11 @@ export function createProjectChatFeature(
       }
       if (isClosing() || res.destroyed) throw new ProjectChatError(503, "Project chat is unavailable.");
       const root = { key, folder };
+      // A request that can change a task: a list read already running is not handed to callers that ask after it.
+      if (method === "POST") {
+        postProjectKey = key;
+        chat.listChanged(key);
+      }
 
       if (path === "/project-chat/sessions") {
         // Asked every few seconds by every open tab: an unchanged list costs its headers, not its body.
@@ -208,6 +212,7 @@ export function createProjectChatFeature(
           planSteps: url.searchParams.get("planSteps") === "1",
           localModels: url.searchParams.get("localModels") === "1",
           context: url.searchParams.get("context") === "1",
+          list: url.searchParams.get("list") === "1",
         });
         return true;
       }
@@ -402,7 +407,7 @@ export function createProjectChatFeature(
       if (error instanceof ProjectChatError) sendJson(res, error.status, { ...error.detail, error: error.message });
       else sendJson(res, 500, { error: "Project chat request failed." });
     } finally {
-      if (method === "POST") chat.listChanged();
+      if (postProjectKey !== undefined) chat.listChanged(postProjectKey);
     }
     return true;
   };

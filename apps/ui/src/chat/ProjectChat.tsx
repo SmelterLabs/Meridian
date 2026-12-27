@@ -340,9 +340,28 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const sessionsByProjectRef = useRef(sessionsByProject);
   sessionsByProjectRef.current = sessionsByProject;
   const lastFullPollAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const listStreamConnectedRef = useRef(false);
+  const listSignalListenersRef = useRef(new Set<() => void>());
+  const pendingHiddenProjectsRef = useRef<Set<string> | "all" | null>(null);
 
-  const refreshAll = useCallback(async (list: readonly RegisteredProject[], signal?: AbortSignal) => {
-    if (list.length === 0) return;
+  const handleListStreamConnected = useCallback((connected: boolean) => {
+    listStreamConnectedRef.current = connected;
+  }, []);
+
+  const handleListChanged = useCallback((projectKey?: string) => {
+    if (isDocumentVisible() || !getDingEnabled()) return;
+    if (!projectKey || pendingHiddenProjectsRef.current === "all") {
+      pendingHiddenProjectsRef.current = "all";
+    } else if (pendingHiddenProjectsRef.current === null) {
+      pendingHiddenProjectsRef.current = new Set([projectKey]);
+    } else {
+      pendingHiddenProjectsRef.current.add(projectKey);
+    }
+    for (const nudge of listSignalListenersRef.current) nudge();
+  }, []);
+
+  const refreshAll = useCallback(async (list: readonly RegisteredProject[], signal?: AbortSignal): Promise<boolean> => {
+    if (list.length === 0) return true;
     const startedAt = Date.now();
     const seq = ++refreshSeqRef.current;
     const before = lastLiveReview.current;
@@ -355,7 +374,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       }
     }));
     const answered = entries.some((entry) => entry !== null);
-    if (signal?.aborted || seq !== refreshSeqRef.current || !answered) return;
+    if (signal?.aborted || !answered) return false;
+    if (seq !== refreshSeqRef.current) return true;
     const allProjects = projectsRef.current;
     if (allProjects && allProjects.length > 0 && list.length === allProjects.length) {
       lastFullPollAtRef.current = Math.max(lastFullPollAtRef.current, startedAt);
@@ -366,7 +386,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       pendingDraftStartsRef.current.size === 0 &&
       entries.every((entry) => !entry || entry[1] === sessionsByProjectRef.current[entry[0]])
     ) {
-      return;
+      return true;
     }
     setSessionsByProject((prev) => {
       const next = { ...prev };
@@ -405,21 +425,63 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       // A round that found nothing new keeps the state it had: nothing that reads the lists re-renders.
       return Object.keys(next).every((key) => next[key] === prev[key]) ? prev : next;
     });
+    return true;
   }, []);
 
   useEffect(() => {
     if (!projects?.length) return;
     lastFullPollAtRef.current = Number.NEGATIVE_INFINITY;
-    // A hidden page stops completely when the "Needs you" sound is off; with the sound on, it watches running
-    // work every period and checks all projects once a minute when idle so work started elsewhere can still ding.
-    const hiddenProjects = () => getDingEnabled()
-      ? projectsToPollForDing(projects, sessionsByProjectRef.current, {
+    pendingHiddenProjectsRef.current = null;
+    // A hidden page stops completely when the "Needs you" sound is off. With the sound on, the open chat stream
+    // pushes `list-changed` so work started and finished elsewhere dings at once with zero idle polling between
+    // once-a-minute external-git safety checks; while no `list=1` stream is connected (for example on the New
+    // task or Draft screen, or during a reconnect), it falls back to the 4 s period.
+    const hiddenProjects = (consume: boolean): readonly RegisteredProject[] => {
+      if (!getDingEnabled()) {
+        if (consume) pendingHiddenProjectsRef.current = null;
+        return [];
+      }
+      if (!listStreamConnectedRef.current) {
+        if (consume) pendingHiddenProjectsRef.current = null;
+        return projects;
+      }
+      const base = projectsToPollForDing(projects, sessionsByProjectRef.current, {
         elapsedSinceFullPollMs: Date.now() - lastFullPollAtRef.current,
-      })
-      : [];
+      });
+      const hinted = pendingHiddenProjectsRef.current;
+      if (consume) pendingHiddenProjectsRef.current = null;
+      if (!hinted) return base;
+      if (hinted === "all" || base === projects) return projects;
+      const wanted = new Set(base.map((p) => p.key));
+      for (const key of hinted) wanted.add(key);
+      return projects.filter((p) => wanted.has(p.key));
+    };
+    const restorePending = (taken: Set<string> | "all" | null) => {
+      if (!taken) return;
+      const cur = pendingHiddenProjectsRef.current;
+      if (!cur) pendingHiddenProjectsRef.current = taken === "all" ? "all" : new Set(taken);
+      else if (cur === "all" || taken === "all") pendingHiddenProjectsRef.current = "all";
+      else for (const key of taken) cur.add(key);
+    };
     return startListPoll({
-      read: (signal) => refreshAll(isDocumentVisible() ? projects : hiddenProjects(), signal),
-      whileHidden: () => hiddenProjects().length > 0,
+      read: async (signal) => {
+        if (isDocumentVisible()) {
+          pendingHiddenProjectsRef.current = null;
+          await refreshAll(projects, signal);
+          return;
+        }
+        const taken = pendingHiddenProjectsRef.current === "all"
+          ? "all"
+          : pendingHiddenProjectsRef.current ? new Set(pendingHiddenProjectsRef.current) : null;
+        const targets = hiddenProjects(true);
+        const answered = await refreshAll(targets, signal);
+        if (!answered) restorePending(taken);
+      },
+      whileHidden: () => hiddenProjects(false).length > 0,
+      subscribe: (nudge) => {
+        listSignalListenersRef.current.add(nudge);
+        return () => { listSignalListenersRef.current.delete(nudge); };
+      },
     });
   }, [projects, refreshAll]);
 
@@ -1422,6 +1484,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onSubagents={onConversationSubagents}
           onTitle={onTitle}
           onPlanUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
+          onListChanged={handleListChanged}
+          onListStreamConnected={handleListStreamConnected}
           composerInsert={composerInsert?.key === activeConversationKey ? composerInsert : undefined}
           onComposerInsertConsumed={handleComposerInsertConsumed}
           onSessionContextMenu={sessionMenu.onContextMenu}
@@ -1888,7 +1952,7 @@ function isScrollbarPointerDown(area: HTMLDivElement, event: PointerEvent<HTMLDi
   return event.clientX >= rect.left + area.clientWidth || event.clientX < rect.left;
 }
 
-function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, composerInsert, onComposerInsertConsumed, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
+function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, onListChanged, onListStreamConnected, composerInsert, onComposerInsertConsumed, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
   project: { key: string; name: string };
   session?: string;
   taskTitle?: string | undefined;
@@ -1910,6 +1974,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   onSubagents?: (sessionId: string, subagents: LiveSubagent[]) => void;
   onTitle?: (title: string) => void;
   onPlanUpdated?: (session: ChatSessionSummary) => void;
+  onListChanged?: ((projectKey?: string) => void) | undefined;
+  onListStreamConnected?: ((connected: boolean) => void) | undefined;
   composerInsert?: { text: string; seq: number; reviewId?: string } | undefined;
   onComposerInsertConsumed?: ((seq: number) => void) | undefined;
   /** Answers a right-click in this conversation; it is given the lookup for this conversation's messages. */
@@ -1919,7 +1985,15 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   headerTabs?: ReactNode;
   headerActions?: ReactNode;
 }) {
-  const [session] = useState(() => new ChatSession(project.key, () => true, sessionId));
+  const onListChangedRef = useRef(onListChanged);
+  onListChangedRef.current = onListChanged;
+  const [session] = useState(() => new ChatSession(
+    project.key,
+    () => true,
+    sessionId,
+    undefined,
+    onListChanged ? (projectKey) => onListChangedRef.current?.(projectKey) : undefined,
+  ));
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const draftKey = `${project.key}\u0000${sessionId}`;
   const state = useSyncExternalStore(session.subscribe, session.getState);
@@ -2284,6 +2358,11 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   useEffect(() => {
     if (state.models.length) onModels?.(state.models, state.model, state.effort);
   }, [onModels, state.models, state.model, state.effort]);
+  useEffect(() => {
+    if (!onListStreamConnected) return;
+    onListStreamConnected(connected);
+    return () => onListStreamConnected(false);
+  }, [connected, onListStreamConnected]);
   useEffect(() => {
     onActivity?.(sessionId, state.messages.length, turnId !== null, {
       connected,
