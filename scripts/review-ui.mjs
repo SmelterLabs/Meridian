@@ -30,7 +30,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Cdp, httpJson } from "../apps/ui/tools/rendererCpu/cdp.mjs";
-import { answerRequest, FIXTURE_STORAGE, PHONE_TAB, resetStepScene, setCliUpdatesScene, setNewModelsScene, setPhoneScene, setSettingsScene, settingsSceneOn, SHOTS } from "./review-ui-fixtures.mjs";
+import { answerRequest, FIXTURE_STORAGE, PHONE_TAB, resetStepScene, setCliUpdatesScene, setNewModelsScene, setPhoneScene, setSettingsScene, settingsSceneOn, SHOTS, usageSceneOn } from "./review-ui-fixtures.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -312,7 +312,9 @@ async function openPage(port, appOrigin) {
     // no other request to that address is, and none of them leaves the browser.
     const bridgeData = BRIDGE_ORIGINS.has(url.origin) && (/^\/(?:cli-updates|models\/new|accounts)(?:\/|$)/.test(url.pathname) ||
       // The Settings sections ask the Bridge the same way; they get an answer only in a state about them.
-      (settingsSceneOn() && /^\/(?:github\/status|diagnostics|app-update\/status|models\/inventory)(?:\/|$)/.test(url.pathname)));
+      (settingsSceneOn() && /^\/(?:github\/status|diagnostics|app-update\/status|models\/inventory)(?:\/|$)/.test(url.pathname)) ||
+      // The quota strip asks it for the usage reading; it gets one only in a state about the strip.
+      (usageSceneOn() && url.pathname === "/usage"));
     const cors = bridgeData ? [
       { name: "Access-Control-Allow-Origin", value: appOrigin },
       { name: "Access-Control-Allow-Credentials", value: "true" },

@@ -48,6 +48,8 @@ export interface AccountMeter {
   readonly note: string | null;
   readonly source: AccountMeterSource;
   readonly capped: AccountCapped | null;
+  /** When the provider last answered with these figures. Absent from an older Bridge, or when it never answered. */
+  readonly readAt?: string;
 }
 
 export interface ProfileQuota {
@@ -58,7 +60,9 @@ export interface ProfileQuota {
 }
 
 export interface UsageRoster {
+  /** When the Bridge answered. */
   readonly at: string;
+  /** When the figures were read from the providers, which can be well before `at`. */
   readonly refreshedAt: string;
   readonly accounts: readonly AccountMeter[];
   readonly profiles: readonly ProfileQuota[];
