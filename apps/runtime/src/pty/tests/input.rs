@@ -59,7 +59,7 @@ fn send_text_writes_to_existing_session_and_errors_for_unknown_id() {
         .insert(
             "tile-1".to_string(),
             PtySession {
-                master: Arc::new(Mutex::new(pair.master)),
+                master: Arc::new(Mutex::new(Console::new(pair.master))),
                 writer,
                 child: Arc::new(Mutex::new(child)),
                 job: None,
@@ -132,7 +132,7 @@ fn pty_size_returns_resized_dimensions() {
         .insert(
             "tile-size".to_string(),
             PtySession {
-                master: Arc::new(Mutex::new(pair.master)),
+                master: Arc::new(Mutex::new(Console::new(pair.master))),
                 writer,
                 child: Arc::new(Mutex::new(child)),
                 job: None,

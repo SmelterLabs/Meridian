@@ -47,7 +47,7 @@ fn list_sessions_returns_stored_terminal_role() {
         .insert(
             "router-session".to_string(),
             PtySession {
-                master: Arc::new(Mutex::new(pair.master)),
+                master: Arc::new(Mutex::new(Console::new(pair.master))),
                 writer: Arc::new(Mutex::new(writer)),
                 child: Arc::new(Mutex::new(Box::new(TestChild {
                     wait_calls: Arc::new(AtomicUsize::new(0)),

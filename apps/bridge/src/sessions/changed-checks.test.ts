@@ -338,7 +338,8 @@ describe("this repository's own checks", () => {
     ["the gate", () => ({ "scripts/gate.mjs": "// changed\n" }), "pre-push -> scripts/gate.mjs"],
     ["a hook", () => edited(".githooks/pre-push", "zero=", "zero_=1; zero="), ".githooks/pre-push (in the folder Git runs its checks from)"],
     ["the script the hooks run", () => ({ "scripts/check_private_terms.py": "# changed\n" }), "commit-msg -> scripts/check_private_terms.py"],
-    ["a script the gate runs", () => edited("package.json", '"pnpm -r typecheck"', '"node scripts/sign-in.mjs"'), 'pre-push -> scripts/gate.mjs -> pnpm typecheck -> package.json (the "typecheck" script was changed)'],
+    ["the compiler script the gate typechecks with", () => ({ "scripts/tsc.mjs": "// changed\n" }), "pre-push -> scripts/gate.mjs -> scripts/tsc.mjs"],
+    ["the build comparison the gate runs", () => ({ "scripts/emit-parity.mjs": "// changed\n" }), "pre-push -> scripts/gate.mjs -> scripts/emit-parity.mjs"],
     ["a script of the package the gate picks", () => edited("apps/ui/package.json", '"vitest run --maxWorkers=2"', '"node x.mjs"'), 'pre-push -> scripts/gate.mjs -> pnpm --filter @meridian/ui test [apps/ui] -> apps/ui/package.json (the "test" script was changed)'],
   ])("holds a task that changed %s", async (_what, change, line) => {
     await own();

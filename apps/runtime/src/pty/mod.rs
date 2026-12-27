@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
 
 mod close;
+mod exit;
 mod input;
 mod job;
 mod queries;
@@ -32,6 +33,8 @@ pub(crate) use types::{now_ms, TRUNCATED_STREAM};
 
 #[cfg(test)]
 use close::*;
+#[cfg(test)]
+use exit::*;
 #[cfg(test)]
 use reader::*;
 #[cfg(test)]
