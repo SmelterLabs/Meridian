@@ -271,7 +271,7 @@ impl ExitSignal {
     /// console host a process reports. The handle is copied, and needs the
     /// right to query the job.
     #[cfg(windows)]
-    #[allow(dead_code)] // Spawn gives no job yet: a session has none until it is put in one.
+    #[allow(dead_code)] // The close job allows breakaway, so its count cannot establish console occupancy.
     pub(super) fn with_job(mut self, job: std::os::windows::io::BorrowedHandle<'_>) -> Self {
         self.job = job.try_clone_to_owned().map_or(SessionJob::Lost, SessionJob::Held);
         self

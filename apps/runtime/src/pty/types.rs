@@ -9,6 +9,7 @@ use std::time::Duration;
 use portable_pty::{Child, MasterPty, PtySize};
 
 use super::close::CloseAttempt;
+use super::job::TerminalJob;
 
 /// Caps flow-control waits because websocket attachment is global while acks are per tile:
 /// sessions without a viewer have no tile to ack them, so an unbounded wait freezes their reader.
@@ -76,8 +77,9 @@ pub(super) static EXIT_ORDER: AtomicU64 = AtomicU64::new(0);
 pub(super) static SESSION_GENERATION: AtomicU64 = AtomicU64::new(1);
 /// Maximum time ownership changes may wait for an in-flight PTY input effect.
 pub(super) const OWNERSHIP_CHANGE_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
-/// Total budget for one process-tree teardown: child-lock acquisition, the
-/// taskkill subprocess and confirming the child exited all share it.
+/// Total budget for one process-tree teardown: child-lock acquisition, ending
+/// the tree (a taskkill subprocess when the terminal's job cannot do it) and
+/// confirming the child exited all share it.
 pub(super) const CLOSE_TEARDOWN_DEADLINE: Duration = Duration::from_secs(5);
 /// Once every kill path has reported failure, how long close still watches for
 /// a late exit before it reports the child as still running.
@@ -309,6 +311,9 @@ pub(super) struct PtySession {
     pub(super) master: Arc<Mutex<Console>>,
     pub(super) writer: Arc<Mutex<Box<dyn Write + Send>>>,
     pub(super) child: SharedChild,
+    /// The Windows job the child was put in at spawn, which a close uses to end the process tree
+    /// without taskkill. `None` when it could not be created or attached: that close runs taskkill.
+    pub(super) job: Option<Arc<TerminalJob>>,
     pub(super) ack_tx: SyncSender<()>,
     pub(super) buffer: Arc<Mutex<Vec<u8>>>,
     pub(super) output_bytes: Arc<AtomicU64>,
