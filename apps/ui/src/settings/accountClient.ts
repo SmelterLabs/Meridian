@@ -76,6 +76,7 @@ export type IdentityAction = "verify" | "sign-in";
 const ACCOUNT_STATES: readonly AccountState[] = [
   "ready",
   "exhausted",
+  "payment_required",
   "login_required",
   "temporary_failure",
   "unknown",
@@ -178,7 +179,9 @@ function normalizePublicAccount(value: unknown): PublicAccount | null {
   const label = boundedString(value.label);
   const checkedAt = nullableBoundedString(value.checkedAt);
   const resetAt = nullableBoundedString(value.resetAt);
+  const heldUntil = value.heldUntil === undefined ? undefined : nullableBoundedString(value.heldUntil);
   if (!label || checkedAt === undefined || resetAt === undefined) return null;
+  if (value.heldUntil !== undefined && heldUntil === undefined) return null;
   if (!isAccountState(value.state) || typeof value.identityVerified !== "boolean") {
     return null;
   }
@@ -191,6 +194,7 @@ function normalizePublicAccount(value: unknown): PublicAccount | null {
     checkedAt,
     resetAt,
     identityVerified: value.identityVerified,
+    ...(heldUntil !== undefined ? { heldUntil } : {}),
   };
 }
 

@@ -60,7 +60,7 @@ export function createProjects({ options, config, requireAuth, log }: FeatureCon
             let body: unknown;
             try { body = JSON.parse(raw.toString("utf8")); }
             catch { throw new ProjectSettingsError("Invalid JSON body."); }
-            sendJson(res, 200, { ...await patchProjectSettings(writer, key, body, options.accountManager, options.modelFleet) });
+            sendJson(res, 200, { ...await patchProjectSettings(writer, key, body, options.modelFleet) });
             try { settingsChanged?.(key); } catch { /* A listener never fails the save. */ }
           } else {
             res.setHeader("Allow", "GET, PATCH");

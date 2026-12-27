@@ -100,6 +100,7 @@ const FAIL_CLOSED_HEALTH: AccountHealthRecord = {
   checkedAt: null,
   resetAt: null,
   identityVerified: false,
+  heldUntil: null,
 };
 
 function hasOnlyKeys(value: object, allowed: Set<string>): boolean {
@@ -179,13 +180,14 @@ function parseHealthRecord(value: unknown): AccountHealthRecord {
   const verifiedRaw = record.identityVerified;
   const checkedAt = parseTimestampField(record.checkedAt);
   const resetAt = parseTimestampField(record.resetAt);
+  const heldUntil = parseTimestampField(record.heldUntil);
 
   const stateOk =
     stateRaw === undefined ||
     (typeof stateRaw === "string" && isAccountState(stateRaw));
   const verifiedOk =
     verifiedRaw === undefined || typeof verifiedRaw === "boolean";
-  const timestampsOk = checkedAt !== "invalid" && resetAt !== "invalid";
+  const timestampsOk = checkedAt !== "invalid" && resetAt !== "invalid" && heldUntil !== "invalid";
 
   if (!stateOk || !verifiedOk || !timestampsOk) {
     return { ...FAIL_CLOSED_HEALTH };
@@ -196,6 +198,7 @@ function parseHealthRecord(value: unknown): AccountHealthRecord {
     identityVerified: verifiedRaw === true,
     checkedAt,
     resetAt,
+    heldUntil,
   };
 }
 
@@ -215,6 +218,7 @@ function constructHealthRecord(
   const nextChecked =
     update.checkedAt !== undefined ? update.checkedAt : base.checkedAt;
   const nextReset = update.resetAt !== undefined ? update.resetAt : base.resetAt;
+  const nextHeld = update.heldUntil !== undefined ? update.heldUntil : base.heldUntil ?? null;
 
   if (!isAccountState(nextState)) {
     throw new PolicyValidationError("Invalid account health state");
@@ -228,12 +232,16 @@ function constructHealthRecord(
   if (nextReset !== null && !isValidIsoTimestamp(nextReset)) {
     throw new PolicyValidationError("resetAt must be a valid ISO timestamp or null");
   }
+  if (nextHeld !== null && !isValidIsoTimestamp(nextHeld)) {
+    throw new PolicyValidationError("heldUntil must be a valid ISO timestamp or null");
+  }
 
   return {
     state: nextState,
     identityVerified: nextVerified,
     checkedAt: nextChecked,
     resetAt: nextReset,
+    heldUntil: nextHeld,
   };
 }
 

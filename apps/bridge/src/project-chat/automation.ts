@@ -1,3 +1,4 @@
+import { isAccountFailureText } from "./account-failure.js";
 import { anyAutomationOn, AUTOMATION_SETTING_NAMES } from "../../../../shared/automation-settings.js";
 import type { AutomationSettings } from "../../../../shared/contracts/automation.js";
 import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
@@ -72,7 +73,6 @@ export interface AutomaticActionInput {
   resolves: number;
 }
 
-const USAGE_LIMIT = /quota|rate.?limit|usage.?limit|limit reached|too many requests|\b429\b|insufficient.?balance|out of credits|credit limit|exhausted/i;
 
 /**
  * What automation does for a task in this state, or null for nothing. Pure: every fact comes in.
@@ -80,8 +80,9 @@ const USAGE_LIMIT = /quota|rate.?limit|usage.?limit|limit reached|too many reque
  */
 export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAction | null {
   const { settings, recommendation, state, snapshot, head, lastTurn } = input;
-  // A turn that ran into an account's usage limit: the work is not done and another turn would hit the
-  // same limit. The account is the person's to change; nothing is retried on another one.
+  // A turn that no account could serve: it was moved to each available account in turn and none was left.
+  // The work is not done and another turn would end the same way, so automation stops here, and only here:
+  // a turn that carried on with another account is a turn like any other.
   if (lastTurn?.usageLimit) return { kind: "stop", reason: lastTurn.usageLimit };
   if (!recommendation || recommendation.blocked) return null;
   const review = state.review ?? null;
@@ -100,7 +101,7 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
         // A failed review is never a pass. It is run again once, on the ranked fallback model when one
         // is offered, and a second failure is a person's to look at.
         const key = `review-retry:${head}`;
-        if (USAGE_LIMIT.test(latest.error ?? "") && !snapshot.nextFallbackModel) {
+        if (isAccountFailureText(latest.error ?? "") && !snapshot.nextFallbackModel) {
           return { kind: "stop", reason: `The review could not run: ${oneLine(latest.error)}` };
         }
         return { kind: "review", key, retry: true, ...(snapshot.nextFallbackModel ? { model: snapshot.nextFallbackModel } : {}) };

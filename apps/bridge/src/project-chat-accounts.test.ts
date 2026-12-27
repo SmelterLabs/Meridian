@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,7 +12,7 @@ import { DEFAULT_ACCOUNT_POLICY, type AccountPolicyDocument } from "./account-ty
 import { loadConfig } from "./config.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
-import { isAccountUsageLimitFailure } from "./project-chat.js";
+import { ACCOUNT_FAILURE_WORDS, NO_ACCOUNT_LEFT } from "./project-chat/account-failure.js";
 import type { ChatSpawnFn, ChatSpawnRequest } from "./project-chat/cli-drivers.js";
 import { createBridgeServer, type BridgeServer } from "./server.js";
 import { UsageRosterService } from "./usage/roster.js";
@@ -52,6 +52,12 @@ interface SpawnRecord {
 async function startHarness(opts: {
   initialStore?: Record<string, unknown>;
   gitInit?: boolean;
+  /** What the project's registry row has saved under `project_settings`. */
+  projectSettings?: Record<string, unknown>;
+  /** The model name the fake CLI is started with; absent, the model the Bridge asked for. */
+  fakeModel?: () => string | undefined;
+  /** Awaited before each write of an account's health: holds a turn in the middle of changing accounts. */
+  healthGate?: () => Promise<void> | void;
 } = {}) {
   const root = tempDir();
   const appDataDir = join(root, "appdata");
@@ -84,21 +90,36 @@ async function startHarness(opts: {
   const registryPath = join(root, "projects.json");
   writeFileSync(
     registryPath,
-    JSON.stringify([{ key: "demo", name: "Demo", folder: projectDir }]),
+    JSON.stringify([{
+      key: "demo", name: "Demo", folder: projectDir,
+      ...(opts.projectSettings ? { project_settings: opts.projectSettings } : {}),
+    }]),
     "utf8",
   );
 
   const accountStore = new AccountStore(appDataDir);
   mkdirSync(join(appDataDir, "accounts"));
   writeFileSync(accountStore.policyFilePath, JSON.stringify({ ...DEFAULT_ACCOUNT_POLICY, enabled: false }));
-  const accountManager = new DurableAccountManager(accountStore);
+  const durable = new DurableAccountManager(accountStore);
   for (const accountId of ["claude_personal", "claude_work", "codex_personal", "codex_work_1"] as const) {
-    await accountManager.updateAccountHealth(accountId, {
+    await durable.updateAccountHealth(accountId, {
       state: "ready",
       identityVerified: true,
       checkedAt: "2026-12-07T00:00:00.000Z",
     });
   }
+  const accountManager = new Proxy(durable, {
+    get(target, prop) {
+      if (prop === "updateAccountHealth") {
+        return async (...args: Parameters<DurableAccountManager["updateAccountHealth"]>) => {
+          await opts.healthGate?.();
+          return target.updateAccountHealth(...args);
+        };
+      }
+      const value = Reflect.get(target, prop) as unknown;
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
 
   const accountBindings = createAccountBindingRegistry(
     [
@@ -118,7 +139,7 @@ async function startHarness(opts: {
       resumeId: req.resumeId,
       env: { ...req.env },
     });
-    return spawn(process.execPath, [FAKE_CLI, req.provider, req.modelId, req.resumeId ?? ""], {
+    return spawn(process.execPath, [FAKE_CLI, req.provider, opts.fakeModel?.() ?? req.modelId, req.resumeId ?? ""], {
       cwd: req.cwd,
       env: req.env,
       shell: false,
@@ -243,6 +264,7 @@ async function startHarness(opts: {
     switchPrimary,
     accountStore,
     spawns,
+    projectRow: () => (JSON.parse(readFileSync(registryPath, "utf8")) as Record<string, unknown>[])[0]!,
     homes: { claudePersonal, claudeWork, codexPersonal, codexWork1 },
   };
 }
@@ -275,6 +297,92 @@ describe("ProjectChat account switching", () => {
       stream.close();
     }
   });
+
+  it("runs a chat, a task, a review and parallel plan steps on the global account, whatever an earlier version saved for the project", async () => {
+    let reviewing = false;
+    // The row an earlier version left: this project pinned to the account that is no longer the primary.
+    const h = await startHarness({
+      gitInit: true,
+      projectSettings: { accounts: { claude: "claude_personal" }, terminalShell: "pwsh" },
+      fakeModel: () => (reviewing ? "fake-reviewer" : undefined),
+    });
+    await h.switchPrimary("claude", "claude_work");
+    const onlyGlobal = (from: number, atLeast: number) => {
+      const homes = h.spawns.slice(from).map((s) => s.env.CLAUDE_CONFIG_DIR);
+      expect(homes.length).toBeGreaterThanOrEqual(atLeast);
+      expect(new Set(homes)).toEqual(new Set([h.homes.claudeWork]));
+    };
+    const turn = async (session?: string) => {
+      const stream = await h.openStream(session);
+      try {
+        const first = await stream.nextEvent();
+        const res = await h.api("/project-chat/send", {
+          method: "POST", body: JSON.stringify({ project: "demo", ...(session ? { session } : {}), text: "env", attachments: [] }),
+        });
+        expect(res.status).toBe(200);
+        await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+        return first;
+      } finally {
+        stream.close();
+      }
+    };
+    const createTask = async (body: Record<string, unknown>) => {
+      const res = await h.api("/project-chat/session/create", { method: "POST", body: JSON.stringify({ project: "demo", ...body }) });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { session: { id: string; folder: string } }).session;
+    };
+
+    // Project Chat.
+    const snapshot = await turn();
+    onlyGlobal(0, 1);
+
+    // A task.
+    const task = await createTask({ title: "Pinned project task" });
+    let mark = h.spawns.length;
+    await turn(task.id);
+    onlyGlobal(mark, 1);
+
+    // Its review.
+    const git = (args: string[]) => execFileSync("git", args, { cwd: task.folder, stdio: "pipe" });
+    writeFileSync(join(task.folder, "README.md"), "# Demo, changed\n", "utf8");
+    git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-am", "change"]);
+    const model = snapshot.type === "snapshot" ? snapshot.models.find((m) => m.id.startsWith("claude:"))?.id : undefined;
+    expect(model).toBeTruthy();
+    mark = h.spawns.length;
+    reviewing = true;
+    const started = await h.api("/project-chat/review/start", {
+      method: "POST", body: JSON.stringify({ project: "demo", session: task.id, model }),
+    });
+    expect(started.status).toBe(200);
+    await expect.poll(async () => {
+      const res = await h.api(`/project-chat/review?project=demo&session=${task.id}`);
+      return ((await res.json()) as { latest?: { status?: string } }).latest?.status;
+    }, { timeout: 15_000 }).toBe("completed");
+    reviewing = false;
+    onlyGlobal(mark, 1);
+
+    // Parallel plan steps, each in its own copy.
+    const plan = await createTask({
+      title: "Pinned project plan",
+      planSteps: ["a", "b"].map((id) => ({ id, title: `Part ${id}`, prompt: `Do part ${id}`, dependsOn: [] })),
+    });
+    mark = h.spawns.length;
+    const startPlan = await h.api("/project-chat/plan/start", { method: "POST", body: JSON.stringify({ project: "demo", session: plan.id }) });
+    expect(startPlan.status).toBe(200);
+    await expect.poll(async () => {
+      const res = await h.api("/project-chat/sessions?project=demo");
+      const { sessions } = (await res.json()) as { sessions: { id: string; plan?: { state: string } }[] };
+      return sessions.find((s) => s.id === plan.id)?.plan?.state;
+    }, { timeout: 20_000 }).toBe("completed");
+    onlyGlobal(mark, 2);
+
+    // Nothing above rewrote the row. Saving an unrelated setting succeeds and leaves the pin out.
+    expect(h.projectRow().project_settings).toEqual({ accounts: { claude: "claude_personal" }, terminalShell: "pwsh" });
+    const saved = await h.api("/projects/settings?project=demo", { method: "PATCH", body: JSON.stringify({ reviewLane: "deep" }) });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ terminalShell: "pwsh", reviewLane: "deep" });
+    expect(h.projectRow().project_settings).toEqual({ terminalShell: "pwsh", reviewLane: "deep" });
+  }, 60_000);
 
   it("switches an open Claude chat to the newly selected account without resuming the old account session", async () => {
     const h = await startHarness();
@@ -566,130 +674,423 @@ describe("ProjectChat account switching", () => {
       stream2.close();
     }
   });
+});
 
-  it("recognizes usage-limit failures on normal turns and plan steps, offers fallback without auto-retry, and moves Retry step to the fallback account", async () => {
-    expect(isAccountUsageLimitFailure("You've hit your Fable limit · resets Dec 19, 1pm.")).toBe(true);
-    expect(isAccountUsageLimitFailure("You have hit your usage limit.")).toBe(true);
-    expect(isAccountUsageLimitFailure("Credit limit exceeded")).toBe(true);
-    expect(isAccountUsageLimitFailure("HTTP 429 Too Many Requests")).toBe(false);
-    expect(isAccountUsageLimitFailure("Transient rate limit error")).toBe(false);
-    expect(isAccountUsageLimitFailure("Disk quota exceeded")).toBe(false);
-    expect(isAccountUsageLimitFailure("Random syntax error in file")).toBe(false);
+/** How each kind of account failure is asked of the fake CLI, and what it leaves on the account. */
+const KINDS = [
+  { marker: "payment", state: "payment_required", words: ACCOUNT_FAILURE_WORDS.payment },
+  { marker: "limit", state: "exhausted", words: ACCOUNT_FAILURE_WORDS.usage_limit },
+  { marker: "login", state: "login_required", words: ACCOUNT_FAILURE_WORDS.signed_out },
+] as const;
 
-    const h = await startHarness({ gitInit: true });
-    // Enable automaticFallback with claude_work as fallback behind claude_personal.
+describe("account rollover in the middle of work", () => {
+  type Harness = Awaited<ReturnType<typeof startHarness>>;
+  type Message = { id: string; role: string; text: string; status?: string };
+
+  /** Personal is the primary; `order` is what may be used automatically after it. */
+  async function allowFallback(h: Harness, order: string[] = ["claude_work"], provider: "claude" | "codex" = "claude") {
     const policy = await h.accountStore.getPolicy();
-    const claude = policy.policies.find((p) => p.provider === "claude")!;
-    claude.automaticFallback = true;
-    claude.fallbackOrder = ["claude_work"];
+    const row = policy.policies.find((p) => p.provider === provider)!;
+    row.automaticFallback = true;
+    row.fallbackOrder = order as typeof row.fallbackOrder;
     await h.accountStore.savePolicy(policy, policy.revision);
-
-    // Create a Grouped Plan Run task whose step 1 hits the usage limit on claude_personal.
-    const createRes = await h.api("/project-chat/session/create", {
-      method: "POST",
-      body: JSON.stringify({
-        project: "demo",
-        title: "Plan limit test",
-        planSteps: [
-          { title: "Step one", prompt: "[fake:usage-limit] [fake:echo-prompt] do step one" },
-          { title: "Step two", prompt: "do step two" },
-        ],
-      }),
-    });
-    expect(createRes.status).toBe(200);
-    const { session: planTask } = (await createRes.json()) as { session: { id: string } };
-    const stream = await h.openStream(planTask.id);
+  }
+  async function messagesOf(h: Harness, session?: string): Promise<Message[]> {
+    const stream = await h.openStream(session);
     try {
-      await stream.nextEvent();
-      const startRes = await h.api("/project-chat/plan/start", {
-        method: "POST",
-        body: JSON.stringify({ project: "demo", session: planTask.id }),
-      });
-      expect(startRes.status).toBe(200);
-      const failedEvents = await stream.waitFor((e) => e.type === "turn" && e.state === "failed");
-      // Wait for settlePlanStep notices to arrive on the stream.
-      const capNoticeEvents = await stream.waitFor(
-        (e) => e.type === "message" && e.message.role === "notice" && /hit its usage limit/i.test(e.message.text),
-      );
-      const capNotice = capNoticeEvents.at(-1);
-      expect(capNotice && capNotice.type === "message" ? capNotice.message.text : "").toMatch(/Personal.*Work/i);
-
-      // Must NOT auto-retry: only 1 spawn occurred on claude_personal.
-      expect(h.spawns).toHaveLength(1);
-      expect(h.spawns[0]!.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudePersonal);
-      expect(failedEvents.some((e) => e.type === "turn" && e.state === "failed")).toBe(true);
-
-      // Account health is marked exhausted and launchAccountId now resolves to claude_work.
-      const accountsAfterCap = await h.accountStore.getAccounts();
-      expect(accountsAfterCap.find((a) => a.id === "claude_personal")?.state).toBe("exhausted");
-      expect(await (await h.api("/accounts")).json()).toMatchObject({ launchAccounts: { claude: "claude_work" } });
-
-      // Manual Retry step opens on claude_work with a fresh session, handoff brief, and notice naming both accounts.
-      const retryRes = await h.api("/project-chat/plan/retry", {
-        method: "POST",
-        body: JSON.stringify({ project: "demo", session: planTask.id, stepIndex: 0 }),
-      });
-      expect(retryRes.status).toBe(200);
-      const retryEvents = await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
-      expect(h.spawns).toHaveLength(2);
-      expect(h.spawns[1]!.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
-      expect(h.spawns[1]!.resumeId).toBeUndefined();
-      const retrySnap = retryEvents.find((e) => e.type === "snapshot");
-      const retryNotices = retrySnap && retrySnap.type === "snapshot"
-        ? retrySnap.messages.filter((m) => m.role === "notice").map((m) => m.text)
-        : [];
-      expect(retryNotices.some((t) => /Switched account from Personal to Work/i.test(t))).toBe(true);
-      const retryReply = retryEvents.find((e) => e.type === "message" && e.message.role === "assistant");
-      expect(retryReply && retryReply.type === "message" ? retryReply.message.text : "").toContain("## Handoff Brief");
-
-      // Step 2 auto-dispatches on claude_work too; wait for it to finish cleanly before teardown.
-      await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+      const snap = await stream.nextEvent();
+      return snap.type === "snapshot" ? (snap.messages as Message[]) : [];
     } finally {
       stream.close();
     }
+  }
+  /** Sends one message and waits for its turn to end; answers how it ended. */
+  async function turn(h: Harness, text: string, session?: string) {
+    const stream = await h.openStream(session);
+    try {
+      await stream.nextEvent();
+      const res = await h.api("/project-chat/send", {
+        method: "POST", body: JSON.stringify({ project: "demo", ...(session ? { session } : {}), text, attachments: [] }),
+      });
+      expect(res.status).toBe(200);
+      const events = await stream.waitFor((e) => e.type === "turn" && (e.state === "finished" || e.state === "failed" || e.state === "interrupted"), 15_000);
+      const last = events.at(-1)!;
+      return { state: last.type === "turn" ? last.state : "", events };
+    } finally {
+      stream.close();
+    }
+  }
+  async function createTask(h: Harness, body: Record<string, unknown>) {
+    const res = await h.api("/project-chat/session/create", { method: "POST", body: JSON.stringify({ project: "demo", ...body }) });
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { session: { id: string; folder: string } }).session;
+  }
+  async function planOf(h: Harness, id: string) {
+    const res = await h.api("/project-chat/sessions?project=demo");
+    const { sessions } = (await res.json()) as { sessions: { id: string; plan?: { state: string; steps: { status: string; error?: string }[] } }[] };
+    return sessions.find((s) => s.id === id)?.plan;
+  }
+  const homesOf = (h: Harness, from = 0) => h.spawns.slice(from).map((s) => s.env.CLAUDE_CONFIG_DIR);
+  const stateOf = async (h: Harness, id: string) => (await h.accountStore.getAccounts()).find((a) => a.id === id)?.state;
+  const rolledNotices = (messages: Message[]) => messages.filter((m) => m.role === "notice" && /Carrying on with account Work/.test(m.text));
+
+  describe.each(KINDS)("when the account answers with a $marker failure", ({ marker, state, words }) => {
+    const ask = `[fake:acct-${marker}] [fake:acct-edit] [fake:echo-prompt] do the thing`;
+
+    it.each(["chat", "task"] as const)("carries a %s turn on with the next account: one message, one notice, the work kept", async (where) => {
+      const h = await startHarness({ gitInit: true });
+      await allowFallback(h);
+      const task = where === "task" ? await createTask(h, { title: "Rollover task" }) : undefined;
+      const { state: ended } = await turn(h, ask, task?.id);
+      expect(ended).toBe("finished");
+      // Each account was asked once: the one that failed, then the one that took over.
+      expect(homesOf(h)).toEqual([h.homes.claudePersonal, h.homes.claudeWork]);
+      expect(await stateOf(h, "claude_personal")).toBe(state);
+      expect(await stateOf(h, "claude_work")).toBe("ready");
+
+      const messages = await messagesOf(h, task?.id);
+      // The person's message is there once, and one notice says who stopped, why and who took over.
+      expect(messages.filter((m) => m.role === "user" && m.text.includes("do the thing"))).toHaveLength(1);
+      const notices = rolledNotices(messages);
+      expect(notices).toHaveLength(1);
+      expect(notices[0]!.text).toContain(`Account Personal ${words}`);
+      expect(messages.some((m) => /Switched account/.test(m.text))).toBe(false);
+      // The CLI's own sentence about the account is not left behind as a reply.
+      expect(messages.some((m) => m.role === "assistant" && /hit your Fable limit|can't use your Claude subscription|Failed to authenticate/.test(m.text))).toBe(false);
+      // What the first session said and did is kept, and the new session is told to go on from it.
+      expect(messages.some((m) => m.role === "assistant" && m.text.includes("Started the work"))).toBe(true);
+      const reply = messages.filter((m) => m.role === "assistant").at(-1)!.text;
+      expect(reply).toContain(`HOME=${h.homes.claudeWork}`);
+      expect(reply).toContain("stopped partway");
+      expect(reply).toContain("do not redo finished work");
+      expect(reply).toContain("Started the work");
+      expect(reply).toContain("do the thing");
+      const folder = task?.folder ?? dirname(h.homes.claudePersonal).replace(/homes$/, "proj");
+      expect(readFileSync(join(folder, "rollover-edit.txt"), "utf8")).toBe("made-by:.claude\n");
+    }, 30_000);
+
+    it("keeps a sequential plan running: the step is done, not failed", async () => {
+      const h = await startHarness({ gitInit: true });
+      await allowFallback(h);
+      const task = await createTask(h, {
+        title: "Sequential rollover",
+        planSteps: [{ title: "Step one", prompt: ask }, { title: "Step two", prompt: "do step two" }],
+      });
+      const start = await h.api("/project-chat/plan/start", { method: "POST", body: JSON.stringify({ project: "demo", session: task.id }) });
+      expect(start.status).toBe(200);
+      await expect.poll(async () => (await planOf(h, task.id))?.state, { timeout: 25_000 }).toBe("completed");
+      expect((await planOf(h, task.id))!.steps.map((s) => s.status)).toEqual(["done", "done"]);
+      expect(homesOf(h)[0]).toBe(h.homes.claudePersonal);
+      expect(new Set(homesOf(h, 1))).toEqual(new Set([h.homes.claudeWork]));
+      expect(await stateOf(h, "claude_personal")).toBe(state);
+      const messages = await messagesOf(h, task.id);
+      expect(rolledNotices(messages)).toHaveLength(1);
+      expect(messages.some((m) => m.status === "failed")).toBe(false);
+      expect(readFileSync(join(task.folder, "rollover-edit.txt"), "utf8")).toBe("made-by:.claude\n");
+    }, 40_000);
+
+    it("keeps parallel plan steps running when they fail on the same account at once", async () => {
+      const h = await startHarness({ gitInit: true });
+      await allowFallback(h);
+      const task = await createTask(h, {
+        title: "Parallel rollover",
+        planSteps: ["a", "b"].map((id) => ({ id, title: `Part ${id}`, prompt: `[fake:acct-${marker}] [fake:echo-prompt] do part ${id}`, dependsOn: [] })),
+      });
+      const start = await h.api("/project-chat/plan/start", { method: "POST", body: JSON.stringify({ project: "demo", session: task.id }) });
+      expect(start.status).toBe(200);
+      await expect.poll(async () => (await planOf(h, task.id))?.state, { timeout: 30_000 }).toBe("completed");
+      expect((await planOf(h, task.id))!.steps.map((s) => s.status)).toEqual(["done", "done"]);
+      // Only the account that failed is marked; the one that took both steps over is untouched.
+      expect(await stateOf(h, "claude_personal")).toBe(state);
+      expect(await stateOf(h, "claude_work")).toBe("ready");
+      expect(homesOf(h)).toContain(h.homes.claudePersonal);
+      expect(homesOf(h).filter((home) => home === h.homes.claudeWork).length).toBeGreaterThanOrEqual(2);
+      const messages = await messagesOf(h, task.id);
+      expect(rolledNotices(messages).length).toBeGreaterThanOrEqual(1);
+      expect(messages.some((m) => m.status === "failed")).toBe(false);
+    }, 45_000);
+
+    it("reviews with the same model on the next account before another model is offered", async () => {
+      let reviewing = false;
+      const h = await startHarness({ gitInit: true, fakeModel: () => (reviewing ? "fake-reviewer" : undefined) });
+      await allowFallback(h);
+      // The task's title is part of what a reviewer is sent, which is how the fake CLI is told to fail.
+      const task = await createTask(h, { title: `[fake:acct-${marker}] Reviewed task` });
+      const git = (args: string[]) => execFileSync("git", args, { cwd: task.folder, stdio: "pipe" });
+      writeFileSync(join(task.folder, "README.md"), "# Demo, changed\n", "utf8");
+      git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-am", "change"]);
+      const stream = await h.openStream();
+      const snap = await stream.nextEvent();
+      stream.close();
+      const model = snap.type === "snapshot" ? snap.models.find((m) => m.id.startsWith("claude:"))?.id : undefined;
+      expect(model).toBeTruthy();
+      reviewing = true;
+      const mark = h.spawns.length;
+      const started = await h.api("/project-chat/review/start", { method: "POST", body: JSON.stringify({ project: "demo", session: task.id, model }) });
+      expect(started.status).toBe(200);
+      type Review = { latest?: { status?: string; verdict?: string; model?: string; error?: string; messages?: Message[] }; nextFallbackModel?: string };
+      const review = async () => (await (await h.api(`/project-chat/review?project=demo&session=${task.id}`)).json()) as Review;
+      await expect.poll(async () => (await review()).latest?.status, { timeout: 20_000 }).not.toBe("running");
+      const done = await review();
+      expect(done.latest).toMatchObject({ status: "completed", verdict: "approve", model });
+      expect(done.nextFallbackModel).toBeFalsy();
+      expect(homesOf(h, mark)).toEqual([h.homes.claudePersonal, h.homes.claudeWork]);
+      expect(h.spawns.slice(mark).map((s) => s.modelId)).toEqual([h.spawns[mark]!.modelId, h.spawns[mark]!.modelId]);
+      expect(rolledNotices(done.latest?.messages ?? [])).toHaveLength(1);
+      expect(await stateOf(h, "claude_personal")).toBe(state);
+    }, 40_000);
   });
 
-  it("marks the account exhausted and posts a switch notice without auto-retry when a normal turn hits a usage limit", async () => {
+  it("moves a turn over when the CLI says the limit as an ordinary reply", async () => {
     const h = await startHarness();
-    const policy = await h.accountStore.getPolicy();
-    const claude = policy.policies.find((p) => p.provider === "claude")!;
-    claude.automaticFallback = true;
-    claude.fallbackOrder = ["claude_work"];
-    await h.accountStore.savePolicy(policy, policy.revision);
+    await allowFallback(h);
+    const { state } = await turn(h, "[fake:acct-limit-reply] [fake:echo-prompt] do the thing");
+    expect(state).toBe("finished");
+    expect(homesOf(h)).toEqual([h.homes.claudePersonal, h.homes.claudeWork]);
+    const messages = await messagesOf(h);
+    expect(messages.some((m) => m.role === "assistant" && /^You've hit your/.test(m.text))).toBe(false);
+    expect(rolledNotices(messages)).toHaveLength(1);
+    expect(rolledNotices(messages)[0]!.text).toMatch(/resets/);
+    expect(await stateOf(h, "claude_personal")).toBe("exhausted");
+  }, 20_000);
 
+  it("resumes the same Claude session under the next account when its saved session can be carried over", async () => {
+    const h = await startHarness();
+    await allowFallback(h);
+    const { state } = await turn(h, "[fake:acct-session] [fake:acct-payment] do the thing");
+    expect(state).toBe("finished");
+    expect(homesOf(h)).toEqual([h.homes.claudePersonal, h.homes.claudeWork]);
+    expect(h.spawns[1]!.resumeId).toMatch(/^claude-sess-/);
+    const messages = await messagesOf(h);
+    const reply = messages.filter((m) => m.role === "assistant").at(-1)!.text;
+    expect(reply).toContain(`CARRIED RESUME=${h.spawns[1]!.resumeId} FILE=yes HOME=${h.homes.claudeWork}`);
+    // The session already holds the request: it is told to carry on, not handed the conversation again.
+    expect(reply).not.toContain("## Handoff Brief");
+    expect(reply).not.toContain("do the thing");
+    expect(messages.filter((m) => m.role === "user")).toHaveLength(1);
+  }, 20_000);
+
+  it("moves a Codex turn to the next Codex account on its usage limit", async () => {
+    const h = await startHarness();
+    await allowFallback(h, ["codex_work_1"], "codex");
+    const stream = await h.openStream();
+    try {
+      const snap = await stream.nextEvent();
+      const codexModel = snap.type === "snapshot" ? snap.models.find((m) => m.id.startsWith("codex:"))?.id : undefined;
+      expect((await h.api("/project-chat/model", { method: "POST", body: JSON.stringify({ project: "demo", model: codexModel }) })).status).toBe(200);
+      await stream.waitFor((e) => e.type === "snapshot");
+    } finally {
+      stream.close();
+    }
+    const { state } = await turn(h, "[fake:acct-limit] [fake:acct-edit] [fake:echo-prompt] do the thing");
+    expect(state).toBe("finished");
+    expect(h.spawns.filter((s) => s.provider === "codex").map((s) => s.env.CODEX_HOME)).toEqual([h.homes.codexPersonal, h.homes.codexWork1]);
+    expect(await stateOf(h, "codex_personal")).toBe("exhausted");
+    const messages = await messagesOf(h);
+    expect(messages.filter((m) => m.role === "notice" && /Carrying on with account Codex Work 1/.test(m.text))).toHaveLength(1);
+    expect(messages.filter((m) => m.role === "assistant").at(-1)!.text).toContain("stopped partway");
+  }, 20_000);
+
+  it("stops once, naming each account and why, when no account is left; only then is the task's automation told", async () => {
+    const h = await startHarness({ gitInit: true });
+    await allowFallback(h);
+    const task = await createTask(h, { title: "Nothing left" });
+    const { state } = await turn(h, "[fake:acct-all] [fake:acct-limit] do the thing", task.id);
+    expect(state).toBe("failed");
+    // Each account was asked once, in order, and not again.
+    expect(homesOf(h)).toEqual([h.homes.claudePersonal, h.homes.claudeWork]);
+    const messages = await messagesOf(h, task.id);
+    const out = messages.filter((m) => m.text.includes(NO_ACCOUNT_LEFT));
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ role: "notice", status: "failed" });
+    expect(out[0]!.text).toMatch(/Personal reached its usage limit, and resets .*Work reached its usage limit, and resets /);
+    expect(await stateOf(h, "claude_personal")).toBe("exhausted");
+    expect(await stateOf(h, "claude_work")).toBe("exhausted");
+    const store = JSON.parse(readFileSync(join(dirname(h.accountStore.policyFilePath), "..", "project-chat.json"), "utf8")) as Record<string, { lastTurn?: { outcome: string; usageLimit?: string } }>;
+    const row = Object.values(store).find((r) => r.lastTurn);
+    expect(row?.lastTurn).toMatchObject({ outcome: "failed" });
+    expect(row?.lastTurn?.usageLimit).toContain(NO_ACCOUNT_LEFT);
+  }, 30_000);
+
+  it("stops a plan with one message when no account is left for its step", async () => {
+    const h = await startHarness({ gitInit: true });
+    await allowFallback(h);
+    const task = await createTask(h, {
+      title: "Plan with nothing left",
+      planSteps: [{ title: "Step one", prompt: "[fake:acct-all] [fake:acct-payment] do step one" }, { title: "Step two", prompt: "do step two" }],
+    });
+    await h.api("/project-chat/plan/start", { method: "POST", body: JSON.stringify({ project: "demo", session: task.id }) });
+    await expect.poll(async () => (await planOf(h, task.id))?.state, { timeout: 25_000 }).toBe("failed");
+    expect(homesOf(h)).toEqual([h.homes.claudePersonal, h.homes.claudeWork]);
+    const messages = await messagesOf(h, task.id);
+    expect(messages.filter((m) => /Personal was refused.*Work was refused/.test(m.text))).toHaveLength(1);
+  }, 40_000);
+
+  it("does not move a turn for a failure that is not the account's", async () => {
+    const h = await startHarness();
+    await allowFallback(h);
+    const { state, events } = await turn(h, "[fake:acct-overloaded] do the thing");
+    expect(state).toBe("failed");
+    expect(events.some((e) => e.type === "error" && /529 Overloaded/.test(e.message))).toBe(true);
+    expect(homesOf(h)).toEqual([h.homes.claudePersonal]);
+    expect(await stateOf(h, "claude_personal")).toBe("ready");
+    expect((await messagesOf(h)).some((m) => /Carrying on|No account is left/.test(m.text))).toBe(false);
+  }, 20_000);
+
+  it("never moves to an account that is set to Manual only", async () => {
+    const h = await startHarness();
+    // Work is signed in and ready, and not in the fallback order.
+    await allowFallback(h, []);
+    const { state } = await turn(h, "[fake:acct-payment] do the thing");
+    expect(state).toBe("failed");
+    expect(homesOf(h)).toEqual([h.homes.claudePersonal]);
+    const out = (await messagesOf(h)).filter((m) => m.text.includes(NO_ACCOUNT_LEFT));
+    expect(out).toHaveLength(1);
+    expect(out[0]!.text).toContain("Personal was refused");
+    expect(out[0]!.text).not.toContain("Work");
+  }, 20_000);
+
+  it("stops the turn when Stop is pressed while it is changing accounts", async () => {
+    let entered!: () => void;
+    let release!: () => void;
+    const inGate = new Promise<void>((resolve) => { entered = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let armed = false;
+    const h = await startHarness({ healthGate: () => { if (armed) { entered(); return held; } } });
+    await allowFallback(h);
+    armed = true;
     const stream = await h.openStream();
     try {
       await stream.nextEvent();
-      const failSend = await h.api("/project-chat/send", {
-        method: "POST",
-        body: JSON.stringify({ project: "demo", text: "[fake:usage-limit] try this", attachments: [] }),
-      });
-      expect(failSend.status).toBe(200);
-      const events = await stream.waitFor((e) => e.type === "turn" && e.state === "failed");
-      const capNotice = events.find(
-        (e) => e.type === "message" && e.message.role === "notice" && /hit its usage limit/i.test(e.message.text),
-      );
-      expect(capNotice && capNotice.type === "message" ? capNotice.message.text : "").toMatch(/Personal.*Work/i);
-      // Never auto-retries.
-      expect(h.spawns).toHaveLength(1);
-      expect((await h.accountStore.getAccounts()).find((a) => a.id === "claude_personal")?.state).toBe("exhausted");
-
-      // Next manual send moves to claude_work with a handoff brief and switch notice.
-      const nextSend = await h.api("/project-chat/send", {
-        method: "POST",
-        body: JSON.stringify({ project: "demo", text: "[fake:echo-prompt] retry now", attachments: [] }),
-      });
-      expect(nextSend.status).toBe(200);
-      const nextEvents = await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
-      expect(h.spawns).toHaveLength(2);
-      expect(h.spawns[1]!.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
-      expect(h.spawns[1]!.resumeId).toBeUndefined();
-      const nextReply = nextEvents.find((e) => e.type === "message" && e.message.role === "assistant");
-      const nextReplyText = nextReply && nextReply.type === "message" ? nextReply.message.text : "";
-      expect(nextReplyText).toContain("Continuing this conversation in a new CLI session");
-      expect(nextReplyText).toContain("Switched account from Personal to Work");
+      const send = await h.api("/project-chat/send", { method: "POST", body: JSON.stringify({ project: "demo", text: "[fake:acct-payment] do the thing", attachments: [] }) });
+      expect(send.status).toBe(200);
+      const running = await stream.waitFor((e) => e.type === "turn" && e.state === "running");
+      const last = running.at(-1)!;
+      const turnId = last.type === "turn" ? last.turnId : "";
+      await inGate;
+      const cancel = await h.api("/project-chat/cancel", { method: "POST", body: JSON.stringify({ project: "demo", turnId }) });
+      expect(cancel.status).toBe(200);
+      release();
+      const events = await stream.waitFor((e) => e.type === "turn" && (e.state === "interrupted" || e.state === "finished" || e.state === "failed"));
+      const end = events.at(-1)!;
+      expect(end.type === "turn" ? end.state : "").toBe("interrupted");
+      // The next account was never started.
+      expect(homesOf(h)).toEqual([h.homes.claudePersonal]);
     } finally {
+      release();
       stream.close();
     }
-  });
+  }, 20_000);
+
+  it("moves two turns that fail on the same account at the same time, marking only that account", async () => {
+    const h = await startHarness({ gitInit: true });
+    await allowFallback(h);
+    const [one, two] = [await createTask(h, { title: "First" }), await createTask(h, { title: "Second" })];
+    const ended = await Promise.all([one, two].map((task) => turn(h, "[fake:acct-payment] [fake:acct-edit] [fake:echo-prompt] do the thing", task.id)));
+    expect(ended.map(({ state }) => state)).toEqual(["finished", "finished"]);
+    expect(await stateOf(h, "claude_personal")).toBe("payment_required");
+    expect(await stateOf(h, "claude_work")).toBe("ready");
+    expect(homesOf(h).filter((home) => home === h.homes.claudeWork)).toHaveLength(2);
+    for (const task of [one, two]) {
+      const messages = await messagesOf(h, task.id);
+      expect(messages.filter((m) => m.role === "assistant").at(-1)!.text).toContain(`HOME=${h.homes.claudeWork}`);
+    }
+    // The health file was written by both turns and is whole.
+    const health = (await h.accountStore.getAccounts()).find((a) => a.id === "claude_personal")!;
+    expect(health.heldUntil).toBeTruthy();
+  }, 40_000);
+
+  it("goes back to the selected primary on a later turn once it is available again, never mid-turn", async () => {
+    const h = await startHarness();
+    await allowFallback(h);
+    // The primary is out until a time that has not come: turns run on the next account.
+    await h.accountStore.updateAccountHealth("claude_personal", { state: "exhausted", heldUntil: new Date(Date.now() + 3_600_000).toISOString() });
+    expect((await turn(h, "env")).state).toBe("finished");
+    expect((await turn(h, "env")).state).toBe("finished");
+    expect(homesOf(h)).toEqual([h.homes.claudeWork]);
+    await h.accountStore.updateAccountHealth("claude_personal", { state: "ready", identityVerified: true, resetAt: null, heldUntil: null });
+    expect((await turn(h, "env")).state).toBe("finished");
+    expect(homesOf(h).at(-1)).toBe(h.homes.claudePersonal);
+  }, 30_000);
+
+  it("tries an account once more when the person chooses it as primary again", async () => {
+    const h = await startHarness();
+    await h.switchPrimary("claude", "claude_work");
+    await h.accountStore.updateAccountHealth("claude_personal", {
+      state: "payment_required", identityVerified: true, heldUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    await h.switchPrimary("claude", "claude_personal");
+    const account = (await h.accountStore.getAccounts()).find((a) => a.id === "claude_personal")!;
+    expect(account).toMatchObject({ state: "ready", heldUntil: null });
+    expect((await turn(h, "env")).state).toBe("finished");
+    expect(homesOf(h)).toEqual([h.homes.claudePersonal]);
+  }, 20_000);
+
+  it("clears what a failed request left on an account when a real request succeeds on it", async () => {
+    const h = await startHarness();
+    // The person's own choice is tried even while it is held; this request is served.
+    await h.accountStore.updateAccountHealth("claude_personal", {
+      state: "payment_required", identityVerified: true, checkedAt: "2026-12-07T00:00:00.000Z", heldUntil: "2026-12-07T06:00:00.000Z",
+    });
+    expect((await turn(h, "env")).state).toBe("finished");
+    expect(homesOf(h)).toEqual([h.homes.claudePersonal]);
+    const account = (await h.accountStore.getAccounts()).find((a) => a.id === "claude_personal")!;
+    expect(account.state).toBe("ready");
+    expect(account.heldUntil ?? null).toBeNull();
+  }, 20_000);
+
+  it("reproduces the original case end to end: old pin ignored when switching to B, and A failing mid-task rolls over to B", async () => {
+    // Part 1: an old per-project pin to account A (claude_personal) is saved in projects.json,
+    // A's payment is refused, the person selects B (claude_work) as primary, and sends a message.
+    const h1 = await startHarness({ projectSettings: { accounts: { claude: "claude_personal" } } });
+    await h1.accountStore.updateAccountHealth("claude_personal", {
+      state: "payment_required",
+      identityVerified: true,
+      checkedAt: "2026-12-07T00:00:00.000Z",
+      heldUntil: new Date(Date.now() + 6 * 3_600_000).toISOString(),
+    });
+    await h1.switchPrimary("claude", "claude_work");
+    const status1 = (await (await h1.api("/accounts")).json()) as {
+      launchAccounts: Record<string, string>;
+      accounts: Array<{ id: string; state: string }>;
+    };
+    expect(status1.launchAccounts.claude).toBe("claude_work");
+    expect(status1.accounts.find((a) => a.id === "claude_personal")?.state).toBe("payment_required");
+
+    const chatResult = await turn(h1, "env");
+    expect(chatResult.state).toBe("finished");
+    expect(homesOf(h1)).toEqual([h1.homes.claudeWork]);
+    const chatReply = (await messagesOf(h1)).filter((m) => m.role === "assistant").at(-1)!;
+    expect(chatReply.text).toContain(h1.homes.claudeWork);
+
+    // Part 2: separately, account A fails halfway through a task (after editing a file) with payment refused,
+    // and Meridian rolls over mid-turn to account B without losing the edit or pausing the task.
+    const h2 = await startHarness({ gitInit: true });
+    await allowFallback(h2);
+    const task = await createTask(h2, { title: "Mid-task payment refusal" });
+    const taskResult = await turn(h2, "[fake:acct-payment] [fake:acct-edit] [fake:echo-prompt] finish the change", task.id);
+    expect(taskResult.state).toBe("finished");
+    expect(homesOf(h2)).toEqual([h2.homes.claudePersonal, h2.homes.claudeWork]);
+    const taskMessages = await messagesOf(h2, task.id);
+    expect(taskMessages.some((m) => m.role === "notice" && m.text.includes("Personal") && m.text.includes("Work"))).toBe(true);
+    expect(taskMessages.filter((m) => m.role === "assistant").at(-1)!.text).toContain(`HOME=${h2.homes.claudeWork}`);
+    const status2 = (await (await h2.api("/accounts")).json()) as {
+      launchAccounts: Record<string, string>;
+      accounts: Array<{ id: string; state: string }>;
+    };
+    expect(status2.launchAccounts.claude).toBe("claude_work");
+    expect(status2.accounts.find((a) => a.id === "claude_personal")?.state).toBe("payment_required");
+  }, 40_000);
+
+  it("keeps a short non-synthetic model reply about /login or limits and does not roll over", async () => {
+    const h = await startHarness();
+    await allowFallback(h);
+    const { state } = await turn(h, "[fake:say] Please run /login to sign in again.");
+    expect(state).toBe("finished");
+    expect(homesOf(h)).toEqual([h.homes.claudePersonal]);
+    expect(await stateOf(h, "claude_personal")).toBe("ready");
+    const messages = await messagesOf(h);
+    expect(messages.some((m) => m.role === "assistant" && m.text === "Please run /login to sign in again.")).toBe(true);
+    expect(messages.some((m) => m.role === "notice" && /Carrying on/.test(m.text))).toBe(false);
+  }, 20_000);
 });

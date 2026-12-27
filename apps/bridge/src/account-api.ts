@@ -321,6 +321,15 @@ export class AccountApi {
         validated.policy,
         validated.expectedRevision,
       );
+      // Choosing an account as primary is the person saying "use this one": it is tried once, whatever a
+      // failed request left on it. Its next real request marks it again if the provider still refuses.
+      for (const row of saved.policies) {
+        const before = previous.policies.find((p) => p.provider === row.provider);
+        const chosen = accounts.find((account) => account.id === row.primary);
+        if (before?.primary === row.primary || !chosen?.heldUntil) continue;
+        await this.services.accountManager.updateAccountHealth(row.primary, { state: "ready", resetAt: null, heldUntil: null })
+          .catch(() => { /* The saved policy stands; the hold ends by its own time. */ });
+      }
       try {
         this.services.onPolicySaved?.(previous, saved);
       } catch {
