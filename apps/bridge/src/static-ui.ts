@@ -229,6 +229,17 @@ export function createStaticUiHandler(uiDir: string): StaticUiHandler {
 
   const recordDir = join(root, STATIC_RECORD_DIR);
   const verifiedCopies = new Map<string, Buffer>();
+  // Keep at most one script and one stylesheet per handler. Compare all the bytes
+  // on every read: an update can preserve both the length and the timestamp.
+  const lastBundles = new Map<string, { buffer: Buffer; sha: string }>();
+  const bundleHash = (buffer: Buffer, ext: string): string => {
+    if ((ext !== ".js" && ext !== ".css") || buffer.length > 4 * 1024 * 1024) return sha256Hex(buffer);
+    const last = lastBundles.get(ext);
+    if (last?.buffer.equals(buffer)) return last.sha;
+    const sha = sha256Hex(buffer);
+    lastBundles.set(ext, { buffer, sha });
+    return sha;
+  };
 
   /**
    * The build's compressed copy of this content, or null to send the file itself. A copy is named
@@ -245,7 +256,7 @@ export function createStaticUiHandler(uiDir: string): StaticUiHandler {
       if (copy.length >= file.buffer.length) return null;
       const limit = { maxOutputLength: file.buffer.length };
       const plain = encoding === "br" ? await brotliDecompressAsync(copy, limit) : await gunzipAsync(copy, limit);
-      if (sha256Hex(plain) !== file.sha) return null;
+      if (!plain.equals(file.buffer)) return null;
       if (verifiedCopies.size >= VERIFIED_COPY_LIMIT) {
         verifiedCopies.delete(verifiedCopies.keys().next().value as string);
       }
@@ -256,22 +267,18 @@ export function createStaticUiHandler(uiDir: string): StaticUiHandler {
     }
   };
 
-  /**
-   * True when the build finished and recorded this path, under a content-hashed name, with exactly
-   * these bytes. A file still being written hashes to something else, and a file the build did not
-   * name is not listed.
-   */
-  const isCompleteHashedAsset = async (decodedPath: string, sha: string): Promise<boolean> => {
-    if (!HASHED_ASSET_PATH.test(decodedPath)) return false;
+  /** Only the finished build records which bytes belong to a hashed path. */
+  const recordedHash = async (decodedPath: string): Promise<string | undefined> => {
     try {
       const record = JSON.parse(await readFile(join(recordDir, "manifest.json"), "utf8")) as {
         immutable?: Record<string, unknown>;
       } | null;
       const listed = record?.immutable;
       const key = decodedPath.slice(1);
-      return typeof listed === "object" && listed !== null && Object.hasOwn(listed, key) && listed[key] === sha;
+      const value = listed && Object.hasOwn(listed, key) ? listed[key] : undefined;
+      return typeof value === "string" ? value : undefined;
     } catch {
-      return false;
+      return undefined;
     }
   };
 
@@ -342,9 +349,14 @@ export function createStaticUiHandler(uiDir: string): StaticUiHandler {
       try {
         const info = await stat(candidate);
         if (info.isFile()) {
-          const buffer = await readFile(candidate);
-          const sha = sha256Hex(buffer);
+          // Read the current manifest alongside the asset so an update can revoke
+          // immutable caching without adding a second disk wait to the request.
+          const [buffer, listedHash] = await Promise.all([
+            readFile(candidate),
+            HASHED_ASSET_PATH.test(decoded) ? recordedHash(decoded) : undefined,
+          ]);
           const ext = extname(candidate).toLowerCase();
+          const sha = listedHash ? bundleHash(buffer, ext) : sha256Hex(buffer);
           const mime = MIME_BY_EXTENSION[ext] ?? FALLBACK_MIME;
           // The manifest names the icons; a day-long cache on it kept an
           // installed app on the old icon. The service worker
@@ -352,7 +364,7 @@ export function createStaticUiHandler(uiDir: string): StaticUiHandler {
           const cacheControl =
             ext === ".html" || ext === ".json" || basename(candidate).toLowerCase() === SERVICE_WORKER_FILE
               ? "no-cache"
-              : (await isCompleteHashedAsset(decoded, sha))
+              : listedHash === sha
                 ? IMMUTABLE_CACHE_CONTROL
                 : DAY_CACHE_CONTROL;
           await sendFile(res, { buffer, sha, ext, mime, cacheControl }, requestHeaders);

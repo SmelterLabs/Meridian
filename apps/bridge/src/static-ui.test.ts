@@ -318,6 +318,23 @@ describe("static-ui: compressed copies", () => {
     expect(res.headers["cache-control"]).toBe(DAY);
   });
 
+  it("rechecks the manifest even when the bundle bytes match the previous request", async () => {
+    const handler = createStaticUiHandler(uiDir);
+    const old = new FakeRes();
+    await handler(old, `/${HASHED_JS}`, { "accept-encoding": "gzip" });
+    expect(old.headers["cache-control"]).toBe(IMMUTABLE);
+
+    const manifest = join(uiDir, STATIC_RECORD_DIR, "manifest.json");
+    const before = await stat(manifest);
+    await writeBuildRecord(uiDir, { immutableAs: { [HASHED_JS]: sha256(sourceText("different")) } });
+    expect((await stat(manifest)).size).toBe(before.size);
+    await utimes(manifest, before.atime, before.mtime);
+    const res = new FakeRes();
+    await handler(res, `/${HASHED_JS}`, { "if-none-match": old.headers["etag"] });
+    expect(res.status).toBe(304);
+    expect(res.headers["cache-control"]).toBe(DAY);
+  });
+
   it("never sends a copy that does not decompress to the file: wrong content, cut short, or not compressed at all", async () => {
     const copy = join(uiDir, STATIC_RECORD_DIR, `${sha256(source)}.br`);
     const whole = brotliCompressSync(source);
