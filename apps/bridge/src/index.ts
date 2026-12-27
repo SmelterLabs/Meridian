@@ -1,4 +1,6 @@
 
+import { join } from "node:path";
+
 import { createDiscoveringAccountBindingRegistry } from "./account-auth.js";
 import { defaultAccountHomeBindings, refreshAccountIdentities } from "./account-enrollment.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
@@ -29,7 +31,7 @@ import { RegistryWriter } from "./registry-writer.js";
 import { createBridgeServer } from "./server.js";
 import { isUiServed } from "./static-ui.js";
 import { resolveTermhostOrigin } from "./termhost-proxy.js";
-import { UsageRosterService } from "./usage/roster.js";
+import { USAGE_READING_FILE, UsageRosterService } from "./usage/roster.js";
 
 const IDENTITY_STALE_AFTER_MS = 5 * 60_000;
 
@@ -92,6 +94,7 @@ async function main(): Promise<void> {
     loadPolicy: () => accountManager.getPolicy(),
     loadAccounts: () => accountStore.registeredAccounts,
     loadProfiles: async () => (await profilesStore.getDocument()).profiles,
+    storePath: join(config.appDataDir, USAGE_READING_FILE),
   });
   const termhostOrigin = resolveTermhostOrigin();
   const modelsCatalog = new ModelsCatalog(config.appDataDir, {

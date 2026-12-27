@@ -232,6 +232,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Check installation and saved sign-ins for OpenCode, Grok, Antigravity and Muse, and see each CLI’s sign-in command.
 - Inspect the GitHub CLI connection under **Accounts → Integrations** and rescan after sign-in.
 - Inspect quota windows, reset times, unknown values and refreshed usage. This is the account's allowance; one conversation's context window is the ring in its composer ("Chat and steer work").
+- See the last quota figures immediately after a restart. The amber age stays visible if a provider fails, with the oldest stale reading shown in the strip and each account's age in its details ([rules](docs/providers.md#usage), [Bridge tests](apps/bridge/src/usage/roster-last-reading.test.ts), [strip tests](apps/ui/src/mc/UsageStrip.test.tsx)). Verify with `node scripts/bench-usage.mjs` and `pnpm review:ui usage`.
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.
 - Save start and stop commands, a group and a conflict port for models on a server that runs one model per process, then pick them like any other local model; commands are saved only from a browser on this computer ([rules](docs/providers.md#local-models), [engine tests](apps/bridge/src/local-models/managed.test.ts), [route tests](apps/bridge/src/features/local-model-commands.test.ts), [editor tests](apps/ui/src/settings/LocalModelCommands.test.tsx)).
