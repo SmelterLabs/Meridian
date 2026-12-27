@@ -134,7 +134,7 @@ The [dialog tests](../apps/ui/src/mc/NewTerminalDialog.test.tsx) and [Runtime ro
 
 | Layer | Behaviour |
 |---|---|
-| Browser → Bridge socket | One `WsHub` for all tiles ([`transport/http.ts`](../apps/ui/src/transport/http.ts)). Reconnect delay starts at 1 s and doubles to 30 s; it resets only after the socket has stayed open 5 s. Returning to the page (`pageshow`/visibility) reopens at once. Acks queued while closed (at most 500) are dropped on close so they cannot credit a new connection. |
+| Browser → Bridge socket | One `WsHub` for all tiles ([`transport/http.ts`](../apps/ui/src/transport/http.ts)). Reconnect delay starts at 1 s and doubles to 30 s; it resets only after the socket has stayed open 5 s. A socket that had stayed open those 5 s and then closes is reopened once after 50 to 150 ms instead (`QUICK_RECONNECT_MS` plus a random `QUICK_RECONNECT_JITTER_MS`): the link worked a moment ago, so the likeliest cause is a blip, and every tile's output is frozen until the socket is back. The rule is one quick reopen per proven socket, so it cannot loop: if that reopen fails, or is accepted and dropped again, the socket never became proven and the backoff runs from its first step exactly as before, which makes an outage cost one extra attempt in total. The random part keeps several pages that lost the same link from reopening in the same millisecond. A hidden page gets no quick reopen and stays on the backoff, because nobody is watching it and browsers slow its timers. Returning to the page (`pageshow`/visibility) reopens at once. Acks queued while closed (at most 500) are dropped on close so they cannot credit a new connection. |
 | On reopen | `sub` is sent first, then queued frames. Every tile's ack ledger is reset, and every tile that is not legacy goes *blocked* ("Connection lost — revalidating ownership…") until `GET /pty/owner` confirms its role. |
 | Byte cursor | The hub keeps each mounted session's cursor across reconnects and drops live frames that arrive before that session's replay boundary. A new generation id resets the cursor. A gap sends `resync` once; a second gap for the same hole closes the socket to force a full replay. |
 | Bridge → Runtime socket | A byte pipe per browser socket. The upgrade must complete within 30 s. |
@@ -186,7 +186,7 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Claude kickoff in argv | 25,000 characters | `spawn_session` |
 | Held terminal replies | 16, 15 s each | [`heldTerminalReplies.ts`](../apps/ui/src/mc/heldTerminalReplies.ts) |
 | Remembered task places | 200 folders per browser | [`terminalPlaces.ts`](../apps/ui/src/mc/terminalPlaces.ts) |
-| Cockpit reconnect | 1 s → 30 s, reset after 5 s open | `WsHub` |
+| Cockpit reconnect | 1 s → 30 s, reset after 5 s open; once, 50 to 150 ms after a socket that had been open 5 s closes on a visible page | `WsHub` |
 
 ## Tests
 

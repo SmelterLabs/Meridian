@@ -1,7 +1,7 @@
 import { resolveMeridianBasePath, meridianPath } from "../appPath";
 import { type Transport, HttpTransportError, TransportUnavailableError } from "./types";
 import { VIEWER_PROTOCOL_VERSION, getViewerId } from "../mc/viewerOwnership";
-import { onPageResume } from "../visibility";
+import { isDocumentVisible, onPageResume } from "../visibility";
 
 // ---------------------------------------------------------------------------
 // Config point — the ONE place base URLs are derived.
@@ -447,6 +447,14 @@ const MAX_BACKOFF_MS = 30_000;
 export const MAX_OUTBOUND_ACKS = 500;
 /** Only reset reconnect backoff after the socket has stayed open this long. */
 export const BACKOFF_STABLE_MS = 5_000;
+/**
+ * A socket that had stayed open {@link BACKOFF_STABLE_MS} and then closes is reopened once after this long
+ * plus up to {@link QUICK_RECONNECT_JITTER_MS}, instead of after the first backoff step. The link was good a
+ * moment ago, so the likeliest cause is a blip, and every terminal's output is frozen until the socket is back.
+ */
+export const QUICK_RECONNECT_MS = 50;
+/** Spread of the quick reopen, so several tabs that lost one link do not reopen in the same millisecond. */
+export const QUICK_RECONNECT_JITTER_MS = 100;
 
 /**
  * Cheap pre-parse: if a frame looks like pty data and no one subscribed to that
@@ -520,12 +528,17 @@ export class WsHub {
   /** F-E: reconnect observers (ownership revalidation). Not fired on first open. */
   private readonly reconnectListeners = new Set<() => void>();
   private hasOpened = false;
+  /** The socket that has stayed open long enough to have reset the backoff: its close earns one quick reopen. */
+  private provenSocket: WsLike | undefined;
   private readonly urlProvider: () => string;
 
   constructor(
     urlOrProvider: string | (() => string),
     private readonly makeSocket: () => WsCtor | undefined,
     private readonly baseReconnectMs: number,
+    /** Nobody is waiting on a hidden page, and browsers slow its timers: it reopens by the backoff alone. */
+    private readonly isVisible: () => boolean = isDocumentVisible,
+    private readonly random: () => number = Math.random,
   ) {
     this.backoff = baseReconnectMs;
     this.urlProvider =
@@ -731,6 +744,7 @@ export class WsHub {
         this.stableOpenTimer = undefined;
         if (this.ws === ws && this.ws.readyState === WS_OPEN) {
           this.backoff = this.baseReconnectMs;
+          this.provenSocket = ws;
         }
       }, BACKOFF_STABLE_MS);
       // Subscription first (even empty) so daemon scopes attach replay —
@@ -775,7 +789,15 @@ export class WsHub {
       this.announcedIds.clear();
       // Drop any old ACKs queued before reconnect so they cannot become credit on a new connection.
       this.outbound.length = 0;
-      this.scheduleReconnect();
+      // One quick reopen per socket that had proved itself. If it fails, that socket never becomes proven, so
+      // its close takes the backoff from the first step, exactly as the drop itself did before the quick reopen.
+      const proven = this.provenSocket === ws;
+      if (proven) this.provenSocket = undefined;
+      if (proven && this.isVisible()) {
+        this.scheduleReconnect(QUICK_RECONNECT_MS + Math.floor(this.random() * QUICK_RECONNECT_JITTER_MS));
+      } else {
+        this.scheduleReconnect();
+      }
     };
     ws.onerror = () => {
       // Let onclose drive reconnect; errors alone don't tear down state.
@@ -796,12 +818,13 @@ export class WsHub {
     this.ensureOpen();
   }
 
-  private scheduleReconnect(): void {
+  /** `quickMs`: wait this long and leave the backoff where it is; without it, wait out the next backoff step. */
+  private scheduleReconnect(quickMs?: number): void {
     if (this.disposed || this.reconnectTimer) return;
     // Only reconnect while something still cares about the stream.
     if (this.topics.size === 0 && this.outbound.length === 0) return;
-    const delay = this.backoff;
-    this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF_MS);
+    const delay = quickMs ?? this.backoff;
+    if (quickMs === undefined) this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF_MS);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
       this.ensureOpen();
