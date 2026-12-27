@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { getProfiles } from "../transport/profiles";
+import { PERIODIC_READ_TIMEOUT_MS } from "../transport/readDeadline";
 import { loadAccountOptions } from "../transport/accounts";
 import { type AccountOption } from "./accountChoice";
 import { createSequencedTick, startVisiblePoll } from "./visiblePoll";
@@ -112,13 +113,14 @@ export function McRail({
     // can never overwrite newer state.
     // Failed reads resolve to "no new information" and leave cached data
     // alone; only successful reads — including authoritative empties — land.
+    const pollOptions = { timeoutMs: PERIODIC_READ_TIMEOUT_MS };
     const sequenced = createSequencedTick((isLatest) =>
       Promise.all([
-        getProfiles().then(
+        getProfiles(pollOptions).then(
           (doc) => (Array.isArray(doc?.profiles) ? doc.profiles : undefined),
           () => undefined,
         ),
-        loadAccountOptions().catch(() => null),
+        loadAccountOptions(pollOptions).catch(() => null),
       ]).then(([profilesList, accountTruth]) => {
         if (!active || !isLatest()) return;
         if (accountTruth && Array.isArray(accountTruth.accounts)) {
