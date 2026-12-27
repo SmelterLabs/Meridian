@@ -1,6 +1,9 @@
 import { requestBridge } from "./http";
 import { HttpTransportError } from "./types";
 import { resolveBridgeUrl, type BridgeLocation } from "../settings/bridgeClient";
+import type { NewModel, NewModelsSeenRequest } from "../../../../shared/contracts/new-models";
+
+export type { NewModel };
 
 /** Mirrors `ModelDefaultsHarness` in apps/bridge/src/model-defaults-policy.ts. */
 export const MODEL_FLEET_HARNESSES = ["claude", "codex", "grok", "antigravity", "opencode", "muse"] as const;
@@ -184,4 +187,40 @@ export function putModelDefault(input: ModelSelectionInput, options: ModelFleetO
     throw new Error("Select a supported harness, model and effort.");
   }
   return request(options, "PUT", "/models/defaults", { harness: input.harness, model: input.model, effort: input.effort });
+}
+
+/** A model a coding CLI lists that nobody has marked seen on this install (`GET /models/new`). */
+
+function parseNewModels(value: unknown): NewModel[] {
+  const models = (value as { models?: unknown } | null)?.models;
+  if (!Array.isArray(models)) throw new Error("The Bridge did not return the new models.");
+  return models.filter((model): model is NewModel =>
+    record(model) && isModelFleetHarness(model.provider) && nonEmptyString(model.id) && typeof model.label === "string");
+}
+
+async function requestNewModels(options: ModelFleetOptions, method: "GET" | "POST", path: string, body?: unknown): Promise<NewModel[]> {
+  let response: Response;
+  try {
+    response = await requestBridge(
+      `${resolveBridgeUrl(options.baseUrl, options.location).replace(/\/+$/, "")}${path}`,
+      { method, signal: options.signal, ...(body !== undefined ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) },
+      options,
+    );
+  } catch (error) {
+    if (error instanceof HttpTransportError) {
+      const detail = error.body.error;
+      throw new Error(typeof detail === "string" && detail ? detail : `The new models could not be read (HTTP ${error.status}).`);
+    }
+    throw new Error("Couldn't reach the Bridge.");
+  }
+  return parseNewModels(await response.json().catch(() => null));
+}
+
+/** The models still new. The Bridge keeps which were seen, so every device gets the same answer. */
+export const getNewModels = (options: ModelFleetOptions = {}) => requestNewModels(options, "GET", "/models/new");
+
+/** Marks models seen for every device, and answers with the ones still new. */
+export function markModelsSeen(models: NewModelsSeenRequest["models"], options: ModelFleetOptions = {}) {
+  const request: NewModelsSeenRequest = { models: models.map(({ provider, id }) => ({ provider, id })) };
+  return requestNewModels(options, "POST", "/models/new/seen", request);
 }

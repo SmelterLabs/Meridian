@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
 let hookStates: unknown[] = [];
@@ -54,10 +54,13 @@ import { FleetSection } from "../fleet/FleetPanel";
 import { DiagnosticsSection } from "../diagnostics/DiagnosticsSection";
 import {
   closeSettings,
+  getSettingsPhoneList,
   getSettingsState,
   openSettings,
+  setSettingsLeaveGuard,
   settingsStoreForTests,
 } from "./settingsStore";
+import { PHONE_QUERY } from "../smallScreen";
 import { setTheme } from "../theme/theme";
 import { getDingEnabled, playDing, setDingEnabled } from "../sound/ding";
 
@@ -208,6 +211,98 @@ describe("SettingsWindow", () => {
     findAll(reopened, (node) => node.props?.["data-testid"] === "settings-close")[0].props.onClick();
     expect(getSettingsState().open).toBe(false);
     closeSettings();
+  });
+
+  describe("on a phone", () => {
+    const byTestId = (tree: any, id: string) => findAll(tree, (node) => node.props?.["data-testid"] === id)[0];
+    const byClass = (tree: any, name: string) => findAll(tree, (node) => String(node.props?.className ?? "").split(" ").includes(name));
+    const view = (tree: any) => byClass(tree, "settings-window")[0].props["data-phone-view"];
+    const title = (tree: any) => textOf(byClass(tree, "settings-phone-title")[0]);
+
+    beforeEach(() => {
+      vi.stubGlobal("window", { matchMedia: (query: string) => ({ matches: query === PHONE_QUERY }) });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("opens as a full page on the list of sections, with Close in the bar and the build stamp after the last row", () => {
+      openSettings();
+      const tree = renderWindow({ projects: <div /> });
+      expect(byClass(tree, "settings-window-phone")).toHaveLength(1);
+      expect(view(tree)).toBe("list");
+      expect(title(tree)).toBe("Settings");
+      // One bar: Close is in it, and there is no Back on the list.
+      const bar = byClass(tree, "settings-phone-bar")[0];
+      expect(findAll(bar, (node) => node.props?.["data-testid"] === "settings-close")).toHaveLength(1);
+      expect(byTestId(tree, "settings-back")).toBeUndefined();
+      // All nine sections, in one list, and no section's content behind it.
+      const list = byClass(tree, "settings-phone-list")[0];
+      const rows = findAll(list, (node) => node.props?.["data-settings-section"]).map((node) => node.props["data-settings-section"]);
+      expect(rows).toEqual(["projects", "accounts", "permissions", "local-models", "review", "automation", "appearance", "updates", "diagnostics"]);
+      const children = [list.props.children].flat(2).filter(Boolean);
+      expect(children[children.length - 1].props.className).toBe("settings-build");
+      expect(byClass(tree, "settings-section")).toHaveLength(0);
+      expect(byClass(tree, "settings-content-header")).toHaveLength(0);
+    });
+
+    it("opens a section from its row, names it in the bar, and goes back to the list with Back", () => {
+      openSettings();
+      let tree = renderWindow();
+      navButton(tree, "review").props.onClick();
+      tree = renderWindow();
+      expect(view(tree)).toBe("section");
+      expect(title(tree)).toBe("Review");
+      expect(findAll(tree, (node) => node.type === ReviewSection)).toHaveLength(1);
+      // The list is not drawn beside the section.
+      expect(byClass(tree, "settings-phone-list")).toHaveLength(0);
+      expect(byTestId(tree, "settings-back").props["aria-label"]).toBe("Back to all settings");
+
+      byTestId(tree, "settings-back").props.onClick();
+      tree = renderWindow();
+      expect(view(tree)).toBe("list");
+      expect(getSettingsState()).toEqual({ open: true, section: "review" });
+
+      byTestId(tree, "settings-close").props.onClick();
+      expect(getSettingsState().open).toBe(false);
+    });
+
+    it("opens straight on a section that was asked for by name, and on the list the next time", () => {
+      openSettings("updates");
+      let tree = renderWindow();
+      expect(view(tree)).toBe("section");
+      expect(title(tree)).toBe("Updates");
+      expect(findAll(tree, (node) => node.type === FleetSection)).toHaveLength(1);
+      closeSettings();
+      openSettings();
+      tree = renderWindow();
+      expect(view(tree)).toBe("list");
+    });
+
+    it("asks a section with unsaved work before Back leaves it", () => {
+      openSettings("review");
+      let proceed: (() => void) | null = null;
+      setSettingsLeaveGuard((next) => {
+        proceed = next;
+        return false;
+      });
+      byTestId(renderWindow(), "settings-back").props.onClick();
+      expect(getSettingsPhoneList()).toBe(false);
+      expect(view(renderWindow())).toBe("section");
+      proceed!();
+      expect(view(renderWindow())).toBe("list");
+      setSettingsLeaveGuard(null);
+    });
+  });
+
+  it("keeps the list beside the section on a wider screen, whatever a phone would show", () => {
+    openSettings();
+    const tree = renderWindow();
+    expect(findAll(tree, (node) => String(node.props?.className ?? "").includes("settings-window-phone"))).toHaveLength(0);
+    expect(findAll(tree, (node) => node.props?.["data-testid"] === "settings-back")).toHaveLength(0);
+    expect(findAll(tree, (node) => node.props?.className === "settings-content-header")).toHaveLength(1);
+    expect(findAll(tree, (node) => node.props?.className === "settings-nav")).toHaveLength(1);
+    expect(findAll(tree, (node) => node.type === AccountSettingsBody)).toHaveLength(1);
   });
 
   it("has no switches of its own: the Fast switches are in the New terminal dialog", () => {

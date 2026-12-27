@@ -1182,3 +1182,108 @@ describe("review colour follows the worst open finding of the latest round", () 
     expect(compareRoundFindings({ ...run, commitSha: prior.commitSha }, prior).fixed).toEqual([]);
   });
 });
+
+describe("findings that were sent and not worked on", () => {
+  const AT = "2026-12-08T10:10:00Z";
+  const sent = makeRun({ verdict: "changes_requested", summary: "One crash.", findings: [blocker], sentBackAt: AT, sentBackMessageId: "handoff", sentBackCommit: HEAD });
+  const stopped = (cause?: string) => makeSnapshot(sent, { sendBack: { state: "stopped", at: AT, how: "failed", ...(cause ? { cause } : {}) } });
+  const dialog = () => findAll(container.ownerDocument.body, (n) => n.getAttribute("role") === "alertdialog")[0];
+  const inDialog = (className: string) => findOne(dialog()!, (n) => (n.getAttribute("class") ?? "").split(" ").includes(className));
+  const press = async (node: TestNode) => {
+    await act(async () => click(node));
+    await flush();
+  };
+  const pr: ProjectChatPullRequest = { number: 18, url: "https://example.test/o/r/pull/18", state: "open", base: "main" };
+
+  it("says the task stopped, in amber with the blocker named, and offers to send the same findings again", async () => {
+    const inserted: Array<{ text: string; reviewId?: string }> = [];
+    const rail = await mountRail({
+      task: makeTask({ pr }), status: makeStatus({ headSha: HEAD, pr }), snapshot: stopped("The plan of this account has ended."),
+      onInsertComposerText: (text, reviewId) => inserted.push({ text, ...(reviewId ? { reviewId } : {}) }),
+    });
+    const line = "Recommended: Send findings again. The task stopped before it worked on the findings: The plan of this account has ended.";
+    expect(lines().map((n) => n.textContent)).toEqual([line]);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+    // Amber, not the red of findings nobody has sent, and not the grey of "nothing to do".
+    expect(lines()[0]!.getAttribute("data-severity")).toBe("warning");
+    expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Findings not worked on · 1 blocker open");
+    expect(byTestId(container, "review-lifecycle-detail").textContent).toBe("The task stopped before it worked on the findings: The plan of this account has ended.");
+    expect(findOne(container, (n) => n.getAttribute("data-stage") === "sent_back_stopped").getAttribute("data-tone")).toBe("warn");
+    expect(byTestId(container, "pr-review-pill").getAttribute("data-state")).toBe("unworked");
+    expect(byTestId(container, "pr-review-pill").textContent).toContain("Findings not worked on · 1 blocker open");
+    // One recommended button, live, with the words of the step. No dead "Sent back ✓" in its place.
+    expect(recommended().map((n) => [n.getAttribute("data-testid"), n.textContent, n.disabled]))
+      .toEqual([["review-lifecycle-send-back-btn", "Send findings again", false]]);
+    expect(findAll(container, (n) => n.getAttribute("data-testid") === "review-lifecycle-sent-back-btn")).toHaveLength(0);
+    // Merge PR is still there and is not the highlighted button.
+    const merge = byTestId(container, "pr-merge-btn");
+    expect(merge.disabled).toBe(false);
+    expect(merge.getAttribute("class")).toBe("project-chat-pill-btn");
+
+    // The same review, the same message: the draft carries the review's id, as the first send did.
+    click(recommended()[0]!);
+    await flush();
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0]!.reviewId).toBe("rev-1");
+    expect(inserted[0]!.text).toContain("Crash on empty input");
+
+    // Sent again and running: nothing to press. The old reading is for the earlier send and says nothing now.
+    const resent = { ...sent, revision: 2, sentBackAt: "2026-12-08T10:30:00Z", sentBackMessageId: "handoff-2" };
+    await rail.push(resent);
+    await rail.show({ task: makeTask({ pr, running: true }) });
+    expect(lines()).toHaveLength(0);
+    expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Sent back to task — working on fixes…");
+  });
+
+  it("asks for a review when the task is at rest with no commit and no reply", async () => {
+    await mountRail({ task: makeTask(), status: makeStatus({ headSha: HEAD }), snapshot: makeSnapshot(sent, { sendBack: { state: "idle", at: AT } }) });
+    expect(lines()[0]!.textContent).toBe("Recommended: Review updates. The task is no longer working on the findings and made no new commit. Check its reply against the open findings.");
+    expect(byTestId(container, "review-lifecycle-title").textContent).toBe("No fix committed · 1 blocker open");
+    expect(recommended().map((n) => n.textContent)).toEqual(["Review updates"]);
+  });
+
+  it("keeps the quiet sent-back state while the Bridge says the task is working on it", async () => {
+    await mountRail({ task: makeTask(), status: makeStatus({ headSha: HEAD }), snapshot: makeSnapshot(sent, { sendBack: { state: "working", at: AT } }) });
+    expect(lines()).toHaveLength(0);
+    expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Sent back to task");
+    expect(byTestId(container, "review-lifecycle-sent-back-btn").disabled).toBe(true);
+  });
+
+  it("asks before merging over an open blocker, names it, and goes back by default", async () => {
+    let shipped = 0;
+    await mountRail({ task: makeTask({ pr }), status: makeStatus({ headSha: HEAD, pr }), snapshot: stopped(), onShip: async () => { shipped += 1; } });
+    await press(byTestId(container, "pr-merge-btn"));
+    expect(inDialog("meridian-confirm-title").textContent).toBe("A blocker is still open");
+    expect(inDialog("meridian-confirm-detail").textContent)
+      .toBe("The latest review found a blocker: “Crash on empty input”. It was sent to the task and no fix has been committed. Merging now ships the work as it is.");
+    expect(inDialog("meridian-confirm-cancel").textContent).toBe("Go back");
+    expect((dialog()!.getAttribute("class") ?? "")).toContain("is-danger");
+    await press(inDialog("meridian-confirm-cancel"));
+    expect(dialog()).toBeUndefined();
+    expect(shipped).toBe(0);
+    // Merging stays possible.
+    await press(byTestId(container, "pr-merge-btn"));
+    expect(inDialog("meridian-confirm-ok").textContent).toBe("Merge anyway");
+    await press(inDialog("meridian-confirm-ok"));
+    expect(shipped).toBe(1);
+  });
+
+  it("asks before Ship & Merge over a blocker that was never sent, and not once the work is approved", async () => {
+    let shipped = 0;
+    const unsent = makeRun({ verdict: "changes_requested", findings: [blocker, { ...blocker, title: "Second crash" }] });
+    const rail = await mountRail({ task: makeTask(), status: makeStatus({ headSha: HEAD }), snapshot: makeSnapshot(unsent), onShip: async () => { shipped += 1; } });
+    expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn");
+    await press(byTestId(container, "pr-ship-btn"));
+    expect(inDialog("meridian-confirm-title").textContent).toBe("2 blockers are still open");
+    expect(inDialog("meridian-confirm-detail").textContent).toContain("the first: “Crash on empty input”. It has not been sent to the task.");
+    expect(inDialog("meridian-confirm-ok").textContent).toBe("Ship & merge anyway");
+    await press(inDialog("meridian-confirm-cancel"));
+    expect(shipped).toBe(0);
+
+    await rail.show({ task: makeTask({ updatedAt: "2026-12-08T10:20:00Z" }), snapshot: makeSnapshot(makeRun({ id: "rev-2", round: 2 })) });
+    expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn project-chat-pr-primary");
+    await press(byTestId(container, "pr-ship-btn"));
+    expect(dialog()).toBeUndefined();
+    expect(shipped).toBe(1);
+  });
+});

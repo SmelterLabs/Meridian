@@ -1,4 +1,4 @@
-import { useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useModalFocus } from "../components/useModalFocus";
 import { AccountSettingsBody } from "./AccountSettings";
 import { LocalModelsSection } from "./LocalModelsSettings";
@@ -7,7 +7,9 @@ import { ReviewSection } from "./ReviewSettings";
 import { AutomationSection } from "./AutomationSettings";
 import {
   closeSettings,
+  getSettingsPhoneList,
   getSettingsState,
+  showSettingsList,
   showSettingsSection,
   subscribeSettings,
   type SettingsSectionId,
@@ -24,7 +26,9 @@ import { DiagnosticsSection } from "../diagnostics/DiagnosticsSection";
 import { cliUpdatesController } from "../cliUpdates/controller";
 import { getBridgeIdentity, getBridgeSha, subscribeBridgeSha } from "../Titlebar";
 import { readBuildInfo } from "../buildTag";
+import { usePhoneScreen } from "../smallScreen";
 import "./settings-window.css";
+import "./settings-phone.css";
 
 export function AppearanceSection() {
   const theme = useSyncExternalStore(subscribeTheme, getTheme, getTheme);
@@ -153,6 +157,10 @@ function SectionIcon({ id }: { id: SettingsSectionId }) {
  * section's content on the right, over a dimmed backdrop. Open state and the
  * remembered section live in settingsStore; Escape and focus trapping come
  * from useModalFocus, which returns focus to the gear on close.
+ *
+ * A phone has no room for the list beside a section. There the window is a full-screen page with one
+ * bar at the top (Back, the title, Close) and shows the list or one section, never both: picking a
+ * row opens its section, and Back returns to the list. The sections themselves are the same components.
  */
 export function SettingsWindow({ projects }: { projects?: ReactNode } = {}) {
   const state = useSyncExternalStore(subscribeSettings, getSettingsState, getSettingsState);
@@ -167,12 +175,26 @@ export function SettingsWindow({ projects }: { projects?: ReactNode } = {}) {
     appUpdateController.getSnapshot,
   );
   const daemonSha = useSyncExternalStore(subscribeBridgeSha, getBridgeSha, getBridgeSha);
+  const phone = usePhoneScreen();
+  const phoneList = useSyncExternalStore(subscribeSettings, getSettingsPhoneList, getSettingsPhoneList);
+  const backButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const dialogRef = useModalFocus<HTMLDivElement>({
     active: state.open,
     onClose: closeSettings,
     initialFocus: closeButton,
   });
+  // On a phone the row that was pressed, or Back, leaves the page with its view. Focus follows to the
+  // new view: Back in a section, the section's own row in the list. Opening is `useModalFocus`'s.
+  const phoneView = !state.open || !phone ? null : phoneList ? "list" : "section";
+  const lastPhoneView = useRef<typeof phoneView>(null);
+  useEffect(() => {
+    const before = lastPhoneView.current;
+    lastPhoneView.current = phoneView;
+    if (!before || !phoneView || before === phoneView) return;
+    if (phoneView === "section") backButton.current?.focus();
+    else dialogRef.current?.querySelector<HTMLElement>(`[data-settings-section="${state.section}"]`)?.focus();
+  }, [dialogRef, phoneView, state.section]);
   if (!state.open) return null;
 
   const visibleSections = SECTION_ORDER.filter((id) => id !== "projects" || projects !== undefined);
@@ -183,6 +205,118 @@ export function SettingsWindow({ projects }: { projects?: ReactNode } = {}) {
     (appUpdateState.status?.updateAvailable ? 1 : 0);
   const buildInfo = readBuildInfo();
   const bridgeIdentity = getBridgeIdentity();
+
+  const navItems = visibleSections.map((id) => (
+    <button
+      key={id}
+      type="button"
+      className={`settings-nav-item${section === id ? " is-selected" : ""}`}
+      aria-current={section === id ? "true" : undefined}
+      data-settings-section={id}
+      onClick={() => showSettingsSection(id)}
+    >
+      <SectionIcon id={id} />
+      <span>{SECTION_LABELS[id]}</span>
+      {id === "updates" && updatesWaiting > 0 ? (
+        <span className="settings-nav-badge" aria-label={`${updatesWaiting} waiting`}>{updatesWaiting}</span>
+      ) : null}
+      {phone ? (
+        <svg className="settings-nav-chevron" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m9 6 6 6-6 6" />
+        </svg>
+      ) : null}
+    </button>
+  ));
+  const buildStamp = (
+    <div className="settings-build">
+      {/* Meridian's own version on its own line; the build codes of its parts sit below it. */}
+      <div data-testid="settings-running-version">{runningVersionLabel(appUpdateState.status)}</div>
+      {buildInfo.date ? <div>updated {buildInfo.date}</div> : null}
+      {buildInfo.sha ? <div>ui {buildInfo.sha}</div> : null}
+      {daemonSha ? (
+        <div>bridge {bridgeIdentity.dirty === true ? `${daemonSha}-dirty` : daemonSha}</div>
+      ) : null}
+    </div>
+  );
+  const close = (
+    <button
+      ref={closeButton}
+      type="button"
+      className="settings-close"
+      data-testid="settings-close"
+      aria-label="Close settings"
+      title="Close settings"
+      onClick={closeSettings}
+    >
+      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <path d="M6 6l12 12M18 6 6 18" />
+      </svg>
+    </button>
+  );
+  const sectionBody = (
+    <div className="settings-section">
+      {section === "projects" ? projects : null}
+      {section === "accounts" ? <AccountSettingsBody /> : null}
+      {section === "permissions" ? <PermissionsSection /> : null}
+      {section === "local-models" ? <LocalModelsSection /> : null}
+      {section === "review" ? <ReviewSection /> : null}
+      {section === "automation" ? <AutomationSection /> : null}
+      {section === "appearance" ? <AppearanceSection /> : null}
+      {section === "updates" ? (
+        <>
+          <AppUpdateSection />
+          <div className="settings-updates-divider">
+            <h3 className="settings-updates-subheading">CLI &amp; Model Updates</h3>
+            <FleetSection />
+          </div>
+        </>
+      ) : null}
+      {section === "diagnostics" ? <DiagnosticsSection /> : null}
+    </div>
+  );
+
+  if (phone) {
+    return (
+      <div className="settings-overlay settings-overlay-phone">
+        <div
+          ref={dialogRef}
+          className="settings-window settings-window-phone"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="settings-title"
+          data-phone-view={phoneList ? "list" : "section"}
+          {...overflowMenuLayer("settings")}
+        >
+          <header className="settings-phone-bar">
+            {phoneList ? null : (
+              <button
+                ref={backButton}
+                type="button"
+                className="settings-phone-back"
+                data-testid="settings-back"
+                aria-label="Back to all settings"
+                onClick={showSettingsList}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="m15 6-6 6 6 6" />
+                </svg>
+              </button>
+            )}
+            <h2 className="settings-phone-title" id="settings-title">{phoneList ? "Settings" : SECTION_LABELS[section]}</h2>
+            {close}
+          </header>
+          {phoneList ? (
+            <nav className="settings-nav settings-phone-list" aria-label="Settings sections">
+              {navItems}
+              {buildStamp}
+            </nav>
+          ) : (
+            <div className="settings-content">{sectionBody}</div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -201,68 +335,15 @@ export function SettingsWindow({ projects }: { projects?: ReactNode } = {}) {
       >
         <nav className="settings-nav" aria-label="Settings sections">
           <div className="settings-nav-title" id="settings-title">Settings</div>
-          {visibleSections.map((id) => (
-            <button
-              key={id}
-              type="button"
-              className={`settings-nav-item${section === id ? " is-selected" : ""}`}
-              aria-current={section === id ? "true" : undefined}
-              data-settings-section={id}
-              onClick={() => showSettingsSection(id)}
-            >
-              <SectionIcon id={id} />
-              <span>{SECTION_LABELS[id]}</span>
-              {id === "updates" && updatesWaiting > 0 ? (
-                <span className="settings-nav-badge" aria-label={`${updatesWaiting} waiting`}>{updatesWaiting}</span>
-              ) : null}
-            </button>
-          ))}
-          <div className="settings-build">
-            {/* Meridian's own version on its own line; the build codes of its parts sit below it. */}
-            <div data-testid="settings-running-version">{runningVersionLabel(appUpdateState.status)}</div>
-            {buildInfo.date ? <div>updated {buildInfo.date}</div> : null}
-            {buildInfo.sha ? <div>ui {buildInfo.sha}</div> : null}
-            {daemonSha ? (
-              <div>bridge {bridgeIdentity.dirty === true ? `${daemonSha}-dirty` : daemonSha}</div>
-            ) : null}
-          </div>
+          {navItems}
+          {buildStamp}
         </nav>
         <div className="settings-content">
           <header className="settings-content-header">
             <h2 className="settings-content-title">{SECTION_LABELS[section]}</h2>
-            <button
-              ref={closeButton}
-              type="button"
-              className="settings-close"
-              data-testid="settings-close"
-              aria-label="Close settings"
-              title="Close settings"
-              onClick={closeSettings}
-            >
-              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                <path d="M6 6l12 12M18 6 6 18" />
-              </svg>
-            </button>
+            {close}
           </header>
-          <div className="settings-section">
-            {section === "projects" ? projects : null}
-            {section === "accounts" ? <AccountSettingsBody /> : null}
-            {section === "permissions" ? <PermissionsSection /> : null}
-            {section === "local-models" ? <LocalModelsSection /> : null}
-            {section === "review" ? <ReviewSection /> : null}
-            {section === "automation" ? <AutomationSection /> : null}
-            {section === "appearance" ? <AppearanceSection /> : null}
-            {section === "updates" ? (
-              <>
-                <AppUpdateSection />
-                <div className="settings-updates-divider">
-                  <h3 className="settings-updates-subheading">CLI &amp; Model Updates</h3>
-                  <FleetSection />
-                </div>
-              </>
-            ) : null}
-            {section === "diagnostics" ? <DiagnosticsSection /> : null}
-          </div>
+          {sectionBody}
         </div>
       </div>
     </div>

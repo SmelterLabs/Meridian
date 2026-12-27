@@ -193,6 +193,9 @@ pub(crate) fn route(
         (&Method::POST, "/daemon/shutdown") => misc_routes::daemon_shutdown(query, sup),
         (&Method::GET, "/pty/list_sessions") => pty_routes::list_sessions(sup),
         (&Method::GET, "/fleet/manifest") => misc_routes::fleet_manifest(),
+        // What the Bridge checks before it deletes a task's copy. It is under no prefix the Bridge proxies to
+        // a browser: a command line can hold a secret.
+        (&Method::GET, "/host/processes") => misc_routes::host_processes(),
         // Native folder picker for the browser cockpit's "Browse for a folder…".
         // Body carries no picker input, so it is only validated as empty/JSON —
         // the chooser script (PICK_FOLDER_PS) is a fixed constant with nothing

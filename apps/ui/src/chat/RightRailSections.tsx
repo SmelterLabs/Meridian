@@ -199,6 +199,7 @@ export function RightRailSectionStack({
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
   const toggleRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFocusNonceRef = useRef<number | null>(null);
 
   const commitState = useCallback((updater: (prev: RightRailSectionsState) => RightRailSectionsState, persist = true) => {
@@ -291,6 +292,7 @@ export function RightRailSectionStack({
   useEffect(() => {
     return () => {
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
     };
   }, []);
 
@@ -317,8 +319,26 @@ export function RightRailSectionStack({
     highlightTimerRef.current = setTimeout(() => setHighlightedId(null), 900);
 
     const card = cardRefs.current[target.id];
-    card?.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "nearest" });
+    // An arrival is for the recommended button, so the button must end up on screen. The section is put
+    // at the top of the room it scrolls in, which shows as much of it as there is room for; where the
+    // button would still be under the edge (a phone, with finger-sized controls) the button itself is
+    // brought into view. Any other request only makes sure the section can be seen.
+    const arrival = focusRequest.arrival === true;
+    const show = (behavior: ScrollBehavior) => {
+      const step = arrival ? card?.querySelector?.<HTMLElement>('[data-recommended="true"], [data-next-step="true"], [data-step-target="true"]') : null;
+      const room = card?.closest?.<HTMLElement>(".project-chat-details-body")?.clientHeight ?? 0;
+      const fits = !step || !room || !card?.getBoundingClientRect || !step.getBoundingClientRect ||
+        step.getBoundingClientRect().bottom - card.getBoundingClientRect().top <= room;
+      (fits ? card : step)?.scrollIntoView?.({ behavior, block: !fits ? "end" : arrival ? "start" : "nearest" });
+    };
+    show(reducedMotion ? "auto" : "smooth");
     toggleRefs.current[target.id]?.focus();
+    // What is above the section can still be arriving (the automation line, the recommendation), and it
+    // pushes the section down after this. An arrival is settled once more, shortly after.
+    // The timer is kept on a ref, not in this effect's cleanup: the effect runs again on every render
+    // of the sections, and that must not cancel it.
+    if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+    settleTimerRef.current = arrival ? setTimeout(() => show("auto"), 350) : null;
   }, [focusRequest, sections, commitState, reducedMotion]);
 
   let lastExpandedSection: RightRailSectionConfig | null = null;

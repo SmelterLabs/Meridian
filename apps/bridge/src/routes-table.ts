@@ -93,6 +93,8 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/models/inventory", methods: ["GET"] },
   { path: "/models/inventory/refresh", methods: ["POST"] },
   { path: "/models/defaults", methods: ["PUT"] },
+  { path: "/models/new", methods: ["GET"] },
+  { path: "/models/new/seen", methods: ["POST"] },
   { path: "/models/local", methods: ["GET"] },
   { path: "/models/local/endpoints", methods: ["PUT"] },
   { path: "/models/local/plan", methods: ["POST"] },

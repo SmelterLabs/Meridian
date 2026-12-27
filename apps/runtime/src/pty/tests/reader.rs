@@ -69,9 +69,10 @@ fn regression_ack_before_wait_does_not_block_reader() {
 
 #[test]
 fn regression_stale_ack_token_does_not_release_unconsumed_wait() {
+    // The viewer is a whole window behind: this chunk ends past the window, so the reader must wait.
     let mut reader = ChunkReader { chunks: [b"123456".to_vec()].into() };
     let buffer = Arc::new(Mutex::new(Vec::new()));
-    let count = Arc::new(AtomicU64::new(0));
+    let count = Arc::new(AtomicU64::new(ACK_WINDOW_BYTES));
     let highest = Arc::new(AtomicU64::new(3));
     let last = Arc::new(AtomicU64::new(0));
     let (tx, rx) = sync_channel(1);
@@ -949,4 +950,105 @@ fn unrelated_terminal_queries_are_not_answered() {
     let (stored, _, replied) = drive_child_output(&[child], false);
     assert_eq!(stored, child);
     assert!(replied.is_empty(), "got {replied:?}");
+}
+
+/// Runs a reader over `chunks` with a viewer attached whose ack cursor is `highest`.
+fn read_with_viewer(chunks: Vec<Vec<u8>>, highest: &Arc<AtomicU64>, ack_rx: &std::sync::mpsc::Receiver<()>, ack_wait_max: Duration) -> usize {
+    let mut reader = ChunkReader { chunks: chunks.into() };
+    let sink = AlwaysAckSink::default();
+    read_pty_output(
+        &mut reader,
+        &ReaderContext {
+            id: "window",
+            buffer: &Arc::new(Mutex::new(Vec::new())),
+            output_bytes: &Arc::new(AtomicU64::new(0)),
+            highest_acked: highest,
+            last_output_ms: &Arc::new(AtomicU64::new(0)),
+            sink: &sink,
+            ack_rx,
+            ack_wait_max,
+            gate: &Mutex::new(StreamGate { sealed: false, truncated: false }),
+            drain_requested: &AtomicBool::new(false),
+            generation_id: 1,
+            writer: None,
+        },
+    );
+    sink.chunks_emitted.load(Ordering::Relaxed)
+}
+
+/// One window of output in two reads, then 8 KiB more.
+fn a_window_and_a_bit() -> Vec<Vec<u8>> {
+    let half = (ACK_WINDOW_BYTES / 2) as usize;
+    vec![vec![b'x'; half], vec![b'x'; half], vec![b'x'; 2 * MIN_READ_BYTES]]
+}
+
+#[test]
+fn reader_does_not_wait_for_acks_inside_the_window() {
+    // Exactly one window: no read may wait on a viewer that has acked nothing.
+    let (_tx, rx) = sync_channel(1);
+    let mut chunks = a_window_and_a_bit();
+    chunks.pop();
+    let start = std::time::Instant::now();
+    let emitted = read_with_viewer(chunks, &Arc::new(AtomicU64::new(0)), &rx, Duration::from_secs(5));
+    assert_eq!(emitted, 2);
+    assert!(start.elapsed() < Duration::from_secs(2), "a read inside the window waited for an ack");
+}
+
+#[test]
+fn reader_waits_and_reads_less_once_the_viewer_is_a_window_behind() {
+    // Past the window the reader takes the smallest read and waits out the ack timeout after each.
+    let (_tx, rx) = sync_channel(1);
+    let start = std::time::Instant::now();
+    let emitted = read_with_viewer(a_window_and_a_bit(), &Arc::new(AtomicU64::new(0)), &rx, Duration::from_millis(100));
+    assert_eq!(emitted, 4, "the last 8 KiB is taken as two smallest reads; a viewer that never acks slows the reader, it does not stop it");
+    assert!(start.elapsed() >= Duration::from_millis(180), "the reader ran past the window without waiting");
+}
+
+#[test]
+fn an_ack_short_of_the_newest_byte_reopens_the_window() {
+    // The reader stops one smallest read past the window. An ack for two of them, far short of
+    // what was emitted, must let it go on long before the timeout.
+    let (tx, rx) = sync_channel(1);
+    let highest = Arc::new(AtomicU64::new(0));
+    let acker = {
+        let highest = Arc::clone(&highest);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            highest.store(2 * MIN_READ_BYTES as u64, Ordering::Release);
+            let _ = tx.try_send(());
+            tx
+        })
+    };
+    let start = std::time::Instant::now();
+    let emitted = read_with_viewer(a_window_and_a_bit(), &highest, &rx, Duration::from_secs(10));
+    let _tx = acker.join().unwrap();
+    assert_eq!(emitted, 4);
+    assert!(start.elapsed() < Duration::from_secs(5), "a partial ack did not release the reader");
+}
+
+#[test]
+fn ack_window_bounds_bytes_and_chunks() {
+    let mut window = AckWindow::default();
+    // Inside the byte window nothing has to be acked yet.
+    assert_eq!(window.push(ACK_WINDOW_BYTES, 0), 0);
+    // One byte past it, the viewer must have acked that byte.
+    assert_eq!(window.push(ACK_WINDOW_BYTES + 1, 0), 1);
+
+    // Tiny chunks: the chunk bound ends the window long before the byte bound.
+    let mut window = AckWindow::default();
+    for end in 1..=ACK_WINDOW_FRAMES as u64 {
+        assert_eq!(window.push(end, 0), 0, "chunk {end} is inside both bounds");
+    }
+    assert_eq!(window.push(ACK_WINDOW_FRAMES as u64 + 1, 0), 1, "the oldest chunk must be acked first");
+    // Acks free chunks again.
+    assert_eq!(window.push(ACK_WINDOW_FRAMES as u64 + 2, 500), 0);
+}
+
+#[test]
+fn ack_window_stays_bounded_when_nothing_is_acked() {
+    let mut window = AckWindow::default();
+    for end in 1..=10_000u64 {
+        window.push(end, 0);
+    }
+    assert!(window.unacked.len() <= ACK_WINDOW_FRAMES);
 }

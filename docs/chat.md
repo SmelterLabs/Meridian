@@ -451,7 +451,7 @@ request conflicted shows the conflict notice again.
 Called with the merged PR record (from Ship & Merge, a chat-driven merge seen at turn end, Merge PR, or
 the sweeper). Stops the task's preview (reason `merge`), then writes `pr.state = merged` with `mergedAt` and `mergeCommitSha` (falling back to the fast-forwarded
 HEAD SHA when available), then `closeSession(..., { landing: true })`
-(§8.3). After Git releases the copy and branch, cleanup attempts remote branch deletion. Landing
+(§8.3). After Git releases the copy and branch, cleanup starts remote branch deletion in the background (`deleteRemoteBranchSoon`, tracked for `dispose()`). Landing
 also tries a clean base-branch fast-forward and calls `onLanded` when the project HEAD moves
 (`pullProjectFolder`, shared with Undo ship). The one exception is the checkout this Bridge is served from:
 it is left on the running commit and the updater is asked to check, so the merge arrives as
@@ -567,7 +567,7 @@ Live tasks, in order:
 2. Close the driver and wait for every child this chat ever spawned (`exits`), up to 20 s, else 409.
 3. Checks (`check`), repeated before every removal retry:
    * folder missing and task home missing → 409 (drive away is not "nothing to lose");
-   * process probe (`findProcessesInFolder`, 10 s, fail-closed on `unknown`), overridable on manual
+   * process probe (`findProcessesInFolder`, 10 s, fail-closed on `unknown`, asking the Runtime's native `GET /host/processes` first on Windows and falling back to PowerShell `Win32_Process`), overridable on manual
      close with `ignoreProcesses: true` (409 carries `processCheckBlocked: true`);
    * `checkSessionClose`: tracked or untracked changes always refuse; ignored entries refuse unless they
      are seeded files with their recorded SHA-256, folders of only such files, paths behind a still-linked
@@ -584,7 +584,7 @@ Live tasks, in order:
 6. `settleClosedFolder` asks git what is left: `worktree` → task restored (`closing` removed);
    `unknown` → mark stays, next read retries; `gone` → `forgetTask` (prune only if still registered,
    `branch -D`, verify, remove empty sibling folders not held by a task).
-7. Landing keeps the row (read-only); a normal close deletes the remote branch, the row, the transcript
+7. Once Git releases the worktree and local branch, starts `deleteRemoteBranch` in the background (`deleteRemoteBranchSoon`, tracked in `operations` so `dispose()` awaits it, logging any failure). Landing keeps the row (read-only); a normal close deletes the row, the transcript
    and the review file.
 
 ### 8.4 Settling interrupted state
@@ -840,10 +840,25 @@ work before this message.` It is added once per review id.
 
 `POST /project-chat/send {reviewId}` waits for the actual append. `prepareHandoff` runs after the chat
 is open and immediately before the append: the latest run must be completed, not mid-question,
-actionable (changes requested or a blocker/warning), not already sent back, and its commit (or verified
+actionable (changes requested or a blocker/warning), not already sent back (with the one exception
+below), and its commit (or verified
 head) must equal the copy's `HEAD`; the text must hold exactly one header line, and it must equal
 `reviewSendBackHeader(run)`. The header may be on any line (`sentReviewHeader`), so a person's own note can
 come before or after it; no header, or two, is refused.
+
+**A hand-off that was not worked on.** `sendBackStanding(task, run, history)` says how a sent round
+stands, from recorded facts only: `working` (a turn is running, or one is owed after a restart),
+`answered` (a finished reply follows the hand-off message), `stopped` (the message linked by
+`sentBackMessageId` is `interrupted`, or still `pending` with nothing running, and the last turn did
+not finish; `how` is `failed` or `stopped`, `cause` is the usage-limit text or the failed turn's
+`lastTurn.failure` when recorded) or `idle` (at rest, with nothing to tie a reply to the findings). It
+is sent as `sendBack` on `TaskReviewSummary` and `TaskReviewSnapshot`, stamped with the `sentBackAt` it
+was read for. `sendableReview` accepts a round that was already sent only when its standing is
+`stopped` and the request names that round; the check runs with the asking turn left out, since that
+turn is the one that will carry the message. The accepted resend records a new message id and send time
+on the same round, so a second request finds the standing `working` and gets the 409 "These findings
+were already sent to the task." The round number does not change. The automation executor never
+resends: a `resend` recommendation is a stop with the recommendation's reason.
 Then the message id, send time and commit are recorded on the run (`revision + 1`) and published. The
 prompt's status ends as `completed`, `interrupted` or `steered` (a user message arrived during the
 turn). `POST /project-chat/review/send-back` is the older path and records no message id.

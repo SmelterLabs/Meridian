@@ -59,6 +59,7 @@ const fixture = `
       <div class="project-chat-prose"><div class="project-chat-codeblock"><pre><code>diff</code></pre></div></div>
     </article></div>
     <div class="project-chat-composer-card"><textarea></textarea></div>
+    <div class="project-chat-updates-popover"></div>
   </div></div>
   <header class="meridian-titlebar">Meridian</header>
   <div class="meridian-crash-fallback" role="alert">Meridian crashed</div>
@@ -514,6 +515,10 @@ function measure(blue: typeof ACCENTS.Blue) {
     },
     panelHosts,
     filterPills,
+    updatesLayer: {
+      screen: Number(style(".project-chat").zIndex),
+      list: Number(style(".project-chat-updates-popover").zIndex),
+    },
     menuLayer: {
       menuZ: Number(style(".mc-overflow-menu").zIndex),
       overlayZ: Number(style("#modal-overlay").zIndex),
@@ -584,6 +589,14 @@ describe("cockpit styles in Chromium", () => {
       expect(output.rail.map((row) => row.text)).toEqual(primaries);
       for (const row of output.rail) expect(row, row.text ?? "").toMatchObject({ lines: 1, fits: true });
     }
+  });
+
+  it("draws the updates list above the Tasks screen where that screen takes a layer of its own", () => {
+    // At 900px and below the Tasks screen sits on the modal layer. A list on a lower layer opened
+    // underneath it: the press did everything except show anything.
+    expect(narrow.updatesLayer.screen).toBeGreaterThan(0);
+    expect(narrow.updatesLayer.list).toBeGreaterThan(narrow.updatesLayer.screen);
+    expect(wide.updatesLayer.list).toBe(narrow.updatesLayer.list);
   });
 
   it("stacks diagnostics at narrow widths while keeping keyboard focus visible", () => {
