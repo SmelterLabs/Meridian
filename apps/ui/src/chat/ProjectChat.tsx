@@ -16,7 +16,7 @@ import {
   readStoredActiveWorkspace, type ProjectsChangedDetail,
 } from "../mc/workspaceStorage";
 import { getTransport } from "../transport";
-import { requestBridge } from "../transport/http";
+import { PERIODIC_READ_TIMEOUT_MS, requestBridge } from "../transport/http";
 import { isDocumentVisible, onPageResume } from "../visibility";
 import { startListPoll } from "./listPoll";
 import { NEW_TASK_DRAFT_KEY, readNewTaskProject, writeNewTaskProject } from "./draftStore";
@@ -360,14 +360,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     for (const nudge of listSignalListenersRef.current) nudge();
   }, []);
 
-  const refreshAll = useCallback(async (list: readonly RegisteredProject[], signal?: AbortSignal): Promise<boolean> => {
+  const refreshAll = useCallback(async (list: readonly RegisteredProject[], signal?: AbortSignal, options?: { timeoutMs?: number }): Promise<boolean> => {
     if (list.length === 0) return true;
     const startedAt = Date.now();
     const seq = ++refreshSeqRef.current;
     const before = lastLiveReview.current;
     const entries = await Promise.all(list.map(async (proj) => {
       try {
-        const rows = await listChatSessions(proj.key, signal);
+        const rows = await listChatSessions(proj.key, signal, options);
         return [proj.key, rows] as const;
       } catch {
         return null;
@@ -467,14 +467,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       read: async (signal) => {
         if (isDocumentVisible()) {
           pendingHiddenProjectsRef.current = null;
-          await refreshAll(projects, signal);
+          await refreshAll(projects, signal, { timeoutMs: PERIODIC_READ_TIMEOUT_MS });
           return;
         }
         const taken = pendingHiddenProjectsRef.current === "all"
           ? "all"
           : pendingHiddenProjectsRef.current ? new Set(pendingHiddenProjectsRef.current) : null;
         const targets = hiddenProjects(true);
-        const answered = await refreshAll(targets, signal);
+        const answered = await refreshAll(targets, signal, { timeoutMs: PERIODIC_READ_TIMEOUT_MS });
         if (!answered) restorePending(taken);
       },
       whileHidden: () => hiddenProjects(false).length > 0,
@@ -1675,10 +1675,10 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
   // Only the newest request may set the list: an older answer could predate a task just created here
   // and bounce the selection back to the project chat.
   const listRequest = useRef(0);
-  const refresh = useCallback(async (signal?: AbortSignal) => {
+  const refresh = useCallback(async (signal?: AbortSignal, options?: { timeoutMs?: number }) => {
     const mine = ++listRequest.current;
     try {
-      const rows = await listChatSessions(project.key, signal);
+      const rows = await listChatSessions(project.key, signal, options);
       if (!signal?.aborted && mine === listRequest.current) {
         setSessions(rows);
         setListFailed(false);
@@ -1690,7 +1690,7 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
   }, [project.key]);
 
   useEffect(() => {
-    return startListPoll({ read: refresh });
+    return startListPoll({ read: (signal) => refresh(signal, { timeoutMs: PERIODIC_READ_TIMEOUT_MS }) });
   }, [refresh]);
 
   const select = useCallback((id: string) => {

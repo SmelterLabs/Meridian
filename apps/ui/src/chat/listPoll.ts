@@ -1,3 +1,4 @@
+import { yieldFallbackOnStall } from "../transport/liveStreamSocket";
 import { createSequencedTick } from "../mc/visiblePoll";
 import { isDocumentVisible, onPageResume } from "../visibility";
 import { SESSION_POLL_MS } from "./chatShared";
@@ -34,10 +35,12 @@ export function startListPoll(opts: {
     opened = true;
     const mine = new AbortController();
     round = mine;
+    const stopYield = yieldFallbackOnStall(opts.pollMs ?? SESSION_POLL_MS);
     const timeout = setTimeout(() => mine.abort(), opts.timeoutMs ?? LIST_POLL_TIMEOUT_MS);
     try {
       await opts.read(mine.signal);
     } finally {
+      stopYield?.();
       clearTimeout(timeout);
       if (round === mine) round = null;
     }

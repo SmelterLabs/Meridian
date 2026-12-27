@@ -374,7 +374,7 @@ impl PtySupervisor {
         // The shared writer lock serializes resize with takeover and writes; the
         // master lock is then taken before lease validation and the resize effect.
         let _writer = writer.lock().unwrap_or_else(|p| p.into_inner());
-        let guard = master.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = master.lock().unwrap_or_else(|p| p.into_inner());
         {
             let ownership = ownership.lock().unwrap_or_else(|p| p.into_inner());
             validate_write_lease(id, lease, generation, &ownership)
@@ -387,7 +387,7 @@ impl PtySupervisor {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(|e| GatedWriteError::Failed(e.to_string()))
+            .map_err(GatedWriteError::Failed)
     }
 
     /// One-shot fenced input write: authorize, fence, and effect.
@@ -441,15 +441,13 @@ impl PtySupervisor {
         // Bind the guard to a named local so it drops before `master` (a chained
         // master.lock().unwrap_or_else(|p| p.into_inner()).resize() leaves the guard borrowing master past its
         // drop — E0597).
-        let guard = master.lock().unwrap_or_else(|p| p.into_inner());
-        guard
-            .resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| e.to_string())
+        let mut guard = master.lock().unwrap_or_else(|p| p.into_inner());
+        guard.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
     }
 
     pub fn size(&self, id: &str) -> Result<(u16, u16), String> {
@@ -457,8 +455,7 @@ impl PtySupervisor {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             sessions.get(id).ok_or("pty not found")?.master.clone()
         };
-        let guard = master.lock().unwrap_or_else(|p| p.into_inner());
-        let size = guard.get_size().map_err(|e| e.to_string())?;
+        let size = master.lock().unwrap_or_else(|p| p.into_inner()).size();
         Ok((size.cols, size.rows))
     }
 

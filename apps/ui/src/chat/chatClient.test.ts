@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectChatEvent, ProjectChatStreamEvent, TaskPlanStepLog } from "../../../../shared/contracts/project-chat";
+import type { ProjectChatEvent, ProjectChatMessage, ProjectChatStreamEvent, TaskPlanStepLog } from "../../../../shared/contracts/project-chat";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describeReviewStatus } from "./reviewStatus";
 import { fakePage } from "../transport/liveStream.fixture";
 import {
-  ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, fetchPlanStep, compareFinishedTasks, createChatSession, isTaskMerged, keepUnchangedRows, listChatSessions,
+  ChatLineReader, ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, fetchEarlierSession, fetchPlanStep, compareFinishedTasks, createChatSession, isTaskMerged, keepUnchangedRows, listChatSessions,
   openChatPullRequest, resolveChatPullRequestConflicts, setChatSessionDone,
   shipChatPullRequest, startDraftSession, taskFinishedAt, taskProgress, taskReviewState, taskStatus, taskStatusText, taskStatusTone, planStepTone, type ChatSessionSummary, updateDraftSession,
 } from "./chatClient";
@@ -154,7 +154,7 @@ describe("project chat browser session", () => {
     await vi.waitFor(() => expect(session.getState().messages).toEqual([
       snapshot.messages[0], { id: "answer", role: "assistant", text: "🙂 final" },
     ]));
-    expect(fetch).toHaveBeenCalledWith("/chat/project-chat/stream?project=project-a&context=1",
+    expect(fetch).toHaveBeenCalledWith("/chat/project-chat/stream?project=project-a&context=1&images=ref",
       expect.objectContaining({ headers: { Authorization: "Bearer fixture-token", Accept: "application/x-ndjson" } }));
   });
 
@@ -190,6 +190,40 @@ describe("project chat browser session", () => {
     }
   });
 
+  it("accepts an image sent by reference beside one sent whole, and rejects a reference with a part missing", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    const whole = { name: "old.png", mediaType: "image/png", base64: "iVBORw0KGgo=" };
+    const reference = { name: "shot.png", mediaType: "image/png", bytes: 8, id: "a".repeat(64), url: `/project-chat/image?project=project-a&id=${"a".repeat(64)}` };
+    const sent: ProjectChatMessage = { id: "sent", role: "user", text: "", images: [reference, whole] };
+    wire.event({ ...snapshot, messages: [sent] });
+    await vi.waitFor(() => expect(session.getState().messages).toEqual([sent]));
+
+    for (const { url: _url, ...noAddress } of [reference]) {
+      for (const malformed of [noAddress, { ...reference, bytes: "8" }, { ...reference, id: undefined }]) {
+        const bad = stream();
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(bad.body)));
+        const rejecting = open("project-a");
+        bad.bytes(new TextEncoder().encode(JSON.stringify({ ...snapshot, messages: [{ ...sent, images: [malformed] }] }) + "\n"));
+        await vi.waitFor(() => expect(rejecting.getState().connection).toBe("disconnected"));
+      }
+    }
+  });
+
+  it("asks for an earlier session's images by reference", async () => {
+    const reference = { name: "shot.png", mediaType: "image/png", bytes: 8, id: "b".repeat(64), url: `/project-chat/image?project=project-a&earlier=e1&id=${"b".repeat(64)}` };
+    const messages = [{ id: "sent", role: "user", text: "look", images: [reference] }];
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response(JSON.stringify({ ok: true, messages })));
+    vi.stubGlobal("fetch", fetch);
+    expect(await fetchEarlierSession("project-a", MAIN_SESSION, "e1")).toEqual(messages);
+    expect(await fetchEarlierSession("project-a", "tab-2", "e1")).toEqual(messages);
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+      "/project-chat/earlier?project=project-a&id=e1&images=ref",
+      "/project-chat/earlier?project=project-a&session=tab-2&id=e1&images=ref",
+    ]);
+  });
+
   it("preserves valid events before a malformed line in the same read", async () => {
     const wire = stream();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
@@ -221,7 +255,7 @@ describe("project chat browser session", () => {
     old.close();
     expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     expect(a.cancel).toHaveBeenCalledOnce();
-    expect(fetch.mock.calls.map(([url]) => String(url).split("?")[1])).toEqual(["project=a&context=1", "project=b&context=1"]);
+    expect(fetch.mock.calls.map(([url]) => String(url).split("?")[1])).toEqual(["project=a&context=1&images=ref", "project=b&context=1&images=ref"]);
   });
 
   it("posts the exact turn ID and accepts a follow-up as soon as interruption is confirmed", async () => {
@@ -477,6 +511,82 @@ describe("project chat browser session", () => {
       { id: "a1", role: "assistant", model: "claude:opus", text: "Hello" },
       { id: "sw1", role: "notice", status: "model", model: "codex:gpt", text: "Switched to Codex · GPT" },
     ]);
+  });
+});
+
+describe("splitting the stream into lines", () => {
+  /** The reader as it was: everything received so far joined and split again on every chunk. */
+  function rescan() {
+    const decoder = new TextDecoder();
+    let tail = "";
+    return (chunk: Uint8Array | undefined, done: boolean) => {
+      tail += decoder.decode(chunk, { stream: !done });
+      const lines = tail.split("\n");
+      tail = done ? "" : lines.pop()!;
+      return lines;
+    };
+  }
+  const bytes = (text: string) => new TextEncoder().encode(text);
+
+  it("gives each line when its end arrives, however the chunks fall", () => {
+    const reader = new ChatLineReader();
+    expect(reader.read(bytes('{"a":'), false)).toEqual([]);
+    expect(reader.read(bytes("1"), false)).toEqual([]);
+    expect(reader.read(bytes('}\n{"b":2}\n\n{"c"'), false)).toEqual(['{"a":1}', '{"b":2}', ""]);
+    expect(reader.read(bytes(":3}"), false)).toEqual([]);
+    // The end of the stream ends the last line, as it always did.
+    expect(reader.read(undefined, true)).toEqual(['{"c":3}']);
+  });
+
+  it("reports the Bridge's keep-alive, an empty line, in the chunk that carries it", () => {
+    const reader = new ChatLineReader();
+    expect(reader.read(bytes("\n"), false)).toEqual([""]);
+    expect(reader.read(bytes('{"a":1}'), false)).toEqual([]);
+    // A line end that only finishes an event is not a keep-alive.
+    expect(reader.read(bytes("\n"), false)).toEqual(['{"a":1}']);
+    expect(reader.read(bytes("\n\n"), false)).toEqual(["", ""]);
+  });
+
+  it("joins a character split across two chunks", () => {
+    const reader = new ChatLineReader();
+    const line = bytes("say 🙂 done\n");
+    const split = line.indexOf(0xf0) + 2;
+    expect(reader.read(line.slice(0, split), false)).toEqual([]);
+    expect(reader.read(line.slice(split), false)).toEqual(["say 🙂 done"]);
+  });
+
+  it("returns exactly the lines the old reader did, chunk for chunk, for any chunking", () => {
+    let seed = 7;
+    const random = (below: number) => { seed = (seed * 48271) % 2147483647; return seed % below; };
+    const parts = ['{"type":"message","text":"héllo 🙂 wörld"}', "", "x".repeat(5000), "\r", '{"n":1}', "日本語のテキスト", " "];
+    for (let round = 0; round < 60; round++) {
+      let text = "";
+      for (let i = random(12); i >= 0; i--) text += parts[random(parts.length)] + (random(5) ? "\n" : "");
+      const all = bytes(text);
+      const next = new ChatLineReader();
+      const old = rescan();
+      for (let at = 0; at < all.length;) {
+        const size = 1 + random(round % 2 ? 9 : 3000);
+        const chunk = all.slice(at, at + size);
+        at += size;
+        expect(next.read(chunk, false)).toEqual(old(chunk, false));
+      }
+      expect(next.read(undefined, true)).toEqual(old(undefined, true));
+    }
+  });
+
+  it("does not slow down with the length of the line it is still receiving", () => {
+    // One 6 MB line in 16 KB chunks, the shape of a long conversation's snapshot on a phone link. Searching
+    // only the new chunk takes a few milliseconds; rescanning what has arrived took hundreds.
+    const line = bytes(JSON.stringify({ type: "snapshot", pad: "A".repeat(6_000_000) }) + "\n");
+    const reader = new ChatLineReader();
+    const started = performance.now();
+    let lines: string[] = [];
+    for (let at = 0; at < line.length; at += 16384) lines = lines.concat(reader.read(line.subarray(at, at + 16384), false));
+    const spent = performance.now() - started;
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toHaveLength(line.length - 1);
+    expect(spent).toBeLessThan(150);
   });
 });
 
@@ -1151,7 +1261,7 @@ describe("plan step events on a task's stream", () => {
     open("project-a");
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(fetch.mock.calls.map(([url]) => String(url).split("?")[1])).toEqual([
-      "project=project-a&session=task-1&planSteps=1&context=1", "project=project-a&context=1",
+      "project=project-a&session=task-1&planSteps=1&context=1&images=ref", "project=project-a&context=1&images=ref",
     ]);
   });
 
@@ -1266,7 +1376,7 @@ describe("context readings on a session's stream", () => {
     session.connect();
 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    expect(String(fetch.mock.calls[0]![0]).split("?")[1]).toBe("project=project-a&context=1&list=1");
+    expect(String(fetch.mock.calls[0]![0]).split("?")[1]).toBe("project=project-a&context=1&list=1&images=ref");
     wire.event(snapshot);
     await vi.waitFor(() => expect(session.getState().connection).toBe("connected"));
     const stateAfterSnapshot = session.getState();
@@ -1295,7 +1405,7 @@ describe("a task list that is asked for again and again", () => {
     const first = await listChatSessions("project-etag");
     expect(fetch.mock.calls[0]![1]?.headers).not.toHaveProperty("If-None-Match");
     // Not changed: the very same rows, so nothing that holds them re-renders.
-    expect(await listChatSessions("project-etag")).toBe(first);
+    expect(await listChatSessions("project-etag", undefined, { timeoutMs: 15_000 })).toBe(first);
     expect(fetch.mock.calls[1]![1]?.headers).toMatchObject({ "If-None-Match": 'W/"one"' });
     // Changed: the row that reads the same keeps its object, the other is new.
     const changed = await listChatSessions("project-etag");

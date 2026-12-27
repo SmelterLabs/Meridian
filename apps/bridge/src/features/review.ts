@@ -4,6 +4,7 @@ import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-
 import { MAIN_SESSION, ProjectChatError, type ProjectChat } from "../project-chat.js";
 import { fields, limitedString } from "../project-chat/acp.js";
 import { TaskAutomation } from "../project-chat/automation.js";
+import { lazyTranscriptSnapshot } from "../../../../shared/review-transcript.js";
 import { isValidReviewEffort, isValidReviewLane, TaskReviewRunner } from "../project-chat/review.js";
 import { isValidUiVerifyMode, ReviewSettingsStore, validateReviewSettingsInput } from "../review-settings.js";
 import { allowedMethodsFor } from "../routes-table.js";
@@ -133,13 +134,19 @@ export function createReviewFeature(
       if (method === "GET") {
         const key = await assertValidProjectKey(url.searchParams.get("project"));
         const session = assertValidSessionId(url.searchParams.get("session"));
+        // A reader that draws the Review section asks for the short form; anything else gets it whole.
+        const lazyTranscript = url.searchParams.get("transcript") === "lazy";
         if (path === "/project-chat/review") {
           const snapshot = await runner.snapshot(key, session);
-          sendJson(res, 200, { ...snapshot });
+          sendJson(res, 200, { ...(lazyTranscript ? lazyTranscriptSnapshot(snapshot) : snapshot) });
           return true;
         }
         if (path === "/project-chat/review/stream") {
-          await runner.stream(key, session, res);
+          await runner.stream(key, session, res, { lazyTranscript });
+          return true;
+        }
+        if (path === "/project-chat/review/transcript") {
+          sendJson(res, 200, { ...runner.transcript(key, session, url.searchParams.get("review") ?? "") });
           return true;
         }
         throw new ProjectChatError(404, "Not found.");

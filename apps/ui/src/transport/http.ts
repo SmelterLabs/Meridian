@@ -2,6 +2,7 @@ import { resolveMeridianBasePath, meridianPath } from "../appPath";
 import { type Transport, HttpTransportError, TransportUnavailableError } from "./types";
 import { VIEWER_PROTOCOL_VERSION, getViewerId } from "../mc/viewerOwnership";
 import { onPageResume } from "../visibility";
+import { readDeadline } from "./readDeadline";
 
 // ---------------------------------------------------------------------------
 // Config point — the ONE place base URLs are derived.
@@ -296,7 +297,11 @@ function announceSessionExpired(): void {
 interface BridgeRequestOptions {
   readonly fetchImpl?: typeof fetch;
   readonly token?: string | null;
+  /** Give the whole read up after this long, body included. For reads only: see {@link PERIODIC_READ_TIMEOUT_MS}. */
+  readonly timeoutMs?: number;
 }
+
+export { PERIODIC_READ_TIMEOUT_MS, STATUS_READ_TIMEOUT_MS, readDeadline } from "./readDeadline";
 
 function canRefreshFor(url: string): boolean {
   const location = globalThis.location;
@@ -318,6 +323,20 @@ export async function requestBridge(
   init: RequestInit,
   options: BridgeRequestOptions = {},
 ): Promise<Response> {
+  if (options.timeoutMs) {
+    const { timeoutMs, ...rest } = options;
+    const deadline = readDeadline(timeoutMs, init.signal);
+    try {
+      const response = await requestBridge(url, { ...init, signal: deadline.signal }, rest);
+      // The answer is read whole here, so the limit covers its body and nothing is left that could hang.
+      const empty = response.status === 204 || response.status === 205 || response.status === 304;
+      return new Response(empty ? null : await response.arrayBuffer(), {
+        status: response.status, statusText: response.statusText, headers: response.headers,
+      });
+    } finally {
+      deadline.done();
+    }
+  }
   const fetchImpl = options.fetchImpl ?? globalThis.fetch?.bind(globalThis);
   if (!fetchImpl) throw new Error("No fetch implementation available");
   const headers: Record<string, string> = {};
@@ -376,7 +395,7 @@ function unwrapResponse(body: unknown, key?: string): unknown {
   return (body as Record<string, unknown>)[key];
 }
 
-async function errorFromResponse(res: Response): Promise<HttpTransportError> {
+export async function errorFromResponse(res: Response): Promise<HttpTransportError> {
   let body = "";
   try {
     body = await res.text();
