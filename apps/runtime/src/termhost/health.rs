@@ -69,17 +69,6 @@ pub fn single_instance_decision(existing_health: Option<&str>) -> SingleInstance
     }
 }
 
-pub fn single_instance_decision_with_lock(
-    existing_health: Option<&str>,
-    live_locked_pid_other_than_self: bool,
-) -> SingleInstanceDecision {
-    if live_locked_pid_other_than_self {
-        SingleInstanceDecision::RefuseHealthyExisting
-    } else {
-        single_instance_decision(existing_health)
-    }
-}
-
 pub(super) fn locked_daemon_pid_in(data_dir: &Path) -> Option<u32> {
     let raw = std::fs::read_to_string(data_dir.join(LOCK_FILE)).ok()?;
     let pid = parse_lock_pid(&raw)?;
@@ -90,38 +79,55 @@ pub(super) fn parse_lock_pid(raw: &str) -> Option<u32> {
     raw.trim().parse::<u32>().ok().filter(|pid| *pid > 0)
 }
 
+/// Whether `pid` is a running Runtime. Asked of the system directly: this runs on
+/// every start, and starting `tasklist` to ask took about two seconds.
 #[cfg(windows)]
 pub(super) fn is_pid_alive(pid: u32) -> bool {
-    use std::os::windows::process::CommandExt;
-    let filter = format!("PID eq {pid}");
-    let mut cmd = std::process::Command::new("tasklist");
-    cmd.args([
-        "/FI",
-        filter.as_str(),
-        "/FI",
-        "IMAGENAME eq meridian-runtime.exe",
-        "/NH",
-        "/FO",
-        "CSV",
-    ]);
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let output = cmd.output().ok();
-    output
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .is_some_and(|stdout| tasklist_output_contains_pid(&stdout, pid))
+    running_process_image(pid).is_some_and(|image| is_runtime_image(&image))
 }
 
+/// A process ID is reused once its process is gone, so a live process only counts
+/// as a Runtime when its program file is the Runtime's.
 #[cfg(windows)]
-pub(super) fn tasklist_output_contains_pid(output: &str, pid: u32) -> bool {
-    output.lines().any(|line| {
-        let mut fields = line.split("\",\"");
-        let image = fields.next().map(|field| field.trim_start_matches('"'));
-        let line_pid = fields.next();
-        image.is_some_and(|image| image.eq_ignore_ascii_case("meridian-runtime.exe"))
-            && line_pid
-                .and_then(|line_pid| line_pid.parse::<u32>().ok())
-                .is_some_and(|line_pid| line_pid == pid)
-    })
+pub(super) fn is_runtime_image(image: &str) -> bool {
+    Path::new(image)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("meridian-runtime.exe"))
+}
+
+/// The program file of the process with this ID, or `None` when there is no such
+/// process, it has exited, or it cannot be asked.
+#[cfg(windows)]
+pub(super) fn running_process_image(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_core::PWSTR;
+
+    const STILL_ACTIVE: u32 = 259;
+
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    // An exited process stays openable for as long as anyone holds a handle to it.
+    let mut exit_code = 0u32;
+    let running = unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok()
+        && exit_code == STILL_ACTIVE;
+    let mut buffer = vec![0u16; 32768];
+    let mut size = buffer.len() as u32;
+    let named = running
+        && unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut size,
+            )
+        }
+        .is_ok();
+    let _ = unsafe { CloseHandle(handle) };
+    named.then(|| String::from_utf16_lossy(&buffer[..size as usize]))
 }
 
 #[cfg(not(windows))]

@@ -31,7 +31,15 @@ The daemon token is `daemon-token` (64 hex characters) in the roaming app-data f
 
 ### Startup and single instance
 
-`run_blocking` ([`termhost/mod.rs`](../apps/runtime/src/termhost/mod.rs)) marks its standard handles non-inheritable before anything else, so a desktop app it launches cannot hold the log open after the Runtime exits. It refuses to start when the discovery file points at a healthy `meridian-runtime` or the lock file names a live `meridian-runtime.exe` (checked with `tasklist`, so a recycled PID of another program does not count). Both ports are fixed; a busy port is a start failure, not a fallback.
+`run_blocking` ([`termhost/mod.rs`](../apps/runtime/src/termhost/mod.rs)) marks its standard handles non-inheritable before anything else, so a desktop app it launches cannot hold the log open after the Runtime exits. Both ports are fixed; a busy port is a start failure, not a fallback.
+
+Only one Runtime runs, and a start decides that in this order:
+
+1. **The lock file.** When it names a process other than this one that is running and whose program file is `meridian-runtime.exe`, the start is refused at once, whether or not that Runtime answers. The process is asked of the system directly (`running_process_image` in [`termhost/health.rs`](../apps/runtime/src/termhost/health.rs)): an exited process does not count, and neither does a live one that is another program, because a process ID is reused. A missing, empty or unreadable lock file names nobody.
+2. **Binding the ports.** Only one process can hold them, so this is what finally keeps two Runtimes apart. The lock and discovery files are written only after both binds succeed, and nothing deletes them, so every start after the first finds the files of the Runtime before it.
+3. **Naming the holder, only after a bind has failed.** The address in the discovery file is asked for `/health` (one-second timeouts). If a `meridian-runtime` answers, the start ends with "a healthy meridian-runtime instance is already running"; otherwise with the bind error.
+
+The order is the rule: nothing that can wait runs before the binds. A restart always finds the files of a Runtime that is gone, and asking a dead address for its health costs the whole connect timeout, as starting `tasklist` to look up one process cost about two seconds. Done first, those two checks held every restart's terminals back for three seconds to learn what the bind reports in microseconds.
 
 `GET /health` reports `buildSha`, `buildDate` and `dirty` from `MERIDIAN_BUILD_*` at build time ([`build.rs`](../apps/runtime/build.rs), [`termhost/health.rs`](../apps/runtime/src/termhost/health.rs)); an unstamped build says `"unstamped"`.
 
@@ -59,8 +67,19 @@ Frames go out through one tokio broadcast channel of 1,024 frames ([`termhost/fr
 - Live frames are trimmed against the client's cursor: a frame entirely before it is dropped, an overlapping one is cut, and one that starts after it is a **gap**.
 - A gap, a lagged broadcast receiver, or a client `{"kind":"resync","id"}` runs `recover_skipped_output` ([`termhost/replay.rs`](../apps/runtime/src/termhost/replay.rs)): fill from the ring when it still covers the cursor; otherwise send `kind: "resync"`, a cursorless `ESC c` data frame (when the client had shown bytes), and the ring as replay. Bytes and finality always come from one snapshot, so a close and same-id restart between reads cannot pair one generation's bytes with another's exit.
 - `exit` and the truncation notice are delivered once per connection per subscription.
+- Live output is joined before it is sent (`live_frames`, `join_neighbours` in [`termhost/replay.rs`](../apps/runtime/src/termhost/replay.rs)). A program that prints line by line is read a line at a time; sent as read, 1 MB of such output is about 10,000 messages and three times the bytes on the wire. So a connection takes what is waiting in its queue (at most 256 frames) and, while a terminal keeps printing, holds it for 4 ms (`LIVE_HOLD`) or until 16 KiB is waiting. Output after a quiet 32 ms (`LIVE_QUIET`) is sent at once, so a key echo is not delayed; an `exit`, an event, a replay or a notice is never held. Frames of one terminal whose byte ranges touch become one message of at most 64 KiB, also across another terminal's frames in between. Joining keeps each terminal's order and never crosses a generation, an `exit`, an event, a replay frame or a cursorless notice. Held frames are always sent before anything that replays from the ring (a new `sub`, a client `resync`, recovery after a lagged queue): a frame of an older generation ordered after a newer generation's replay would be taken for a restart and move the session back. Output the connection is not subscribed to is neither sent nor counted as the connection being busy (`live_step`).
+- The socket has `TCP_NODELAY` set. Frames and the acks that pace them are small and frequent; with Nagle's algorithm a windowed stream stalls on each one.
 
-**Flow control.** With a subscriber on a session, the reader waits after each chunk until the viewer acknowledges rendering it, for at most 500 ms (`ACK_WAIT_MAX`). Modern acks are `{"kind":"ack","id","end","flowVersion":1,"generation","subscription"}` and are accepted only when `end` advances, does not exceed what was delivered, and the generation and subscription epoch match. The cockpit acks only bytes xterm has finished writing ([`ptyAckLedger.ts`](../apps/ui/src/mc/ptyAckLedger.ts), [`ptyWriteCoalescer.ts`](../apps/ui/src/mc/ptyWriteCoalescer.ts)); synthetic bytes (the reset, loss notices) never earn credit. A session nobody subscribes to is not throttled. When a connection closes, waits for sessions left without subscribers are released.
+**Flow control.** With a subscriber on a session, output is paced by a sliding window. The reader keeps reading until the viewer's acknowledged cursor is more than 64 KiB (`ACK_WINDOW_BYTES`) or 768 chunks (`ACK_WINDOW_FRAMES`) behind what was read, then waits for an ack, for at most 500 ms (`ACK_WAIT_MAX`). Any ack that moves the cursor wakes the reader, which goes on once the cursor is back inside the window. With a subscriber, a read is no larger than the room left in the window, and never smaller than 16 KiB. The rules and their reasons:
+
+- *A window, not one chunk at a time.* Waiting for an ack after every chunk tied a program's output to the viewer's screen refresh: the cockpit writes to xterm once per animation frame, or on a 250 ms timer in a hidden tab, so a program printing a lot ran about ten times slower with a tile open than with none, and far slower in a hidden tab.
+- *The window is the cockpit's 64 KiB write batch* (`DEFAULT_MAX_BATCH_BYTES` in [`ptyWriteCoalescer.ts`](../apps/ui/src/mc/ptyWriteCoalescer.ts)). The reader stops only when more than 64 KiB is unacknowledged, and a viewer holding 64 KiB writes it at once without waiting for a frame or a timer, so a hidden tab keeps acking. A smaller window would put a hidden tab back on its timer; change the two together.
+- *The window is no larger than that.* Everything in the window is already on its way to the viewer. On a link slower than the output, a key typed into another terminal on the same socket is echoed behind it, so the window is the bound on that delay (about 110 KiB on the wire: measured near 0.12 s at 5 Mbit/s and 0.7 s at 1 Mbit/s, while the other terminal keeps printing). Sizing reads to the room left keeps one large read from doubling it.
+- *The window plus one read stays inside the 256 KiB ring* (a compile-time assertion in [`pty/types.rs`](../apps/runtime/src/pty/types.rs)). A viewer that fell behind, or whose queue lagged, is then always filled from the ring with no reset and no lost bytes.
+- *The chunk bound keeps one terminal inside the 1,024-frame broadcast queue* when its reads are tiny. Several terminals printing line by line into one stalled connection can still overrun the queue; that connection is then filled from the ring, which the byte bound keeps lossless.
+- *Backpressure is unchanged at the edge of the window.* A viewer that stops acking stalls the program after about one window; from then on the reader takes one 16 KiB read per `ACK_WAIT_MAX`, and the ring rolls instead of memory growing.
+
+Modern acks are `{"kind":"ack","id","end","flowVersion":1,"generation","subscription"}` and are accepted only when `end` advances, does not exceed what was delivered, and the generation and subscription epoch match. The cockpit acks only bytes xterm has finished writing ([`ptyAckLedger.ts`](../apps/ui/src/mc/ptyAckLedger.ts), [`ptyWriteCoalescer.ts`](../apps/ui/src/mc/ptyWriteCoalescer.ts)); synthetic bytes (the reset, loss notices) never earn credit. A session nobody subscribes to is not throttled. When a connection closes, waits for sessions left without subscribers are released.
 
 **Startup queries without a viewer.** ConPTY blocks the child until its cursor-position query is answered. When no viewer is subscribed, the reader answers `ESC[6n` with `ESC[1;1R` and primary device attributes with `ESC[?1;2c` itself ([`pty/queries.rs`](../apps/runtime/src/pty/queries.rs)). With a viewer, xterm answers. A tile whose claim is still in flight holds such replies (at most 16, each for 15 s) and sends them once it owns the session ([`heldTerminalReplies.ts`](../apps/ui/src/mc/heldTerminalReplies.ts)); typing is never held.
 
@@ -148,10 +167,12 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 
 | Limit | Value | Source |
 |---|---|---|
-| Replay ring per session | 256 KiB (`262_144` bytes) | [`pty/reader.rs`](../apps/runtime/src/pty/reader.rs) |
+| Replay ring per session | 256 KiB (`REPLAY_RING_BYTES`) | [`pty/types.rs`](../apps/runtime/src/pty/types.rs) |
 | xterm scrollback | 2,000 lines | [`mountTerminalTile.ts`](../apps/ui/src/mc/terminal/mountTerminalTile.ts) |
-| Read chunk | 64 KiB | `read_pty_output` |
-| Ack wait per chunk | 500 ms, so a stalled viewer caps one session near 128 KiB/s | `ACK_WAIT_MAX` |
+| Read chunk | 64 KiB; with a viewer, the room left in the window (16 KiB at least) | `read_pty_output` |
+| Flow-control window | 64 KiB or 768 chunks unacknowledged, whichever comes first | `ACK_WINDOW_BYTES`, `ACK_WINDOW_FRAMES` |
+| Ack wait at the edge of the window | 500 ms per 16 KiB read, so a stalled viewer caps one session near 32 KiB/s | `ACK_WAIT_MAX`, `MIN_READ_BYTES` |
+| Live output hold | 4 ms or 16 KiB waiting, whichever comes first, and none after 32 ms of quiet; joined frames of at most 64 KiB | `LIVE_HOLD`, `LIVE_QUIET`, `join_neighbours` |
 | Broadcast channel | 1,024 frames, lag triggers resync | `WebSocketSink::new` |
 | Subscription | 256 ids, 128-byte ids and control fields | [`admission.rs`](../apps/runtime/src/termhost/admission.rs) |
 | HTTP | 64 in flight, 1 MiB body, 64 KiB headers | `admission.rs`, `http.rs` |
@@ -173,7 +194,7 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 
 | Area | Source |
 |---|---|
-| Subscriptions, replay, gaps, resync, acks, truncation, body limits, health, single instance | [`termhost/tests.rs`](../apps/runtime/src/termhost/tests.rs) |
+| Subscriptions, replay, gaps, resync, acks, frame joining, truncation, body limits, health, single instance | [`termhost/tests.rs`](../apps/runtime/src/termhost/tests.rs) |
 | Routes, auth, ownership over HTTP, freeform start | [`fleet_bus/tests.rs`](../apps/runtime/src/fleet_bus/tests.rs) |
 | Spawn, argv, env policy, reservations, factory faults | [`pty/tests/spawn.rs`](../apps/runtime/src/pty/tests/spawn.rs) |
 | Close outcomes, retries, manifest pruning | [`pty/tests/close.rs`](../apps/runtime/src/pty/tests/close.rs) |

@@ -23,6 +23,7 @@ export function createProjectChatFeature(
   servedRepo?: ProjectChatDeps["servedRepo"],
   localTurnGate?: ProjectChatDeps["localTurnGate"],
   localModelCatalog?: ProjectChatDeps["localModelCatalog"],
+  snapshotProcesses?: ProjectChatDeps["snapshotProcesses"],
 ) {
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const chat = new ProjectChat(config.appDataDir, {
@@ -42,6 +43,7 @@ export function createProjectChatFeature(
     quickPlanRunner: options.quickPlanRunner,
     quickPlanAcpSpawn: options.quickPlanAcpSpawn,
     findProcessesInFolder: options.findProcessesInFolder,
+    snapshotProcesses,
     taskHome: config.taskHome,
     log,
     prepare: (projectFolder, taskFolder) => prepareTask({ projectFolder, taskFolder }),

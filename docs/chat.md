@@ -94,16 +94,33 @@ with 409 when `<task home>/<project>` would lie inside any registered project's 
   chat deletes the folder with its transcript (`deleteTranscriptFile`).
 
 In memory, a live conversation holds up to `MAX_MESSAGES` (800) messages and `MAX_HISTORY` (2 MiB of
-text, counted in characters) plus 8 Mi characters of images; idle eviction keeps that longer transcript
-in `evictedTranscripts` (bounded by `MAX_PROJECTS` = 48) so reopening does not truncate to 200.
+text, counted in characters) plus 8 Mi characters of images. When a new message pushes the live
+history over either the message or text ceiling, `trimHistory` cuts it back to `HISTORY_TRIM_TO`
+(three quarters: 600 messages and 1.5 MiB of text) of both ceilings and publishes one full
+`snapshot`, because the stream has no event that drops an older message; the next messages stay
+under both ceilings and go out as small `message` events again instead of sending the whole
+transcript on every update ([trim tests](../apps/bridge/src/project-chat-history-trim.test.ts)).
+When large messages make 1.5 MiB hold fewer than 200 messages, `savedCarry` holds the dropped
+older rows that still fit within `MAX_PERSISTED_MESSAGES` (200) and `MAX_HISTORY` (2 MiB) so the
+saved transcript on disk is unchanged, and completion or async diff updates for a tool row cut out
+of live `messages` are not published to open streams.
+Images past the 8 Mi-character budget are still evicted oldest-first without dropping their
+messages. Idle eviction keeps that live transcript in `evictedTranscripts` (bounded by
+`MAX_PROJECTS` = 48) so reopening does not truncate to 200.
 
 ### 3.2 Review history
 
 * `task-reviews/<reviewFileName(key)>.json`: newest-first array of at most 5 `TaskReviewRun`s,
   16 MiB cap. Over the cap, tool transcripts of older rounds go first, then oldest screenshots, then the
   latest round's tool transcript; verdicts, findings and send-back fields are never dropped.
-* Caches: full histories (LRU 16), latest-run summaries (LRU 512), negative cache of unreadable files
-  keyed by `(mtimeMs, size)`, freshness cache (256).
+* `task-review-summaries.json`: small `(mtimeMs, size)`-validated summary sidecar mirrored atomically
+  from settled per-task review files so cold Bridge starts avoid re-reading every full review history.
+  In-progress runs (`running` / `followUpRunning`) are excluded so restarts always recover from the
+  per-task file; any mismatch, deletion or corruption falls back to reading that per-task file.
+* Caches: full histories (LRU 16); small per-task list caches — latest-run summaries, negative cache
+  of unreadable files keyed by `(mtimeMs, size)`, freshness, lane, comparison and head caches — each
+  bounded at `MAX_PER_TASK_CACHE_ENTRIES` (50,000) so polls past 512 tasks never evict and re-read
+  every file. Cold starts warm summaries asynchronously (`warmSummaries`) before building session rows.
 * A corrupt file is renamed to `<name>.corrupt-<ms>` before the first new write. An I/O read failure
   skips that write. A later save can use the cached run instead of rereading the file; do not rely on the cache for recovery.
 * On load, a run left `running` becomes `failed` ("Interrupted by Bridge restart.") or, when it already
@@ -455,7 +472,7 @@ request conflicted shows the conflict notice again.
 Called with the merged PR record (from Ship & Merge, a chat-driven merge seen at turn end, Merge PR, or
 the sweeper). Stops the task's preview (reason `merge`), then writes `pr.state = merged` with `mergedAt` and `mergeCommitSha` (falling back to the fast-forwarded
 HEAD SHA when available), then `closeSession(..., { landing: true })`
-(§8.3). After Git releases the copy and branch, cleanup attempts remote branch deletion. Landing
+(§8.3). After Git releases the copy and branch, cleanup starts remote branch deletion in the background (`deleteRemoteBranchSoon`, tracked for `dispose()`). Landing
 also tries a clean base-branch fast-forward and calls `onLanded` when the project HEAD moves
 (`pullProjectFolder`, shared with Undo ship). The one exception is the checkout this Bridge is served from:
 it is left on the running commit and the updater is asked to check, so the merge arrives as
@@ -571,7 +588,7 @@ Live tasks, in order:
 2. Close the driver and wait for every child this chat ever spawned (`exits`), up to 20 s, else 409.
 3. Checks (`check`), repeated before every removal retry:
    * folder missing and task home missing → 409 (drive away is not "nothing to lose");
-   * process probe (`findProcessesInFolder`, 10 s, fail-closed on `unknown`), overridable on manual
+   * process probe (`findProcessesInFolder`, 10 s, fail-closed on `unknown`, asking the Runtime's native `GET /host/processes` first on Windows and falling back to PowerShell `Win32_Process`), overridable on manual
      close with `ignoreProcesses: true` (409 carries `processCheckBlocked: true`);
    * `checkSessionClose`: tracked or untracked changes always refuse; ignored entries refuse unless they
      are seeded files with their recorded SHA-256, folders of only such files, paths behind a still-linked
@@ -588,7 +605,7 @@ Live tasks, in order:
 6. `settleClosedFolder` asks git what is left: `worktree` → task restored (`closing` removed);
    `unknown` → mark stays, next read retries; `gone` → `forgetTask` (prune only if still registered,
    `branch -D`, verify, remove empty sibling folders not held by a task).
-7. Landing keeps the row (read-only); a normal close deletes the remote branch, the row, the transcript
+7. Once Git releases the worktree and local branch, starts `deleteRemoteBranch` in the background (`deleteRemoteBranchSoon`, tracked in `operations` so `dispose()` awaits it, logging any failure). Landing keeps the row (read-only); a normal close deletes the row, the transcript
    and the review file.
 
 ### 8.4 Settling interrupted state

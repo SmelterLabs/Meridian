@@ -1,9 +1,11 @@
 use super::*;
 use std::sync::Mutex;
-use super::health::{health_body_with, parse_lock_pid, tasklist_output_contains_pid};
+use super::health::{health_body_with, is_pid_alive, locked_daemon_pid_in, parse_lock_pid};
+#[cfg(windows)]
+use super::health::{is_runtime_image, running_process_image};
 use super::admission::{MAX_IN_FLIGHT_REQUESTS, InFlightGuard};
 use super::http::{Route, ROUTE_MAX_BODY_BYTES};
-use super::replay::{truncation_notice_frame, session_backlog_frame, STREAM_RESET};
+use super::replay::{truncation_notice_frame, session_backlog_frame, join_neighbours, live_frames, live_step, resync_after_lag, LiveStep, LIVE_QUIET, STREAM_RESET};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -56,15 +58,13 @@ fn single_instance_refuses_when_existing_health_is_termhost() {
 }
 
 #[test]
-fn duplicate_refusal_decision_refuses_live_locked_pid_other_than_self() {
-    let decision = single_instance_decision_with_lock(None, true);
-    assert_eq!(decision, SingleInstanceDecision::RefuseHealthyExisting);
-}
-
-#[test]
-fn duplicate_refusal_decision_still_allows_no_health_and_no_live_lock() {
-    let decision = single_instance_decision_with_lock(None, false);
-    assert_eq!(decision, SingleInstanceDecision::Start);
+fn single_instance_starts_when_nothing_or_something_else_answers() {
+    assert_eq!(single_instance_decision(None), SingleInstanceDecision::Start);
+    assert_eq!(single_instance_decision(Some("not json")), SingleInstanceDecision::Start);
+    assert_eq!(
+        single_instance_decision(Some(r#"{"service":"something-else"}"#)),
+        SingleInstanceDecision::Start
+    );
 }
 
 #[test]
@@ -74,22 +74,87 @@ fn parse_lock_pid_accepts_trimmed_positive_pid() {
     assert_eq!(parse_lock_pid("not-a-pid"), None);
 }
 
-#[cfg(windows)]
+/// A lock file in a folder of its own, read the way a starting Runtime reads it.
+fn locked_pid_for(name: &str, lock: Option<&str>) -> Option<u32> {
+    let dir = std::env::temp_dir().join(format!("meridian-lock-test-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("lock test folder");
+    if let Some(lock) = lock {
+        std::fs::write(dir.join(LOCK_FILE), lock).expect("lock file written");
+    }
+    let pid = locked_daemon_pid_in(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    pid
+}
+
+/// A process that has exited. The handle is still held, which keeps the ID from being reused.
+fn exited_child() -> std::process::Child {
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "exit"]);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = std::process::Command::new("true");
+    let mut child = command.spawn().expect("child starts");
+    child.wait().expect("child exits");
+    child
+}
+
 #[test]
-fn tasklist_pid_parser_requires_pid_csv_field() {
-    let output = concat!(
-        "\"notepad.exe\",\"1234\",\"Console\",\"1\",\"10,000 K\"\r\n",
-        "\"meridian-runtime.exe\",\"1234\",\"Console\",\"1\",\"10,000 K\"\r\n"
-    );
-    assert!(tasklist_output_contains_pid(output, 1234));
-    assert!(!tasklist_output_contains_pid(output, 234));
+fn missing_or_corrupt_lock_file_names_no_runtime() {
+    assert_eq!(locked_pid_for("missing", None), None);
+    assert_eq!(locked_pid_for("empty", Some("")), None);
+    assert_eq!(locked_pid_for("corrupt", Some("not-a-pid\0")), None);
+    assert_eq!(locked_pid_for("zero", Some("0")), None);
+}
+
+#[test]
+fn lock_file_naming_an_exited_process_names_no_runtime() {
+    let mut child = exited_child();
+    assert!(!is_pid_alive(child.id()));
+    assert_eq!(locked_pid_for("exited", Some(&child.id().to_string())), None);
+    let _ = child.wait();
 }
 
 #[cfg(windows)]
 #[test]
-fn tasklist_pid_parser_rejects_recycled_pid_with_wrong_image_name() {
-    let output = "\"notepad.exe\",\"1234\",\"Console\",\"1\",\"10,000 K\"\r\n";
-    assert!(!tasklist_output_contains_pid(output, 1234));
+fn running_process_is_found_with_its_program_file() {
+    let image = running_process_image(std::process::id()).expect("this process is running");
+    let own = std::env::current_exe().expect("own program file");
+    assert_eq!(
+        Path::new(&image).file_name().map(|name| name.to_ascii_lowercase()),
+        own.file_name().map(|name| name.to_ascii_lowercase())
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn exited_process_is_not_running_even_while_its_handle_is_held() {
+    let mut child = exited_child();
+    assert_eq!(running_process_image(child.id()), None);
+    let _ = child.wait();
+}
+
+/// A recycled process ID: the lock names a live process, but it is another program.
+#[cfg(windows)]
+#[test]
+fn lock_file_naming_a_live_process_that_is_another_program_names_no_runtime() {
+    let own = std::process::id();
+    assert!(running_process_image(own).is_some());
+    assert!(!is_pid_alive(own));
+    assert_eq!(locked_pid_for("recycled", Some(&own.to_string())), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn only_the_runtime_program_file_counts_as_a_runtime() {
+    assert!(is_runtime_image(r"C:\Program Files\Meridian\meridian-runtime.exe"));
+    assert!(is_runtime_image(r"D:\apps\MERIDIAN-RUNTIME.EXE"));
+    assert!(!is_runtime_image(r"C:\Windows\System32\notepad.exe"));
+    assert!(!is_runtime_image(r"C:\tools\not-meridian-runtime.exe"));
+    assert!(!is_runtime_image(r"C:\tools\meridian-runtime.exe.bak"));
+    assert!(!is_runtime_image(""));
 }
 
 #[test]
@@ -1070,6 +1135,9 @@ fn the_real_routes_answer_through_the_server() {
     let service = http_service(0, "fixture".into(), "127.0.0.1:8850".into(), PtySupervisor::default(), sink);
     let port = spawn_http(service.route);
     assert_eq!(ask(port, &format!("GET /pty/list_sessions HTTP/1.1\r\n{ALLOWED}\r\n")).unwrap().0, 200);
+    assert_eq!(ask(port, "GET /host/processes HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap().0, 401);
+    #[cfg(windows)]
+    assert_eq!(ask(port, &format!("GET /host/processes HTTP/1.1\r\n{ALLOWED}\r\n")).unwrap().0, 200);
     assert_eq!(ask(port, &format!("GET /nothing-here HTTP/1.1\r\n{ALLOWED}\r\n")).unwrap().0, 400);
     // Refused for its body before any program is started.
     let mut stream = connect(port);
@@ -1411,8 +1479,10 @@ fn regression_watchdog_timeout_delayed_ack_does_not_release_subsequent_read() {
 
     // Delayed ACK 3 arrives (prior high-water was 0, but 3 < emitted 6).
     let released = sup.ack_modern("tile-wd", Some(&gen_str), 3);
-    assert!(!released, "delayed ACK for timed-out read must not release current waiting read");
-    assert!(rx.try_recv().is_err(), "ack_tx must not be signaled on delayed ACK");
+    assert!(!released, "delayed ACK for timed-out read does not cover the current read");
+    // It still moved the cursor, so the reader is woken to check it against its window.
+    // The reader goes on only if the cursor reached its target (see the reader tests).
+    assert!(rx.try_recv().is_ok(), "an ack that advances the cursor wakes the reader");
 
     // Delayed ACK 2 arrives (backward relative to highest_acked = 3)
     let backward = sup.ack_modern("tile-wd", Some(&gen_str), 2);
@@ -1664,4 +1734,212 @@ fn regression_selected_legacy_lag_recovers_tail_without_future_output() {
         frames.iter().any(|f| f.id == "later" && f.kind == "data"),
         "selected legacy lag recovery returned no final tail: {frames:?}"
     );
+}
+
+fn live_frame(id: &str, generation: &str, bytes: &[u8], end: u64) -> TermFrame {
+    let mut frame = TermFrame::data_at(id, base64::engine::general_purpose::STANDARD.encode(bytes), end);
+    frame.generation = Some(generation.to_string());
+    frame
+}
+
+fn frame_bytes(frame: &TermFrame) -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD.decode(&frame.b64).unwrap()
+}
+
+#[test]
+fn neighbouring_small_frames_are_joined_in_order() {
+    let mut sub = ClientSubscription::new();
+    sub.apply_sub(["tile".to_string()]);
+    // A multi-byte character split across two reads must come out whole.
+    let euro = "€".as_bytes();
+    let joined = join_neighbours(
+        vec![
+            live_frame("tile", "g1", b"ab", 2),
+            live_frame("tile", "g1", &euro[..1], 3),
+            live_frame("tile", "g1", &euro[1..], 5),
+            live_frame("tile", "g1", b"z", 6),
+        ],
+        &sub,
+    );
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].end, Some(6));
+    assert_eq!(joined[0].generation.as_deref(), Some("g1"));
+    assert_eq!(frame_bytes(&joined[0]), "ab€z".as_bytes());
+}
+
+#[test]
+fn joining_never_crosses_a_generation_an_exit_a_notice_or_a_replay() {
+    let mut sub = ClientSubscription::new();
+    sub.apply_sub(["tile".to_string(), "other".to_string()]);
+    let notice = truncation_notice_frame("tile");
+    let replay = live_frame("tile", "g2", b"R", 2).into_replay();
+    let batch = vec![
+        live_frame("tile", "g1", b"a", 1),
+        live_frame("tile", "g1", b"b", 2),
+        // Another terminal's output in between does not end this terminal's run.
+        live_frame("other", "g9", b"x", 1),
+        live_frame("tile", "g1", b"c", 3),
+        notice.clone(),
+        live_frame("tile", "g1", b"d", 4),
+        TermFrame::exit("tile"),
+        live_frame("tile", "g2", b"e", 1),
+        replay.clone(),
+        live_frame("tile", "g2", b"f", 3),
+        // Not contiguous with the frame before it: a hole is left for `order_frame` to find.
+        live_frame("tile", "g2", b"h", 9),
+        // A new generation with no exit seen in between.
+        live_frame("tile", "g3", b"i", 10),
+    ];
+    let out = join_neighbours(batch, &sub);
+    let shape: Vec<(String, String, Vec<u8>, Option<u64>)> =
+        out.iter().map(|f| (f.kind.clone(), f.id.clone(), frame_bytes(f), f.end)).collect();
+    let row = |kind: &str, id: &str, bytes: &[u8], end: Option<u64>| (kind.to_string(), id.to_string(), bytes.to_vec(), end);
+    assert_eq!(
+        shape,
+        vec![
+            row("data", "tile", b"abc", Some(3)),
+            row("data", "other", b"x", Some(1)),
+            row("data", "tile", &frame_bytes(&notice), None),
+            row("data", "tile", b"d", Some(4)),
+            row("exit", "tile", b"", None),
+            row("data", "tile", b"e", Some(1)),
+            row("data", "tile", b"R", Some(2)),
+            row("data", "tile", b"f", Some(3)),
+            row("data", "tile", b"h", Some(9)),
+            row("data", "tile", b"i", Some(10)),
+        ]
+    );
+    assert_eq!(out[6], replay, "a replay frame is passed through untouched");
+    assert_eq!(out[9].generation.as_deref(), Some("g3"));
+}
+
+#[test]
+fn two_terminals_printing_at_once_are_each_joined() {
+    let mut sub = ClientSubscription::new();
+    sub.apply_sub(["a".to_string(), "b".to_string()]);
+    let batch = (1..=6u64)
+        .flat_map(|n| [live_frame("a", "g1", b"A", n), live_frame("b", "g2", b"B", n)])
+        .collect();
+    let out = join_neighbours(batch, &sub);
+    assert_eq!(out.len(), 2);
+    assert_eq!((out[0].id.as_str(), frame_bytes(&out[0]), out[0].end), ("a", b"AAAAAA".to_vec(), Some(6)));
+    assert_eq!((out[1].id.as_str(), frame_bytes(&out[1]), out[1].end), ("b", b"BBBBBB".to_vec(), Some(6)));
+}
+
+#[test]
+fn only_a_little_live_output_is_held_back() {
+    use super::replay::holdable;
+    let small = live_frame("tile", "g1", b"line\r\n", 6);
+    assert!(holdable(std::slice::from_ref(&small)));
+    assert!(!holdable(&[small.clone(), TermFrame::exit("tile")]), "an exit is sent at once");
+    assert!(!holdable(&[small.clone(), truncation_notice_frame("tile")]), "a notice is sent at once");
+    assert!(!holdable(&[small.clone().into_replay()]), "a replay is sent at once");
+    assert!(!holdable(&[live_frame("tile", "g1", &vec![b'x'; 16 * 1024], 16 * 1024)]), "a large chunk is sent at once");
+}
+
+#[test]
+fn joining_skips_terminals_the_connection_did_not_subscribe_to() {
+    let mut sub = ClientSubscription::new();
+    sub.apply_sub(["tile".to_string()]);
+    let out = join_neighbours(
+        vec![
+            live_frame("tile", "g1", b"a", 1),
+            live_frame("elsewhere", "g7", b"zzz", 3),
+            live_frame("tile", "g1", b"b", 2),
+        ],
+        &sub,
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(frame_bytes(&out[0]), b"ab");
+}
+
+#[test]
+fn a_joined_frame_is_no_larger_than_one_read() {
+    let mut sub = ClientSubscription::new();
+    sub.apply_sub(["tile".to_string()]);
+    let chunk = vec![b'x'; 40_000];
+    let out = join_neighbours(
+        vec![
+            live_frame("tile", "g1", &chunk, 40_000),
+            live_frame("tile", "g1", &chunk, 80_000),
+            live_frame("tile", "g1", b"tail", 80_004),
+        ],
+        &sub,
+    );
+    assert_eq!(out.iter().map(|f| frame_bytes(f).len()).collect::<Vec<_>>(), vec![40_000, 40_004]);
+    assert_eq!(out[1].end, Some(80_004));
+}
+
+#[test]
+fn joined_frames_pass_ordering_and_can_be_acked() {
+    let mut sub = ClientSubscription::new();
+    sub.set_flow_version(Some(1));
+    sub.apply_sub(["tile".to_string()]);
+    let epoch = sub.session_subscription_epoch("tile").unwrap().to_string();
+    let joined = join_neighbours(
+        vec![live_frame("tile", "g1", b"abc", 3), live_frame("tile", "g1", b"def", 6)],
+        &sub,
+    );
+    let sent = sub.ordered_frame(&joined[0]).expect("the joined frame continues the stream");
+    assert_eq!(frame_bytes(&sent), b"abcdef");
+    assert_eq!(sent.end, Some(6));
+    assert!(sub.validate_and_advance_ack("tile", Some(6), Some(1), Some("g1"), Some(&epoch)));
+}
+
+#[test]
+fn output_the_connection_does_not_take_neither_sends_nor_holds() {
+    let small = live_frame("tile", "g1", b"k", 1);
+    let quiet = LIVE_QUIET;
+    let busy = Duration::from_millis(1);
+    // Another terminal's output left nothing held: no send, no hold timer, and the quiet clock is untouched.
+    assert_eq!(live_step(&[], false, busy), LiveStep::Skip);
+    assert_eq!(live_step(&[], false, quiet), LiveStep::Skip);
+    // A key echo after a quiet moment goes at once; the same frame in a busy stream waits to be joined.
+    assert_eq!(live_step(std::slice::from_ref(&small), false, quiet), LiveStep::Send);
+    assert_eq!(live_step(std::slice::from_ref(&small), false, busy), LiveStep::Hold);
+    assert_eq!(live_step(&[small, TermFrame::exit("tile")], false, busy), LiveStep::Send);
+    // A lagged queue is recovered at once, held frames or not.
+    assert_eq!(live_step(&[], true, busy), LiveStep::Send);
+}
+
+/// A connection at byte 3 of generation g1, holding the next g1 frame.
+fn sub_holding_an_old_generation() -> (ClientSubscription, String, TermFrame) {
+    let mut sub = ClientSubscription::new();
+    sub.set_flow_version(Some(1));
+    sub.apply_sub(["tile".to_string()]);
+    let epoch = sub.session_subscription_epoch("tile").unwrap().to_string();
+    assert!(sub.ordered_frame(&live_frame("tile", "g1", b"abc", 3)).is_some());
+    (sub, epoch, live_frame("tile", "g1", b"d", 4))
+}
+
+/// What a replay of the respawned session does to the subscription (see `recover_skipped_output`).
+fn replay_new_generation(sub: &mut ClientSubscription) {
+    sub.reset_session_dedup("tile", Some("g2"));
+    sub.mark_replayed(&live_frame("tile", "g2", b"xy", 2).into_replay());
+}
+
+#[test]
+fn held_output_of_an_older_generation_is_sent_before_the_newer_one_is_replayed() {
+    let sup = PtySupervisor::default();
+    let (mut sub, epoch, held) = sub_holding_an_old_generation();
+    // The connection loop sends what it holds before a lag recovery, a resync or a new subscription replays.
+    let sent = live_frames(&sup, &mut sub, vec![held], false);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((frame_bytes(&sent[0]), sent[0].generation.as_deref()), (b"d".to_vec(), Some("g1")));
+    replay_new_generation(&mut sub);
+    assert_eq!(sub.session_generation("tile"), Some("g2"));
+    assert_eq!(sub.replay_cursor("tile"), 2);
+    assert!(sub.validate_and_advance_ack("tile", Some(2), Some(1), Some("g2"), Some(&epoch)));
+}
+
+#[test]
+fn an_old_generation_frame_after_the_replay_would_undo_it() {
+    // Why the order above matters: the same frame fed after the replay is taken for a new
+    // generation, which moves the session back to g1 and refuses the viewer's g2 acks.
+    let sup = PtySupervisor::default();
+    let (mut sub, epoch, held) = sub_holding_an_old_generation();
+    replay_new_generation(&mut sub);
+    let _ = live_frames(&sup, &mut sub, vec![held], false);
+    assert_eq!(sub.session_generation("tile"), Some("g1"));
+    assert!(!sub.validate_and_advance_ack("tile", Some(2), Some(1), Some("g2"), Some(&epoch)));
 }
