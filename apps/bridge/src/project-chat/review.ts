@@ -37,6 +37,7 @@ import {
   type ReviewerRecommendation,
 } from "../../../../shared/review-recommendation.js";
 import type { AccountId } from "../account-types.js";
+import { accountFailureOfError, classifyAccountReply, isAccountFailureText, type AccountFailure } from "./account-failure.js";
 import { isTaskMerged, ProjectChatError } from "../project-chat.js";
 import {
   DEFAULT_UI_VERIFY_MODE,
@@ -1779,8 +1780,11 @@ export function buildReviewFollowUpPrompt(opts: ReviewFollowUpPromptOptions): st
   return sections.join("\n");
 }
 
+/** Failures that are not an account's, and that another model may not have: a busy or unreachable
+ *  provider, a CLI that would not start or went away, a model that is not offered. An account's own
+ *  failures are recognised by the shared classifier (`account-failure.ts`). */
 const FALLBACK_ERROR_PATTERN =
-  /quota|rate.?limit|usage.?limit|limit reached|too many requests|\b429\b|insufficient.?balance|billing|resource package|out of credits|credit limit|exhausted|overloaded|\b529\b|\b503\b|enoent|failed to start|could not start|could not spawn|spawn .* (?:enoent|eacces|eperm)|connection closed|closed its connection|process exited|exited with code|was stopped by|could not be started|cli .* refused|unauthorized|\b401\b|\b403\b|sign.?in required|authentication (?:failed|required|error)|not logged in|model.*not.*(found|available|supported)/i;
+  /quota|rate.?limit|too many requests|\b429\b|resource package|overloaded|\b529\b|\b503\b|enoent|failed to start|could not start|could not spawn|spawn .* (?:enoent|eacces|eperm)|connection closed|closed its connection|process exited|exited with code|was stopped by|could not be started|cli .* refused|model.*not.*(found|available|supported)/i;
 
 const NO_ANSWER = "The review gave no answer: ";
 
@@ -1793,11 +1797,12 @@ function noAnswerError(refused: readonly string[]): string {
     : "the reviewer ended its turn without writing anything."}`;
 }
 
-/** Returns true when a review failure message indicates a provider quota, rate limit, or CLI startup refusal,
- *  or a reviewer that gave no answer: another model may give one. */
+/** Returns true when another model may succeed where this review failed: no account was left for the
+ *  reviewer's model (the same model is tried on each available account first), the provider or its CLI
+ *  could not be reached or started, or the reviewer gave no answer. */
 export function isFallbackEligibleReviewError(error: string | null | undefined): boolean {
   if (!error || !error.trim()) return false;
-  return error.startsWith(NO_ANSWER) || FALLBACK_ERROR_PATTERN.test(error);
+  return error.startsWith(NO_ANSWER) || isAccountFailureText(error) || FALLBACK_ERROR_PATTERN.test(error);
 }
 
 /** Formats a completed `TaskReviewRun` as a clean GitHub PR Markdown comment. */
@@ -2087,11 +2092,19 @@ export interface TaskReviewRunnerDeps {
   readonly getAvailableModels: () => Promise<ProjectChatModel[]>;
   /** False when the person wants this tool to ask first (Settings → Permissions). */
   readonly autoApproves?: ((provider: ChatProvider) => boolean) | undefined;
+  /** `account` names the account a reviewer was just moved to; absent, the one selected for all of Meridian. */
   readonly resolveAccountEnv: (
     provider: ChatProvider,
     cwd: string,
-    projectKey: string,
+    account?: AccountId,
   ) => Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }>;
+  /** An account could not serve the reviewer: records it and names the next available account, if any.
+   *  Null (or absent) when the provider's account is not Meridian's to change. */
+  readonly accountRollover?: ((
+    provider: ChatProvider, accountId: AccountId | undefined, failure: AccountFailure, tried: Set<AccountId>,
+  ) => Promise<{ next: AccountId | null; notice: string } | null>) | undefined;
+  /** A reviewer's request succeeded on this account, begun at `since`. */
+  readonly accountServed?: ((accountId: AccountId | undefined, since: number) => Promise<void>) | undefined;
   readonly spawnCli?: ChatSpawnFn | undefined;
   readonly git?: GitRunner | undefined;
   readonly gh?: GitRunner | undefined;
@@ -2116,7 +2129,7 @@ export interface TaskReviewRunnerDeps {
 
 interface ActiveReview {
   readonly run: TaskReviewRun;
-  readonly replies: Map<string, { id: string; raw: string }>;
+  readonly replies: Map<string, { id: string; raw: string; synthetic?: boolean | undefined }>;
   readonly tools: Map<string, ProjectChatMessage>;
   /** When each tool row was first seen, for the duration its row records. */
   readonly toolStarts: WeakMap<ProjectChatMessage, number>;
@@ -4086,7 +4099,7 @@ export class TaskReviewRunner {
     const { run } = active;
     return {
       onUsage: (counts) => recordTokenUsage(this.dataDir, key.split("\u0000")[0]!, run.model, counts, this.deps.log),
-      onMessageDelta: (replyKey, chunk, mode) => {
+      onMessageDelta: (replyKey, chunk, mode, deltaOpts) => {
         if (this.active.get(key) !== active) return;
         const bounded = chunk.slice(0, MAX_MESSAGE_CHARS);
         let reply = active.replies.get(replyKey);
@@ -4108,6 +4121,7 @@ export class TaskReviewRunner {
           reply = { id: randomUUID(), raw: "" };
           active.replies.set(replyKey, reply);
         }
+        if (deltaOpts?.synthetic) reply.synthetic = true;
         const previous = run.messages.find((m) => m.id === reply.id);
         reply.raw = (mode === "replace" ? bounded : reply.raw + bounded).slice(0, MAX_MESSAGE_CHARS);
         const text = reply.raw;
@@ -4237,6 +4251,63 @@ export class TaskReviewRunner {
    * review has left, to finish with what it has. Answers with how that turn ended, or null when nothing was
    * asked. Silence after it stays silence: it is never read as a verdict.
    */
+  /**
+   * Runs one reviewer request on the account in use and, when that account cannot serve it (its usage
+   * limit, its payment, its login), again on the next available account with the same model. A reviewer
+   * changes no files, so nothing of the failed attempt is kept: its rows are dropped, one notice says which
+   * account stopped and which took over, and the request is asked afresh. Each account is asked at most
+   * once. When none is left the error names each account and why, and only then is another model offered.
+   */
+  private async onAvailableAccount<T extends "finished" | "interrupted" | "cut-short">(
+    active: ActiveReview, key: string, provider: ChatProvider, cwd: string,
+    attempt: (account: { env: NodeJS.ProcessEnv; accountId: AccountId | undefined }) => Promise<T>,
+  ): Promise<T> {
+    const { run } = active;
+    const tried = new Set<AccountId>();
+    let moved: AccountId | undefined;
+    for (;;) {
+      const account = await this.deps.resolveAccountEnv(provider, cwd, moved);
+      const kept = run.messages.length;
+      const began = Date.now();
+      let failure: AccountFailure | null = null;
+      let thrown: unknown;
+      let outcome: T | undefined;
+      try {
+        outcome = await attempt(account);
+      } catch (error) {
+        if (active.canceling || active.timedOut || this.disposed) throw error;
+        failure = accountFailureOfError(error);
+        if (!failure) throw error;
+        thrown = error;
+      }
+      if (outcome === "finished") {
+        // Some CLIs end the turn cleanly and say the account's failure as the reply.
+        failure = classifyAccountReply(
+          [...active.replies.values()]
+            .filter(({ raw }) => raw.trim())
+            .map(({ raw, synthetic }) => ({ text: raw, synthetic })),
+          { requireSynthetic: provider === "claude" },
+        );
+      }
+      if (!failure) {
+        if (outcome !== "interrupted") await this.deps.accountServed?.(account.accountId, began).catch(() => {});
+        return outcome as T;
+      }
+      const rolled = await this.deps.accountRollover?.(provider, account.accountId, failure, tried) ?? null;
+      if (!rolled) throw thrown ?? new ChatBackendError(failure.said);
+      if (!rolled.next) throw new ChatBackendError(rolled.notice);
+      await this.closeActiveReviewDrivers(active, false);
+      if (active.canceling || this.disposed) return "interrupted" as T;
+      run.messages.length = kept;
+      active.replies.clear();
+      active.tools.clear();
+      active.refused.length = 0;
+      run.messages.push({ id: randomUUID(), role: "notice", text: rolled.notice });
+      this.publish(key, { type: "status", reviewId: run.id, status: run.status, run });
+      moved = rolled.next;
+    }
+  }
+
   private async askOnceAfterRefusal(
     active: ActiveReview,
     driver: ChatDriver,
@@ -4283,9 +4354,6 @@ export class TaskReviewRunner {
       if (ctx.shouldVerifyUi) {
         screenshotDir = await mkdtemp(join(tmpdir(), "meridian-review-"));
       }
-      const { env: accountEnv, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
-      const env = { ...accountEnv, ...TRUE_HISTORY_ENV };
-      run.cliAccountId = accountId ?? null;
       if (active.canceling || this.disposed) {
         finalStatus = "canceled";
         return;
@@ -4319,21 +4387,6 @@ export class TaskReviewRunner {
       if (tamperWarnings.length > 0) run.tamperWarnings = tamperWarnings;
 
       const readOnly = !ctx.shouldVerifyUi;
-      driver = await this.startReviewDriver(active, key, run, ctx, {
-        provider: ctx.provider,
-        cwd: ctx.task.folder,
-        env,
-        modelId: ctx.modelId,
-        readOnly,
-      }, readOnly);
-      active.driver = driver;
-
-      if (active.canceling || this.disposed) {
-        driver.close();
-        finalStatus = "canceled";
-        return;
-      }
-
       const repoReviewRules = await readRepoReviewRules(ctx.task.folder, ctx.baseRef, git);
 
       const prompt = buildReviewPrompt({
@@ -4357,7 +4410,25 @@ export class TaskReviewRunner {
 
       const reviewTimeoutMs = resolveReviewTimeoutMs(this.deps.reviewTimeoutMs);
       const reviewStartedAtMs = Date.now();
-      const firstOutcome = await this.sendWithTimeout(active, driver, prompt, reviewTimeoutMs);
+      // The same model reviews on the next available account before another model is offered.
+      const firstOutcome = await this.onAvailableAccount(active, key, ctx.provider, ctx.task.folder, async (account) => {
+        run.cliAccountId = account.accountId ?? null;
+        const started = await this.startReviewDriver(active, key, run, ctx, {
+          provider: ctx.provider,
+          cwd: ctx.task.folder,
+          env: { ...account.env, ...TRUE_HISTORY_ENV },
+          modelId: ctx.modelId,
+          readOnly,
+        }, readOnly);
+        active.driver = started;
+        if (active.canceling || this.disposed) return "interrupted";
+        return this.sendWithTimeout(active, started, prompt, reviewTimeoutMs - (Date.now() - reviewStartedAtMs));
+      });
+      driver = active.driver;
+      if (!driver || firstOutcome === "interrupted") {
+        finalStatus = "canceled";
+        return;
+      }
       const askedAgain = await this.askOnceAfterRefusal(active, driver, firstOutcome, ctx.shouldVerifyUi, reviewTimeoutMs - (Date.now() - reviewStartedAtMs));
       const outcome = askedAgain ?? firstOutcome;
       if (active.canceling || this.disposed || outcome === "interrupted") {
@@ -4555,9 +4626,10 @@ export class TaskReviewRunner {
     };
 
     let attemptedResume = false;
-    const runAttempt = async (resumeId: string | undefined): Promise<"finished" | "interrupted" | "cut-short"> => {
-      const { env: accountEnv, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
-      const env = { ...accountEnv, ...TRUE_HISTORY_ENV };
+    type ReviewAccount = { env: NodeJS.ProcessEnv; accountId: AccountId | undefined };
+    const runAttempt = async (resumeId: string | undefined, account: ReviewAccount): Promise<"finished" | "interrupted" | "cut-short"> => {
+      const { accountId } = account;
+      const env = { ...account.env, ...TRUE_HISTORY_ENV };
       if (active.canceling || this.disposed) return "interrupted";
       // An absent field is a legacy run with unknown ownership. Only an explicit
       // null records an unbound launch. Fresh sessions get the stored review context.
@@ -4597,30 +4669,28 @@ export class TaskReviewRunner {
     };
 
     try {
-      const initialResumeId = run.cliSessionId ?? undefined;
-      let outcome: "finished" | "interrupted" | "cut-short";
-      try {
-        outcome = await runAttempt(initialResumeId);
-      } catch (err) {
-        const msg = err instanceof ChatBackendError && err.said
-          ? err.said
-          : err instanceof Error
-            ? err.message
-            : String(err);
-        const canRetryFresh = Boolean(
-          attemptedResume &&
-          !(err instanceof ClaudeReviewOptionsError) &&
-          !active.canceling &&
-          !active.timedOut &&
-          !this.disposed &&
-          active.replies.size === 0 &&
-          !/quota|rate.?limit|usage.?limit|\b429\b|insufficient.?balance|credit|billing/i.test(msg),
-        );
-        if (!canRetryFresh) throw err;
-        await closeActiveDriver();
-        run.cliSessionId = null;
-        outcome = await runAttempt(undefined);
-      }
+      // The reviewer answers on the next available account, with the same model, when its own cannot serve
+      // it: a session on another account is a new one and gets the stored review (see `runAttempt`).
+      const outcome = await this.onAvailableAccount(active, key, ctx.provider, ctx.task.folder, async (account) => {
+        try {
+          return await runAttempt(run.cliSessionId ?? undefined, account);
+        } catch (err) {
+          const canRetryFresh = Boolean(
+            attemptedResume &&
+            !(err instanceof ClaudeReviewOptionsError) &&
+            !active.canceling &&
+            !active.timedOut &&
+            !this.disposed &&
+            active.replies.size === 0 &&
+            // An account that cannot serve the request cannot serve a new session either.
+            !accountFailureOfError(err),
+          );
+          if (!canRetryFresh) throw err;
+          await closeActiveDriver();
+          run.cliSessionId = null;
+          return runAttempt(undefined, account);
+        }
+      });
 
       interrupted = outcome === "interrupted";
       if (outcome === "cut-short") run.error = "The reviewer stopped before finishing the answer.";

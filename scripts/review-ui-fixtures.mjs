@@ -136,7 +136,10 @@ const AUTOMATION_ALL = { ...AUTOMATION_OFF, autoReview: "on", autoSendFindings: 
 /** What a write in a capture run changed: the install's values, the project's overrides, and each task's
  *  overrides and pause. Put back by `resetAutomation` before every state that reads it. */
 const automationState = { global: { ...AUTOMATION_OFF }, project: {}, tasks: {}, paused: {} };
+/** Whether the Accounts page is shown with a primary whose payment was refused. Off except in its own state. */
+const accountsState = { refused: false };
 export function resetAutomation() {
+  accountsState.refused = false;
   Object.assign(automationState, { global: { ...AUTOMATION_OFF }, project: {}, tasks: {}, paused: {} });
 }
 /** A task's settings as the Bridge resolves them: its own, then the project's, then the install's. */
@@ -1101,13 +1104,22 @@ export function answerRequest(method, url, postData) {
     }
     case "/accounts": {
       const policies = ["claude", "codex"].map(provider => ({
-        provider, primary: provider + "_personal", automaticFallback: false, fallbackOrder: [],
+        provider, primary: provider + "_personal",
+        ...(accountsState.refused && provider === "claude"
+          ? { automaticFallback: true, fallbackOrder: ["claude_work"] } : { automaticFallback: false, fallbackOrder: [] }),
       }));
+      const accounts = policies.map(({ provider, primary }) => ({
+        id: primary, provider, label: "Personal", state: "ready", checkedAt: null, resetAt: null, identityVerified: true,
+      }));
+      if (accountsState.refused) {
+        // The primary's payment was refused on a real request; work has moved to the fallback.
+        Object.assign(accounts[0], { state: "payment_required", checkedAt: "2026-12-07T09:00:00.000Z" });
+        accounts.push({ id: "claude_work", provider: "claude", label: "Work", state: "ready", checkedAt: "2026-12-07T09:00:00.000Z", resetAt: null, identityVerified: true });
+      }
       return { body: {
         policy: { schemaVersion: 1, revision: 1, enabled: true, policies },
-        accounts: policies.map(({ provider, primary }) => ({
-          id: primary, provider, label: "Personal", state: "ready", checkedAt: null, resetAt: null, identityVerified: true,
-        })),
+        accounts,
+        ...(accountsState.refused ? { launchAccounts: { claude: "claude_work", codex: "codex_personal" } } : {}),
       } };
     }
     case "/pty/list_sessions": return { body: [] };
@@ -2982,6 +2994,72 @@ export const SHOTS = [
       for (let i = 0; i < 40 && (await status()) !== "Saved"; i++) await new Promise((done) => setTimeout(done, 50));
       if ((await status()) !== "Saved") throw new Error(`After saving, the project settings say "${await status()}".`);
       if (automationState.project.autoMerge !== "off") throw new Error("The project's override did not reach the Bridge.");
+    },
+  },
+  {
+    // A project has no account of its own: its settings offer no Accounts category, and say where the one choice is made.
+    file: "38-settings-project-no-accounts.png",
+    async prepare(page) {
+      resetAutomation();
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='projects']");
+      await page.evaluate(`[...document.querySelectorAll(".settings-project-row")].find((el) => el.textContent.includes("Orchard")).querySelector("button, [role='button']")?.click() ?? [...document.querySelectorAll(".settings-project-row")].find((el) => el.textContent.includes("Orchard")).click()`);
+      await page.waitFor(".project-defaults .pd-nav");
+      const categories = await page.evaluate(`[...document.querySelectorAll(".pd-nav button")].map((el) => el.textContent).join(" | ")`);
+      if (categories !== "Review | Automation | Models | Workspace") throw new Error(`A project's settings offer "${categories}".`);
+      await page.evaluate(`[...document.querySelectorAll(".pd-nav button")].find((el) => el.textContent === "Models").click()`);
+      await page.waitFor(".project-defaults .pd-launch");
+      const said = await page.evaluate(`document.querySelector(".project-defaults").textContent`);
+      if (!said.includes("Every project runs on the account chosen in Settings → Accounts.")) throw new Error("The Models category does not say where the account is chosen.");
+    },
+  },
+  {
+    // An account a request was refused on says so, shows which account is in use now and why, lists the
+    // rollover order, warns when a provider has no fallback, and says work moves on by itself.
+    file: "39-settings-accounts-payment-problem.png",
+    async prepare(page) {
+      resetAutomation();
+      accountsState.refused = true;
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='accounts']");
+      await page.waitFor("[data-testid='account-row-claude_work']");
+      const inUseClaude = await page.evaluate(`document.querySelector("[data-testid='provider-in-use-claude']").textContent`);
+      if (inUseClaude !== "Personal: payment refused. Using Work.") throw new Error(`Claude in-use reads "${inUseClaude}".`);
+      const orderClaude = await page.evaluate(`document.querySelector("[data-testid='provider-rollover-claude']").textContent`);
+      if (orderClaude !== "Rollover order: Personal → Work") throw new Error(`Claude rollover reads "${orderClaude}".`);
+      const orderCodex = await page.evaluate(`document.querySelector("[data-testid='provider-rollover-codex']").textContent`);
+      if (orderCodex !== "Automatic rollover: off (no fallback chosen).") throw new Error(`Codex rollover reads "${orderCodex}".`);
+      const row = await page.evaluate(`document.querySelector("[data-testid='account-row-claude_personal']").textContent`);
+      if (!row.includes("Payment refused")) throw new Error(`The refused account's row reads "${row}".`);
+      if (row.includes("Verified")) throw new Error(`The refused account's row still says Verified: "${row}".`);
+      const said = await page.evaluate(`document.querySelector(".account-settings-body").textContent`);
+      if (!said.includes("moves to the next available fallback in order by itself and carries on")) {
+        throw new Error("The Accounts page does not say work moves on by itself.");
+      }
+      const overflow = await page.evaluate(`(() => { const el = document.querySelector(".account-settings-body"); return el.scrollWidth - el.clientWidth; })()`);
+      if (overflow > 2) throw new Error(`Accounts body overflows horizontally by ${overflow}px.`);
+    },
+  },
+  {
+    // The same Accounts screen on a phone: in-use status, rollover order and rows fit without horizontal overflow.
+    file: "39b-phone-settings-accounts.png",
+    ...PHONE,
+    async prepare(page) {
+      resetAutomation();
+      accountsState.refused = true;
+      await page.waitFor(".phone-pane-bar");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings" || el.getAttribute("aria-label") === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='accounts']");
+      await page.waitFor("[data-testid='account-row-claude_work']");
+      const inUseClaude = await page.evaluate(`document.querySelector("[data-testid='provider-in-use-claude']").textContent`);
+      if (inUseClaude !== "Personal: payment refused. Using Work.") throw new Error(`Phone Claude in-use reads "${inUseClaude}".`);
+      const overflow = await page.evaluate(`(() => { const el = document.querySelector(".account-settings-body"); return el.scrollWidth - el.clientWidth; })()`);
+      if (overflow > 2) throw new Error(`Phone Accounts body overflows horizontally by ${overflow}px.`);
     },
   },
   {

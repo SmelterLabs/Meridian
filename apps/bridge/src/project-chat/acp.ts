@@ -10,7 +10,9 @@ export type RpcId = number | string;
 
 /** A refusal from the CLI itself (an RPC error). `said` is the CLI's own sentence, e.g. a quota message. */
 export class ChatBackendError extends Error {
-  constructor(readonly said: string) {
+  /** `detail`: what the CLI said about the failure beside its sentence (an HTTP status, an error code),
+   *  which `account-failure.ts` reads before the words. */
+  constructor(readonly said: string, readonly detail?: { status?: number | undefined; code?: string | undefined; type?: string | undefined }) {
     super("Chat backend rejected the request.");
   }
 }

@@ -14,6 +14,7 @@ import {
   refreshAccountIdentities,
   resolveAccountProbeCommand,
   signInAccount,
+  verifyAccount,
 } from "./account-enrollment.js";
 
 const temporaryDirectories: string[] = [];
@@ -141,7 +142,7 @@ describe("refreshAccountIdentities", () => {
 
     expect(probe).toHaveBeenCalledOnce();
     expect(manager.updateAccountHealth).toHaveBeenCalledWith("claude_personal", {
-      state: "ready", identityVerified: true, checkedAt: "2026-09-08T12:10:00.000Z",
+      state: "ready", identityVerified: true, checkedAt: "2026-09-08T12:10:00.000Z", resetAt: null, heldUntil: null,
     });
   });
 
@@ -241,7 +242,7 @@ describe("refreshAccountIdentities", () => {
     expect(bindings.rediscover).toHaveBeenCalledOnce();
     expect(probe).toHaveBeenCalledWith(expect.objectContaining({ accountId: "codex_work_1", home: "C:\\safe-work1-home" }));
     expect(writes).toEqual([
-      { id: "codex_work_1", state: "ready", identityVerified: true, checkedAt: "2026-09-08T12:10:00.000Z" },
+      { id: "codex_work_1", state: "ready", identityVerified: true, checkedAt: "2026-09-08T12:10:00.000Z", resetAt: null, heldUntil: null },
     ]);
   });
 
@@ -261,8 +262,8 @@ describe("refreshAccountIdentities", () => {
 
     expect(probe).toHaveBeenCalledOnce();
     expect(writes).toEqual([
-      { id: "claude_personal", state: "ready", identityVerified: true, checkedAt: "2026-09-08T12:10:00.000Z" },
-      { id: "codex_personal", state: "login_required", identityVerified: false, checkedAt: "2026-09-08T12:10:00.000Z" },
+      { id: "claude_personal", state: "ready", identityVerified: true, checkedAt: "2026-09-08T12:10:00.000Z", resetAt: null, heldUntil: null },
+      { id: "codex_personal", state: "login_required", identityVerified: false, checkedAt: "2026-09-08T12:10:00.000Z", resetAt: null, heldUntil: null },
     ]);
     expect(JSON.stringify(writes)).not.toMatch(/token|sk-|eyJ|never-written/i);
   });
@@ -321,4 +322,57 @@ it("distinguishes install from local authentication without exposing provider da
   const configured = await singleLoginStatuses(env, () => true);
   expect(configured.every((row) => row.authentication === "configured")).toBe(true);
   expect(JSON.stringify(configured)).not.toContain("private");
+});
+
+describe("an account a real request was refused on", () => {
+  const NOW = new Date("2026-09-08T12:10:00.000Z");
+  const refused = {
+    id: "claude_personal", provider: "claude", label: "Personal", state: "payment_required", identityVerified: true,
+    checkedAt: "2026-09-08T12:00:00.000Z", resetAt: null, heldUntil: "2026-09-08T18:00:00.000Z",
+  } as const;
+  const services = (probeResult: { state: string; identityVerified: boolean }, account: Record<string, unknown> = refused) => {
+    const manager = {
+      getAccounts: vi.fn().mockResolvedValue([account]),
+      updateAccountHealth: vi.fn().mockResolvedValue({}),
+    } as unknown as AccountManager;
+    const bindings = { resolve: vi.fn(() => "C:\\safe-claude-home"), allowlistedRoots: () => ["C:\\"] };
+    const probe = vi.fn().mockResolvedValue(probeResult);
+    return { manager, bindings, probe, env: {}, now: NOW };
+  };
+
+  it("stays out after a sign-in check passes: being signed in says nothing about the payment", async () => {
+    const deps = services({ state: "ready", identityVerified: true });
+    // The background refresh does not even ask while the hold runs.
+    await refreshAccountIdentities({ ...deps, accountIds: ["claude_personal"], staleAfterMs: 5 * 60_000 });
+    expect(deps.probe).not.toHaveBeenCalled();
+    expect(deps.manager.updateAccountHealth).not.toHaveBeenCalled();
+    // A check that does run, and passes, leaves the refusal where it is.
+    await verifyAccount(deps, refused);
+    expect(deps.probe).toHaveBeenCalledOnce();
+    expect(deps.manager.updateAccountHealth).not.toHaveBeenCalled();
+  });
+
+  it("is still recorded as signed out when the check finds that", async () => {
+    const deps = services({ state: "login_required", identityVerified: false });
+    await verifyAccount(deps, refused);
+    expect(deps.manager.updateAccountHealth).toHaveBeenCalledWith("claude_personal", { state: "login_required", identityVerified: false });
+  });
+
+  it("is tried again when the person presses Verify", async () => {
+    const deps = services({ state: "ready", identityVerified: true });
+    await verifyAccount(deps, refused, { force: true });
+    expect(deps.manager.updateAccountHealth).toHaveBeenCalledWith("claude_personal", {
+      state: "ready", identityVerified: true, checkedAt: NOW.toISOString(), resetAt: null, heldUntil: null,
+    });
+  });
+
+  it("is checked again once the retry interval has passed, with no model request spent", async () => {
+    const lapsed = { ...refused, heldUntil: "2026-09-08T12:05:00.000Z" };
+    const deps = services({ state: "ready", identityVerified: true }, lapsed);
+    await refreshAccountIdentities({ ...deps, accountIds: ["claude_personal"], staleAfterMs: 5 * 60_000 });
+    expect(deps.probe).toHaveBeenCalledOnce();
+    expect(deps.manager.updateAccountHealth).toHaveBeenCalledWith("claude_personal", {
+      state: "ready", identityVerified: true, checkedAt: NOW.toISOString(), resetAt: null, heldUntil: null,
+    });
+  });
 });

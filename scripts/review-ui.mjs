@@ -307,12 +307,12 @@ async function openPage(port, appOrigin) {
     const { requestId, request, resourceType } = event;
     const url = new URL(request.url);
     const own = url.origin === appOrigin;
-    // A page on this computer asks the Bridge at its own address for CLI updates and new models, not the
+    // A page on this computer asks the Bridge at its own address for CLI updates, new models and accounts, not the
     // page's. Those requests are answered from the fixtures too, as the Bridge would answer another origin;
     // no other request to that address is, and none of them leaves the browser.
-    const bridgeData = BRIDGE_ORIGINS.has(url.origin) && (/^\/(?:cli-updates|models\/new)(?:\/|$)/.test(url.pathname) ||
+    const bridgeData = BRIDGE_ORIGINS.has(url.origin) && (/^\/(?:cli-updates|models\/new|accounts)(?:\/|$)/.test(url.pathname) ||
       // The Settings sections ask the Bridge the same way; they get an answer only in a state about them.
-      (settingsSceneOn() && /^\/(?:accounts|github\/status|diagnostics|app-update\/status|models\/inventory)(?:\/|$)/.test(url.pathname)));
+      (settingsSceneOn() && /^\/(?:github\/status|diagnostics|app-update\/status|models\/inventory)(?:\/|$)/.test(url.pathname)));
     const cors = bridgeData ? [
       { name: "Access-Control-Allow-Origin", value: appOrigin },
       { name: "Access-Control-Allow-Credentials", value: "true" },

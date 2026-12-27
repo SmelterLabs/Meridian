@@ -49,7 +49,7 @@ export function createAccounts(
         }
         return await verifyAccount({
           manager: options.accountManager, bindings, env: process.env, now: new Date(),
-        }, account);
+        }, account, { force: true });
       } finally {
         cliUpdatesManager.decrementInFlightStarts();
       }

@@ -59,6 +59,7 @@ export interface SingleLoginStatus {
 export type AccountState =
   | "ready"
   | "exhausted"
+  | "payment_required"
   | "login_required"
   | "temporary_failure"
   | "unknown"
@@ -85,4 +86,5 @@ export interface PublicAccount {
   checkedAt: string | null;
   resetAt: string | null;
   identityVerified: boolean;
+  heldUntil?: string | null;
 }

@@ -16,6 +16,8 @@ export type AccountChange =
 export type AccountState =
   | "ready"
   | "exhausted"
+  /** The provider refused the account itself: its subscription ended or a payment did not go through. */
+  | "payment_required"
   | "login_required"
   | "temporary_failure"
   | "unknown"
@@ -41,13 +43,50 @@ export interface PublicAccount extends AccountEntry {
   checkedAt: string | null;
   resetAt: string | null;
   identityVerified: boolean;
+  heldUntil?: string | null;
 }
 
 export interface AccountHealthRecord {
   readonly state: AccountState;
   readonly checkedAt: string | null;
+  /** When the provider said the account can be used again; null when it did not say. */
   readonly resetAt: string | null;
   readonly identityVerified: boolean;
+  /**
+   * Set when a real request failed on the account (usage limit, refused payment, expired login): until
+   * this time nothing uses the account automatically and no sign-in check changes its state. A sign-in
+   * check only proves the login, so alone it must not put a refused account back in use. The hold ends
+   * when a real request succeeds, when the person presses Verify or makes the account primary again, or
+   * when this time passes (the provider's reset time, else a retry interval).
+   */
+  readonly heldUntil?: string | null;
+}
+
+/** States a real request leaves behind. Each is held until `heldUntil`, then tried again. */
+export function isHeldState(state: AccountState): boolean {
+  return state === "exhausted" || state === "payment_required" || state === "login_required";
+}
+
+/** Whether a failed request's hold on an account is still running. */
+export function accountHeld(account: { heldUntil?: string | null }, now: number): boolean {
+  const until = account.heldUntil ? Date.parse(account.heldUntil) : Number.NaN;
+  return Number.isFinite(until) && now < until;
+}
+
+/**
+ * Whether work may be started on an account without a person choosing it: its login is verified, and it is
+ * ready, or its usage limit or payment refusal was held until a time that has now passed. The second case
+ * needs no write and no check: the next real request is the check, and it marks the account again if the
+ * provider still refuses.
+ */
+export function accountAvailable(
+  account: { state: AccountState; identityVerified: boolean; heldUntil?: string | null } | undefined, now: number,
+): boolean {
+  if (!account?.identityVerified) return false;
+  if (account.state === "ready") return true;
+  if (account.state !== "exhausted" && account.state !== "payment_required") return false;
+  const until = account.heldUntil ? Date.parse(account.heldUntil) : Number.NaN;
+  return Number.isFinite(until) && now >= until;
 }
 
 /**
@@ -133,6 +172,7 @@ export function isAccountState(state: string): state is AccountState {
   return (
     state === "ready" ||
     state === "exhausted" ||
+    state === "payment_required" ||
     state === "login_required" ||
     state === "temporary_failure" ||
     state === "unknown" ||

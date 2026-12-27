@@ -5,6 +5,7 @@ import type { ChatSessionSummary } from "../chat/chatClient";
 import { TestNode, findAll, findOne, findOptional, installTestDom } from "../chat/testDom";
 import type { AccountOption } from "./accountChoice";
 import { readFastMode } from "./fastMode";
+import { publishLaunchRoster, resetLaunchRosterForTesting } from "./launchRoster";
 import {
   NewTerminalDialog,
   TERMINAL_PROGRAMS,
@@ -225,14 +226,31 @@ describe("NewTerminalDialog", () => {
   });
 
   it.each(Object.keys(SHELL_LABELS) as Array<keyof typeof SHELL_LABELS>)("launches Shell as %s without CLI options", async terminalShell => {
-    await mount(undefined, { accounts: { claude: "claude_work" }, terminalShell });
-    expect(field("terminal-account").value).toBe("claude_work");
+    await mount(undefined, { terminalShell });
     expect(optionLabels("terminal-program")).toContain(terminalShell === "cmd" ? "Shell" : "Shell · " + SHELL_LABELS[terminalShell]);
     choose("terminal-program", "cmd");
     click(openButton());
     expect(opened[0]).toEqual({
       harness: terminalShell, folder: PROJECT.folder, model: "", opts: { fast: false, terminalKind: "freeform" },
     });
+  });
+
+  it("preselects the account chosen for all of Meridian, ignoring an account an earlier version saved for the project", async () => {
+    publishLaunchRoster({
+      profiles: PROFILES, accounts: ACCOUNTS,
+      accountPolicy: { policies: [{ provider: "claude", primary: "claude_work", fallbackOrder: [], automaticFallback: false }] },
+    });
+    try {
+      const saved = { accounts: { claude: "claude_personal" } } as Project["project_settings"];
+      await mount(undefined, saved);
+      expect(field("terminal-account").value).toBe("claude_work");
+      // A pick in the dialog is for this terminal only, and still wins.
+      choose("terminal-account", "claude_personal");
+      click(openButton());
+      expect(opened[0]?.opts.accountId).toBe("claude_personal");
+    } finally {
+      resetLaunchRosterForTesting();
+    }
   });
 
   it("never forwards an arbitrary program from the project registry", async () => {
