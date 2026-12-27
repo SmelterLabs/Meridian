@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 // WS proxy path — MUST match `WS_PATH` in src/transport/http.ts. A Node config
 // can't cheaply import the browser transport module, so the literal is duplicated.
 const WS_PATH = "/termhost-ws";
+// The live-stream WebSocket: MUST match `LIVE_STREAM_WS_PATH` in src/transport/liveStreamSocket.ts.
+const LIVE_STREAM_WS_PATH = "/live-ws";
 
 // HTTP prefixes the Bridge serves (natively or proxied to the runtime). In dev
 // the vite server forwards them to the Bridge so the SPA is same-origin either
@@ -47,6 +49,7 @@ export function devProxy(origin: string = BRIDGE_ORIGIN): Record<string, unknown
     proxy[prefix] = { target: origin, changeOrigin: true };
   }
   proxy[WS_PATH] = { target: origin, ws: true, changeOrigin: true };
+  proxy[LIVE_STREAM_WS_PATH] = { target: origin, ws: true, changeOrigin: true };
   return proxy;
 }
 

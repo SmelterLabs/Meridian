@@ -10,6 +10,7 @@ import * as reviewTransport from "../transport/review";
 import * as visualProofTransport from "../transport/visualProof";
 import * as chatClient from "./chatClient";
 import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer } from "./DetailsRail";
+import { phoneNextStep } from "./phoneNextStep";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
 import { compareRoundFindings, summaryFromSnapshot } from "./TaskReviewPanel";
 import { findAll, findOne, installTestDom, type TestNode } from "./testDom";
@@ -152,6 +153,7 @@ async function mountRail(opts: {
   onPlanUpdated?: (updated: chatClient.ChatSessionSummary) => void;
   onShip?: () => Promise<void>;
   onRevertCompleted?: (result: ProjectChatPrRevertResponse) => void;
+  runRecommendedRef?: { current: (() => boolean) | null };
 }) {
   let status = opts.status ?? makeStatus();
   let snapshot = opts.snapshot ?? makeSnapshot(null);
@@ -188,6 +190,7 @@ async function mountRail(opts: {
       signalKey={`signal-${signal}`}
       onInsertComposerText={opts.onInsertComposerText ?? (() => {})}
       onRevertCompleted={opts.onRevertCompleted}
+      runRecommendedRef={opts.runRecommendedRef}
       onClose={() => {}}
     />
   );
@@ -1338,5 +1341,163 @@ describe("findings that were sent and not worked on", () => {
     await press(byTestId(container, "pr-ship-btn"));
     expect(dialog()).toBeUndefined();
     expect(shipped).toBe(1);
+  });
+});
+
+describe("an approved task whose pull request checks failed", () => {
+  const url = "https://example.test/o/r/pull/18";
+  const open: ProjectChatPullRequest = { number: 18, url, state: "open", base: "main", mergeableHead: HEAD };
+  const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["semgrep", "unit tests"] } };
+  const STOP = "Checks failed on pull request #18: semgrep, unit tests.";
+  const automation = {
+    values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off" },
+    sources: { autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", holdUiChanges: "global", holdDeepLane: "global" },
+  };
+  const stoppedTask = (pr: ProjectChatPullRequest) => makeTask({
+    pr, latestReview: summaryOf({ headSha: HEAD }), automation, automationPaused: { reason: STOP, at: "2026-12-08T10:20:00Z", by: "automation" },
+  } as Partial<chatClient.ChatSessionSummary>);
+  const approved = () => makeSnapshot(makeRun());
+  const highlighted = () => findAll(container, (n) => n.getAttribute("data-recommended") === "true").map((n) => [n.tagName, n.getAttribute("data-testid"), n.textContent]);
+  const optional = (id: string) => findAll(container, (n) => n.getAttribute("data-testid") === id)[0];
+  const alerts = () => findAll(container, (n) => n.getAttribute("role") === "alert").map((n) => n.textContent);
+  const press = async (node: TestNode) => {
+    await act(async () => click(node));
+    await flush();
+  };
+  const CHECKS_LINE = "Recommended: View failed checks. Checks failed on pull request #18: semgrep, unit tests. Open the pull request to see why. Merge once they pass: ask the task for a fix, or run them again on GitHub.";
+
+  it("names the failed checks, points at them on the pull request, and does not recommend the merge", async () => {
+    await mountRail({ task: stoppedTask(failed), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved() });
+    expect(byTestId(container, "task-automation-line").textContent).toBe(`Stopped: ${STOP}`);
+    expect(lines().map((n) => n.textContent)).toEqual([CHECKS_LINE]);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+    // The one highlighted control is the link to the checks, on the pull request.
+    expect(highlighted()).toEqual([["A", "pr-checks-link", "View failed checks"]]);
+    expect(byTestId(container, "pr-checks-link").getAttribute("href")).toBe(`${url}/checks`);
+    // Merging is still the person's to press, and resuming automation is still theirs to ask for.
+    const merge = byTestId(container, "pr-merge-btn");
+    expect([merge.disabled, merge.getAttribute("class"), merge.getAttribute("data-recommended")]).toEqual([false, "project-chat-pill-btn", null]);
+    expect(byTestId(container, "task-automation-resume").disabled).toBe(false);
+    // Nothing on the screen speaks of a conflict.
+    expect(container.textContent).not.toMatch(/conflict/i);
+    expect(optional("task-automation-since")).toBeUndefined();
+  });
+
+  it("on a phone, the bar above the message box names the same step and opens the checks in one tap", () => {
+    const facts = (action: "inspect_checks" | "ship_merge", label: string) => ({
+      sessionKey: "proj\u0000sess-1", recommendation: { action, label, blocked: false }, section: "pr" as const,
+      button: { present: true, disabled: false }, busy: null, resolving: false,
+    });
+    const row = makeTask({ pr: failed, latestReview: summaryOf({ headSha: HEAD }) });
+    expect(phoneNextStep({ row, details: facts("inspect_checks", "View failed checks") }))
+      .toMatchObject({ kind: "action", label: "View failed checks", words: "PR #18 · checks failed", section: "pr", disabled: false });
+    // Stopped by automation: the row's words are the stop, and the step is still the checks.
+    expect(phoneNextStep({ row: stoppedTask(failed), details: facts("inspect_checks", "View failed checks") }))
+      .toMatchObject({ kind: "action", label: "View failed checks", words: `Automation stopped: ${STOP.replace(/\.$/, "")}` });
+    // Before Details has read the task, the bar leads to the Pull Request section, not to a merge.
+    expect(phoneNextStep({ row })).toMatchObject({ kind: "details", label: "Open Details", section: "pr" });
+  });
+
+  it("lets the phone's bar press the link, as it presses any recommended button", async () => {
+    const runRecommendedRef: { current: (() => boolean) | null } = { current: null };
+    await mountRail({ task: stoppedTask(failed), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved(), runRecommendedRef });
+    let opened = 0;
+    byTestId(container, "pr-checks-link").addEventListener("click", () => { opened += 1; });
+    expect(runRecommendedRef.current?.()).toBe(true);
+    expect(opened).toBe(1);
+  });
+
+  it("says so in the task's row as well", () => {
+    const row = makeTask({ pr: failed, latestReview: summaryOf({ headSha: HEAD }) });
+    expect(chatClient.taskStatus(row)).toMatchObject({ kind: "pr", label: "PR #18 · checks failed" });
+    expect(chatClient.taskStatus({ ...row, pr: open })).toMatchObject({ kind: "pr", label: "PR #18 · approved" });
+  });
+
+  it("drops an old conflict message once GitHub says the pull request is mergeable, and not before", async () => {
+    const conflicted: ProjectChatPullRequest = { number: 18, url, state: "open", base: "main", conflicted: true, mergeError: "The pull request has merge conflicts with main." };
+    const OLD = "Pull request #18 has merge conflicts. Use Resolve conflicts to fix them.";
+    // The Bridge marks the pull request before it answers the press, so the next read already has the conflict.
+    let current = makeStatus({ headSha: HEAD, pr: open });
+    const rail = await mountRail({
+      task: makeTask({ pr: open }), status: current, snapshot: approved(),
+      onShip: async () => {
+        current = makeStatus({ headSha: HEAD, pr: conflicted, conflictingFiles: ["src/cart.ts"] });
+        throw new Error(OLD);
+      },
+    });
+    vi.mocked(chatClient.fetchChatStatus).mockImplementation(async () => current);
+    expect(lines()[0]!.textContent).toContain("Recommended: Merge PR.");
+    // The merge finds a conflict: the answer to the press is shown, and so is the conflict itself.
+    await press(byTestId(container, "pr-merge-btn"));
+    await rail.show({ task: makeTask({ pr: conflicted }) });
+    expect(alerts()).toContain(OLD);
+    expect(lines()[0]!.textContent).toContain("Recommended: Resolve conflicts.");
+    expect(highlighted()).toEqual([["BUTTON", "pr-resolve-btn", "Resolve conflicts"]]);
+    // Read again with nothing changed (GitHub still working out whether it can merge leaves the mark as it is): it stays.
+    await rail.show({ task: makeTask({ pr: conflicted }) });
+    expect(alerts()).toContain(OLD);
+    // Resolved and pushed; the checks of the new commit then fail. The old instruction is gone.
+    current = makeStatus({ headSha: HEAD, pr: failed });
+    await rail.show({ task: stoppedTask(failed) });
+    expect(alerts()).toEqual([]);
+    expect(container.textContent).not.toMatch(/conflict/i);
+    expect(lines().map((n) => n.textContent)).toEqual([CHECKS_LINE]);
+    expect(highlighted()).toEqual([["A", "pr-checks-link", "View failed checks"]]);
+  });
+
+  it("keeps a real conflict ahead of the checks", async () => {
+    const both: ProjectChatPullRequest = { ...failed, conflicted: true, mergeError: "The pull request has merge conflicts with main." };
+    delete both.mergeableHead;
+    await mountRail({ task: stoppedTask(both), status: makeStatus({ headSha: HEAD, pr: both, conflictingFiles: ["src/cart.ts"] }), snapshot: approved() });
+    expect(lines()[0]!.textContent).toBe("Recommended: Resolve conflicts. This task's changes clash with main, and it cannot merge until that is sorted out.");
+    expect(highlighted()).toEqual([["BUTTON", "pr-resolve-btn", "Resolve conflicts"]]);
+    expect(alerts().join(" ")).toContain("Pull request #18 has merge conflicts with main.");
+    expect(optional("pr-checks-link")).toBeUndefined();
+  });
+
+  it("advises the checks over a merge GitHub refused, and still shows the refusal", async () => {
+    const refused: ProjectChatPullRequest = { ...failed, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." };
+    await mountRail({ task: makeTask({ pr: refused }), status: makeStatus({ headSha: HEAD, pr: refused }), snapshot: approved() });
+    expect(alerts()).toEqual(["Merge failed · Pull request #18 is not mergeable: the base branch policy prohibits the merge."]);
+    expect(lines().map((n) => n.textContent)).toEqual([CHECKS_LINE]);
+    // A refusal with no failed check known is answered as before: no advice over it.
+    const { checks: _checks, ...plain } = refused;
+    await mountRail({ task: makeTask({ pr: plain }), status: makeStatus({ headSha: HEAD, pr: plain }), snapshot: approved() });
+    expect(lines()).toHaveLength(0);
+    expect(byTestId(container, "pr-merge-btn").getAttribute("class")).toBe("project-chat-pill-btn");
+  });
+
+  it("recommends the merge again once the checks pass, and says the stop's reason is in the past", async () => {
+    const passed: ProjectChatPullRequest = { ...open, checks: { state: "passed", headSha: HEAD, failed: [] } };
+    const rail = await mountRail({ task: stoppedTask(failed), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved() });
+    expect(highlighted()).toEqual([["A", "pr-checks-link", "View failed checks"]]);
+    // Run again and still going: nothing is known to have failed, and nothing is called passed.
+    const pending: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
+    await rail.show({ task: stoppedTask(pending), status: makeStatus({ headSha: HEAD, pr: pending }) });
+    expect(byTestId(container, "task-automation-since").textContent).toBe("Those checks are running again. Resume automation to let it go on when they pass.");
+    await rail.show({ task: stoppedTask(passed), status: makeStatus({ headSha: HEAD, pr: passed }) });
+    expect(lines()[0]!.textContent).toContain("Recommended: Merge PR.");
+    expect(highlighted()).toEqual([["BUTTON", "pr-merge-btn", "Merge PR"]]);
+    expect(optional("pr-checks-link")).toBeUndefined();
+    // Automation stays stopped until it is resumed: the reason is kept, with what has happened since.
+    expect(byTestId(container, "task-automation-line").textContent).toBe(`Stopped: ${STOP}`);
+    expect(byTestId(container, "task-automation-since").textContent).toBe("Those checks have passed since. Resume automation to let it go on, or merge it yourself.");
+    expect(byTestId(container, "task-automation-resume").textContent).toBe("Resume automation");
+  });
+
+  it("takes checks that were not read, or are of another commit, as unknown: neither failed nor passed", async () => {
+    const elsewhere: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: "0000000aaaaaaaaa", failed: ["semgrep"] } };
+    const rail = await mountRail({ task: stoppedTask(elsewhere), status: makeStatus({ headSha: HEAD, pr: elsewhere }), snapshot: approved() });
+    expect(lines()[0]!.textContent).toContain("Recommended: Merge PR.");
+    expect(optional("task-automation-since")).toBeUndefined();
+    const passedElsewhere: ProjectChatPullRequest = { ...open, checks: { state: "passed", headSha: "0000000aaaaaaaaa", failed: [] } };
+    await rail.show({ task: stoppedTask(passedElsewhere), status: makeStatus({ headSha: HEAD, pr: passedElsewhere }) });
+    expect(optional("task-automation-since")).toBeUndefined();
+    await rail.show({ task: stoppedTask(open), status: makeStatus({ headSha: HEAD, pr: open }) });
+    expect(lines()[0]!.textContent).toContain("Recommended: Merge PR.");
+    expect(optional("task-automation-since")).toBeUndefined();
+    expect(recommendedButtonLabel("inspect_checks", { commits: 1 })).toBe("View failed checks");
+    expect(recommendForTask({ commits: 2, pr: failed, headSha: HEAD, review: summaryOf() })?.action).toBe("inspect_checks");
+    expect(recommendForTask({ commits: 2, pr: failed, headSha: "1111111bbbbbbbbb", review: summaryOf() })?.action).toBe("ship_merge");
   });
 });
