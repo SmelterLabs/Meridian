@@ -171,7 +171,12 @@ describe("a step that is in the conversation", () => {
     expect(phoneNextStep({ row: task({ plan: { state: "failed", currentStepIndex: 1, steps: [steps[0]!, { ...steps[1]!, blocked: true }] } }) }))
       .toMatchObject({ kind: "chat", words: "Plan step blocked", target: "plan" });
     const pending = [steps[0]!, { ...steps[1]!, status: "pending" as const, error: undefined }];
-    expect(phoneNextStep({ row: task({ plan: { state: "paused", currentStepIndex: 1, steps: pending } }) })?.kind).toBe("chat");
+    for (const [state, label] of [["failed", "Retry step"], ["paused", "Resume"], ["idle", "Start plan"]] as const) {
+      const row = task({ plan: { state, currentStepIndex: 1, steps: state === "failed" ? steps : pending } });
+      const facts = details(row, { planAction: label, recommendation: null, section: "pr" });
+      expect(phoneNextStep({ row, details: facts })).toMatchObject({ kind: "action", section: "pr", label, disabled: false });
+      expect(phoneNextStep({ row, details: { ...facts, planError: "Try again" } })).toMatchObject({ kind: "details", section: "pr" });
+    }
   });
 });
 

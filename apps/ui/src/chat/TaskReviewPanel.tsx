@@ -66,7 +66,8 @@ import {
   groupTranscript,
 } from "./TranscriptView";
 import { useConfirmDialog } from "../components/ConfirmDialog";
-import { planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
+import type { PlanActions } from "./PlanActions";
+import { PlanRecovery, planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
 import { nothingCommitted } from "./commitBlocked";
 import { OFF_BRANCH_FIX, offBranchSentence } from "./taskBranch";
 import { VisualProofStrip, type TaskVisualProof } from "./VisualProof";
@@ -916,6 +917,7 @@ export interface LiveReview {
 }
 
 export interface TaskReviewPanelProps {
+  readonly planActions?: PlanActions;
   readonly advisoryShip?: { label: string; onClick: () => void; baseUpdate?: string } | undefined;
   readonly statusHead?: string | null;
   readonly refreshTick?: number;
@@ -947,6 +949,7 @@ export interface TaskReviewPanelProps {
 }
 
 export function TaskReviewPanel({
+  planActions,
   project,
   session,
   task,
@@ -1542,8 +1545,9 @@ export function TaskReviewPanel({
           </div>
         )}
         {planStalled && !isRunning && (
-          <div className="task-review-banner task-review-banner-warn" data-testid="review-plan-incomplete" role="status">
+          <div className="task-review-banner task-review-banner-warn plan-recovery" data-testid="review-plan-incomplete" role="status">
             <span className="task-review-banner-text">{planGapSentence(planStalled, "review")}</span>
+            {planActions && <PlanRecovery actions={planActions} />}
           </div>
         )}
         <div className="task-review-field">

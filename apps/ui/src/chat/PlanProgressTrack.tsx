@@ -1,13 +1,7 @@
 import { useState } from "react";
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
-import {
-  markPlanStepDone,
-  pausePlanRun,
-  retryPlanStep,
-  skipPlanStep,
-  startPlanRun,
-  type ChatSessionSummary,
-} from "./chatClient";
+import type { ChatSessionSummary } from "./chatClient";
+import { PlanButtons, usePlanActions } from "./PlanActions";
 import { IconChevron } from "./chatShared";
 import { PlanProgressLabel, StepStatusGlyph, planProgressPillProps, stepStatusLabel } from "./PlanStepInspector";
 
@@ -45,8 +39,8 @@ export function PlanProgressTrack({
   const [userExpanded, setExpanded] = useState(plan.state === "failed" || plan.state === "idle" || isDraft);
   // While a step's inspector is open the rows stay in view: they are how the person moves between steps.
   const expanded = userExpanded || selectedStepIndex !== null;
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const actions = usePlanActions(projectKey, sessionId, plan, runningTurn || readOnly || isDraft, onPlanUpdated);
+  const { busy, error } = actions;
 
   // A plan stopped on a step its own session declared blocked says so: nothing went wrong with the run.
   const stoppedOnBlocked = plan.state === "failed" && Boolean(plan.steps.find((s) => s.status === "failed")?.blocked);
@@ -55,22 +49,6 @@ export function PlanProgressTrack({
   const completedCount = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
   const parallelWaveActive = plan.state === "running" && runningSteps.length > 1;
   const activeStep = plan.steps[plan.currentStepIndex] ?? null;
-  const controlsLocked = busy !== null || readOnly || isDraft;
-
-  async function runAction(kind: string, action: () => Promise<ChatSessionSummary>) {
-    if (controlsLocked) return;
-    setBusy(kind);
-    setError(null);
-    try {
-      const updated = await action();
-      onPlanUpdated?.(updated);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Plan action failed.");
-    } finally {
-      setBusy(null);
-    }
-  }
-
   return (
     <section
       className="plan-track"
@@ -111,16 +89,7 @@ export function PlanProgressTrack({
 
         {!readOnly && !isDraft && (
           <div className="plan-track-actions">
-            {plan.state === "idle" && (
-              <button
-                type="button"
-                className="plan-track-btn is-primary"
-                disabled={busy !== null || runningTurn}
-                onClick={() => void runAction("start", () => startPlanRun(projectKey, sessionId))}
-              >
-                {busy === "start" ? "Starting…" : "Start plan"}
-              </button>
-            )}
+            <PlanButtons actions={actions} />
             {plan.state === "running" && (
               <button
                 type="button"
@@ -129,59 +98,10 @@ export function PlanProgressTrack({
                 title={parallelWaveActive
                   ? "Let the active parallel wave finish, then pause before the next wave"
                   : "Let the active step finish, then pause before the next step"}
-                onClick={() => void runAction("pause", () => pausePlanRun(projectKey, sessionId))}
+                onClick={() => void actions.run("pause")}
               >
                 {busy === "pause" ? "Pausing…" : (parallelWaveActive ? "Pause after wave" : "Pause after step")}
               </button>
-            )}
-            {plan.state === "paused" && (
-              <>
-                <button
-                  type="button"
-                  className="plan-track-btn is-primary"
-                  disabled={busy !== null || runningTurn}
-                  onClick={() => void runAction("start", () => startPlanRun(projectKey, sessionId))}
-                >
-                  {busy === "start" ? "Resuming…" : "Resume"}
-                </button>
-                <button
-                  type="button"
-                  className="plan-track-btn"
-                  disabled={busy !== null || runningTurn}
-                  onClick={() => void runAction("skip", () => skipPlanStep(projectKey, sessionId))}
-                >
-                  {busy === "skip" ? "Skipping…" : "Skip step"}
-                </button>
-              </>
-            )}
-            {plan.state === "failed" && (
-              <>
-                <button
-                  type="button"
-                  className="plan-track-btn is-primary"
-                  disabled={busy !== null || runningTurn}
-                  onClick={() => void runAction("retry", () => retryPlanStep(projectKey, sessionId))}
-                >
-                  {busy === "retry" ? "Retrying…" : "Retry step"}
-                </button>
-                <button
-                  type="button"
-                  className="plan-track-btn"
-                  disabled={busy !== null || runningTurn}
-                  title="The step’s work was finished by hand: count it as done without running it again"
-                  onClick={() => void runAction("done", () => markPlanStepDone(projectKey, sessionId))}
-                >
-                  {busy === "done" ? "Marking…" : "Mark done"}
-                </button>
-                <button
-                  type="button"
-                  className="plan-track-btn"
-                  disabled={busy !== null || runningTurn}
-                  onClick={() => void runAction("skip", () => skipPlanStep(projectKey, sessionId))}
-                >
-                  {busy === "skip" ? "Skipping…" : "Skip step"}
-                </button>
-              </>
             )}
           </div>
         )}
@@ -244,7 +164,7 @@ export function PlanProgressTrack({
                       type="button"
                       className="plan-track-step-retry"
                       disabled={busy !== null}
-                      onClick={() => void runAction(`retry-${index}`, () => retryPlanStep(projectKey, sessionId, index))}
+                      onClick={() => void actions.run("retry", index)}
                     >
                       Retry
                     </button>
@@ -253,7 +173,7 @@ export function PlanProgressTrack({
                       className="plan-track-step-retry"
                       disabled={busy !== null}
                       title="The step’s work was finished by hand: count it as done without running it again"
-                      onClick={() => void runAction(`done-${index}`, () => markPlanStepDone(projectKey, sessionId, index))}
+                      onClick={() => void actions.run("done", index)}
                     >
                       Mark done
                     </button>

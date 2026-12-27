@@ -15,6 +15,8 @@ export type DetailsSection = "pr" | "review";
 export interface DetailsStepFacts {
   /** `project\u0000session`: facts for another task are ignored. */
   readonly sessionKey: string;
+  readonly planAction?: string | undefined;
+  readonly planError?: string | undefined;
   /** The recommendation Details is showing, or `null` when it shows none (or has not read the task yet). */
   readonly recommendation: { readonly action: ReviewNextAction; readonly label: string; readonly blocked: boolean } | null;
   /** The section the recommended button is in. */
@@ -101,7 +103,11 @@ export function phoneNextStep({ row, details = null }: {
   if (details?.busy) return { kind: "quiet", words: details.busy, tone: "active" };
   const asked = waitingForAnswer(row, status);
   if (asked) return { kind: "chat", words: WAITING_FOR_ANSWER, detail: asked, tone: "attention", label: "Reply", target: "composer" };
-  // A plan that failed, is paused or was never started is settled with the plan's own controls, in the chat.
+  if (row.plan && row.plan.state !== "completed" && details?.planAction && details.button.present) {
+    if (details.planError) return { kind: "details", ...said, label: "Open Details", section: "pr" };
+    return { kind: "action", ...said, label: details.planAction, disabled: details.button.disabled, section: "pr" };
+  }
+  // While Details loads or its controls are folded, the track can still be opened.
   if (row.plan && row.plan.state !== "completed" && /^(Plan |Start plan)/.test(status.label)) {
     return { kind: "chat", ...said, label: "Show plan", target: "plan" };
   }

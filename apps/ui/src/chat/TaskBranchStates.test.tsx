@@ -218,15 +218,16 @@ describe("mounted cards", () => {
     vi.unstubAllGlobals();
   });
 
-  async function drawer(task: ChatSessionSummary, status: ProjectChatStatus) {
+  async function drawer(task: ChatSessionSummary, status: ProjectChatStatus, beside?: React.ReactNode) {
     vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(status);
-    mount(
+    mount(<>
+      {beside}
       <TaskDetailsDrawer
         project={{ key: "demo", name: "Demo", folder: "/work/demo" }}
         sessionId="sess-1" task={task} models={[{ id: "codex:gpt-6.2-sol", label: "Codex · GPT-6.2 Sol" }]}
         signalKey="branch-states" onClose={() => {}}
-      />,
-    );
+      />
+    </>);
     await flush();
   }
 
@@ -319,6 +320,54 @@ describe("mounted cards", () => {
     expect(button("Re-review")).toBeUndefined();
     expect(byTestIdOptional("next-action-recommendation")).toBeUndefined();
     expect(byTestIdOptional("pr-off-branch")).toBeUndefined();
+  });
+
+  it("locks only this task across the track and both cards until each plan request settles", async () => {
+    const plan = blockedPlan();
+    let finish!: (row: ChatSessionSummary) => void;
+    let fail!: (error: Error) => void;
+    const retry = vi.spyOn(chatClient, "retryPlanStep").mockImplementation(() =>
+      new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
+    vi.spyOn(chatClient, "fetchPlanStep").mockResolvedValue({
+      stepIndex: 2, stepId: "step-3", title: "Cut the release", status: "failed", prompt: "Release it",
+      messages: [], live: false, attempt: 1, outcome: "failed",
+    });
+    await drawer(makeTask({ plan }), makeStatus(), <>
+      <PlanStepInspector projectKey="demo" sessionId="sess-1" plan={plan} stepIndex={2} runningTurn={false} onBack={() => {}} />
+      <PlanProgressTrack projectKey="demo" sessionId="sess-1" plan={plan} runningTurn={false} />
+      <div data-testid="other-project">
+        <PlanProgressTrack projectKey="other" sessionId="sess-1" plan={plan} runningTurn={false} />
+      </div>
+      <div data-testid="other-session">
+        <PlanProgressTrack projectKey="demo" sessionId="sess-2" plan={plan} runningTurn={false} />
+      </div>
+    </>);
+    const control = (id: string, text: string) => findOne(byTestId(id), n => n.tagName === "BUTTON" && n.textContent === text);
+    const track = control("plan-progress-track", "Retry");
+    const pr = control("pr-plan-incomplete", "Retry step");
+    const review = control("review-plan-incomplete", "Retry step");
+    const inspector = control("plan-step-inspector", "Retry step");
+    // Dispatch both before React flushes the disabled state. The handler itself must guard the request.
+    act(() => {
+      for (const node of [track, pr]) node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+    });
+    expect(inspector.disabled).toBe(true);
+    expect(pr.disabled).toBe(true);
+    expect(review.textContent).toBe("Retrying…");
+    expect(control("other-project", "Retry").disabled).toBe(false);
+    expect(control("other-session", "Retry").disabled).toBe(false);
+    expect(retry).toHaveBeenCalledExactlyOnceWith("demo", "sess-1", 2);
+    await act(async () => fail(new Error("Try again")));
+    expect(review.disabled).toBe(false);
+    click(review);
+    expect(track.disabled).toBe(true);
+    expect(control("plan-progress-track", "Skip step").disabled).toBe(true);
+    click(track);
+    expect(retry).toHaveBeenCalledTimes(2);
+    await act(async () => finish(makeTask({ running: true })));
+    expect(track.disabled).toBe(false);
+    expect(pr.disabled).toBe(false);
+    expect(inspector.disabled).toBe(false);
   });
 
   it("names a blocked step beside the pull request and review buttons", async () => {
