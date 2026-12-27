@@ -8,6 +8,7 @@ import {
   type AccountId,
   type AccountPolicyDocument,
 } from "../account-types.js";
+import { replaceFileAtomic } from "../atomic-file.js";
 import { isLocalModelId } from "../local-models/provider.js";
 import type { Profile } from "../profiles.js";
 
@@ -16,6 +17,9 @@ export const CLAUDE_STAGGER_MS = 2_000;
 export const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 export const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 export const CLAUDE_UA = "claude-cli/2.0.0 (external, cli)";
+/** The file in the Bridge's data folder that keeps the last reading across a restart. */
+export const USAGE_READING_FILE = "usage-reading.json";
+const USAGE_READING_SCHEMA = "meridian-usage-reading/v1";
 
 export interface UsageThresholds {
   readonly weeklyNearCapPct: number;
@@ -55,6 +59,12 @@ export interface AccountMeter {
    * here is UNKNOWN, never 0% and never evidence of headroom.
    */
   readonly unknownWindows: readonly UsageWindowKey[];
+  /**
+   * When the provider last answered with these figures. A `stale` meter keeps
+   * the time of its last good answer, so the age of a carried-over figure is
+   * never lost. Absent when the provider has never answered.
+   */
+  readonly readAt?: string;
 }
 
 export interface ProfileQuota {
@@ -215,6 +225,9 @@ export interface UsageRosterDeps {
   readonly loadPolicy?: () => Promise<AccountPolicyDocument>;
   readonly loadProfiles?: () => Promise<readonly Profile[]>;
   readonly thresholds?: UsageThresholds;
+  /** Where the last reading is kept. Without it nothing is kept across a restart. */
+  readonly storePath?: string;
+  readonly writeStore?: (path: string, content: string) => Promise<void>;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -249,11 +262,116 @@ function nearCapReason(
   return window.resetAt ? `${head} (resets ${window.resetAt})` : head;
 }
 
+const METER_STATUSES: readonly MeterStatus[] = ["ok", "stale", "error", "needs_login", "unknown"];
+
+function storedWindow(value: unknown): UsageWindow | null | undefined {
+  if (value === null) return null;
+  const rec = asRecord(value);
+  const pct = asFiniteNumber(rec?.pct);
+  if (!rec || pct === undefined) return undefined;
+  if (rec.resetAt !== null && typeof rec.resetAt !== "string") return undefined;
+  return windowFrom(pct, rec.resetAt, asFiniteNumber(rec.windowSecs));
+}
+
+function storedMeter(value: unknown): AccountMeter | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const weekly = storedWindow(rec.weekly);
+  const fiveHour = storedWindow(rec.fiveHour);
+  const status = METER_STATUSES.find((item) => item === rec.status);
+  if (
+    typeof rec.accountId !== "string" || typeof rec.provider !== "string" || typeof rec.label !== "string" ||
+    !status || weekly === undefined || fiveHour === undefined ||
+    (rec.note !== null && typeof rec.note !== "string") ||
+    (rec.source !== "fetched" && rec.source !== "none") ||
+    (rec.readAt !== undefined && (typeof rec.readAt !== "string" || !Number.isFinite(Date.parse(rec.readAt))))
+  ) {
+    return null;
+  }
+  return {
+    accountId: rec.accountId,
+    provider: rec.provider,
+    label: rec.label,
+    status,
+    weekly,
+    fiveHour,
+    credits: null,
+    note: rec.note,
+    source: rec.source,
+    capped: null,
+    unknownWindows: unknownWindowsFor({ weekly, fiveHour }),
+    ...(rec.readAt === undefined ? {} : { readAt: rec.readAt }),
+  };
+}
+
+function storedProfile(value: unknown): ProfileQuota | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const windows = rec.unknownWindows;
+  if (
+    typeof rec.profileId !== "string" || (rec.accountId !== null && typeof rec.accountId !== "string") ||
+    typeof rec.nearCap !== "boolean" || (rec.reason !== null && typeof rec.reason !== "string") ||
+    !Array.isArray(windows) || !windows.every((key) => USAGE_WINDOW_KEYS.some((known) => known === key))
+  ) {
+    return null;
+  }
+  return {
+    profileId: rec.profileId,
+    accountId: rec.accountId,
+    nearCap: rec.nearCap,
+    reason: rec.reason,
+    unknownWindows: windows as UsageWindowKey[],
+  };
+}
+
+/**
+ * Read a kept reading back. Anything that is not exactly a reading this Bridge
+ * wrote (cut short, edited, another version, dated in the future) is no
+ * reading at all, so the caller asks the providers as if nothing was kept.
+ */
+export function parseStoredReading(
+  text: string,
+  nowMs: number,
+): { readonly roster: UsageRoster; readonly revision: number | undefined } | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const rec = asRecord(parsed);
+  const roster = asRecord(rec?.roster);
+  if (!rec || !roster || rec.schema !== USAGE_READING_SCHEMA) return null;
+  if (rec.revision !== undefined && asFiniteNumber(rec.revision) === undefined) return null;
+  const refreshedAt = asNonEmptyString(roster.refreshedAt);
+  const takenMs = refreshedAt ? Date.parse(refreshedAt) : Number.NaN;
+  if (!refreshedAt || !Number.isFinite(takenMs) || takenMs > nowMs) return null;
+  if (!Array.isArray(roster.accounts) || !Array.isArray(roster.profiles)) return null;
+  const accounts = roster.accounts.map(storedMeter);
+  const profiles = roster.profiles.map(storedProfile);
+  if (accounts.some((row) => row === null) || profiles.some((row) => row === null)) return null;
+  return {
+    roster: {
+      at: refreshedAt,
+      refreshedAt,
+      accounts: accounts as AccountMeter[],
+      profiles: profiles as ProfileQuota[],
+    },
+    revision: asFiniteNumber(rec.revision),
+  };
+}
+
 /**
  * `GET /usage`: one meter per known account, fetched from the provider usage
  * endpoints with the credentials in each account's home, plus a near-cap
  * reading per profile. Cached for {@link USAGE_CACHE_MS}; a failed fetch keeps
  * the last good reading as `stale`.
+ *
+ * A reading older than that is still answered at once, dated by its own
+ * `refreshedAt`, while one shared refresh asks the providers behind it. The
+ * last reading is also kept in a file, so the first request after a restart
+ * has one. Only a Bridge with no reading for the current account policy waits
+ * for the providers.
  */
 export class UsageRosterService {
   private readonly now: () => number;
@@ -270,6 +388,10 @@ export class UsageRosterService {
   private cacheRevision: number | undefined;
   private previous = new Map<string, AccountMeter>();
   private refreshInFlight: Promise<UsageRoster> | null = null;
+  private readonly storePath: string | undefined;
+  private readonly writeStore: (path: string, content: string) => Promise<void>;
+  private storeRead = false;
+  private storeWrites: Promise<void> = Promise.resolve();
 
   constructor(deps: UsageRosterDeps) {
     this.now = deps.now ?? Date.now;
@@ -281,15 +403,62 @@ export class UsageRosterService {
     this.loadPolicy = deps.loadPolicy;
     this.loadProfiles = deps.loadProfiles;
     this.thresholds = deps.thresholds ?? DEFAULT_USAGE_THRESHOLDS;
+    this.storePath = deps.storePath;
+    this.writeStore =
+      deps.writeStore ?? ((path, content) => replaceFileAtomic(path, content, { ensureDir: true }));
   }
 
   async get(): Promise<UsageRoster> {
     const now = this.now();
-    if (this.cache && now - this.cacheAt < USAGE_CACHE_MS &&
-        this.cacheRevision === (await this.loadPolicy?.())?.revision) {
-      return { ...this.cache, at: new Date(now).toISOString() };
+    this.readStoreOnce(now);
+    // A reading taken under another account policy is no reading: wait for a fresh one.
+    if (!this.cache || this.cacheRevision !== (await this.loadPolicy?.())?.revision) {
+      return this.refresh();
     }
-    return this.refresh();
+    if (now - this.cacheAt >= USAGE_CACHE_MS) {
+      // Old, but dated: answer with it now and let one shared refresh replace it.
+      void this.refresh().catch(() => undefined);
+    }
+    return { ...this.cache, at: new Date(now).toISOString() };
+  }
+
+  /** Settles when every write of the kept reading started so far has finished. */
+  storeSettled(): Promise<void> {
+    return this.storeWrites;
+  }
+
+  /** Once per process: take the reading the last process kept, if it is still a reading. */
+  private readStoreOnce(nowMs: number): void {
+    if (this.storeRead) return;
+    this.storeRead = true;
+    if (!this.storePath || this.cache) return;
+    let stored: ReturnType<typeof parseStoredReading>;
+    try {
+      stored = parseStoredReading(this.readTextFile(this.storePath), nowMs);
+    } catch {
+      return;
+    }
+    if (!stored) return;
+    // An account removed since then is dropped, and a renamed one takes its current label.
+    const known = new Map(this.loadAccounts().map((account) => [account.id as string, account]));
+    const accounts = stored.roster.accounts.flatMap((meter) => {
+      const account = known.get(meter.accountId);
+      return account ? [{ ...meter, label: account.label }] : [];
+    });
+    this.cache = { ...stored.roster, accounts };
+    this.cacheAt = Date.parse(stored.roster.refreshedAt ?? "");
+    this.cacheRevision = stored.revision;
+    this.previous = new Map(accounts.map((meter) => [meter.accountId, meter]));
+  }
+
+  /** Keep the reading for the next start. It holds meters only, never a credential; a failed write costs nothing but that. */
+  private keepReading(roster: UsageRoster, revision: number | undefined): void {
+    const path = this.storePath;
+    if (!path) return;
+    const content = JSON.stringify({ schema: USAGE_READING_SCHEMA, revision, roster });
+    this.storeWrites = this.storeWrites
+      .then(() => this.writeStore(path, content))
+      .catch(() => undefined);
   }
 
   async refresh(): Promise<UsageRoster> {
@@ -346,6 +515,7 @@ export class UsageRosterService {
 
   private async refreshNow(): Promise<UsageRoster> {
     const nowMs = this.now();
+    this.readStoreOnce(nowMs);
     const policy = this.loadPolicy ? await this.loadPolicy() : null;
     const profiles = this.loadProfiles ? await this.loadProfiles() : [];
     const meters: AccountMeter[] = [];
@@ -382,6 +552,7 @@ export class UsageRosterService {
     this.cacheRevision = policy?.revision;
     this.cache = roster;
     this.cacheAt = nowMs;
+    this.keepReading(roster, policy?.revision);
     return roster;
   }
 
@@ -487,6 +658,7 @@ export class UsageRosterService {
         source: "fetched",
         capped: null,
         unknownWindows: [],
+        readAt: new Date(this.now()).toISOString(),
       });
     } catch {
       return this.staleOrError(known, "fetch failed", "error");
@@ -538,6 +710,7 @@ export class UsageRosterService {
         source: "fetched",
         capped: null,
         unknownWindows: [],
+        readAt: new Date(this.now()).toISOString(),
       });
     } catch {
       return this.staleOrError(known, "fetch failed", "error");

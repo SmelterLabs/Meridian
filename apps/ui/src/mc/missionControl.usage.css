@@ -185,6 +185,18 @@
   color: var(--text-dim);
   font-style: italic;
 }
+.mc-usage-age {
+  flex: none;
+  padding: 1px 6px;
+  font-weight: 600;
+  color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--panel-border));
+  border-radius: 5px;
+}
+.mc-usage-detail-age {
+  color: var(--text-dim);
+  font-style: italic;
+}
 .mc-usage-unavailable,
 .mc-usage-empty {
   color: var(--text-dim);

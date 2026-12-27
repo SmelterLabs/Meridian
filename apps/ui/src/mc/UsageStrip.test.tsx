@@ -49,10 +49,13 @@ vi.mock("react", async (importOriginal) => {
 });
 
 import {
+  USAGE_POLL_MS,
   USAGE_REFRESH_MS,
+  USAGE_REREAD_DELAYS_MS,
   USAGE_STRIP_OPEN_KEY,
   UsageStrip,
   TileAccountChip,
+  getCachedUsageRoster,
   publishFolderProfile,
   resetUsageRosterStoreForTesting,
   subscribeUsageRoster,
@@ -495,14 +498,14 @@ describe("UsageStrip", () => {
     expect(client.refreshUsageRoster).toHaveBeenCalledTimes(1);
   });
 
-  it("auto-refreshes every 5 minutes while mounted and clears the interval on unmount", async () => {
+  it("polls five seconds past cache expiry and clears the interval on unmount", async () => {
     vi.useFakeTimers();
     const client = makeClient();
     UsageStrip({ client: client as any, now: () => NOW });
     await flush();
     expect(client.getUsageRoster).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(USAGE_REFRESH_MS - 1);
+    await vi.advanceTimersByTimeAsync(USAGE_REFRESH_MS + 4_999);
     await flush();
     expect(client.getUsageRoster).toHaveBeenCalledTimes(1);
 
@@ -511,7 +514,7 @@ describe("UsageStrip", () => {
     expect(client.getUsageRoster).toHaveBeenCalledTimes(2);
 
     resetHooks();
-    await vi.advanceTimersByTimeAsync(USAGE_REFRESH_MS * 2);
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS * 2);
     await flush();
     expect(client.getUsageRoster).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
@@ -775,5 +778,216 @@ describe("a window the roster never supplied", () => {
       expect(textContent(tileChip)).toBe(textContent(stripChip));
       expect(tileChip.props["aria-label"]).toBe(stripChip.props["aria-label"]);
     }
+  });
+});
+
+describe("a reading older than the refresh period", () => {
+  beforeEach(() => {
+    resetHooks();
+    clearStoredOpen();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    resetHooks();
+    clearStoredOpen();
+    resetUsageRosterStoreForTesting();
+    vi.useRealTimers();
+  });
+
+  /** The section-3 roster as the Bridge would answer it `ageMs` after it was read. */
+  function aged(ageMs: number): UsageRoster {
+    const roster = section3Fixture();
+    return { ...roster, at: new Date(Date.parse(roster.refreshedAt) + ageMs).toISOString() };
+  }
+
+  function ageLine(tree: ReactNode): string | null {
+    const line = findNode(tree, (node) => node.props?.["data-testid"] === "mc-usage-age");
+    return line ? textContent(line) : null;
+  }
+
+  it("shows the chips at once with how old they are, and reads again until a current reading arrives", async () => {
+    const answers = [aged(12 * 60_000), aged(12 * 60_000 + 4_000), aged(0)];
+    const client = makeClient(section3Fixture(), {
+      getUsageRoster: vi.fn(async () => answers.shift() ?? aged(0)),
+    });
+    UsageStrip({ client: client as any, now: () => NOW });
+    await flush();
+    let tree = rerender({ client: client as any, now: () => NOW });
+    expect(byTestId(tree, "mc-usage-chip")).toHaveLength(5);
+    expect(ageLine(tree)).toBe("Last updated 12 min ago");
+    // The task tiles show no age, so an old reading is never handed to them.
+    expect(getCachedUsageRoster()).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(USAGE_REREAD_DELAYS_MS[0]! - 1);
+    expect(client.getUsageRoster).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(client.getUsageRoster).toHaveBeenCalledTimes(2);
+    tree = rerender({ client: client as any, now: () => NOW });
+    expect(ageLine(tree)).toBe("Last updated 12 min ago");
+
+    await vi.advanceTimersByTimeAsync(USAGE_REREAD_DELAYS_MS[1]!);
+    await flush();
+    expect(client.getUsageRoster).toHaveBeenCalledTimes(3);
+    tree = rerender({ client: client as any, now: () => NOW });
+    expect(ageLine(tree)).toBeNull();
+    expect(byTestId(tree, "mc-usage-chip")).toHaveLength(5);
+    expect(getCachedUsageRoster()).not.toBeNull();
+
+    // A current reading ends the re-reads: nothing more until the next timed read.
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS - USAGE_REREAD_DELAYS_MS[0]! - USAGE_REREAD_DELAYS_MS[1]! - 1);
+    expect(client.getUsageRoster).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    [59 * 60_000, "Last updated 59 min ago"],
+    [5 * 60 * 60_000, "Last updated 5 h ago"],
+    [3 * 24 * 60 * 60_000, "Last updated 3 d ago"],
+  ])("says how old a reading %i ms old is in the largest unit that fits", async (ageMs, text) => {
+    const client = makeClient(aged(ageMs));
+    UsageStrip({ client: client as any, now: () => NOW });
+    await flush();
+    expect(ageLine(rerender({ client: client as any, now: () => NOW }))).toBe(text);
+  });
+
+  it("does not flag the routine timed read, which is one refresh period old, but still reads again for the new figures", async () => {
+    const client = makeClient(aged(USAGE_REFRESH_MS));
+    UsageStrip({ client: client as any, now: () => NOW });
+    await flush();
+    const tree = rerender({ client: client as any, now: () => NOW });
+    expect(ageLine(tree)).toBeNull();
+    expect(getCachedUsageRoster()).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(USAGE_REREAD_DELAYS_MS[0]!);
+    await flush();
+    expect(client.getUsageRoster).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not read again for a reading inside the refresh period", async () => {
+    const client = makeClient(aged(USAGE_REFRESH_MS - 1));
+    UsageStrip({ client: client as any, now: () => NOW });
+    await flush();
+    await vi.advanceTimersByTimeAsync(USAGE_REFRESH_MS - 1);
+    expect(client.getUsageRoster).toHaveBeenCalledTimes(1);
+    expect(ageLine(rerender({ client: client as any, now: () => NOW }))).toBeNull();
+  });
+
+  it("stops reading again when the waits run out, so a Bridge that cannot refresh is not polled without end", async () => {
+    const client = makeClient(aged(2 * 24 * 60 * 60_000));
+    UsageStrip({ client: client as any, now: () => NOW });
+    await flush();
+    await vi.advanceTimersByTimeAsync(USAGE_REFRESH_MS - 1);
+    await flush();
+    // The first read and one per wait; the waits add up to less than a refresh period.
+    expect(client.getUsageRoster).toHaveBeenCalledTimes(1 + USAGE_REREAD_DELAYS_MS.length);
+    expect(USAGE_REREAD_DELAYS_MS.reduce((sum, ms) => sum + ms, 0)).toBeLessThan(USAGE_REFRESH_MS);
+    expect(ageLine(rerender({ client: client as any, now: () => NOW }))).toBe("Last updated 2 d ago");
+
+    // Each later timed read gets the same bounded set of re-reads, never more.
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    await flush();
+    expect(client.getUsageRoster).toHaveBeenCalledTimes(2 * (1 + USAGE_REREAD_DELAYS_MS.length));
+  });
+
+  it("drops a waiting re-read when the strip goes away", async () => {
+    const client = makeClient(aged(12 * 60_000));
+    UsageStrip({ client: client as any, now: () => NOW });
+    await flush();
+    resetHooks();
+    await vi.advanceTimersByTimeAsync(USAGE_REFRESH_MS * 2);
+    expect(client.getUsageRoster).toHaveBeenCalledTimes(1);
+  });
+
+  it("the Refresh button's answer is current: the age line goes and the tiles are handed the reading", async () => {
+    const client = makeClient(aged(12 * 60_000), { refreshUsageRoster: vi.fn(async () => aged(0)) });
+    UsageStrip({ client: client as any, now: () => NOW });
+    await flush();
+    let tree = rerender({ client: client as any, now: () => NOW });
+    expect(ageLine(tree)).toBe("Last updated 12 min ago");
+    await findNode(tree, (node) => node.props?.["data-testid"] === "mc-usage-refresh").props.onClick();
+    await flush();
+    tree = rerender({ client: client as any, now: () => NOW });
+    expect(ageLine(tree)).toBeNull();
+    expect(getCachedUsageRoster()).not.toBeNull();
+  });
+
+  it("keeps the tiles on the last current reading while an old one is on the strip", async () => {
+    const answers = [aged(0), aged(20 * 60_000)];
+    const client = makeClient(section3Fixture(), {
+      getUsageRoster: vi.fn(async () => answers.shift() ?? aged(20 * 60_000)),
+    });
+    UsageStrip({ client: client as any, now: () => NOW });
+    await flush();
+    const current = getCachedUsageRoster();
+    expect(current).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    await flush();
+    expect(ageLine(rerender({ client: client as any, now: () => NOW }))).toBe("Last updated 20 min ago");
+    expect(getCachedUsageRoster()).toBe(current);
+  });
+
+  it("keeps the oldest stale age visible after a failed refresh, without polling again until due", async () => {
+    const kept = aged(2 * 24 * 60 * 60_000);
+    const old = { ...kept, accounts: kept.accounts.filter((account) => account.status === "ok") };
+    const failed = {
+      ...old,
+      refreshedAt: old.at,
+      accounts: old.accounts.map((account, index) => ({
+        ...account,
+        status: "stale" as const,
+        readAt: index === 1 ? old.refreshedAt : new Date(Date.parse(old.at) - 600_000).toISOString(),
+      })),
+    };
+    const recovered = { ...old, refreshedAt: old.at };
+    const answers = [old, failed, recovered];
+    const client = makeClient(old, { getUsageRoster: vi.fn(async () => answers.shift()!) });
+    const props = { client, now: () => 0 };
+    UsageStrip(props);
+    await flush();
+    expect(ageLine(rerender(props))).toBe("Last updated 2 d ago");
+    const wait = USAGE_REREAD_DELAYS_MS[0]!;
+    await vi.advanceTimersByTimeAsync(wait);
+    expect(ageLine(rerender(props))).toBe("Some figures last read 2 d ago");
+    expect(getCachedUsageRoster()?.accounts[0]?.status).toBe("stale");
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS - wait - 1);
+    expect(client.getUsageRoster).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ageLine(rerender(props))).toBeNull();
+    expect(getCachedUsageRoster()?.accounts[0]?.status).toBe("ok");
+  });
+
+  it("a stale account says how long ago its figures were read, in the strip, detail row and chip's description", async () => {
+    vi.useRealTimers();
+    const roster: UsageRoster = {
+      at: "2026-09-09T19:00:00.000Z",
+      refreshedAt: "2026-09-09T19:00:00.000Z",
+      accounts: [
+        meter({
+          accountId: "claude_stale",
+          provider: "claude",
+          label: "Offline",
+          status: "stale",
+          weekly: { pct: 40, resetAt: LONG_RESET },
+          note: "fetch failed",
+          readAt: "2026-09-07T19:00:00.000Z",
+        }),
+        meter({
+          accountId: "claude_ok",
+          provider: "claude",
+          label: "Fine",
+          weekly: { pct: 12, resetAt: LONG_RESET },
+          fiveHour: { pct: 3, resetAt: LONG_RESET },
+          readAt: "2026-09-09T19:00:00.000Z",
+        }),
+      ],
+      profiles: [],
+    };
+    const { tree } = await renderExpanded(roster);
+    expect(ageLine(tree)).toBe("Some figures last read 2 d ago");
+    const chips = byTestId(tree, "mc-usage-chip");
+    expect(textContent(chips[0])).toBe("Claude Offline · stale · weekly 40%");
+    expect(chips[0].props["aria-label"]).toContain("figures last read 2 d ago");
+    expect(chips[1].props["aria-label"]).not.toContain("figures last read");
+    expect(byTestId(tree, "mc-usage-detail-age").map(textContent)).toEqual(["figures last read 2 d ago"]);
   });
 });
