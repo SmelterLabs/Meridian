@@ -1,5 +1,6 @@
 // Times the checks that run on every push: the quick gate, each package's typecheck and the Bridge build.
-// It only runs the repository's own commands, so the same script measures any commit.
+// It only runs the repository's own commands, started the way the gate starts its steps, so the same script
+// measures any commit.
 //
 //   node scripts/bench-gate.mjs
 //
@@ -14,10 +15,7 @@
 // from a quiet one.
 import { spawn } from "node:child_process";
 import os from "node:os";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+import { runCommand } from "./gate.mjs";
 
 function option(name, fallback) {
   const at = process.argv.indexOf(`--${name}`);
@@ -29,10 +27,10 @@ const load = option("load", "0") === "1";
 const only = option("only", null);
 
 const commands = [
-  { name: "quick-gate", line: "node scripts/gate.mjs --quick" },
-  { name: "typecheck-bridge", line: "pnpm --filter @meridian/bridge typecheck" },
-  { name: "typecheck-ui", line: "pnpm --filter @meridian/ui typecheck" },
-  { name: "build-bridge", line: "pnpm --filter @meridian/bridge build" },
+  { name: "quick-gate", command: process.execPath, args: ["scripts/gate.mjs", "--quick"] },
+  { name: "typecheck-bridge", command: "pnpm", args: ["--filter", "@meridian/bridge", "typecheck"] },
+  { name: "typecheck-ui", command: "pnpm", args: ["--filter", "@meridian/ui", "typecheck"] },
+  { name: "build-bridge", command: "pnpm", args: ["--filter", "@meridian/bridge", "build"] },
 ].filter((command) => !only || command.name === only);
 
 function cpuSnapshot() {
@@ -45,13 +43,11 @@ function cpuSnapshot() {
   return { idle, total };
 }
 
-function runOnce(line) {
-  return new Promise((done) => {
-    const started = performance.now();
-    const child = spawn(line, { cwd: repoRoot, shell: true, stdio: "ignore", windowsHide: true });
-    child.on("error", () => done({ ms: performance.now() - started, code: 1 }));
-    child.on("close", (code) => done({ ms: performance.now() - started, code: code ?? 1 }));
-  });
+// Started the way the gate starts its own steps: from the repository root, with no shell.
+async function runOnce(command) {
+  const started = performance.now();
+  const code = await runCommand({ command: command.command, args: command.args, stdio: "ignore" });
+  return { ms: performance.now() - started, code };
 }
 
 function median(values) {
@@ -77,7 +73,7 @@ try {
     const codes = new Set();
     const before = cpuSnapshot();
     for (let run = 0; run < runs; run += 1) {
-      const results = await Promise.all(Array.from({ length: atOnce }, () => runOnce(command.line)));
+      const results = await Promise.all(Array.from({ length: atOnce }, () => runOnce(command)));
       for (const result of results) {
         times.push(result.ms);
         codes.add(result.code);

@@ -134,7 +134,7 @@ export async function runTypecheck(packages, compile = runTsc, write = (text) =>
 
 function launch(step) {
   const cwd = step.cwd ? path.resolve(repoRoot, step.cwd) : repoRoot;
-  const options = { cwd, stdio: 'inherit', windowsHide: true };
+  const options = { cwd, stdio: step.stdio ?? 'inherit', windowsHide: true };
   if (process.platform === 'win32' && step.command === 'pnpm') {
     const js = findPnpmMjs();
     if (js) return spawn(process.execPath, [js, ...step.args], options);
