@@ -926,6 +926,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   const open = pr?.state === "open" ? pr : null;
   if (merging) return { kind: "merging", label: pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…" };
   if (needsAttention) return { kind: "waiting", label: "Needs approval" };
+  if (row.waitingForTests) return { kind: "working", label: "Waiting for a test slot" };
   if (running || (!draft && plan?.state === "running")) return { kind: "working", label: plan?.state === "running" ? "Running plan" : "Working" };
   if (isTaskReviewing(row)) return { kind: "reviewing", label: "Reviewing…" };
   if (draft) return { kind: "draft", label: "Draft" };

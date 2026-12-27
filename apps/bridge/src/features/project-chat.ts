@@ -1,4 +1,5 @@
 import { isAbsolute, join, relative, sep } from "node:path";
+import { capacityStatus, setCapacity } from "../../../../shared/test-capacity.mjs";
 import type { AccountPolicyDocument } from "../account-types.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
@@ -14,6 +15,11 @@ import type { FeatureContext, FeatureHandler } from "./context.js";
 
 const SEND_LIMIT = 8 * 1024 * 1024;
 const STAMP = /^[0-9a-f]{64}$/;
+
+function insideFolder(folder: string, cwd: string): boolean {
+  const path = relative(folder, cwd);
+  return !isAbsolute(path) && path.split(sep)[0] !== "..";
+}
 
 export function createProjectChatFeature(
   { config, options, requireAuth, isClosing, log, cliUse }: FeatureContext,
@@ -50,10 +56,12 @@ export function createProjectChatFeature(
     log,
     prepare: (projectFolder, taskFolder) => prepareTask({ projectFolder, taskFolder }),
   });
+  let waiting: string[] = [];
+  let refreshAt = 0;
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
     if (!requireAuth(req, res)) return true;
     const allowed = allowedMethodsFor(path);
-    if (method !== allowed) {
+    if (!allowed.split(", ").includes(method)) {
       res.setHeader("Allow", allowed);
       sendJson(res, 405, { error: "Method not allowed." });
       return true;
@@ -75,6 +83,19 @@ export function createProjectChatFeature(
         if (!body) throw new ProjectChatError(400, "Expected a JSON object.");
       }
 
+      if (path === "/test-capacity") {
+        if (body) {
+          const { limit } = body;
+          if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 64) {
+            throw new ProjectChatError(400, "Choose a whole number from 1 to 64.");
+          }
+          setCapacity(limit);
+        }
+        const { limit, waiting, running } = capacityStatus();
+        sendJson(res, 200, { limit, waiting: waiting.length, running: running.length });
+        return true;
+      }
+
       const key = body ? body.project : url.searchParams.get("project");
       if (!limitedString(key, 256)) throw new ProjectChatError(400, "A project registry key is required.");
       const rows = await readProjectRegistryRows(registryPath).catch(() => {
@@ -89,7 +110,24 @@ export function createProjectChatFeature(
       const root = { key, folder };
 
       if (path === "/project-chat/sessions") {
-        sendJson(res, 200, { sessions: await chat.listSessions(key) });
+        const sessions = await chat.listSessions(key);
+        // All projects poll together. Share one snapshot without sending other projects' paths to the page.
+        if (sessions.some(row => row.kind === "task" && row.folder)) {
+          if (Date.now() >= refreshAt) {
+            refreshAt = Date.now() + 1000;
+            // A busy or unavailable capacity ledger must not hide the task list.
+            try { waiting = capacityStatus().waiting; }
+            catch (error) {
+              waiting = [];
+              log(`[test-capacity] Could not read waiting tasks: ${String(error)}`);
+            }
+          }
+          for (const row of sessions) {
+            const folder = row.folder;
+            if (row.kind === "task" && folder && waiting.some(cwd => insideFolder(folder, cwd))) row.waitingForTests = true;
+          }
+        }
+        sendJson(res, 200, { sessions });
         return true;
       }
       if (path === "/project-chat/status") {
@@ -150,8 +188,7 @@ export function createProjectChatFeature(
         // where this project's copies would go: `<task home>\<key>` can itself be a project's folder.
         const copies = join(chat.taskHome, key);
         const around = rows.find((row) => {
-          const inside = typeof row.folder === "string" && isAbsolute(row.folder) ? relative(row.folder, copies) : "..";
-          return !isAbsolute(inside) && inside.split(sep)[0] !== "..";
+          return typeof row.folder === "string" && isAbsolute(row.folder) && insideFolder(row.folder, copies);
         });
         if (around) {
           throw new ProjectChatError(409, `Task copies would go in ${copies}, which is inside the folder of the project "${String(around.key)}". Set MERIDIAN_TASK_HOME to a folder outside every project.`);

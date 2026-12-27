@@ -11,7 +11,7 @@ const claims = {
   clockSettings: ["/clock/settings"],
   diagnostics: ["/diagnostics", "/diagnostics/token-usage", "/diagnostics/task-disk", "/diagnostics/sweep-tasks"],
   cliUpdates: ["/cli-updates", "/cli-updates/refresh", "/cli-updates/run", "/cli-updates/cancel"],
-  projectChat: PROJECT_CHAT_PATHS,
+  projectChat: [...PROJECT_CHAT_PATHS, "/test-capacity"],
   review: REVIEW_PATHS,
   preview: PREVIEW_PATHS,
   visualProof: VISUAL_PROOF_PATHS,

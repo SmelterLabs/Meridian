@@ -972,6 +972,7 @@ export class AcpDriver implements ChatDriver {
 
   protected constructor(
     readonly provider: AcpProvider,
+    cwd: string,
     child: ChildProcessWithoutNullStreams,
     private readonly cb: ChatDriverCallbacks,
   ) {
@@ -984,6 +985,7 @@ export class AcpDriver implements ChatDriver {
       (id, method, params) => this.onRequest(id, method, params),
       (exit) => this.cb.onClose(exit?.said || `${ACP_LABELS[provider]} connection closed.`),
       ACP_LABELS[provider],
+      cwd,
     );
     this.exited = this.rpc.exited;
   }
@@ -1009,7 +1011,7 @@ export class AcpDriver implements ChatDriver {
       ...(readOnly !== undefined ? { readOnly } : {}),
       ...(autoApprove !== undefined ? { autoApprove } : {}),
     });
-    const driver = new AcpDriver(provider, child, cb);
+    const driver = new AcpDriver(provider, cwd, child, cb);
     const access = accessOf({ readOnly, autoApprove });
     const mcpServers = access === "look" ? [{ name: LOOK_ONLY_SERVER, ...lookOnlyServer(cwd), env: [] }] : [];
     try {

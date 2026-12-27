@@ -284,6 +284,8 @@ export interface ProjectChatSessionSummary {
   provider: string;
   /** `"project-chat"` for `id === "main"` or any tab created with `projectChat: true`; `"task"` for worktree tasks. */
   kind?: ProjectChatSessionKind;
+  /** Live only: a test command in this task’s copy is waiting for capacity. */
+  waitingForTests?: boolean;
   branch: string | null;
   folder: string | null;
   running: boolean;

@@ -1,4 +1,5 @@
 import { configDefaults, defineConfig } from "vitest/config";
+import { testCapacity } from "../../scripts/vitest-capacity";
 
 const slowTests = [
   "src/{gate,merge,review,line}/**/*.test.ts",
@@ -7,6 +8,7 @@ const slowTests = [
 ];
 
 export default defineConfig({
+  plugins: [testCapacity(1)],
   test: {
     maxWorkers: 1,
     minWorkers: 1,

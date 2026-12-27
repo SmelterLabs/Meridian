@@ -2584,6 +2584,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
             onClear={() => void clearChat()}
           />
         )}
+        {task?.waitingForTests && <div className="project-chat-status" role="status">Waiting for a test slot. Tests start automatically when one opens.</div>}
         {!readOnly && composerNotice}
         <ChatComposer
           projectName={project.name}

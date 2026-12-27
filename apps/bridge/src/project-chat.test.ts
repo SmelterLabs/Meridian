@@ -1887,6 +1887,7 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
     expect(prompts[0]).toMatch(/^\[Meridian\] You are a task session in the project "alpha"\./);
     expect(prompts[0]).toContain(`Your copy of the project is ${task.folder}, on branch ${task.branch}.`);
     expect(prompts[0]).toContain(`The project's own folder is ${alpha}`);
+    expect(prompts[0]).toContain(`node "${fileURLToPath(new URL("../../../shared/test-capacity.mjs", import.meta.url))}" -- executable args`);
     expect(prompts[0]).toContain(join(alpha, "AGENTS.md"));
     expect(prompts[0]).not.toContain("TECHNICAL-GUIDE.md");
     // The task is told where screenshots of a UI change go: a folder of its own outside its copy,

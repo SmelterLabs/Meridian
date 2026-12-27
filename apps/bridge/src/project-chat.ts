@@ -451,7 +451,11 @@ export function projectChatBriefing(projectKey: string, folder: string): string 
 }
 
 function verificationInstruction(command: string | undefined): string {
-  return command ? `Use this project verification command in your copy: ${command}` : "";
+  const runner = fileURLToPath(new URL("../../../shared/test-capacity.mjs", import.meta.url));
+  return [
+    command ? `Use this project verification command in your copy: ${command}` : "",
+    `For custom full test commands, run node "${runner}" -- executable args from your copy. Waiting for test capacity is normal; let it finish. Lightweight checks can run directly.`,
+  ].filter(Boolean).join("\n");
 }
 
 /** What a task's CLI session is told ahead of its first message: which project, what it is, where to write
