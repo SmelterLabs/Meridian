@@ -80,7 +80,7 @@ import {
   summarizeMessages, type PersistedMessage, type PersistedSessionMeta, type RestartResume,
 } from "./project-chat/store.js";
 import {
-  branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
+  branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, countCommitsInRange, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, isFolderInUse, NO_HOOKS, originHasBranchTip, isMergeConflict, mergePlanStepBranch, mergePullRequest,
   openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
@@ -4779,9 +4779,7 @@ export class ProjectChat {
   private async taskCommitCount({ base, branch, folder }: PersistedProject & TaskPlace): Promise<number | undefined> {
     if (!base) return;
     const git = this.deps.git ?? runGit;
-    const ahead = await git(["rev-list", "--count", `${base}..refs/heads/${branch}`], folder).catch(() => null);
-    const value = ahead?.code === 0 ? ahead.stdout.trim() : "";
-    if (/^\d+$/.test(value) && Number.isSafeInteger(Number(value))) return Number(value);
+    return countCommitsInRange(folder, `${base}..refs/heads/${branch}`, git).catch(() => undefined);
   }
 
   /** Older rows can have lost the author too. Only trust an unambiguous matching step log. */
@@ -5197,13 +5195,14 @@ export class ProjectChat {
     const stamp = [row.base ?? "", row.branch, base, headSha, tip, behindKnown ? originBase : ""].join("\u0000");
     let derived = this.statusDerived.get(key);
     if (derived?.stamp !== stamp || Date.now() - derived.at >= KEPT_GIT_ANSWER_MAX_AGE_MS) {
-      const range = `${row.base}..refs/heads/${row.branch}`;
+      // A commit or fetch can move the refs after rev-parse. Use the stamp's ids for every kept answer.
+      const range = `${row.base}..${tip}`;
       const [count, logRes, diffRes, behind] = await Promise.all([
-        this.taskCommitCount(row),
+        row.base ? countCommitsInRange(row.folder, range, git).catch(() => undefined) : undefined,
         row.base ? git(["log", "--max-count=20", "--format=%h%x00%s", range], row.folder) : null,
         row.base ? git(["diff", "--name-status", range], row.folder) : null,
         // Without the commit there is nothing to count: the same "unknown" git would give.
-        behindKnown ? branchBehindCount(row.folder, base, git) : undefined,
+        behindKnown ? countCommitsInRange(row.folder, `${headSha}..${originBase}`, git, 30_000) : undefined,
       ]);
       derived = { stamp, at: Date.now(), count, commits: [], changedFiles: [], behind };
       if (logRes?.code === 0) {

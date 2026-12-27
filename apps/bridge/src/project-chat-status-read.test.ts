@@ -78,12 +78,17 @@ function scene(seeds: TaskSeed[]) {
 
   /** `longWay`: the one `status` the short read starts with is refused, so the read falls back to asking git
    *  one question at a time, exactly as it did before the short read existed. */
-  const mode = { longWay: false, calls: [] as string[][], fail: null as ((args: string[]) => boolean) | null };
+  const mode = {
+    longWay: false, calls: [] as string[][], fail: null as ((args: string[]) => boolean) | null,
+    afterIds: null as (() => void) | null,
+  };
   const countedGit: GitRunner = async (args, cwd, timeoutMs) => {
     mode.calls.push(args);
     if (mode.longWay && args[0] === "status" && args.includes("--branch")) return { code: 1, stdout: "", stderr: "refused by the test" };
     if (mode.fail?.(args)) return { code: 1, stdout: "", stderr: "git did not answer in time." };
-    return runGit(args, cwd, timeoutMs);
+    const result = await runGit(args, cwd, timeoutMs);
+    if (args[0] === "rev-parse" && args[1] === "HEAD^{commit}") mode.afterIds?.();
+    return result;
   };
 
   const github = {
@@ -289,6 +294,39 @@ describe("the status read: same answer as the longer read", () => {
 });
 
 describe("the status read: nothing stale for what is on this computer", () => {
+  it("keeps answers for the captured commits when both branches move during a read and then move back", async () => {
+    const s = scene([{ session: "a", pr: true }]);
+    const a = s.tasks[0]!;
+    const read = async () => (await s.chat.projectStatus(s.project, "a")).task!;
+    try {
+      const tip = git(["rev-parse", "HEAD"], a.folder);
+      const base = git(["rev-parse", "refs/remotes/origin/main"], a.folder);
+      s.mode.afterIds = () => {
+        s.mode.afterIds = null;
+        commit(a.folder, "later.txt", "later\n", "a: later");
+        s.originMoves("other.txt", "other\n");
+      };
+      const first = await read();
+      expect(s.mode.afterIds).toBeNull();
+      const counted = s.mode.calls.filter(([cmd]) => cmd === "rev-list").map((args) => args.at(-1));
+
+      git(["reset", "-q", "--hard", tip], a.folder);
+      git(["update-ref", "refs/remotes/origin/main", base], s.repo);
+      s.mode.calls = [];
+      const kept = await read();
+      expect(s.mode.calls.some(([cmd]) => cmd === "log" || cmd === "diff" || cmd === "rev-list")).toBe(false);
+      for (const task of [first, kept]) {
+        expect(task.headSha).toBe(tip);
+        expect(task.commits.map((item) => item.subject)).toEqual(["a: second", "a: first"]);
+        expect(task.changedFiles).toEqual([{ status: "A", path: "a.txt" }]);
+        expect(task.behindCount).toBe(0);
+      }
+      expect(counted).toEqual(expect.arrayContaining([`${base}..${tip}`, `${tip}..${base}`]));
+    } finally {
+      await s.chat.dispose();
+    }
+  }, 120_000);
+
   it("shows a new commit, an edit, a branch change and a fetch on the very next read, from four git processes", async () => {
     const s = scene([{ session: "a", pr: true }]);
     const [a] = s.tasks as [typeof s.tasks[number]];
