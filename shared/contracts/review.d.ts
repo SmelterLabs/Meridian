@@ -109,6 +109,13 @@ export interface TaskReviewRun {
   lane?: TaskReviewLane;
   screenshots: TaskReviewScreenshot[];
   messages: ProjectChatMessage[];
+  /** Only in the short form (`transcript=lazy`): how many messages were left out of the front of `messages`,
+   *  the reviewer's own transcript before the first follow-up question. Absent when `messages` is the whole
+   *  run. `GET /project-chat/review/transcript` returns them all. Never stored. */
+  messagesOmitted?: number;
+  /** With `messagesOmitted`: a fingerprint of the messages left out (`reviewTranscriptKey`), so a reader that
+   *  already holds them can tell they are still the same ones. Never stored. */
+  messagesOmittedKey?: string;
   startedAt: string;
   finishedAt: string | null;
   error?: string | null;
@@ -198,7 +205,14 @@ export interface TaskReviewSummary {
   sentBackCommit?: string | null;
 }
 
-/** Returned by `GET /project-chat/review?project=KEY&session=ID`. */
+/**
+ * Returned by `GET /project-chat/review?project=KEY&session=ID`.
+ *
+ * With `&transcript=lazy` it comes in its short form, for a reader that draws the Review section: every run
+ * is there with everything but the reviewer's own transcript (`TaskReviewRun.messagesOmitted`), a run that is
+ * still reviewing keeps all its messages, and `latest` is null because the newest run is `history[0]`.
+ * Without the parameter the answer is whole, as it always was.
+ */
 export interface TaskReviewSnapshot {
   /** A failed history read cannot establish that the task has never been reviewed. */
   historyUnavailable?: boolean;
@@ -236,7 +250,16 @@ export interface TaskReviewSnapshot {
   lane?: TaskReviewLane;
 }
 
-/** `GET /project-chat/review/stream?project=KEY&session=ID`: UTF-8 NDJSON events. */
+/** Returned by `GET /project-chat/review/transcript?project=KEY&session=ID&review=RUN`: every message of one run. */
+export interface TaskReviewTranscriptResponse {
+  reviewId: string;
+  messages: ProjectChatMessage[];
+}
+
+/**
+ * `GET /project-chat/review/stream?project=KEY&session=ID`: UTF-8 NDJSON events. With `&transcript=lazy`
+ * every `snapshot` event is in the short form (see `TaskReviewSnapshot`); the other events are unchanged.
+ */
 export type TaskReviewStreamEvent =
   | { type: "snapshot"; snapshot: TaskReviewSnapshot }
   | { type: "message"; reviewId: string; message: ProjectChatMessage; mode: "append" | "replace" }

@@ -6,6 +6,7 @@
 // UI starts to depend on shows up here.
 
 import { deflateSync } from "node:zlib";
+import { lazyTranscriptSnapshot } from "../shared/review-transcript.js";
 
 const PROJECT = "orchard";
 const NOW = Date.parse("2026-01-15T15:00:00Z");
@@ -697,6 +698,11 @@ function automationAnswer(id) {
   return { ok: true, overrides: automationState.tasks[id] ?? {}, automation: row?.automation, automationPaused: row?.automationPaused ?? null };
 }
 
+function reviewAnswer(id, query) {
+  const snapshot = reviewSnapshot(id);
+  return query.get("transcript") === "lazy" ? lazyTranscriptSnapshot(snapshot) : snapshot;
+}
+
 function reviewSnapshot(id) {
   const reviewed = id === TASK_REVIEWED;
   const ui = id === TASK_UI;
@@ -1130,8 +1136,13 @@ export function answerRequest(method, url, postData) {
     case "/review/settings": return { body: { ...REVIEW_SETTINGS, automation: automationState.global } };
     case "/project-chat/sessions": return { body: { ok: true, sessions: known ? listedSessions() : [] } };
     case "/project-chat/status": return { body: { ok: true, ...taskStatus(known ? id : "") } };
-    case "/project-chat/review": return { body: reviewSnapshot(known ? id : "") };
-    case "/project-chat/review/stream": return ndjson([{ type: "snapshot", snapshot: reviewSnapshot(known ? id : "") }]);
+    // As the Bridge answers: the short form when it is asked for, and one run's transcript on its own route.
+    case "/project-chat/review": return { body: reviewAnswer(known ? id : "", query) };
+    case "/project-chat/review/stream": return ndjson([{ type: "snapshot", snapshot: reviewAnswer(known ? id : "", query) }]);
+    case "/project-chat/review/transcript": {
+      const run = reviewSnapshot(known ? id : "").history.find((entry) => entry.id === query.get("review"));
+      return run ? { body: { reviewId: run.id, messages: run.messages } } : null;
+    }
     case "/project-chat/preview/status": return { body: { ok: true, state: "stopped", url: null, port: null, command: null, commandSource: null, startedAt: null, detail: null, log: "" } };
     case "/project-chat/visual-proof": return { body: visualProof(known ? id : "") };
     case "/project-chat/visual-proof/image": {

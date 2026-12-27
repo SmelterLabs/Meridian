@@ -168,6 +168,13 @@ successor), a chat with a turn or an edit under way, and Reconnect (`recover=1`)
 must not cost a process start and a session resume, which take from a fraction of a second to several
 seconds and never end for a CLI that hangs.
 
+`GET /project-chat/review` and `GET /project-chat/review/stream` take `&transcript=lazy`: every snapshot then
+comes without the reviewers' own transcripts (`TaskReviewRun.messagesOmitted` counts what was left out of
+each run and `messagesOmittedKey` fingerprints it; `latest` is null and the newest run is `history[0]`), and
+`GET /project-chat/review/transcript?project&session&review` returns one run's messages. Without the
+parameter both answer whole. The rules are in the technical guide, "The Review section reads a review
+history without the reviewers' transcripts".
+
 A Project Chat's snapshot also carries `earlier`, the list of its earlier sessions (§5.4), when it has any;
 `GET /project-chat/earlier?project[&session]&id` returns `{ ok, messages }` for one of them.
 
