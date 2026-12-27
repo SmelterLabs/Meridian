@@ -14,6 +14,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
 
 mod close;
 mod input;
+mod job;
 mod queries;
 mod reader;
 mod sessions;

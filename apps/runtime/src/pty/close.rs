@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use portable_pty::Child;
 
+use super::job::TerminalJob;
 use super::reader::{seal_generation_without_exit, seal_generation_without_exit_parts};
 use super::sessions::{generation_is_current, generation_of, prune_session_manifest_entry_until};
 use super::types::*;
@@ -167,15 +168,22 @@ pub(super) fn stop_helper(helper: &mut std::process::Child, deadline: Instant, w
 /// gone. Harness CLIs are launched through `.cmd` shims (cmd.exe -> node ->
 /// language servers), and `kill()` only terminates the direct child: the
 /// grandchildren kept running with the working folder open, so
-/// `git worktree remove` failed with "Permission denied". On Windows,
-/// `taskkill /T /F` walks the tree; the plain `kill()` still follows as the
-/// fallback for a child with no pid.
+/// `git worktree remove` failed with "Permission denied". On Windows the
+/// tree is the child and every process whose chain of parents leads to it.
+/// The terminal's job ends it with native calls (`TerminalJob::end_tree`);
+/// `taskkill /T /F`, which ends the same set but takes a quarter of a second
+/// to start, runs when the terminal has no job or the job reports a failure.
+/// The plain `kill()` still follows as the fallback for a child with no pid.
 ///
 /// `Ok` only when the child is observed exited. Every wait, including the
-/// child lock, ends at `deadline`. The child lock is never held across
-/// taskkill, so status readers are not stalled behind it. A child that has
-/// already exited is not taskkilled: its pid may belong to someone else now.
-pub(super) fn kill_child_tree(child: &Mutex<Box<dyn Child + Send + Sync>>, deadline: Instant) -> Result<(), String> {
+/// child lock, ends at `deadline`. The child lock is never held across the
+/// tree kill, so status readers are not stalled behind it. A child that has
+/// already exited is not killed by pid: its pid may belong to someone else now.
+pub(super) fn kill_child_tree(
+    child: &Mutex<Box<dyn Child + Send + Sync>>,
+    job: Option<&TerminalJob>,
+    deadline: Instant,
+) -> Result<(), String> {
     let busy = || "child is busy until the close deadline".to_string();
     let pid = {
         let mut guard = lock_child_until(child, deadline).ok_or_else(busy)?;
@@ -188,13 +196,21 @@ pub(super) fn kill_child_tree(child: &Mutex<Box<dyn Child + Send + Sync>>, deadl
     let mut any_kill_reported_success = false;
     #[cfg(windows)]
     if let Some(pid) = pid {
-        match taskkill_tree(pid, deadline) {
+        let ended = match job.map(|job| job.end_tree(pid)) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) => {
+                eprintln!("[pty] job could not end the tree of pid {pid} ({e}); running taskkill");
+                taskkill_tree(pid, deadline)
+            }
+            None => taskkill_tree(pid, deadline),
+        };
+        match ended {
             Ok(()) => any_kill_reported_success = true,
             Err(e) => failures.push(e),
         }
     }
     #[cfg(not(windows))]
-    let _ = pid;
+    let _ = (pid, job);
     {
         let mut guard = lock_child_until(child, deadline).ok_or_else(busy)?;
         if matches!(guard.try_wait(), Ok(Some(_))) {
@@ -277,6 +293,7 @@ pub(super) struct CloseTeardown {
     pub(super) id: String,
     pub(super) generation: Generation,
     pub(super) child: SharedChild,
+    pub(super) job: Option<Arc<TerminalJob>>,
     pub(super) attempt: Arc<CloseAttempt>,
     /// One absolute deadline, set when the close call entered.
     pub(super) deadline: Instant,
@@ -288,7 +305,7 @@ impl CloseTeardown {
     /// with no shared table lock held; the sessions mutex is only taken for
     /// brief map checks and updates.
     pub(super) fn run(&self) {
-        let killed = kill_child_tree(&self.child, self.deadline);
+        let killed = kill_child_tree(&self.child, self.job.as_deref(), self.deadline);
         self.attempt.publish(self.settle(killed));
     }
 
@@ -410,6 +427,7 @@ impl PtySupervisor {
                 };
                 let generation = generation_of(session);
                 let child = Arc::clone(&session.child);
+                let job = session.job.clone();
                 generation.closing.store(true, Ordering::Release);
                 let attempt = Arc::new(CloseAttempt::new());
                 table.closing.insert(id.to_string(), Arc::clone(&attempt));
@@ -418,6 +436,7 @@ impl PtySupervisor {
                     id: id.to_string(),
                     generation,
                     child,
+                    job,
                     attempt: Arc::clone(&attempt),
                     deadline,
                 });
@@ -459,7 +478,7 @@ impl PtySupervisor {
 
     pub fn close_all_sessions(&self) {
         // Drop the sessions lock before tearing any process tree down.
-        let children: Vec<(String, SharedChild)> = {
+        let children: Vec<(String, SharedChild, Option<Arc<TerminalJob>>)> = {
             let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             sessions.reserved.clear();
             sessions.closing.clear();
@@ -470,7 +489,7 @@ impl PtySupervisor {
                     seal_generation_without_exit(&session.lifecycle);
                 }
                 if let Some(s) = sessions.remove(&id) {
-                    out.push((id, s.child));
+                    out.push((id, s.child, s.job));
                 }
             }
             out
@@ -481,12 +500,12 @@ impl PtySupervisor {
         let deadline = Instant::now() + budget;
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let mut pending = 0usize;
-        for (id, child) in children {
+        for (id, child, job) in children {
             let done_tx = done_tx.clone();
             let spawned = std::thread::Builder::new()
                 .name("meridian-pty-close".into())
                 .spawn(move || {
-                    let outcome = kill_child_tree(&child, deadline);
+                    let outcome = kill_child_tree(&child, job.as_deref(), deadline);
                     let _ = done_tx.send((id, outcome));
                 });
             match spawned {

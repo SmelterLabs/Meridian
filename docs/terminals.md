@@ -98,7 +98,15 @@ The tile ([`TerminalTile.tsx`](../apps/ui/src/mc/TerminalTile.tsx), [`terminal/t
 
 ### Close and exit
 
-**Explicit close** (`POST /pty/close`, [`pty/close.rs`](../apps/runtime/src/pty/close.rs)): one attempt per id, later callers join it. The teardown thread runs `taskkill /PID <pid> /T /F` (CLIs are launched through shims and leave grandchildren otherwise), then `kill()`, then watches for the exit. One 5 s deadline covers everything; the caller gets an answer by 5.5 s.
+**Explicit close** (`POST /pty/close`, [`pty/close.rs`](../apps/runtime/src/pty/close.rs)): one attempt per id, later callers join it. The teardown thread ends the process tree (CLIs are launched through shims and leave grandchildren otherwise), then `kill()`, then watches for the exit. One 5 s deadline covers everything; the caller gets an answer by 5.5 s.
+
+*What a close ends, and how.* The tree is the terminal's root process and every process whose chain of parents leads to it: what `taskkill /PID <pid> /T /F` ends. A program that detached itself and whose launcher has exited (an editor, a build daemon) is not in that chain and keeps running. On Windows each terminal's root process is put in a job object when it starts ([`pty/job.rs`](../apps/runtime/src/pty/job.rs)), and a close ends the tree with native calls:
+
+1. list the job's processes, read each one's parent and creation time from the process itself, and end those whose chain of parents reaches the root, deepest first (a child is never older than its parent, so a process that was handed a dead parent's id is not taken for its child);
+2. end the root, then look at the job again for anything a member started meanwhile;
+3. read the system's process table once and end any descendant that is in the chain but not in the job: one started in the moment before the job was attached (the PTY library starts the process running, so the job is attached just after), or one created with `CREATE_BREAKAWAY_FROM_JOB`, which the job allows so that such a start succeeds as it does without a job.
+
+The job is only the fast list of candidates. It is never ended as a whole (`TerminateJobObject`), because that would also end the detached program, and closing its handle ends nobody. `taskkill` still runs, with the same deadline, when a terminal has no job (Windows refused to create or attach one) or when a step above reports a failure (a process that could not be opened or ended, an unreadable list). Starting `taskkill.exe` is what a close used to wait for: about 0.3 s on a quiet computer and 0.5 to 1 s on a busy one, against about 30 ms now, nearly all of it the one read of the process table. A Runtime that itself runs inside a job gives each terminal a nested job. `cargo test --release close_bench -- --ignored --nocapture --test-threads=1` in `apps/runtime` times both paths.
 
 | Outcome | Status | Code | What it means |
 |---|---|---|---|
@@ -198,6 +206,7 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Routes, auth, ownership over HTTP, freeform start | [`fleet_bus/tests.rs`](../apps/runtime/src/fleet_bus/tests.rs) |
 | Spawn, argv, env policy, reservations, factory faults | [`pty/tests/spawn.rs`](../apps/runtime/src/pty/tests/spawn.rs) |
 | Close outcomes, retries, manifest pruning | [`pty/tests/close.rs`](../apps/runtime/src/pty/tests/close.rs) |
+| What a close ends, with real processes: a three-deep tree, a child that ignores Ctrl+C, a detached program (survives, with and without a job), a descendant outside the job, no job (taskkill), a nested job, a flood of output, ten at once, restart, shutdown | [`pty/tests/job.rs`](../apps/runtime/src/pty/tests/job.rs) |
 | Reader, drain, sealing | [`pty/tests/reader.rs`](../apps/runtime/src/pty/tests/reader.rs) |
 | Ownership and fenced input | [`pty/tests/input.rs`](../apps/runtime/src/pty/tests/input.rs) |
 | Harness adapters, queries, history and launcher | Tests alongside the corresponding Rust modules |
