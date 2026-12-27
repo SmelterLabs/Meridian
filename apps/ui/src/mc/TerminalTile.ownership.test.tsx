@@ -926,9 +926,15 @@ describe("TerminalTile viewer ownership", () => {
     expect(calls("pty_resize")).toHaveLength(0);
   });
 
-  it("a reconnect that still names this tab resumes the owner", async () => {
+  it("forwards owner input once on either side of reconnect without repeating earlier keys", async () => {
     await renderTile();
     transportHarness.ownerImpl = () => ({ owner: "viewer-test", epoch: 1, version: 1 });
+    // A socket drop is silent to the tile until the hub announces the reopen.
+    await act(async () => {
+      term().dataHandler?.("a");
+    });
+    await settle(20);
+    expect(calls("pty_write")).toEqual([{ id: "own-1", data: "a" }]);
     await fireReconnect();
     expect(byClass(container, "mc-observer-banner")).toHaveLength(0);
     expect(byClass(container, "mc-blocked-banner")).toHaveLength(0);
@@ -936,7 +942,10 @@ describe("TerminalTile viewer ownership", () => {
       term().dataHandler?.("x");
     });
     await settle(20);
-    expect(calls("pty_write")).toHaveLength(1);
+    expect(calls("pty_write")).toEqual([
+      { id: "own-1", data: "a" },
+      { id: "own-1", data: "x" },
+    ]);
   });
 
   it("a reconnect whose owner lookup fails blocks with the reason", async () => {

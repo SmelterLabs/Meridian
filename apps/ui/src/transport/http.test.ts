@@ -2018,6 +2018,67 @@ describe("WsHub — one quick reopen after a blip", () => {
     vi.useRealTimers();
   });
 
+  it("keeps each tile's cursor through a quick reopen mid-flood and delivers every byte once", () => {
+    const hub = makeHub();
+    const busy = vi.fn();
+    const quiet = vi.fn();
+    hub.subscribe("pty:data:busy", busy);
+    hub.subscribe("pty:data:quiet", quiet);
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    first.emit({ kind: "data", id: "busy", b64: "", end: 0, replay: true });
+    first.emit({ kind: "data", id: "quiet", b64: btoa("ok"), end: 2, replay: true });
+    vi.advanceTimersByTime(BACKOFF_STABLE_MS);
+
+    const chunk = 4096;
+    let stream = "";
+    for (let i = 0; i < 64; i++) {
+      const bytes = String.fromCharCode(128 + i).repeat(chunk);
+      stream += bytes;
+      first.emit({ kind: "data", id: "busy", b64: btoa(bytes), end: stream.length });
+    }
+    first.drop();
+    vi.advanceTimersByTime(QUICK_RECONNECT_MS);
+    const second = FakeWebSocket.instances[1];
+    second.open();
+    // The replay window rolled by one chunk while disconnected. Only its tail is new.
+    const missing = "x".repeat(chunk);
+    const end = stream.length + missing.length;
+    second.emit({ kind: "data", id: "busy", b64: btoa(stream.slice(chunk) + missing), end, replay: true });
+    second.emit({ kind: "data", id: "quiet", b64: btoa("ok"), end: 2, replay: true });
+    second.emit({ kind: "data", id: "quiet", b64: btoa("!"), end: 3 });
+    second.emit({ kind: "data", id: "busy", b64: btoa("."), end: end + 1 });
+
+    expect(busy.mock.calls.map(([frame]) => atob(frame.b64)).join("")).toBe(stream + missing + ".");
+    expect(quiet.mock.calls.map(([frame]) => atob(frame.b64)).join("")).toBe("ok!");
+    hub.dispose();
+  });
+
+  it("posts input during the socket gap exactly once and never resends it on quick reopen", async () => {
+    const fetchMock = makeFetch(() => jsonResponse({ ok: true }));
+    const transport = makeTransport(fetchMock, BASE);
+    await transport.subscribe("pty:data:tile", vi.fn());
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    vi.advanceTimersByTime(BACKOFF_STABLE_MS);
+    first.drop();
+
+    const writes = () => fetchMock.mock.calls.map(([url, init]) => {
+      const { id, data } = JSON.parse(String(init.body));
+      return [url, id, data];
+    });
+    await transport.call("pty_write", { id: "tile", data: "a" });
+    expect(writes()).toEqual([["/pty/write", "tile", "a"]]);
+    vi.advanceTimersByTime(QUICK_RECONNECT_MS + QUICK_RECONNECT_JITTER_MS);
+    const second = FakeWebSocket.instances[1];
+    await transport.call("pty_write", { id: "tile", data: "b" });
+    second.open();
+    second.emit({ kind: "data", id: "tile", b64: btoa("ab"), end: 2, replay: true });
+    vi.advanceTimersByTime(BASE);
+    expect(writes()).toEqual([["/pty/write", "tile", "a"], ["/pty/write", "tile", "b"]]);
+    transport.dispose();
+  });
+
   it("reopens a socket that had been healthy after the quick delay, and resubscribes as any reopen does", () => {
     const hub = hubWithOpenSocket(BACKOFF_STABLE_MS, { random: () => 0.5 });
     const reconnected = vi.fn();
