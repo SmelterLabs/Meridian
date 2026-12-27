@@ -5,6 +5,7 @@ import type { ConfirmOptions } from "../components/ConfirmDialog";
 import { formatModelDisplayName } from "../mc/modelDisplayName";
 import { isProtectedProject, normPath, type Project } from "../mc/projectModel";
 import { ACTIVE_WORKSPACE_EVENT, readStoredActiveWorkspace } from "../mc/workspaceStorage";
+import { keepSentImage } from "./chatImages";
 import { DraftStore } from "./draftStore";
 import {
   ChatSessionError, MAIN_SESSION, closeChatSession, isProjectChatSession,
@@ -504,6 +505,8 @@ export async function readAttachments(selectedFiles: File[]): Promise<ProjectCha
     for (let offset = 0; offset < bytes.length; offset += 8192) {
       binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
     }
+    // The page that sends a picture shows its own copy of it and does not read it back from the Bridge.
+    void keepSentImage(file, bytes);
     return { name: file.name, mediaType: file.type || "application/octet-stream", base64: btoa(binary) };
   }));
 }

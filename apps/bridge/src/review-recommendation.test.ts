@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   REVIEW_NEXT_ACTIONS,
+  checksFailedReason,
+  isChecksFailedReason,
+  knownFailedChecks,
   recommendNextAction,
   recommendationStateForTask,
   type RecommendationReviewState,
   type RecommendationState,
+  type TaskRecommendationInput,
 } from "../../../shared/review-recommendation.js";
 
 /** A task with commits, no pull request, nothing in flight. */
@@ -434,5 +438,69 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
         }
       }
     }
+  });
+});
+
+describe("a pull request whose checks failed", () => {
+  const failing = (extra: Record<string, unknown> = {}) => ({ state: "open" as const, number: 7, failedChecks: ["semgrep", "unit tests"], ...extra });
+  const SAID = "Checks failed on pull request #7: semgrep, unit tests. Open the pull request to see why. Merge once they pass: ask the task for a fix, or run them again on GitHub.";
+
+  it("is never recommended for merging: the step is to look at the checks", () => {
+    expect(recommendNextAction(state({ pr: failing(), review: review(), behindCount: 0 }))).toEqual({ action: "inspect_checks", reason: SAID, source: "rule" });
+    // Whatever would have said "merge": warnings judged safe, a reviewer's own wording, the Fast lane, a branch behind its base.
+    const merges: RecommendationState[] = [
+      state({ review: review({ warningCount: 2 }) }),
+      state({ review: review({ recommendation: { action: "ship_merge", reason: "Small and safe." } }) }),
+      state({ review: review({ verdict: "approve", warningCount: 1, recommendation: { action: "ship_merge" } }) }),
+      state({ lane: "fast" }),
+      state({ lane: "fast", visualProof: true }),
+      state({ review: review(), behindCount: 3 }),
+    ];
+    for (const merge of merges) {
+      expect(recommendNextAction({ ...merge, pr: { state: "open", number: 7 } })?.action).toBe("ship_merge");
+      expect(recommendNextAction({ ...merge, pr: failing() })).toMatchObject({ action: "inspect_checks", reason: SAID });
+    }
+  });
+
+  it("changes nothing that was not a merge", () => {
+    // Not reviewed, findings to send, a stale review, a conflict, uncommitted work, a merge in flight.
+    expect(recommendNextAction(state({ pr: failing() }))?.action).toBe("run_review");
+    expect(recommendNextAction(state({ pr: failing(), review: review({ verdict: "changes_requested", blockerCount: 1 }) }))?.action).toBe("send_findings");
+    expect(recommendNextAction(state({ pr: failing(), review: review({ stale: true }) }))?.action).toBe("re_review");
+    expect(recommendNextAction(state({ pr: failing({ conflicted: true }), review: review() }))?.action).toBe("resolve_conflicts");
+    expect(recommendNextAction(state({ pr: failing(), review: review(), hasLocalConflicts: true }))).toMatchObject({ action: "resolve_conflicts", blocked: true });
+    expect(recommendNextAction(state({ pr: failing(), review: review(), hasUncommitted: true }))?.action).toBe("check_work");
+    expect(recommendNextAction(state({ pr: failing(), review: review(), merging: true }))).toBeNull();
+    expect(recommendNextAction(state({ pr: { ...failing(), state: "merged" }, review: review() }))).toBeNull();
+  });
+
+  it("names five checks and counts the rest", () => {
+    expect(checksFailedReason(7, ["a", "b", "c", "d", "e", "f", "g"])).toBe("Checks failed on pull request #7: a, b, c, d, e and 2 more.");
+    expect(checksFailedReason(7, [])).toBe("Checks failed on pull request #7.");
+    expect(isChecksFailedReason(checksFailedReason(12, ["lint"]))).toBe(true);
+    expect(isChecksFailedReason("Could not merge pull request #7: Pull request #7 has merge conflicts.")).toBe(false);
+    expect(isChecksFailedReason(undefined)).toBe(false);
+  });
+
+  it("counts as failed only what GitHub was read to say, of the commit the task is on", () => {
+    const pr = (checks: unknown) => ({ state: "open" as const, number: 7, checks }) as Parameters<typeof knownFailedChecks>[0];
+    const failed = { state: "failed", headSha: "aaa1111", failed: ["semgrep"] };
+    expect(knownFailedChecks(pr(failed), "aaa1111")).toEqual(["semgrep"]);
+    // The caller does not know the copy's commit (a row in the list): the pull request's own head stands.
+    expect(knownFailedChecks(pr(failed), undefined)).toEqual(["semgrep"]);
+    // Another commit, still running, none, passed, not read, malformed: none of these is a known failure.
+    expect(knownFailedChecks(pr(failed), "bbb2222")).toBeNull();
+    for (const state of ["pending", "none", "passed"]) expect(knownFailedChecks(pr({ ...failed, state }), "aaa1111")).toBeNull();
+    expect(knownFailedChecks(pr(undefined), "aaa1111")).toBeNull();
+    expect(knownFailedChecks(pr({ state: "failed", headSha: "aaa1111" }), "aaa1111")).toBeNull();
+    expect(knownFailedChecks({ ...pr(failed), state: "closed" }, "aaa1111")).toBeNull();
+    expect(knownFailedChecks(null, "aaa1111")).toBeNull();
+
+    const input = { commits: 2, headSha: "aaa1111", review: { id: "r", commitSha: "aaa1111", model: "m", status: "completed", verdict: "approve", findingCount: 0, stale: false } as NonNullable<TaskRecommendationInput["review"]> };
+    const open = { state: "open" as const, number: 7, url: "https://example.test/pull/7" };
+    expect(recommendNextAction(recommendationStateForTask({ ...input, pr: { ...open, checks: { state: "failed", headSha: "aaa1111", failed: ["semgrep"] } } }))?.action).toBe("inspect_checks");
+    expect(recommendNextAction(recommendationStateForTask({ ...input, pr: { ...open, checks: { state: "failed", headSha: "bbb2222", failed: ["semgrep"] } } }))?.action).toBe("ship_merge");
+    expect(recommendNextAction(recommendationStateForTask({ ...input, pr: { ...open, checks: { state: "pending", headSha: "aaa1111", failed: [] } } }))?.action).toBe("ship_merge");
+    expect(recommendNextAction(recommendationStateForTask({ ...input, pr: open }))?.action).toBe("ship_merge");
   });
 });

@@ -551,6 +551,20 @@ it("updates a project's folder only by a fast-forward to the merge, on the merge
     expect(await pullRequestState(project, url, gh)).toEqual({ number: 7, url, state: "open", base: "main" });
     answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "OPEN", baseRefName: "main", mergeable: "CONFLICTING" }), stderr: "" };
     expect(await pullRequestState(project, url, gh)).toEqual({ number: 7, url, state: "open", base: "main", mergeable: "CONFLICTING" });
+    // Asked for, the checks of the head commit come with the same question, for an open pull request only.
+    const checked = "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90";
+    const rollup = [{ __typename: "CheckRun", name: "semgrep", status: "COMPLETED", conclusion: "FAILURE" }, { __typename: "CheckRun", name: "tests", status: "COMPLETED", conclusion: "SUCCESS" }];
+    asked.length = 0;
+    answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE", headRefOid: checked, statusCheckRollup: rollup }), stderr: "" };
+    expect(await pullRequestState(project, url, gh, { checks: true }))
+      .toEqual({ number: 7, url, state: "open", base: "main", headSha: checked, mergeable: "MERGEABLE", checks: { state: "failed", headSha: checked, total: 2, failed: ["semgrep"] } });
+    expect(asked[0]).toEqual(["pr", "view", url, "--json", "number,url,state,baseRefName,mergeable,headRefOid,mergedAt,mergeCommit,statusCheckRollup"]);
+    expect((await pullRequestState(project, url, gh))?.checks).toBeUndefined();
+    // Checks GitHub did not list are unreadable, never passed.
+    answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "OPEN", baseRefName: "main", headRefOid: checked }), stderr: "" };
+    expect((await pullRequestState(project, url, gh, { checks: true }))?.checks).toEqual({ state: "unreadable" });
+    answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "MERGED", baseRefName: "main", headRefOid: checked, statusCheckRollup: rollup }), stderr: "" };
+    expect((await pullRequestState(project, url, gh, { checks: true }))?.checks).toBeUndefined();
     expect(isMergeConflict("Pull request #7 is not mergeable: the merge commit cannot be cleanly created.")).toBe(true);
     expect(isMergeConflict("GraphQL: Base branch was modified. Review and try the merge again.")).toBe(false);
     answer = { code: 0, stdout: "not json", stderr: "" };

@@ -449,6 +449,9 @@ export interface TaskPullRequest {
   conflicted?: boolean;
   /** Why the last merge attempt was refused, as `gh` said it. */
   mergeError?: string;
+  /** What GitHub's checks said of the open pull request's head at the last status read that could read
+   *  them. Cleared by a push, which makes a new head. Absent is unknown, never "passed". */
+  checks?: { state: "none" | "passed" | "pending" | "failed"; headSha: string; failed: string[] };
   /** When the pull request merged: GitHub's own merge time when it gave one, else when the merge was first
    *  seen. Written once, when the row first records the merge, and never changed after. */
   mergedAt?: string;
@@ -466,16 +469,18 @@ export interface TaskPullRequest {
  *  `mergeable` is GitHub's MERGEABLE / CONFLICTING / UNKNOWN, when it said. */
 export async function pullRequestState(
   root: string, ref: string, gh: GitRunner = runGh,
-): Promise<{ number: number; url: string; state: "open" | "merged" | "closed"; base: string; headSha?: string; mergeable?: string; mergedAt?: string; mergeCommitSha?: string } | null> {
+  /** `checks`: also read the head commit's checks, in the same question. */
+  opts: { checks?: boolean } = {},
+): Promise<{ number: number; url: string; state: "open" | "merged" | "closed"; base: string; headSha?: string; mergeable?: string; mergedAt?: string; mergeCommitSha?: string; checks?: PullRequestChecks } | null> {
   const seen = await gh(
-    ["pr", "view", ref, "--json", "number,url,state,baseRefName,mergeable,headRefOid,mergedAt,mergeCommit"],
+    ["pr", "view", ref, "--json", `number,url,state,baseRefName,mergeable,headRefOid,mergedAt,mergeCommit${opts.checks ? ",statusCheckRollup" : ""}`],
     root, 60_000,
   );
   if (seen.code !== 0) return null;
   try {
     const data = JSON.parse(seen.stdout) as {
       number?: unknown; url?: unknown; state?: unknown; baseRefName?: unknown; mergeable?: unknown; headRefOid?: unknown;
-      mergedAt?: unknown; mergeCommit?: unknown;
+      mergedAt?: unknown; mergeCommit?: unknown; statusCheckRollup?: unknown;
     };
     const state = typeof data.state === "string" ? data.state.toLowerCase() : "";
     if (typeof data.number !== "number" || typeof data.url !== "string" || typeof data.baseRefName !== "string") return null;
@@ -493,6 +498,7 @@ export async function pullRequestState(
       ...(state === "merged" && typeof data.mergedAt === "string" && Number.isFinite(Date.parse(data.mergedAt))
         ? { mergedAt: new Date(data.mergedAt).toISOString() } : {}),
       ...(state === "merged" && mergeCommitSha ? { mergeCommitSha } : {}),
+      ...(opts.checks && state === "open" ? { checks: readChecks(data.headRefOid, data.statusCheckRollup) } : {}),
     };
   } catch {
     return null;
@@ -525,35 +531,40 @@ export async function pullRequestChecks(root: string, url: string, gh: GitRunner
   if (!seen || seen.code !== 0) return { state: "unreadable" };
   try {
     const data = JSON.parse(seen.stdout) as { headRefOid?: unknown; statusCheckRollup?: unknown };
-    const headSha = typeof data.headRefOid === "string" ? data.headRefOid.trim() : "";
-    if (!headSha || !Array.isArray(data.statusCheckRollup)) return { state: "unreadable" };
-    let pending = 0;
-    const failed: string[] = [];
-    for (const raw of data.statusCheckRollup) {
-      if (!raw || typeof raw !== "object") return { state: "unreadable" };
-      const item = raw as { __typename?: unknown; name?: unknown; context?: unknown; status?: unknown; conclusion?: unknown; state?: unknown };
-      const name = String(item.name ?? item.context ?? "a check").slice(0, 120);
-      if (item.__typename === "CheckRun") {
-        if (item.status !== "COMPLETED") { pending += 1; continue; }
-        const conclusion = typeof item.conclusion === "string" ? item.conclusion.toUpperCase() : "";
-        if (CHECK_PASSED.has(conclusion)) continue;
-        if (!CHECK_FAILED.has(conclusion)) return { state: "unreadable" };
-        failed.push(name);
-      } else if (item.__typename === "StatusContext") {
-        const state = typeof item.state === "string" ? item.state.toUpperCase() : "";
-        if (state === "SUCCESS") continue;
-        if (state === "PENDING" || state === "EXPECTED") { pending += 1; continue; }
-        if (!CHECK_FAILED.has(state)) return { state: "unreadable" };
-        failed.push(name);
-      } else {
-        return { state: "unreadable" };
-      }
-    }
-    const total = data.statusCheckRollup.length;
-    return { state: total === 0 ? "none" : pending > 0 ? "pending" : failed.length > 0 ? "failed" : "passed", headSha, total, failed };
+    return readChecks(data.headRefOid, data.statusCheckRollup);
   } catch {
     return { state: "unreadable" };
   }
+}
+
+/** One reading of `headRefOid` and `statusCheckRollup`, for every question that asks GitHub for them. */
+function readChecks(head: unknown, rollup: unknown): PullRequestChecks {
+  const headSha = typeof head === "string" ? head.trim() : "";
+  if (!headSha || !Array.isArray(rollup)) return { state: "unreadable" };
+  let pending = 0;
+  const failed: string[] = [];
+  for (const raw of rollup) {
+    if (!raw || typeof raw !== "object") return { state: "unreadable" };
+    const item = raw as { __typename?: unknown; name?: unknown; context?: unknown; status?: unknown; conclusion?: unknown; state?: unknown };
+    const name = String(item.name ?? item.context ?? "a check").slice(0, 120);
+    if (item.__typename === "CheckRun") {
+      if (item.status !== "COMPLETED") { pending += 1; continue; }
+      const conclusion = typeof item.conclusion === "string" ? item.conclusion.toUpperCase() : "";
+      if (CHECK_PASSED.has(conclusion)) continue;
+      if (!CHECK_FAILED.has(conclusion)) return { state: "unreadable" };
+      failed.push(name);
+    } else if (item.__typename === "StatusContext") {
+      const state = typeof item.state === "string" ? item.state.toUpperCase() : "";
+      if (state === "SUCCESS") continue;
+      if (state === "PENDING" || state === "EXPECTED") { pending += 1; continue; }
+      if (!CHECK_FAILED.has(state)) return { state: "unreadable" };
+      failed.push(name);
+    } else {
+      return { state: "unreadable" };
+    }
+  }
+  const total = rollup.length;
+  return { state: total === 0 ? "none" : pending > 0 ? "pending" : failed.length > 0 ? "failed" : "passed", headSha, total, failed };
 }
 
 /** One pull request GitHub lists for a head branch name. */
