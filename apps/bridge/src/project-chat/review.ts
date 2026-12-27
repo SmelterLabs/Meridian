@@ -26,6 +26,7 @@ import type {
   TaskReviewSnapshot,
   TaskReviewStreamEvent,
   TaskReviewSummary,
+  TaskReviewTranscriptResponse,
   TaskReviewVerdict,
 } from "../../../../shared/contracts/review.js";
 import {
@@ -51,6 +52,7 @@ import { commentPullRequest, copyBranch, runGh, runGit, TRUE_HISTORY_ENV, type G
 import { nestedLooseWork } from "../sessions/nested-repos.js";
 import { neutralizeGitHubText } from "../sessions/github-text.js";
 import { OFF_BRANCH_FIX, offBranchSentence } from "../../../../shared/task-branch.js";
+import { lazyTranscriptSnapshot } from "../../../../shared/review-transcript.js";
 import { looseFilesSentence, OLD_REVIEWER_BLAME, reviewChangedDuringSentence } from "../../../../shared/review-coverage.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
 import { antigravityLookHome, isCopyRead, isLookOnlyRequest } from "./tool-access.js";
@@ -2403,6 +2405,8 @@ export class TaskReviewRunner {
   private readonly comparedAt = new Map<string, { reviewId: string; at: number }>();
   private readonly bases = new ReviewBaseReader(() => this.deps.git ?? runGit);
   private readonly streams = new Map<string, Set<ServerResponse>>();
+  /** The open streams whose reader asked for snapshots in the short form. */
+  private readonly lazyStreams = new WeakSet<ServerResponse>();
   private readonly spawnCli: ChatSpawnFn;
   private disposed = false;
 
@@ -2954,12 +2958,19 @@ export class TaskReviewRunner {
       if (task) event = { ...event, run: withCoderEvidence(task, event.run, this.historyFor(key)) };
     }
     const line = JSON.stringify(event) + "\n";
+    // Made only when a stream asks for it: most tasks have one reader, and it wants one form.
+    let lazyLine: string | undefined;
     for (const res of [...set]) {
       if (res.destroyed || res.writableEnded) {
         set.delete(res);
         continue;
       }
       try {
+        if (event.type === "snapshot" && this.lazyStreams.has(res)) {
+          lazyLine ??= JSON.stringify({ type: "snapshot", snapshot: lazyTranscriptSnapshot(event.snapshot) }) + "\n";
+          res.write(lazyLine);
+          continue;
+        }
         res.write(line);
       } catch {
         set.delete(res);
@@ -3610,7 +3621,17 @@ export class TaskReviewRunner {
     return snap;
   }
 
-  async stream(projectKey: string, sessionId: string, res: ServerResponse): Promise<void> {
+  /** Every message of one run of the task: what the short form of a snapshot leaves out, and the rest. */
+  transcript(projectKey: string, sessionId: string, reviewId: string): TaskReviewTranscriptResponse {
+    if (this.disposed) throw new ProjectChatError(503, "Review service is unavailable.");
+    if (!this.deps.getTask(projectKey, sessionId)) throw new ProjectChatError(404, "Unknown task session.");
+    const run = this.historyFor(taskKey(projectKey, sessionId)).find((entry) => entry.id === reviewId);
+    if (!run) throw new ProjectChatError(404, "Unknown review.");
+    return { reviewId: run.id, messages: run.messages };
+  }
+
+  /** `lazyTranscript`: this reader gets every snapshot in the short form (`lazyTranscriptSnapshot`). */
+  async stream(projectKey: string, sessionId: string, res: ServerResponse, opts: { lazyTranscript?: boolean } = {}): Promise<void> {
     const snap = await this.snapshot(projectKey, sessionId);
     if (res.destroyed || this.disposed) return;
     const key = taskKey(projectKey, sessionId);
@@ -3634,8 +3655,9 @@ export class TaskReviewRunner {
       if (set && set.size === 0) this.streams.delete(key);
     });
     set.add(res);
+    if (opts.lazyTranscript) this.lazyStreams.add(res);
     keepStreamAlive(res);
-    const initial: TaskReviewStreamEvent = { type: "snapshot", snapshot: snap };
+    const initial: TaskReviewStreamEvent = { type: "snapshot", snapshot: opts.lazyTranscript ? lazyTranscriptSnapshot(snap) : snap };
     res.write(JSON.stringify(initial) + "\n");
   }
 

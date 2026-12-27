@@ -7,7 +7,7 @@ import {
   formatFindingsForTask, previousCompletedRound, reviewDecisionEvidence, summaryFromSnapshot,
 } from "../../../../shared/review-evidence.js";
 import {
-  DEFAULT_MAX_REVIEW_ROUNDS, recommendationStateForTask, recommendNextAction,
+  checksFailedReason, DEFAULT_MAX_REVIEW_ROUNDS, recommendationStateForTask, recommendNextAction,
   type RecommendationState, type ReviewRecommendation,
 } from "../../../../shared/review-recommendation.js";
 import type { ProjectChat } from "../project-chat.js";
@@ -217,7 +217,10 @@ export function automationRecommendationInput(
     taskRunning: task.running,
     merging: Boolean(task.merging),
     merged: false,
-    pr: status.pr,
+    // Guard: for a person, checks that failed at the last status read turn "merge" into "look at the checks".
+    // Automation asks GitHub itself at the moment of the merge (`judgeChecks`) and stops with what it finds,
+    // so it is given the pull request without that older reading: one check of the checks, at the gate.
+    pr: status.pr ? withoutChecks(status.pr) : status.pr,
     hasLocalConflicts: (status.conflictingFiles ?? []).length > 0,
     reviewerAvailable: Boolean(snapshot.suggestedModel),
     // Findings go straight into the task's conversation: there is always somewhere to send them.
@@ -233,6 +236,11 @@ export function automationRecommendationInput(
     repliedAfterSendBack: Boolean(snapshot.repliedAfterSendBack),
     review: summaryFromSnapshot(snapshot),
   };
+}
+
+function withoutChecks<T extends { checks?: unknown }>(pr: T): Omit<T, "checks"> {
+  const { checks: _checks, ...rest } = pr;
+  return rest;
 }
 
 /** What the pull request's checks mean for a merge that is about to be made. */
@@ -260,7 +268,7 @@ export function judgeChecks(checks: PullRequestChecks, head: string, waitedMs: n
       : { go: false, wait: true, why: "GitHub does not have the task's latest commit yet" };
   }
   if (checks.state === "failed") {
-    return { go: false, wait: false, reason: `Checks failed on pull request #${pr}: ${checks.failed.slice(0, 5).join(", ")}.` };
+    return { go: false, wait: false, reason: checksFailedReason(pr, checks.failed) };
   }
   if (checks.state === "pending") {
     return late

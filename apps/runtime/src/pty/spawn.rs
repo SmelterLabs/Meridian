@@ -6,6 +6,7 @@ use std::time::Instant;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
 use super::close::{kill_child_tree, lock_child};
+use super::exit::{close_console_when_unused, ExitSignal};
 use super::queries::OpeningCursorQuery;
 use super::reader::{
     await_reader_drain, finish_after_child_exit, finish_generation, read_pty_output, ReaderContext,
@@ -235,7 +236,7 @@ impl PtySupervisor {
             .master
             .take_writer()
             .map_err(|e| format!("take writer: {e}"))?;
-        let master = Arc::new(Mutex::new(pair.master));
+        let master = Arc::new(Mutex::new(Console::new(pair.master)));
         let writer = Arc::new(Mutex::new(writer));
 
         let mut cmd = match crate::harness::cmd::shell_for(&program) {
@@ -378,15 +379,33 @@ impl PtySupervisor {
         let child_x = Arc::clone(&child_arc);
         let sessions_x = Arc::clone(&self.sessions);
         let sink_x = self.event_sink();
+        let master_x = Arc::clone(&master);
+        // Wakes when the child ends. Without a process to wait on it is the
+        // `EXIT_POLL` sleep, and the loop below is the poll it always was.
+        let exit_signal = ExitSignal::of(&child_arc);
         std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            exit_signal.wait(EXIT_POLL);
             if reader_finished_w.load(Ordering::Acquire) {
                 // The reader already published EOF, or the session was closed.
                 break;
             }
             let exited = matches!(lock_child(&child_x).try_wait(), Ok(Some(_)));
             if exited {
-                await_reader_drain(&drain_requested_w, &reader_finished_w, EXIT_DRAIN_GRACE);
+                // Closing the console is what gives the reader its EOF. While
+                // another program still uses the console it stays open, and
+                // the drain bound ends the wait as it always did.
+                let grace = if close_console_when_unused(
+                    &exit_signal,
+                    &master_x,
+                    &drain_requested_w,
+                    &reader_finished_w,
+                    EXIT_DRAIN_GRACE,
+                ) {
+                    EXIT_DRAIN_GRACE
+                } else {
+                    std::time::Duration::ZERO
+                };
+                await_reader_drain(&drain_requested_w, &reader_finished_w, grace);
                 finish_after_child_exit(
                     &generation_w,
                     &id_x,

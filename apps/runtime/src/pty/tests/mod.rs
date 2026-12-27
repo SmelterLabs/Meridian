@@ -8,6 +8,7 @@ mod spawn;
 mod input;
 mod sessions;
 mod integration;
+mod exit;
 
 struct ChunkReader {
     chunks: std::collections::VecDeque<Vec<u8>>,
@@ -126,7 +127,7 @@ fn insert_meta_session(
         .insert(
             id.to_string(),
             PtySession {
-                master: Arc::new(Mutex::new(pair.master)),
+                master: Arc::new(Mutex::new(Console::new(pair.master))),
                 writer: Arc::new(Mutex::new(writer)),
                 child: Arc::new(Mutex::new(Box::new(TestChild {
                     wait_calls: Arc::new(AtomicUsize::new(0)),
