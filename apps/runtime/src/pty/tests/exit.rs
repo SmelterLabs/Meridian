@@ -90,8 +90,21 @@ fn wait_for_prompt(events: &Events, id: &str) {
     assert!(wait_until(Duration::from_secs(20), || printed(events, id).contains('>')), "cmd never showed a prompt");
 }
 
+/// `text` without the window-title sequences (`ESC ] … BEL`) the console
+/// sends while a command runs. One can land in the middle of a printed line.
+fn without_title_sequences(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("\x1b]") {
+        kept.push_str(&rest[..start]);
+        rest = rest[start..].find('\x07').map_or("", |end| &rest[start + end + 1..]);
+    }
+    kept + rest
+}
+
 /// The numbers `n` of every `LINE_<n>_END` the session printed.
 fn numbered_lines(text: &str) -> std::collections::HashSet<u32> {
+    let text = without_title_sequences(text);
     text.split("LINE_")
         .skip(1)
         .filter_map(|rest| rest.split_once("_END").and_then(|(number, _)| number.parse().ok()))
@@ -106,6 +119,17 @@ fn burst_then_exit(name: &str, count: u32) -> (std::path::PathBuf, String) {
     std::fs::write(&path, body).expect("write the burst file");
     let line = format!("type \"{}\" & exit\r", path.display());
     (path, line)
+}
+
+/// Every line from 1 to `count` arrived, or fail showing the output around the first one missing.
+fn assert_every_line(text: &str, count: u32) {
+    let lines = numbered_lines(text);
+    let Some(missing) = (1..=count).find(|n| !lines.contains(n)) else {
+        return;
+    };
+    let near = text.find(&format!("LINE_{}_END", missing.saturating_sub(1).max(1))).unwrap_or(0);
+    let around: String = text[near..].chars().take(400).collect();
+    panic!("line {missing} of {count} is missing ({} arrived); output near it: {around:?}", lines.len());
 }
 
 fn console_open(sup: &PtySupervisor, id: &str) -> bool {
@@ -163,9 +187,7 @@ fn a_large_last_burst_arrives_whole_before_the_exit() {
     wait_for_exit(&events, "exit-burst", Duration::from_secs(60));
     assert_eq!(events.lock().unwrap().last().map(|event| event.0.clone()).as_deref(), Some("exit"));
     assert_eq!(truncation_notices(&events), 0);
-    let lines = numbered_lines(&printed(&events, "exit-burst"));
-    assert_eq!(lines.len(), 4000, "every line printed before the exit arrives");
-    assert!(lines.contains(&1) && lines.contains(&4000));
+    assert_every_line(&printed(&events, "exit-burst"), 4000);
     sup.close_session("exit-burst").expect("close");
     let _ = std::fs::remove_file(file);
 }
@@ -187,7 +209,7 @@ fn a_viewer_that_never_acknowledges_still_gets_everything_at_exit() {
     wait_for_exit(&events, "exit-slow", Duration::from_secs(120));
     assert_eq!(events.lock().unwrap().last().map(|event| event.0.clone()).as_deref(), Some("exit"));
     assert_eq!(truncation_notices(&events), 0);
-    assert_eq!(numbered_lines(&printed(&events, "exit-slow")).len(), 5000);
+    assert_every_line(&printed(&events, "exit-slow"), 5000);
     sup.close_session("exit-slow").expect("close");
     let _ = std::fs::remove_file(file);
 }
@@ -275,4 +297,70 @@ fn a_child_that_cannot_be_waited_on_keeps_the_polling_path() {
     assert_eq!(sup.size("no-handle"), Ok((80, 24)));
     sup.resize("no-handle", 10, 20).expect("resize after the console closed");
     assert_eq!(sup.size("no-handle"), Ok((20, 10)));
+}
+
+#[test]
+fn a_program_started_through_a_wrapper_that_exited_still_keeps_the_console() {
+    let sink = Arc::new(CaptureSink::default());
+    let events = Arc::clone(&sink.events);
+    let sup = PtySupervisor::with_event_sink(sink);
+    start_cmd(&sup, "exit-wrapper");
+    wait_for_prompt(&events, "exit-wrapper");
+
+    // The inner `cmd /c` starts `ping` and ends at once, so nothing links
+    // `ping` to the shell any more; it is still attached to the shell's console.
+    sup.send_text("exit-wrapper", "start /b cmd /c start /b ping -n 4 127.0.0.1 & exit\r").expect("type exit");
+    let typed = Instant::now();
+    wait_for_exit(&events, "exit-wrapper", Duration::from_secs(20));
+    assert!(typed.elapsed() >= EXIT_DRAIN_GRACE, "the exit came before the drain bound");
+    assert!(console_open(&sup, "exit-wrapper"), "the console was closed under a program still attached to it");
+    assert_eq!(truncation_notices(&events), 1);
+    // The program goes on printing to the console it was left with.
+    assert!(printed(&events, "exit-wrapper").contains("127.0.0.1"));
+    sup.close_session("exit-wrapper").expect("close");
+}
+
+/// A pseudoconsole whose close does not return until it is released.
+struct StuckConsole {
+    release: std::sync::mpsc::Receiver<()>,
+    closed: Arc<AtomicBool>,
+}
+
+impl portable_pty::MasterPty for StuckConsole {
+    fn resize(&self, _size: PtySize) -> Result<(), anyhow::Error> {
+        Ok(())
+    }
+    fn get_size(&self) -> Result<PtySize, anyhow::Error> {
+        Ok(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+    }
+    fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>, anyhow::Error> {
+        Ok(Box::new(std::io::empty()))
+    }
+    fn take_writer(&self) -> Result<Box<dyn Write + Send>, anyhow::Error> {
+        Ok(Box::new(std::io::sink()))
+    }
+}
+
+impl Drop for StuckConsole {
+    fn drop(&mut self) {
+        let _ = self.release.recv();
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
+#[test]
+fn a_console_whose_close_does_not_return_cannot_hold_up_the_exit() {
+    let (release, held) = std::sync::mpsc::channel();
+    let closed = Arc::new(AtomicBool::new(false));
+    let console = Mutex::new(Console::new(Box::new(StuckConsole { release: held, closed: Arc::clone(&closed) })));
+
+    let started = Instant::now();
+    close_console(&console);
+    assert!(started.elapsed() < Duration::from_secs(2), "the close ran on the caller's thread");
+    // The console lock is free and the session answers, while the close is still stuck.
+    assert!(!console.lock().unwrap().is_open());
+    assert!(!closed.load(Ordering::Acquire));
+
+    release.send(()).expect("let the close finish");
+    assert!(wait_until(Duration::from_secs(5), || closed.load(Ordering::Acquire)));
 }

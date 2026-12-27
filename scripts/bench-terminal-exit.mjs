@@ -18,7 +18,9 @@
 // flood (5 MB printed, then exit); slow-viewer (a viewer that never acknowledges); no-viewer (nobody
 // watching, the output read back afterwards); neighbour (a terminal started later stays open);
 // twenty (20 terminals exiting together); loaded (every CPU
-// core busy); outlive and outlive-bash (a background program still printing after the shell exits).
+// core busy); outlive and outlive-bash (a background program still printing after the shell exits);
+// outlive-wrapper (the same, started through a wrapper that has already ended); detached (a program with
+// no console is running when the shell exits).
 // The data folders live in a temp folder that is removed at the end. Every process is stopped by its id.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -56,7 +58,11 @@ while(left>0){const lines=Math.min(left/100,640);fs.writeSync(1,line.repeat(line
 fs.writeSync(1,"END_"+"MARK\\n");`);
 // Outlives the shell: records its process id, then prints a line every 20 ms for 4 seconds.
 writeFileSync(bgJs, `require("fs").writeFileSync(process.argv[2],String(process.pid));let i=0;
-const t=setInterval(()=>{console.log("BG_TICK_"+(i++));if(i>200){clearInterval(t);}},20);`);
+const t=setInterval(()=>{console.log("BG_TICK_"+(i++));if(i>Number(process.argv[3]||200)){clearInterval(t);}},20);`);
+// Starts the program above with no console of its own or anyone else's, for 14 seconds, and exits at once.
+const detachJs = join(work, "detach.js");
+writeFileSync(detachJs, `require("child_process").spawn(process.execPath,[process.argv[2],process.argv[3],"700"],
+{detached:true,stdio:"ignore",windowsHide:true}).unref();`);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => performance.now();
@@ -317,7 +323,8 @@ const scenarios = {
       for (const b of burners) b.kill();
     }
   },
-  async outlive(res, tag, shell = "cmd") {
+  async outlive(res, tag, kind = "cmd") {
+    const shell = kind === "bash" ? "bash" : "cmd";
     res.extra = { ticksSeen: [], aliveAfterExit: 0, aliveAfterClose: 0 };
     for (let i = 0; i < opts.runs; i++) {
       const id = `${tag}-${i}`;
@@ -328,7 +335,14 @@ const scenarios = {
       await settle(viewer);
       const st = viewer.state(id);
       const t0 = now();
-      await write(id, shell === "bash" ? `node '${unixPath(bgJs)}' '${unixPath(pidFile)}' & exit\r` : `start /b node "${bgJs}" "${pidFile}" & exit\r`);
+      await write(id, {
+        cmd: `start /b node "${bgJs}" "${pidFile}" & exit\r`,
+        bash: `node '${unixPath(bgJs)}' '${unixPath(pidFile)}' & exit\r`,
+        // The inner shell starts the program and ends at once, so nothing links the program to the shell that exits.
+        wrapper: `start /b cmd /c start /b node "${bgJs}" "${pidFile}" & exit\r`,
+        // A program with no console, started five seconds before the exit (the exit time includes that wait).
+        detached: `node "${detachJs}" "${bgJs}" "${pidFile}" & ping -n 6 127.0.0.1 >nul & exit\r`,
+      }[kind]);
       await waitExit(st);
       await sleep(300);
       const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0;
@@ -353,6 +367,8 @@ for (const shell of ["cmd", "pwsh", "powershell", "bash"]) {
 }
 for (const name of ["flood", "slow-viewer", "no-viewer", "neighbour", "twenty", "loaded", "outlive"]) plan.push([name, scenarios[name]]);
 if (haveShell("bash")) plan.push(["outlive-bash", (res, tag) => scenarios.outlive(res, tag, "bash")]);
+plan.push(["outlive-wrapper", (res, tag) => scenarios.outlive(res, tag, "wrapper")]);
+plan.push(["detached", (res, tag) => scenarios.outlive(res, tag, "detached")]);
 const only = opts.only ? opts.only.split(",") : null;
 const chosen = plan.filter(([name]) => !only || only.includes(name));
 
