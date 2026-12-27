@@ -156,8 +156,8 @@ describe("live streams over a WebSocket", () => {
   });
 
   const CHAT = "/project-chat/stream?project=alpha&context=1";
-  async function ws(path: string | undefined, over: { token?: string | null; headers?: Record<string, string> } = {}) {
-    const query: Record<string, string> = {};
+  async function ws(path: string | undefined, over: { token?: string | null; headers?: Record<string, string>; query?: Record<string, string> } = {}) {
+    const query: Record<string, string> = { ...over.query };
     if (over.token !== null) query.token = over.token ?? TOKEN;
     if (path !== undefined) query.path = path;
     const client = await openSocket(port, query, over.headers);
@@ -291,6 +291,24 @@ describe("live streams over a WebSocket", () => {
     const own = await ws(`http://elsewhere.example${CHAT}`);
     expect(own.status).toBe(101);
     expect(await own.answer()).toEqual({ status: 200 });
+  });
+
+  it("tells a page that a socket reaches the Bridge, by the same admission and with no route served", async () => {
+    const probe = await ws(undefined, { query: { probe: "1" } });
+    expect(probe.status).toBe(101);
+    expect(await probe.answer()).toEqual({ status: 204, body: "" });
+    expect((await probe.frame())?.opcode).toBe(8);
+    await probe.ended();
+    // The token, then the origin, exactly as for a stream.
+    expect((await ws(undefined, { query: { probe: "1" }, token: "wrong" })).status).toBe(401);
+    expect((await ws(undefined, { query: { probe: "1" }, token: null })).status).toBe(401);
+    expect((await ws(undefined, { query: { probe: "1" }, headers: { Origin: "http://elsewhere.example" } })).status).toBe(403);
+    // It is not a way to name another route, and anything but "1" is not a probe.
+    expect((await ws("/health", { query: { probe: "1" } })).status).toBe(400);
+    expect((await ws(undefined, { query: { probe: "yes" } })).status).toBe(400);
+    // It holds no place among a chat's streams: eight can still be opened after many probes.
+    for (let i = 0; i < 12; i++) await (await ws(undefined, { query: { probe: "1" } })).ended();
+    for (let i = 0; i < 8; i++) expect(await (await ws(CHAT)).answer()).toEqual({ status: 200 });
   });
 
   it("gives a route's refusal the status and body the plain GET gives", async () => {

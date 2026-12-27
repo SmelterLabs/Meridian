@@ -356,11 +356,32 @@ async function openPage(port, appOrigin) {
       class Inert extends EventTarget {
         constructor(url) {
           super(); this.url = String(url); this.readyState = 0; this.bufferedAmount = 0; this.binaryType = "blob"; this.protocol = ""; this.extensions = "";
-          // A live stream's socket is refused at once, so the page fetches the stream, which the fixtures answer.
-          if (new URL(this.url).pathname.endsWith("/live-ws")) setTimeout(() => { this.readyState = 3; this.onclose?.({ wasClean: false, code: 1006 }); }, 0);
+          const asked = new URL(this.url);
+          if (asked.pathname.endsWith("/live-ws")) setTimeout(() => void this.carry(asked), 0);
+        }
+        // A live stream's socket speaks as the Bridge's does (a status frame, then the stream's bytes as
+        // binary frames), carrying what the fixtures answer for the route it names.
+        async carry(asked) {
+          const say = (data) => { if (this.readyState === 1) this.onmessage?.({ data }); };
+          const end = (wasClean) => { if (this.readyState === 3) return; this.readyState = 3; this.onclose?.({ wasClean, code: wasClean ? 1000 : 1006 }); };
+          try {
+            if (asked.searchParams.get("probe") === "1") { this.readyState = 1; this.onopen?.(); say('{"status":204,"body":""}'); end(true); return; }
+            const response = await fetch(asked.searchParams.get("path"), { headers: { Accept: "application/x-ndjson" } });
+            if (this.readyState === 3) return;
+            this.readyState = 1; this.onopen?.();
+            if (!response.ok || !response.body) { say(JSON.stringify({ status: response.status, body: await response.text() })); end(true); return; }
+            say('{"status":200}');
+            this.reader = response.body.getReader();
+            for (;;) {
+              const { done, value } = await this.reader.read();
+              if (done || this.readyState === 3) break;
+              say(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+            }
+            end(true);
+          } catch { end(false); }
         }
         send() {}
-        close() { this.readyState = 3; }
+        close() { this.readyState = 3; void this.reader?.cancel().catch(() => {}); }
       }
       for (const [name, value] of [["CONNECTING", 0], ["OPEN", 1], ["CLOSING", 2], ["CLOSED", 3]]) { Inert[name] = value; Inert.prototype[name] = value; }
       window.WebSocket = function (url, protocols) {

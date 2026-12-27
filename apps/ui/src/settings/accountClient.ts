@@ -1,4 +1,5 @@
 import { resolveDaemonToken } from "../transport/http";
+import { PERIODIC_READ_TIMEOUT_MS, readDeadline } from "../transport/readDeadline";
 import { resolveBridgeUrl, type BridgeLocation } from "./bridgeClient";
 import type {
   AccountId,
@@ -283,14 +284,23 @@ function requestInit(
 export async function loadAccountServiceTruth(
   options: AccountClientOptions = {},
 ): Promise<AccountServiceTruth> {
-  const response = await fetchAccountResponse(
-    options,
-    requestUrl(options, "/accounts"),
-    requestInit(options, "GET"),
-  );
-  if (!response.ok) throw requestFailure(response.status);
-
-  const value = await responseJson(response);
+  // Read on a timer by the account strip: given up when the Bridge does not answer.
+  const deadline = readDeadline(PERIODIC_READ_TIMEOUT_MS, options.signal);
+  let value: unknown;
+  try {
+    const timed = { ...options, signal: deadline.signal };
+    const response = await fetchAccountResponse(timed, requestUrl(timed, "/accounts"), requestInit(timed, "GET"));
+    if (!response.ok) throw requestFailure(response.status);
+    value = await responseJson(response);
+  } catch (error) {
+    // The time limit is a Bridge that could not be reached, not the caller changing its mind.
+    if (deadline.signal.aborted && !options.signal?.aborted) {
+      throw new AccountClientError(CONNECTION_FAILED_MESSAGE, "connection_failed");
+    }
+    throw error;
+  } finally {
+    deadline.done();
+  }
   if (!isRecord(value) || !Array.isArray(value.accounts)) throw invalidResponse();
   const policy = normalizePolicy(value.policy);
   if (!policy) throw invalidResponse();

@@ -1,4 +1,5 @@
 import { meridianPath, resolveMeridianBasePath } from "../appPath";
+import { isDocumentVisible } from "../visibility";
 import * as http from "./http";
 
 /**
@@ -9,11 +10,16 @@ export const LIVE_STREAM_WS_PATH = "/live-ws";
 /** A WebSocket that has not opened in this long is given up. Longer than the few seconds a browser may hold
  *  back a new socket after several failed ones (a Bridge that was away). */
 export const SOCKET_OPEN_TIMEOUT_MS = 8_000;
-/** After the WebSocket could not be opened while the Bridge was answering, streams are fetched for this long. */
-export const SOCKET_RETRY_AFTER_MS = 60_000;
 /** On a page where the WebSocket has worked, this many failed opens in a row are taken as the Bridge being
  *  away, with no further question: the stream reopens on its usual timer, as a failed fetch always has. */
 export const SOCKET_FAILURES_BEFORE_DOUBT = 2;
+/**
+ * While a stream is being fetched in place of a socket, the socket is tried again in the background after
+ * each of these waits; the last repeats. Bounded so that a way to the Bridge that never carries a WebSocket
+ * costs one small handshake every five minutes, and a page whose socket comes and goes is moved at most
+ * that often.
+ */
+export const SOCKET_RECHECK_DELAYS_MS: readonly number[] = [15_000, 30_000, 60_000, 120_000, 300_000];
 
 /** What a stream reader needs of a `fetch` response. */
 export interface LiveStreamResponse {
@@ -27,7 +33,7 @@ export interface LiveStreamSocketEnv {
   onHttp1(): boolean;
   /** Whether the Bridge answers an ordinary request right now. */
   bridgeAnswers(signal: AbortSignal): Promise<boolean>;
-  now(): number;
+  isVisible(): boolean;
 }
 
 /**
@@ -53,7 +59,7 @@ async function bridgeAnswers(signal: AbortSignal): Promise<boolean> {
     const response = await http.requestBridge(
       meridianPath("/health", globalThis.location?.pathname),
       { signal, cache: "no-store" },
-      { token: null },
+      { token: null, timeoutMs: http.PERIODIC_READ_TIMEOUT_MS },
     );
     void response.body?.cancel().catch(() => {});
     return true;
@@ -66,27 +72,45 @@ const browserEnv: LiveStreamSocketEnv = {
   get WebSocket() { return globalThis.WebSocket; },
   onHttp1: pageIsOnHttp1,
   bridgeAnswers,
-  now: () => Date.now(),
+  isVisible: isDocumentVisible,
 };
 
-let socketBlockedUntil = 0;
+/** The Bridge answered while the socket failed twice: streams are fetched until a background check opens one. */
+let socketBlocked = false;
 /** A WebSocket has opened on this page: the way to the Bridge carries one. */
 let socketWorked = false;
 /** Opens in a row that never opened. */
 let socketFailures = 0;
+/** Streams being fetched in place of a socket. Each entry ends its stream, so that it is reopened. */
+const standIns = new Set<() => void>();
+let recheckTimer: ReturnType<typeof setTimeout> | undefined;
+let recheckIndex = 0;
 
 /** Forgets what this page has learnt about the WebSocket (tests). */
 export function resetLiveStreamSocket(): void {
-  socketBlockedUntil = 0;
+  socketBlocked = false;
   socketWorked = false;
   socketFailures = 0;
+  standIns.clear();
+  if (recheckTimer !== undefined) clearTimeout(recheckTimer);
+  recheckTimer = undefined;
+  recheckIndex = 0;
+}
+
+/** The address of the Bridge's stream socket with the page's token, or null when there is no token. */
+function socketBase(): { address: string; token: string } | null {
+  const location = globalThis.location;
+  const token = http.resolveDaemonToken();
+  if (!location?.host || !token) return null;
+  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+  return { address: `${scheme}//${location.host}${meridianPath(LIVE_STREAM_WS_PATH, location.pathname)}`, token };
 }
 
 /** The WebSocket address for a same-origin stream URL, or null when the stream has to be fetched. */
 function socketUrl(url: string): string | null {
   const location = globalThis.location;
-  const token = http.resolveDaemonToken();
-  if (!location?.host || !token) return null;
+  const base = socketBase();
+  if (!base) return null;
   let target: URL;
   try {
     target = new URL(url, location.href);
@@ -97,9 +121,7 @@ function socketUrl(url: string): string | null {
   // The Bridge is asked for its own route: the page's mount prefix is the proxy's, not the Bridge's.
   const mount = resolveMeridianBasePath(location.pathname);
   const route = mount && target.pathname.startsWith(`${mount}/`) ? target.pathname.slice(mount.length) : target.pathname;
-  const query = new URLSearchParams({ token, path: `${route}${target.search}` });
-  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${location.host}${meridianPath(LIVE_STREAM_WS_PATH, location.pathname)}?${query}`;
+  return `${base.address}?${new URLSearchParams({ token: base.token, path: `${route}${target.search}` })}`;
 }
 
 type SocketOutcome =
@@ -185,6 +207,8 @@ function openOverSocket(wsUrl: string, signal: AbortSignal, env: LiveStreamSocke
       const status = typeof head.status === "number" ? head.status : 0;
       if (status === 200) {
         phase = "streaming";
+        // A stream is on a socket: later background checks start from the shortest wait again.
+        recheckIndex = 0;
         resolve({ body });
         return;
       }
@@ -216,6 +240,125 @@ function openOverSocket(wsUrl: string, signal: AbortSignal, env: LiveStreamSocke
 }
 
 /**
+ * Asks the Bridge's socket for nothing: it answers `{"status":204}` and closes. True when that arrived, so
+ * the way to the Bridge carries a WebSocket right now. No stream is opened and no route is served.
+ */
+function socketCarried(env: LiveStreamSocketEnv): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const base = socketBase();
+    if (!base || !env.WebSocket) {
+      resolve(false);
+      return;
+    }
+    let ws: WebSocket;
+    try {
+      ws = new env.WebSocket(`${base.address}?${new URLSearchParams({ token: base.token, probe: "1" })}`);
+    } catch {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    const finish = (carried: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { ws.close(); } catch { /* already closed */ }
+      resolve(carried);
+    };
+    const timer = setTimeout(() => finish(false), SOCKET_OPEN_TIMEOUT_MS);
+    ws.onmessage = (event: MessageEvent) => {
+      let status: unknown;
+      try { status = (JSON.parse(typeof event.data === "string" ? event.data : "") as { status?: unknown }).status; } catch { /* not the Bridge */ }
+      finish(status === 204);
+    };
+    ws.onerror = () => { /* `close` follows */ };
+    ws.onclose = () => finish(false);
+  });
+}
+
+/** Arms the next background check, while there is anything it could move back onto a socket. */
+function scheduleRecheck(env: LiveStreamSocketEnv): void {
+  if (recheckTimer !== undefined || (!socketBlocked && standIns.size === 0)) return;
+  const delay = SOCKET_RECHECK_DELAYS_MS[Math.min(recheckIndex, SOCKET_RECHECK_DELAYS_MS.length - 1)]!;
+  recheckTimer = setTimeout(() => {
+    recheckTimer = undefined;
+    void recheck(env);
+  }, delay);
+}
+
+async function recheck(env: LiveStreamSocketEnv): Promise<void> {
+  if (!socketBlocked && standIns.size === 0) return;
+  // Nobody is looking: a hidden page keeps the streams it has (ending one there would leave it closed until
+  // the person returns, and a hidden page still needs its stream to say that a reply has arrived).
+  if (!env.isVisible()) {
+    scheduleRecheck(env);
+    return;
+  }
+  recheckIndex++;
+  if (!await socketCarried(env)) {
+    scheduleRecheck(env);
+    return;
+  }
+  socketBlocked = false;
+  socketFailures = 0;
+  // Each fetched stream ends as if the Bridge had ended it: its reader reopens it, now over a socket, and
+  // the snapshot every stream starts with means nothing is missed. Should that open fail again, the next
+  // check waits longer.
+  for (const end of [...standIns]) end();
+}
+
+/**
+ * Fetches a stream in place of a socket, and remembers it so that it can be moved onto a socket later: a
+ * fetched stream holds one of the browser's six connections for as long as it is open, which is the limit
+ * the socket exists to avoid.
+ */
+async function fetchInPlace(fetchStream: () => Promise<Response>, env: LiveStreamSocketEnv): Promise<LiveStreamResponse> {
+  const response = await fetchStream();
+  const source = response.body;
+  if (!source) return response;
+  const reader = source.getReader();
+  let over = false;
+  let end = (): void => {};
+  const forget = () => {
+    over = true;
+    standIns.delete(end);
+  };
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      end = () => {
+        if (over) return;
+        forget();
+        void reader.cancel().catch(() => {});
+        try { controller.close(); } catch { /* already closed */ }
+      };
+      standIns.add(end);
+    },
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (over) return;
+        if (done) {
+          forget();
+          controller.close();
+        } else {
+          controller.enqueue(value);
+        }
+      } catch (error) {
+        if (over) return;
+        forget();
+        controller.error(error);
+      }
+    },
+    cancel(reason) {
+      forget();
+      return reader.cancel(reason);
+    },
+  });
+  scheduleRecheck(env);
+  return { body };
+}
+
+/**
  * Opens one of the Bridge's live NDJSON streams and returns its body.
  *
  * On HTTP/1.x the stream is carried over a WebSocket, which the browser does not count against its six
@@ -226,7 +369,8 @@ function openOverSocket(wsUrl: string, signal: AbortSignal, env: LiveStreamSocke
  * HTTP/2 or HTTP/3, for a stream on another origin, without a token, and when the socket cannot be opened
  * although the Bridge is answering. A socket that fails because the Bridge is away is a failed open like any
  * other, and never a reason to stop using the socket: a page that fetched its streams after every Bridge
- * restart would be back at the connection limit.
+ * restart would be back at the connection limit. A stream that was fetched in place of a socket is moved
+ * back onto one by the background check as soon as a socket opens.
  */
 export function openLiveStream(
   url: string,
@@ -235,15 +379,16 @@ export function openLiveStream(
 ): Promise<LiveStreamResponse> {
   const fetchStream = () => http.requestBridge(url, { signal, headers: { Accept: "application/x-ndjson" } });
   // Where the stream is fetched as before, the fetch's own promise is returned: nothing is added around it.
-  if (!env.WebSocket || env.now() < socketBlockedUntil || !env.onHttp1()) return fetchStream();
+  if (!env.WebSocket || !env.onHttp1()) return fetchStream();
   const wsUrl = socketUrl(url);
   if (!wsUrl) return fetchStream();
+  if (socketBlocked) return fetchInPlace(fetchStream, env);
   if (signal.aborted) return Promise.reject(aborted(signal));
   const unreachable = () => new TypeError("Failed to fetch");
   return openOverSocket(wsUrl, signal, env).then(async (outcome) => {
     if (typeof outcome !== "string") return outcome;
     // The socket is carried; the Bridge ended it before answering, or wants the token renewed.
-    if (outcome === "dropped") return fetchStream();
+    if (outcome === "dropped") return fetchInPlace(fetchStream, env);
     socketFailures++;
     if (socketWorked && socketFailures <= SOCKET_FAILURES_BEFORE_DOUBT) throw unreachable();
     if (!await env.bridgeAnswers(signal)) {
@@ -254,8 +399,7 @@ export function openLiveStream(
     // only just coming back.
     const again = await openOverSocket(socketUrl(url) ?? wsUrl, signal, env);
     if (typeof again !== "string") return again;
-    const response = await fetchStream();
-    if (again === "unavailable") socketBlockedUntil = env.now() + SOCKET_RETRY_AFTER_MS;
-    return response;
+    if (again === "unavailable") socketBlocked = true;
+    return fetchInPlace(fetchStream, env);
   });
 }

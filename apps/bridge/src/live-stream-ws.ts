@@ -154,7 +154,9 @@ export interface LiveStreamWsHandler {
  * other request was answered. A WebSocket is not counted against the six.
  *
  * Admission is the rule `/termhost-ws` uses, in the same order: the token (401), then the origin check
- * (403). Only the routes in {@link LIVE_STREAM_ROUTES} may be named (400). The request is then handed to
+ * (403). Only the routes in {@link LIVE_STREAM_ROUTES} may be named (400). `?probe=1` in place of a path is
+ * admitted by the same rule and answered with a 204 and a close: a page uses it to learn that a WebSocket
+ * reaches the Bridge again, without opening a stream. The request is then handed to
  * the Bridge's router as a GET of that route carrying the page's own Host, Origin and token, so the route's
  * usual checks run again and nothing refused over HTTP is admitted here.
  *
@@ -198,7 +200,9 @@ export function createLiveStreamWsHandler(server: Server, options: LiveStreamWsO
       return refuse(socket, "400 Bad Request");
     }
     const clientKey = req.headers["sec-websocket-key"];
-    if (!LIVE_STREAM_ROUTES.includes(target.pathname) || typeof clientKey !== "string" ||
+    // A page asking only whether a WebSocket reaches the Bridge at all names no route and is served none.
+    const probe = url.searchParams.get("probe") === "1" && !url.searchParams.has("path");
+    if ((!probe && !LIVE_STREAM_ROUTES.includes(target.pathname)) || typeof clientKey !== "string" ||
         (req.headers.upgrade ?? "").toLowerCase() !== "websocket") {
       return refuse(socket, "400 Bad Request");
     }
@@ -218,6 +222,12 @@ export function createLiveStreamWsHandler(server: Server, options: LiveStreamWsO
 
     const res = new LiveStreamResponse(socket);
     listenForClose(socket, head, res);
+    if (probe) {
+      // Answered and ended: `{"status":204,"body":""}`, then a close.
+      res.writeHead(204);
+      res.end();
+      return true;
+    }
 
     // The route sees what a plain GET from the same page would have carried.
     const inner = Readable.from([]) as Readable & {

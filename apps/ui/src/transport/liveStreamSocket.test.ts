@@ -4,7 +4,7 @@ import {
   LIVE_STREAM_WS_PATH,
   SOCKET_FAILURES_BEFORE_DOUBT,
   SOCKET_OPEN_TIMEOUT_MS,
-  SOCKET_RETRY_AFTER_MS,
+  SOCKET_RECHECK_DELAYS_MS,
   openLiveStream,
   resetLiveStreamSocket,
   type LiveStreamSocketEnv,
@@ -29,18 +29,22 @@ class FakeSocket {
   end(wasClean: boolean): void { this.onclose?.({ wasClean }); }
 }
 
-type TestEnv = LiveStreamSocketEnv & { clock: { at: number }; bridge: { up: boolean; asked: number } };
+type TestEnv = LiveStreamSocketEnv & { page: { visible: boolean }; bridge: { up: boolean; asked: number } };
 function env(over: Partial<LiveStreamSocketEnv> = {}): TestEnv {
-  const clock = { at: 1_000_000 };
+  const page = { visible: true };
   const bridge = { up: true, asked: 0 };
   return {
     WebSocket: FakeSocket as unknown as typeof WebSocket,
     onHttp1: () => true,
     bridgeAnswers: async () => { bridge.asked++; return bridge.up; },
-    now: () => clock.at,
-    clock, bridge, ...over,
+    isVisible: () => page.visible,
+    page, bridge, ...over,
   };
 }
+/** The sockets opened only to ask whether a socket reaches the Bridge. */
+const probes = () => FakeSocket.opened.filter((socket) => new URL(socket.url).searchParams.get("probe") === "1");
+/** A stream that never ends by itself, as a live stream does. */
+const endless = () => new Response(new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode("fetched\n")); } }));
 
 async function readAll(body: ReadableStream<Uint8Array>): Promise<string> {
   const reader = body.getReader();
@@ -121,7 +125,7 @@ describe("a live stream carried over a WebSocket", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("fetches the stream when the Bridge answers and the WebSocket still cannot be opened, and keeps fetching for a while", async () => {
+  it("fetches the stream when the Bridge answers and the WebSocket still cannot be opened, and keeps fetching", async () => {
     const e = env();
     const opening = openLiveStream(URL_, signal(), e);
     last().end(false);
@@ -134,12 +138,146 @@ describe("a live stream carried over a WebSocket", () => {
     expect(await readAll((await opening).body!)).toBe("fetched\n");
     expect(request).toHaveBeenCalledTimes(1);
     expect(request).toHaveBeenCalledWith(URL_, expect.objectContaining({ headers: { Accept: "application/x-ndjson" } }));
-    // No further attempt at a socket that something between the page and the Bridge does not carry.
+    // No further stream is tried on a socket that something between the page and the Bridge does not carry.
     await openLiveStream(URL_, signal(), e);
     expect(FakeSocket.opened).toHaveLength(2);
-    e.clock.at += SOCKET_RETRY_AFTER_MS;
-    void openLiveStream(URL_, signal(), e);
-    expect(FakeSocket.opened).toHaveLength(3);
+  });
+
+  describe("a stream fetched in place of a socket", () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
+    const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    /** Opens a stream with the socket refused twice while the Bridge answers: it is fetched. */
+    async function fallBack(e: TestEnv) {
+      request.mockImplementation(async () => endless());
+      const opening = openLiveStream(URL_, signal(), e);
+      last().end(false);
+      await tick(0);
+      last().end(false);
+      const reader = (await opening).body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("fetched\n");
+      return reader;
+    }
+
+    it("is moved back onto a socket when one opens: the fetched stream ends, and the reopen uses the socket", async () => {
+      const e = env();
+      const reader = await fallBack(e);
+      const pending = reader.read();
+      await tick(SOCKET_RECHECK_DELAYS_MS[0]! - 1);
+      expect(probes()).toHaveLength(0);
+      await tick(1);
+      // The question names no route, and carries the token.
+      expect(probes()).toHaveLength(1);
+      const asked = new URL(probes()[0]!.url);
+      expect(asked.pathname).toBe(LIVE_STREAM_WS_PATH);
+      expect([...asked.searchParams.keys()].sort()).toEqual(["probe", "token"]);
+      probes()[0]!.open(); probes()[0]!.head(204, "");
+      // The fetched stream ends in order, as when the Bridge ends one: its reader reopens it.
+      expect(await pending).toEqual({ done: true, value: undefined });
+      expect(probes()[0]!.closed).toBe(true);
+      const before = FakeSocket.opened.length;
+      const reopened = openLiveStream(URL_, signal(), e);
+      expect(FakeSocket.opened).toHaveLength(before + 1);
+      expect(new URL(last().url).searchParams.get("path")).toBe(URL_);
+      last().open(); last().head(200);
+      await reopened;
+      // Nothing is left to move: no further questions.
+      await tick(SOCKET_RECHECK_DELAYS_MS.at(-1)! * 3);
+      expect(probes()).toHaveLength(1);
+    });
+
+    it("asks again on a bounded schedule while the socket stays refused, and leaves the fetched stream alone", async () => {
+      const e = env();
+      const reader = await fallBack(e);
+      let ended = false;
+      void reader.read().then(() => { ended = true; });
+      const waits = [...SOCKET_RECHECK_DELAYS_MS, SOCKET_RECHECK_DELAYS_MS.at(-1)!, SOCKET_RECHECK_DELAYS_MS.at(-1)!];
+      expect(waits).toEqual([15_000, 30_000, 60_000, 120_000, 300_000, 300_000, 300_000]);
+      for (const [i, wait] of waits.entries()) {
+        await tick(wait - 1);
+        expect(probes(), `before check ${i + 1}`).toHaveLength(i);
+        await tick(1);
+        expect(probes()).toHaveLength(i + 1);
+        probes().at(-1)!.end(false);
+        await tick(0);
+      }
+      expect(ended).toBe(false);
+      // And streams opened meanwhile are fetched, without touching a socket.
+      const sockets = FakeSocket.opened.length;
+      await openLiveStream(URL_, signal(), e);
+      expect(FakeSocket.opened).toHaveLength(sockets);
+    });
+
+    it("gives up a question that gets no answer in time, and asks again later", async () => {
+      const e = env();
+      await fallBack(e);
+      await tick(SOCKET_RECHECK_DELAYS_MS[0]!);
+      expect(probes()).toHaveLength(1);
+      await tick(SOCKET_OPEN_TIMEOUT_MS);
+      expect(probes()[0]!.closed).toBe(true);
+      await tick(SOCKET_RECHECK_DELAYS_MS[1]!);
+      expect(probes()).toHaveLength(2);
+    });
+
+    it("does not take a refusal as a socket that works", async () => {
+      const e = env();
+      const reader = await fallBack(e);
+      let ended = false;
+      void reader.read().then(() => { ended = true; });
+      await tick(SOCKET_RECHECK_DELAYS_MS[0]!);
+      probes()[0]!.open(); probes()[0]!.head(400, "");
+      await tick(0);
+      expect(ended).toBe(false);
+    });
+
+    it("leaves a hidden page's streams as they are, and asks once the page is seen again", async () => {
+      const e = env();
+      await fallBack(e);
+      e.page.visible = false;
+      await tick(SOCKET_RECHECK_DELAYS_MS[0]! * 4);
+      expect(probes()).toHaveLength(0);
+      e.page.visible = true;
+      await tick(SOCKET_RECHECK_DELAYS_MS[0]!);
+      expect(probes()).toHaveLength(1);
+    });
+
+    it("stops asking once the fetched stream is let go and the socket was never given up", async () => {
+      const e = env();
+      request.mockImplementation(async () => endless());
+      // The socket opened and the Bridge ended it before answering: fetched, with the socket still trusted.
+      const opening = openLiveStream(URL_, signal(), e);
+      last().open(); last().end(false);
+      const reader = (await opening).body!.getReader();
+      await reader.cancel();
+      await tick(SOCKET_RECHECK_DELAYS_MS.at(-1)! * 2);
+      expect(probes()).toHaveLength(0);
+    });
+
+    it("moves a stream that was fetched after an early end back at the first check", async () => {
+      const e = env();
+      request.mockImplementation(async () => endless());
+      const opening = openLiveStream(URL_, signal(), e);
+      last().open(); last().end(false);
+      const reader = (await opening).body!.getReader();
+      await reader.read();
+      const pending = reader.read();
+      await tick(SOCKET_RECHECK_DELAYS_MS[0]!);
+      probes()[0]!.open(); probes()[0]!.head(204, "");
+      expect((await pending).done).toBe(true);
+    });
+
+    it("passes a fetched stream's bytes, end and failure through unchanged", async () => {
+      const e = env();
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      request.mockImplementation(async () => new Response(new ReadableStream<Uint8Array>({ start(c) { source = c; } })));
+      const opening = openLiveStream(URL_, signal(), e);
+      last().open(); last().end(false);
+      const reader = (await opening).body!.getReader();
+      source.enqueue(new TextEncoder().encode("a\n")); source.enqueue(new TextEncoder().encode("b\n"));
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("a\n");
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("b\n");
+      source.error(new TypeError("network error"));
+      await expect(reader.read()).rejects.toBeInstanceOf(TypeError);
+    });
   });
 
   it("uses the socket when it only failed because the Bridge was just coming back", async () => {
@@ -355,7 +493,7 @@ describe("a live stream carried over a WebSocket", () => {
     await expect(opening).rejects.toBeInstanceOf(TypeError);
     // Asked through the Bridge seam with no token, so a refusal cannot start a token renewal; the stream is not fetched.
     expect(request).toHaveBeenCalledTimes(1);
-    expect(request).toHaveBeenCalledWith("/health", expect.objectContaining({ cache: "no-store" }), { token: null });
+    expect(request).toHaveBeenCalledWith("/health", expect.objectContaining({ cache: "no-store" }), { token: null, timeoutMs: http.PERIODIC_READ_TIMEOUT_MS });
 
     // A Bridge that answers: the socket is tried once more.
     request.mockImplementation(async () => fetched());

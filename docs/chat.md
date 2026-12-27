@@ -152,6 +152,8 @@ Either stream can also be read over a WebSocket: `GET /live-ws?token=<bridge tok
 stream is one binary frame carrying the same bytes as the HTTP body, keep-alive lines included. The page
 uses it on HTTP/1.x, where each open stream would otherwise hold one of the browser's six connections per
 host, and falls back to the GET when the socket cannot be opened. Only these two routes can be named.
+`?probe=1` in place of `path` is answered `{"status":204,"body":""}` and closed: the page uses it to learn
+that a WebSocket reaches the Bridge again and then moves its fetched streams back onto sockets.
 
 A Project Chat's snapshot also carries `earlier`, the list of its earlier sessions (§5.4), when it has any;
 `GET /project-chat/earlier?project[&session]&id` returns `{ ok, messages }` for one of them.
