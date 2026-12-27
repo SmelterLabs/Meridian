@@ -95,7 +95,7 @@ describe("task list reads asked for at the same time", () => {
     }), "utf8");
 
     const taskId = "11111111-1111-4111-8111-111111111111";
-    let releaseFirstGit: (() => void) | null = null;
+    let releaseFirstGit = null as (() => void) | null;
     let gitCalls = 0;
     const chat = new ProjectChat(dataDir, {
       git: async (args) => {
