@@ -151,8 +151,15 @@ resume their session before `open()` returns; Claude Code's process starts with 
 chat that has been saved, is doing nothing (no turn, no model change, no close) and has no live CLI is
 opened on one of the former, `stream()` writes the conversation as it was saved (`savedSnapshot`: the
 transcript, the model and effort the start will use, the context reading saved with the session it will
-resume) and only then starts the CLI (`openBehind`). `open()` publishes the live snapshot to the same stream
-when the CLI is up, so the chat becomes live in place; a message sent meanwhile waits on the same start. A
+resume) and only then starts the CLI (`openBehind`). The chat becomes live in place; a message sent
+meanwhile waits on the same start. When the CLI is up, a stream that was sent the saved conversation is not
+sent the transcript a second time (`publishLive`): it is sent only what the live conversation adds
+(`addedByStart`), as events the page already takes, a `message` for each line the start wrote (an account
+notice, for example), a `model` event for a changed model or effort and a `context` event for a changed
+reading, and nothing at all when the two are the same. `state.behind` holds what those streams were sent;
+a turn starting is followed on it, and any other event to every stream ends it. A stream that was not sent
+the saved conversation, and every stream when the live conversation differs in any other way (a message
+that is not the same, another model list, an approval), is sent the whole snapshot as before. A
 start that fails is published as an `error` event carrying what the CLI said, the chat stays as shown, and
 its next message or Reconnect starts the CLI again; a turn that was waiting on the start reports the
 failure itself, so it is said once. Everything else waits for `open()` as before, and a failure there is

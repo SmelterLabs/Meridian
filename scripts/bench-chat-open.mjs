@@ -14,7 +14,7 @@
 //
 // Printed per case and build, as medians over the runs: `shown ms` (open -> conversation on screen),
 // `CLI starts before shown`, `messages`, `snapshot KB` (the conversation first shown) and `all snapshots
-// KB` (with the one sent again when the chat goes live); these four do not depend on how busy the computer
+// KB` (every whole-conversation snapshot the tab was sent); these four do not depend on how busy the computer
 // is. Then `live ms` (open -> the CLI is up and the chat is live), `reply ms` (open -> the end of the reply
 // to a message sent as soon as the conversation shows), and what the chat says when its CLI fails.
 import { spawn } from "node:child_process";

@@ -839,15 +839,14 @@ describe("ProjectChat idle driver eviction and session resume", () => {
         text: "Very first user message before 215 tools",
       });
 
-      // The CLI then starts behind it, and the live conversation it sends is the same 217 messages.
-      const snapshots = () => chunks.join("").split("\n").filter(Boolean)
-        .map((line) => JSON.parse(line) as { type: string; messages: unknown[] })
-        .filter(({ type }) => type === "snapshot");
-      for (const until = Date.now() + 5_000; snapshots().length < 2 && Date.now() < until;) {
+      // The CLI then starts behind it. The live conversation is those same 217 messages, so they are not
+      // sent to the stream a second time.
+      for (const until = Date.now() + 5_000; spawned.length < 2 && Date.now() < until;) {
         await new Promise((r) => setTimeout(r, 10));
       }
       expect(spawned).toHaveLength(2);
-      expect(snapshots()[1]!.messages.length).toBe(217);
+      await new Promise((r) => setTimeout(r, 500));
+      expect(chunks.join("").split("\n").filter(Boolean)).toHaveLength(1);
       res.end();
     } finally {
       await chat.dispose();

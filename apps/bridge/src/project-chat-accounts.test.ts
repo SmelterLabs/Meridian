@@ -599,8 +599,12 @@ describe("ProjectChat account switching", () => {
       const saved = await stream.nextEvent();
       expect(saved.type === "snapshot" && saved.messages.map(({ text }) => text)).toEqual(["Earlier question", "Earlier answer"]);
       // The CLI then starts on the selected account, as a new session: the other account's thread is not asked for.
-      const live = (await stream.waitFor((e) => e.type === "snapshot")).at(-1);
-      expect(live!.type === "snapshot" && live!.messages.at(-1)!.text)
+      // Only the line the start wrote is sent after it: the conversation does not travel twice.
+      const after = await stream.waitFor((e) => e.type === "message");
+      expect(after.map((e) => e.type)).toEqual(["message"]);
+      const said = after.at(-1)!;
+      expect(said.type === "message" && [said.message.role, said.mode]).toEqual(["notice", "replace"]);
+      expect(said.type === "message" && said.message.text)
         .toMatch(/^Switched account from .+ to .+\. Starting a new CLI session with a handoff brief\.$/);
       expect(h.spawns).toHaveLength(1);
       expect(h.spawns[0]!.env.CODEX_HOME).toBe(h.homes.codexWork1);

@@ -28,7 +28,7 @@ await import(${JSON.stringify(pathToFileURL(fixture).href)});
 
 type Cli = { startMs?: number; fault?: "exit" | "silent" };
 type Snapshot = Extract<ProjectChatEvent, { type: "snapshot" }>;
-type Internals = { projects: Map<string, { conversation?: { driver?: unknown } }> };
+type Internals = { projects: Map<string, { conversation?: { driver?: unknown }; opening?: unknown }> };
 
 const dirs: string[] = [];
 const chats: ProjectChat[] = [];
@@ -129,9 +129,10 @@ function world() {
     return { target, model };
   };
   const live = (key: string) => Boolean((chat as unknown as Internals).projects.get(key)?.conversation?.driver);
+  const starting = (key: string) => Boolean((chat as unknown as Internals).projects.get(key)?.opening);
   return {
     get chat() { return chat; },
-    spawns, children, open, saved, live,
+    spawns, children, open, saved, live, starting,
     cli: (next: Cli) => { cli = next; },
     restart: async (deps?: ProjectChatDeps) => { await chat.dispose(); spawns.length = 0; start(deps); },
     sessionId: (key: string) => (JSON.parse(readFileSync(join(dataDir, "project-chat.json"), "utf8")) as Record<string, { sessionId?: string }>)[key]!.sessionId,
@@ -157,15 +158,20 @@ describe("opening a saved chat whose CLI is not running", () => {
       expect(first!.model).toBe(model);
       expect(first!.turnId).toBeNull();
 
-      // The CLI comes up behind it: one start, resuming the saved session, and the live conversation is
-      // sent to the open tab. It is the same conversation, with the same model list, model and effort.
-      const second = await eventually(() => tab.snapshots()[1], "the live conversation");
-      expect(w.live("alpha")).toBe(true);
+      // The CLI comes up behind it: one start, resuming the saved session.
+      await eventually(() => w.live("alpha"), "the CLI to come up");
       expect(w.spawns).toEqual([{ provider, resumeId: session }]);
-      expect(second.messages).toEqual(first!.messages);
-      expect(second.models).toEqual(first!.models);
-      expect([second.model, second.effort, second.context]).toEqual([first!.model, first!.effort, first!.context]);
-      expect(tab.events().some((event) => event.type === "error")).toBe(false);
+      // The live conversation is the one already on screen, so the tab is sent nothing more: the
+      // transcript does not travel twice.
+      expect(tab.events()).toHaveLength(1);
+      // What a tab opened now is sent, the live conversation, is what the first tab was shown.
+      const later = w.open(target);
+      await later.opened;
+      const [second] = later.snapshots();
+      expect(second!.messages).toEqual(first!.messages);
+      expect(second!.models).toEqual(first!.models);
+      expect([second!.model, second!.effort, second!.context]).toEqual([first!.model, first!.effort, first!.context]);
+      later.leave();
 
       // Live without a reload: a reply streams into the same tab, from the same process.
       const from = tab.events().length;
@@ -200,6 +206,30 @@ describe("opening a saved chat whose CLI is not running", () => {
     expect(rows[sent + 1]!.text).not.toContain("the first question");
     expect(w.spawns).toEqual([{ provider: "codex", resumeId: session }]);
     expect(tab.events().some((event) => event.type === "error")).toBe(false);
+    // The turn that began while the CLI was starting is followed without the transcript being sent again.
+    expect(tab.snapshots()).toHaveLength(1);
+  });
+
+  it("sends the whole live conversation to a tab that was not shown the saved one", async () => {
+    const w = world();
+    const { target } = await w.saved("alpha", "codex");
+    await w.restart({ idleDriverTimeoutMs: 150 });
+    // An older tab: it saw the chat live, and stays open while the idle CLI is closed under it.
+    const older = w.open(target);
+    await older.opened;
+    await eventually(() => w.live("alpha"), "the CLI to come up");
+    await eventually(() => !w.live("alpha"), "the idle CLI to be closed");
+    const before = older.snapshots().length;
+
+    w.cli({ startMs: 200 });
+    const tab = w.open(target);
+    await tab.opened;
+    await eventually(() => w.live("alpha"), "the CLI to come up again");
+    // The new tab holds the saved conversation and is sent nothing more; the older one, whose view nothing
+    // vouches for, is sent the conversation whole, as it always was.
+    expect(tab.events()).toHaveLength(1);
+    expect(older.snapshots()).toHaveLength(before + 1);
+    expect(older.snapshots().at(-1)!.messages).toEqual(tab.snapshots()[0]!.messages);
   });
 
   it("takes a mid-turn message and Stop on a chat that went live behind its saved conversation", async () => {
@@ -299,7 +329,8 @@ describe("opening a saved chat whose CLI is not running", () => {
     expect(tabs.every((tab) => tab.snapshots().length === 1)).toBe(true);
     expect(keys.some((key) => w.live(key))).toBe(false);
 
-    await eventually(() => w.spawns.length === 10 && tabs.every((tab) => tab.snapshots().length >= 2), "every chat to come up");
+    await eventually(() => w.spawns.length === 10 && !keys.some((key) => w.starting(key)), "every chat to come up");
+    expect(tabs.every((tab) => tab.snapshots().length === 1)).toBe(true);
     await pause(100);
     // As before this change, the chat that came up last is not counted until the next check of the limit,
     // which a tab closing is.
@@ -351,8 +382,10 @@ describe("opening a saved chat whose CLI is not running", () => {
     const second = w.open(target);
     await second.opened;
     expect(second.snapshots()[0]!.messages).toEqual(first.snapshots()[0]!.messages);
-    await eventually(() => first.snapshots()[1] && second.snapshots()[1], "both tabs to go live");
+    await eventually(() => w.live("alpha"), "the CLI to come up");
     expect(w.spawns).toHaveLength(1);
+    // Both hold the saved conversation, so neither is sent it again.
+    expect([first.events().length, second.events().length]).toEqual([1, 1]);
   });
 
   it("opens a Claude chat as before: live when the open returns, with no process started", async () => {
