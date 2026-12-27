@@ -646,13 +646,17 @@ export function parseUnmergedPaths(porcelain: string): string[] {
   return out;
 }
 
+/** Count a range as given, so callers keeping a result can supply the exact commit ids they read. */
+export async function countCommitsInRange(folder: string, range: string, git: GitRunner, timeoutMs?: number): Promise<number | undefined> {
+  const res = await git(["rev-list", "--count", range], folder, timeoutMs);
+  const value = res.code === 0 ? res.stdout.trim() : "";
+  if (/^\d+$/.test(value) && Number.isSafeInteger(Number(value))) return Number(value);
+}
+
 /** Commits `origin/<base>` is ahead of `HEAD` (`git rev-list --count HEAD..refs/remotes/origin/<base>`), named in
  *  full because git gives a tag called `origin/<base>` precedence over the branch. Undefined when unknown. */
 export async function branchBehindCount(folder: string, base: string, git: GitRunner = runGit): Promise<number | undefined> {
-  const res = await git(["rev-list", "--count", `HEAD..refs/remotes/origin/${base}`], folder, 30_000);
-  if (res.code !== 0) return undefined;
-  const count = Number(res.stdout.trim());
-  return Number.isInteger(count) && count >= 0 ? count : undefined;
+  return countCommitsInRange(folder, `HEAD..refs/remotes/origin/${base}`, git, 30_000);
 }
 
 /** Read-only list of exact conflicting file paths against `origin/<base>`. Uses live unmerged paths from

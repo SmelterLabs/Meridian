@@ -331,6 +331,7 @@ function world(settings: AutomationSettings) {
     values: task.settings,
     sources: { autoReview: "global", autoSendFindings: "project", autoResolveConflicts: "task", autoMerge: "global", holdUiChanges: "global", holdDeepLane: "global" },
   });
+  const statusReads: unknown[][] = [];
   const chat = {
     automationTask: () => task.merged ? null : ({
       root: { key: "proj", folder: "/work/proj" },
@@ -358,7 +359,7 @@ function world(settings: AutomationSettings) {
       if (!pause) task.paused = undefined;
       return { ok: true as const, overrides: {}, automation: resolved(), automationPaused: task.paused ?? null };
     },
-    projectStatus: async () => ({ project: {} as never, task: task.detail }),
+    projectStatus: async (...asked: unknown[]) => { statusReads.push(asked); return { project: {} as never, task: task.detail }; },
     sessionFolder: async () => "/copies/cart",
     sendReviewFindings: async (_project: unknown, text: string, _files: unknown, reviewId: string) => { calls.push(`send ${reviewId}: ${text.split("\n")[0]}`); },
     openPr: async (_project: unknown, opts: { merge?: boolean; resolveConflicts?: boolean; expectedHead?: string; beforeMerge?: (seen: { headMoved: boolean }) => Promise<void> }) => {
@@ -407,7 +408,7 @@ function world(settings: AutomationSettings) {
   // The re-read a waiting merge asks for is made by the test, when it moves the clock.
   const automation = new TaskAutomation(chat as never, reviews as never, { now: () => task.clock, recheckMs: 3_600_000, settleMs: 60_000 });
   const settle = async () => { automation.notify("proj", "task-1"); await automation.idle(); };
-  return { task, calls, notices, automation, settle, paused: () => task.paused };
+  return { task, calls, notices, automation, settle, statusReads, paused: () => task.paused };
 }
 
 describe("TaskAutomation: acting once per state", () => {
@@ -417,6 +418,15 @@ describe("TaskAutomation: acting once per state", () => {
     expect(w.calls).toEqual([]);
     expect(w.notices).toEqual([]);
     expect(w.task.acted).toEqual([]);
+  });
+
+  it("reads the task's status the way that waits for GitHub, never the Details panel's background way", async () => {
+    // The panel's read answers a pull request's state from the task's row and has GitHub asked behind it.
+    // Automation acts on what it reads, so it must get GitHub's answer in the read: it names no such option.
+    const w = world(ALL_ON);
+    await w.settle();
+    expect(w.statusReads.length).toBeGreaterThan(0);
+    for (const asked of w.statusReads) expect(asked).toEqual([{ key: "proj", folder: "/work/proj" }, "task-1"]);
   });
 
   it("starts one review however many times it is told about the task, and says which setting did it", async () => {
