@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import { detectRuntimeChanged, formatSummary, runSteps, selectSteps } from './gate.mjs';
+import { detectRuntimeChanged, formatSummary, repoRoot, runSteps, runTypecheck, selectSteps, typecheckPackages } from './gate.mjs';
 
 function names(steps) {
   return steps.map((step) => step.name);
@@ -106,4 +108,76 @@ test('runtime diff treats unreadable origin/main as changed and an empty diff as
   });
   assert.equal(dirty.changed, true);
   assert.equal(dirty.uncertain, false);
+});
+
+test('the typecheck step checks every package that has a typecheck script, with that script\'s arguments', () => {
+  assert.equal(selectSteps({ quick: true })[0].typecheck, typecheckPackages);
+  const scripted = ['shared', ...readdirSync(path.join(repoRoot, 'apps')).map((name) => `apps/${name}`)].flatMap((cwd) => {
+    let script;
+    try {
+      script = JSON.parse(readFileSync(path.join(repoRoot, cwd, 'package.json'), 'utf8')).scripts?.typecheck;
+    } catch {
+      return [];
+    }
+    return script ? [{ cwd, script }] : [];
+  });
+  assert.deepEqual(
+    scripted.sort((a, b) => a.cwd.localeCompare(b.cwd)),
+    typecheckPackages.map((pkg) => ({ cwd: pkg.cwd, script: ['node ../../scripts/tsc.mjs', ...pkg.args].join(' ') })),
+  );
+});
+
+test('packages are typechecked side by side and each one\'s output is printed whole', async () => {
+  const started = [];
+  let release;
+  const bothStarted = new Promise((resolve) => (release = resolve));
+  const written = [];
+  const code = await runTypecheck(
+    [
+      { name: 'one', cwd: 'apps/one', args: ['--noEmit'] },
+      { name: 'two', cwd: 'apps/two', args: ['-p', 'x'] },
+    ],
+    async (args, { cwd, out }) => {
+      started.push(path.basename(cwd));
+      if (started.length === 2) release();
+      await bothStarted;
+      out(`${path.basename(cwd)} first\n`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      out(`${path.basename(cwd)} second ${args.join(' ')}\n`);
+      return 0;
+    },
+    (text) => written.push(text),
+  );
+  assert.equal(code, 0);
+  assert.deepEqual(started, ['one', 'two']);
+  assert.deepEqual(written, ['one first\none second --noEmit\n', 'two first\ntwo second -p x\n']);
+});
+
+test('a type error in either package fails the typecheck, and the other package is still reported', async () => {
+  for (const failing of ['one', 'two']) {
+    const written = [];
+    const code = await runTypecheck(
+      [
+        { name: 'one', cwd: 'apps/one', args: [] },
+        { name: 'two', cwd: 'apps/two', args: [] },
+      ],
+      async (_args, { cwd, out }) => {
+        const name = path.basename(cwd);
+        if (name !== failing) return 0;
+        out('src/a.ts(1,1): error TS2322: wrong');
+        return 2;
+      },
+      (text) => written.push(text),
+    );
+    assert.equal(code, 2);
+    assert.deepEqual(written, ['src/a.ts(1,1): error TS2322: wrong\n', `typecheck failed in apps/${failing}\n`]);
+  }
+});
+
+test('a compiler run that throws or returns no exit code fails the typecheck', async () => {
+  const pkg = [{ name: 'one', cwd: 'apps/one', args: [] }];
+  const written = [];
+  assert.equal(await runTypecheck(pkg, async () => { throw new Error('could not start'); }, (text) => written.push(text)), 1);
+  assert.deepEqual(written, ['could not start\n', 'typecheck failed in apps/one\n']);
+  assert.equal(await runTypecheck(pkg, async () => undefined, () => {}), 1);
 });
