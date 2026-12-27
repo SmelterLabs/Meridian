@@ -44,7 +44,7 @@ export function connectTerminalOwnership({
 }: Pick<MountTerminalTileOptions,
   "id" | "reclaimRef" | "ownershipRef" | "applyOwnership" | "demoteOnConflict" | "blockWithReason" | "isObservingOnly"
 > & CleanupOptions & {
-  /** True while this tile has yet to hear back from the `pty_start` it sends itself. */
+  /** True while this tile has yet to hear back from the `pty_start` it sends itself. Read as a claim is sent. */
   isAwaitingOwnStart: () => boolean;
 }) {
   // Claim this tab's terminal, then track holder broadcasts. Only a confirmed
@@ -54,6 +54,10 @@ export function connectTerminalOwnership({
   const viewerId = getViewerId();
   const runClaim = (takeover: boolean) => {
     const requestedAtEpoch = ownershipRef.current.epoch;
+    // Read when the claim leaves, not when it is answered: the answer to a
+    // claim sent before the terminal existed can arrive after `pty_start` has
+    // returned, and it is still the answer to that early question.
+    const sentBeforeOwnStart = isAwaitingOwnStart();
     claimOwnership(transport(), id, viewerId, { takeover })
       .then((state) => {
         if (isDisposed()) return;
@@ -82,7 +86,7 @@ export function connectTerminalOwnership({
           demoteOnConflict(error);
         } else if (kind === "legacy") {
           applyOwnership("legacy", null, ownershipRef.current.epoch);
-        } else if (isNoSuchSessionError(error) && isAwaitingOwnStart()) {
+        } else if (isNoSuchSessionError(error) && sentBeforeOwnStart) {
           // The terminal this tile is about to start does not exist yet, and
           // the claim made when `pty_start` returns settles who owns it.
           // Blocking here switched off xterm's input, and with it the

@@ -812,6 +812,49 @@ describe("TerminalTile viewer ownership", () => {
     expect(calls("pty_write")).toEqual([{ id: "fresh-slow", data: "\x1b[?1;2c" }]);
   });
 
+  it("a fresh tile is not blocked when the answer to its early claim arrives after its start returned", async () => {
+    // Out of order on a slow link: pty_start has returned and the second claim
+    // is still in flight when the first claim's 404 comes in.
+    let rejectFirst: ((error: unknown) => void) | null = null;
+    let confirmSecond: ((value: unknown) => void) | null = null;
+    let claimCount = 0;
+    transportHarness.claimImpl = (args) => {
+      claimCount += 1;
+      if (claimCount === 1) {
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return new Promise((resolve) => {
+        confirmSecond = () => resolve({ ok: true, owner: args.viewer, epoch: 1, version: 1 });
+      });
+    };
+    transportHarness.startImpl = (args) => args.id;
+
+    await act(async () => {
+      root?.render(<TerminalTile id="fresh-late" program="codex" cwd="C:/fixture" attach={false} />);
+    });
+    await settle(250);
+    expect(calls("pty_start")).toHaveLength(1);
+    expect(calls("pty_claim")).toHaveLength(2);
+
+    await act(async () => {
+      rejectFirst?.(new HttpTransportError("no such session", 404, { code: "no_such_session" }));
+    });
+    await settle(20);
+    expect(term().options.disableStdin).not.toBe(true);
+    expect(byClass(container, "mc-blocked-banner")).toHaveLength(0);
+
+    await act(async () => {
+      term().dataHandler?.("\x1b[?1;2c");
+    });
+    await act(async () => {
+      confirmSecond?.(undefined);
+    });
+    await settle(20);
+    expect(calls("pty_write")).toEqual([{ id: "fresh-late", data: "\x1b[?1;2c" }]);
+  });
+
   it("a fresh tile whose start fails is read-only with the reason shown", async () => {
     transportHarness.claimImpl = () => {
       throw new HttpTransportError("no such session", 404, { code: "no_such_session" });
