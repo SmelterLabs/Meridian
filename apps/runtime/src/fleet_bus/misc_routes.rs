@@ -305,6 +305,15 @@ pub(super) fn opencode_models() -> (u16, String, Effect) {
     (status, body, Effect::None)
 }
 
+/// Every process the Runtime's user can see, with its executable path and command line. A failure is answered
+/// as one, never as an empty list: the caller must not read "could not look" as "nothing is running".
+pub(super) fn host_processes() -> (u16, String, Effect) {
+    match crate::host_processes::list() {
+        Ok(processes) => (200, json_response(json!({ "processes": processes })), Effect::None),
+        Err(error) => (500, json_response(json!({ "error": error })), Effect::None),
+    }
+}
+
 /// The desktop apps installed on this computer: the rail shows a button for each and no others.
 pub(super) fn external_apps_list() -> (u16, String, Effect) {
     let apps: Vec<serde_json::Value> = crate::external_apps::installed_apps()

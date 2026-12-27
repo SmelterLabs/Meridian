@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { isTermhostProxyPath } from "../routes-table.js";
 import {
-  branchBehindCount, checkSessionClose, clearRemnants, commandRunner, commitTaskWork, deleteRemoteBranch, detectConflictingFiles,
-  fastForwardFolder, forgetTask, formatProcessesInFolder, isDisposableCachePath, isMergeConflict, matchProcessesInFolder,
+  branchBehindCount, checkSessionClose, clearRemnants, commandRunner, commitTaskWork, createFolderInUseChecker, deleteRemoteBranch, detectConflictingFiles,
+  fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isDisposableCachePath, isMergeConflict, matchProcessesInFolder,
   openPullRequest, originRepo, parseUnmergedPaths, prepareRevertWorktree, pullRequestChecks, pullRequestState, pushTaskBranch, recordSeeded, relinkShared,
-  removeSessionWorktree, runGit, syncBranchWithBase, taskStand, type GitRunner,
+  removeSessionWorktree, runGit, runtimeFirstProcessSnapshot, syncBranchWithBase, taskStand, type GitRunner, type ProcessCheckResult,
 } from "./worktree.js";
 
 let root: string;
@@ -516,11 +517,15 @@ it("updates a project's folder only by a fast-forward to the merge, on the merge
     expect(await pushTaskBranch(place)).toBeNull();
     const remote = () => here(["ls-remote", "origin", "refs/heads/task/t8"]).split(/\s/)[0] ?? "";
     expect(remote()).not.toBe("");
-    await deleteRemoteBranch(place);
+    expect(await deleteRemoteBranch(place)).toBeNull();
     expect(remote()).toBe("");
     expect(here(["branch", "-r", "--list", "origin/task/t8"]).trim()).toBe("");
     // Already-deleted remote branch is not an error.
-    await deleteRemoteBranch(place);
+    expect(await deleteRemoteBranch(place)).toBeNull();
+    // A real refusal or timeout from `git push --delete` is returned rather than swallowed.
+    expect(await deleteRemoteBranch(place, async (args) => args[0] === "push"
+      ? { code: 1, stdout: "", stderr: "remote: permission denied\n ! [remote rejected] task/t8 (permission denied)\nerror: failed to push some refs to 'origin'\n" }
+      : { code: 0, stdout: "https://example.test/o/r.git\n", stderr: "" })).toBe("permission denied / [remote rejected] task/t8 (permission denied)");
 
     // forgetTask prunes the worktree record and deletes the local branch.
     rmSync(place.folder, { recursive: true, force: true });
@@ -1227,4 +1232,104 @@ it("never commits a local file Meridian brought in, not even when its ignore rul
   writeFileSync(join(root, ".gitignore"), "dist/\n.env\n");
   expect(await turn()).toEqual({ files: 2 });
   expect(git(["ls-files"])).not.toContain(".env");
+});
+
+it("takes the process list from the Runtime, and from the system whenever the Runtime's answer cannot be trusted", async () => {
+  const self = { pid: 4321, execPath: "C:\\Program Files\\nodejs\\node.exe" };
+  const me = { pid: 4321, name: "node.exe", executablePath: "c:/program files/nodejs/NODE.EXE", commandLine: "node bridge" };
+  const other = { pid: 77, name: "vite.exe", commandLine: "vite --port 5173" };
+  const system: ProcessCheckResult = { status: "ok", processes: [{ pid: 1, name: "from-the-system" }] };
+  let systemAsked = 0;
+  const logged: string[] = [];
+  const asked: Array<{ url: string; headers: Record<string, string> }> = [];
+  const snapshotWith = (answer: (signal: AbortSignal) => Promise<Response>, fallback: ProcessCheckResult = system) => runtimeFirstProcessSnapshot(
+    { origin: "http://127.0.0.1:1", token: "secret" },
+    {
+      self, timeoutMs: 40, log: (message) => logged.push(message),
+      fallback: async () => { systemAsked++; return fallback; },
+      fetch: (async (url: string, init: RequestInit) => {
+        asked.push({ url, headers: init.headers as Record<string, string> });
+        return answer(init.signal!);
+      }) as never,
+    },
+  );
+  const json = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
+
+  // A list that holds this Bridge under its own executable path is this computer's list: it is used as it is,
+  // including when Windows prefixes the path with `\\?\`, when Node sits behind a junction or symlink while the
+  // Runtime reports the resolved image path, and never through a browser-proxied route prefix.
+  expect(isTermhostProxyPath("/host/processes")).toBe(false);
+  const fast = snapshotWith(json({ processes: [me, other] }));
+  expect(await fast()).toEqual({ status: "ok", processes: [me, other] });
+  const verbatimMe = { ...me, executablePath: "\\\\?\\C:\\Program Files\\nodejs\\node.exe" };
+  expect(await snapshotWith(json({ processes: [verbatimMe, other] }))()).toEqual({ status: "ok", processes: [verbatimMe, other] });
+  const realBinDir = join(root, "nvm", "v22.14.0");
+  const linkBinDir = join(root, "nodejs-link");
+  mkdirSync(realBinDir, { recursive: true });
+  writeFileSync(join(realBinDir, "node.exe"), "");
+  symlinkSync(realBinDir, linkBinDir, process.platform === "win32" ? "junction" : "dir");
+  const resolvedMe = { pid: 4321, name: "node.exe", executablePath: realpathSync.native(join(linkBinDir, "node.exe")), commandLine: "node bridge" };
+  const linkedSnapshot = runtimeFirstProcessSnapshot(
+    { origin: "http://127.0.0.1:1", token: "secret" },
+    {
+      self: { pid: 4321, execPath: join(linkBinDir, "node.exe") },
+      timeoutMs: 40,
+      log: (message) => logged.push(message),
+      fallback: async () => { systemAsked++; return system; },
+      fetch: json({ processes: [resolvedMe, other] }) as never,
+    },
+  );
+  expect(await linkedSnapshot()).toEqual({ status: "ok", processes: [resolvedMe, other] });
+  expect(systemAsked).toBe(0);
+  expect(asked[0]).toMatchObject({ url: "http://127.0.0.1:1/host/processes", headers: { Authorization: "Bearer secret" } });
+  expect(logged).toEqual([]);
+
+  // `findProcessesInFolder` and `createFolderInUseChecker` read the same snapshot and fail closed when unknown.
+  const copyFolder = join(root, "task-copy");
+  const busySnap = snapshotWith(json({
+    processes: [
+      me,
+      { pid: 88, name: "cargo.exe", executablePath: "C:\\cargo\\bin\\cargo.exe", commandLine: `cargo test --manifest-path "${copyFolder}\\Cargo.toml"` },
+    ],
+  }));
+  expect(await findProcessesInFolder(copyFolder, 5_000, busySnap)).toEqual({
+    status: "ok",
+    processes: [{ pid: 88, name: "cargo.exe", executablePath: "C:\\cargo\\bin\\cargo.exe", commandLine: `cargo test --manifest-path "${copyFolder}\\Cargo.toml"` }],
+  });
+  const checker = await createFolderInUseChecker(busySnap);
+  expect(await checker(copyFolder)).toBe(true);
+  expect(await checker(join(root, "other-copy"))).toBe(false);
+
+  // Everything else is answered by the system's own query.
+  const refused: Array<[string, (signal: AbortSignal) => Promise<Response>]> = [
+    ["status 400", json({ error: "unknown route" }, 400)], // a Runtime from before the route
+    ["status 500", json({ error: "process snapshot failed" }, 500)],
+    ["no answer", async () => { throw new TypeError("fetch failed"); }], // no Runtime
+    ["no answer in time", (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))],
+    ["no answer", async () => new Response("<html>", { status: 200 })],
+    ["no process list in the answer", json({})],
+    ["the list does not hold this Bridge", json({ processes: [] })],
+    ["the list does not hold this Bridge", json({ processes: [other] })],
+    // The same process id on another computer, or seen by another user, is not this Bridge.
+    ["the list does not hold this Bridge", json({ processes: [{ ...me, executablePath: "D:\\other\\node.exe" }, other] })],
+    ["a malformed row in the process list", json({ processes: [me, { pid: "77", name: "vite.exe" }] })],
+    ["a malformed row in the process list", json({ processes: [me, { pid: 77, name: "vite.exe", commandLine: 5 }] })],
+  ];
+  for (const [reason, answer] of refused) {
+    systemAsked = 0;
+    logged.length = 0;
+    const snapshot = snapshotWith(answer);
+    expect(await snapshot(), reason).toEqual(system);
+    expect(systemAsked, reason).toBe(1);
+    // The same reason is said once, however many closes meet it.
+    expect(await snapshot(), reason).toEqual(system);
+    expect(logged, reason).toEqual([`[bridge] the Runtime's process list was not used (${reason}); asking the system instead`]);
+  }
+
+  // When neither can say what is running the answer is "unknown", never an empty list, and pruning fails safe (`true`).
+  const unknown: ProcessCheckResult = { status: "unknown", reason: "process query timed out" };
+  const bothDown = snapshotWith(json({ error: "unknown route" }, 400), unknown);
+  expect(await bothDown()).toEqual(unknown);
+  expect(await findProcessesInFolder(copyFolder, 5_000, bothDown)).toEqual(unknown);
+  expect(await (await createFolderInUseChecker(bothDown))(copyFolder)).toBe(true);
 });
