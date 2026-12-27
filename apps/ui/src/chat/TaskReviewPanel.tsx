@@ -821,7 +821,9 @@ export function applyReviewStreamEvent(
           ...event.run,
           // Preserve streamed messages if the status event arrived with an empty list.
           messages: event.run.messages.length > 0 ? event.run.messages : (existing?.messages ?? []),
-          ...(event.run.messages.length === 0 && existing?.messagesOmitted ? { messagesOmitted: existing.messagesOmitted } : {}),
+          ...(event.run.messages.length === 0 && existing?.messagesOmitted
+            ? { messagesOmitted: existing.messagesOmitted, ...(existing.messagesOmittedKey ? { messagesOmittedKey: existing.messagesOmittedKey } : {}) }
+            : {}),
         }
         : existing
           ? { ...existing, status: event.status, verdict: null, recommendation: undefined, findings: [], summary: "" }
@@ -1226,7 +1228,7 @@ export function TaskReviewPanel({
   // changes what it left out.
   const transcriptRunId = transcriptOpen && selectedRun?.messagesOmitted && selectedRun.status !== "running" && !isFollowUpRunning
     ? selectedRun.id : null;
-  const transcriptOmitted = transcriptRunId ? selectedRun?.messagesOmitted : 0;
+  const transcriptOmitted = transcriptRunId ? `${selectedRun?.messagesOmitted}:${selectedRun?.messagesOmittedKey ?? ""}` : "";
   useEffect(() => {
     if (!transcriptRunId) return;
     const controller = new AbortController();

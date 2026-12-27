@@ -381,6 +381,18 @@ describe("review state merged from short and whole forms", () => {
     expect(mergeReviewSnapshot(merged, next).latest?.messages.map((m) => m.id)).toEqual(["t1", "a1", "q1", "a2", "a3"]);
   });
 
+  it("does not keep a held transcript when a message the short form left out was changed in place", () => {
+    const held = mergeReviewSnapshot(null, WHOLE);
+    // Same messages, same count, same length of text: one character of an early message differs.
+    const edited = makeRun({ messages: [OWN[0]!, { ...OWN[1]!, text: OWN[1]!.text!.replace("twice", "thrice").slice(0, OWN[1]!.text!.length) }, ...ASKED] });
+    expect(edited.messages[1]!.text).toHaveLength(OWN[1]!.text!.length);
+    const merged = mergeReviewSnapshot(held, lazyTranscriptSnapshot({ ...WHOLE, latest: null, history: [edited, OLDER] }));
+    expect(merged.latest?.messagesOmitted).toBe(2);
+    expect(merged.latest?.messages).toEqual(ASKED);
+    // The round that did not change keeps its transcript.
+    expect(merged.history[1]?.messages).toEqual(OLDER.messages);
+  });
+
   it("counts a short run's messages in full when ordering two forms of one run", () => {
     const finished = lazyTranscriptRun(makeRun({ revision: 1 }));
     const reRunning = makeRun({ revision: 1, status: "running", finishedAt: null, messages: OWN });
@@ -418,8 +430,20 @@ describe("the review transport", () => {
     expect(urls[0]).toMatch(/\/project-chat\/review\/transcript\?project=orchard&session=sess-1&review=rev-2$/);
   });
 
-  it("falls back to the whole history when the transcript route fails or is not there", async () => {
-    for (const failure of ["dropped", "missing"]) {
+  it("asks again for a transcript whose connection was lost, without reading the whole history", async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      if (urls.length === 1) throw new TypeError("Failed to fetch");
+      return json({ reviewId: "rev-2", messages: NEWEST.messages });
+    }) as typeof fetch;
+    expect(await reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl, token: "t", retryDelaysMs: [0, 0] })).toEqual(NEWEST.messages);
+    expect(urls).toHaveLength(2);
+    expect(urls.every((url) => url.includes("/project-chat/review/transcript?"))).toBe(true);
+  });
+
+  it("reads the whole history only after three lost transcript reads, or at once when the Bridge has no such route", async () => {
+    for (const [failure, transcriptReads] of [["dropped", 3], ["missing", 1]] as const) {
       const urls: string[] = [];
       const fetchImpl = (async (input: RequestInfo | URL) => {
         urls.push(String(input));
@@ -429,15 +453,28 @@ describe("the review transport", () => {
         }
         return json(WHOLE);
       }) as typeof fetch;
-      expect(await reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-1", { fetchImpl, token: "t" })).toEqual(OLDER.messages);
-      expect(urls).toHaveLength(2);
-      expect(urls[1]).toMatch(/\/project-chat\/review\?project=orchard&session=sess-1$/);
+      expect(await reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-1", { fetchImpl, token: "t", retryDelaysMs: [0, 0] })).toEqual(OLDER.messages);
+      expect(urls).toHaveLength(transcriptReads + 1);
+      expect(urls.slice(0, -1).every((url) => url.includes("/project-chat/review/transcript?"))).toBe(true);
+      expect(urls.at(-1)).toMatch(/\/project-chat\/review\?project=orchard&session=sess-1$/);
     }
+  });
+
+  it("stops waiting to ask again when the caller drops the read", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const fetchImpl = (async () => { calls++; throw new TypeError("Failed to fetch"); }) as typeof fetch;
+    const reading = reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl, token: "t", signal: controller.signal, retryDelaysMs: [60_000, 60_000] });
+    await Promise.resolve();
+    await new Promise((done) => setTimeout(done, 5));
+    controller.abort();
+    await expect(reading).rejects.toThrow();
+    expect(calls).toBe(1);
   });
 
   it("fails when neither read has the run, and does not fall back after being dropped by the caller", async () => {
     const down = (async () => { throw new TypeError("Failed to fetch"); }) as typeof fetch;
-    await expect(reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl: down, token: "t" })).rejects.toThrow("Failed to fetch");
+    await expect(reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl: down, token: "t", retryDelaysMs: [0, 0] })).rejects.toThrow("Failed to fetch");
     const other = (async (input: RequestInfo | URL) => String(input).includes("/review/transcript") ? json({}, 404) : json({ ...WHOLE, latest: OLDER, history: [OLDER] })) as typeof fetch;
     await expect(reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl: other, token: "t" })).rejects.toThrow("Couldn’t load the review transcript.");
 

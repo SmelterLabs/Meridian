@@ -148,7 +148,7 @@ earlier data is queued. Each stream begins with a full snapshot, so reconnecting
 
 `GET /project-chat/review` and `GET /project-chat/review/stream` take `&transcript=lazy`: every snapshot then
 comes without the reviewers' own transcripts (`TaskReviewRun.messagesOmitted` counts what was left out of
-each run; `latest` is null and the newest run is `history[0]`), and
+each run and `messagesOmittedKey` fingerprints it; `latest` is null and the newest run is `history[0]`), and
 `GET /project-chat/review/transcript?project&session&review` returns one run's messages. Without the
 parameter both answer whole. The rules are in the technical guide, "The Review section reads a review
 history without the reviewers' transcripts".

@@ -1,21 +1,30 @@
 // Measures opening a reviewed task with the Details panel showing: the time until the Review section shows
-// its findings, and what the page downloads to get there. A built UI is served by a stand-in Bridge on a
-// free port, from the review-UI fixtures with an invented review history of the asked size, in a headless
-// browser. Nothing here touches a running Meridian: every request to another address is blocked.
+// its findings, and what the page downloads to get there, in a headless browser. Two ways to serve the page:
 //
-//   pnpm --filter @meridian/ui build
-//   node scripts/bench-review-open.mjs --shape p90 --net slow
+// - a real Bridge (`--bridge`), started for the run on a free port with its own data, home and task folders,
+//   no Runtime, one invented project with two real Git task copies, and an invented review history file of
+//   the asked size. The browser reaches it the way a phone does: by a name that is not this computer's.
+// - without `--bridge`, a stand-in Bridge that answers from the review-UI fixtures. It can also do what a
+//   real one cannot be asked to: lose a connection halfway, ignore the short form, keep a review running.
+//
+// Nothing here touches a running Meridian: every request to another address is blocked.
+//
+//   pnpm build
+//   node scripts/bench-review-open.mjs --bridge apps/bridge --shape p90 --net slow
+//   node scripts/bench-review-open.mjs --shape p90 --net slow --transcript 1 --drop 1
 //
 // Options (all optional):
+//   --bridge DIR      a built Bridge folder (has dist/index.js). It serves its own tree's apps/ui/dist unless
+//                     --dist is given; run once per tree to compare two builds
 //   --dist DIR        a built UI folder (default apps/ui/dist); run once per build to compare two builds
 //   --shape NAME      median (2 runs, 32 messages, 166 KB), p90 (4, 88, 526 KB) or largest (5, 423, 4460 KB)
 //   --net NAME        none, fast (10 Mbit/s, 40 ms) or slow (1.6 Mbit/s, 150 ms)
 //   --cpu N           CPU slowdown (default 1; 6 is an old device)
 //   --phone 1         a 384x832 touch screen
 //   --transcript 1    also open the newest run's transcript and time it
-//   --drop N          with --transcript: the first N reads of a transcript lose their connection halfway
-//                     (1: its own route, so the page falls back to the whole history; 2: that read as well,
-//                     so the page says so and Try again is pressed)
+//   --drop N          with --transcript: the first N reads for a transcript lose their connection halfway
+//                     (1 or 2: the page asks for the transcript again; 3: it falls back to the whole history;
+//                     4: that read is lost as well, so the page says so and Try again is pressed)
 //   --running 1       the newest run is still running, and five more messages arrive after the panel opens
 //   --switch 1        open the task, another task, and the task again within 100 ms
 //   --full-server 1   the server ignores a request for the short form, as an older Bridge does
@@ -24,14 +33,18 @@
 //   --serve PORT      measure nothing: keep the stand-in Bridge up on PORT (see --host) to open by hand
 //   --host ADDRESS    the address --serve listens on (default 127.0.0.1)
 //
+// --drop, --running, --full-server and --serve are the stand-in's; they cannot be combined with --bridge.
+//
 // One JSON line is printed. `reviewKb` and the request counts are what the server was asked for and
 // answered with up to 1.5 s after the section showed, so they move little with machine load; `receivedKb` is
 // how much of that had reached the page by then (on a slow link, less), and the times move. `shown` is a
 // hash of what the section and the opened transcript read, so two builds can be compared for showing the
 // same thing.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -41,7 +54,8 @@ import { Cdp } from "../apps/ui/tools/rendererCpu/cdp.mjs";
 import { answerRequest, FIXTURE_STORAGE, PHONE_TAB } from "./review-ui-fixtures.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const opts = { dist: join(REPO, "apps", "ui", "dist"), shape: "p90", net: "none", cpu: 1, phone: 0, transcript: 0, drop: 0, running: 0, switch: 0, "full-server": 0, runs: 3, shots: "", serve: 0, host: "127.0.0.1" };
+const opts = { dist: join(REPO, "apps", "ui", "dist"), shape: "p90", net: "none", cpu: 1, phone: 0, transcript: 0, drop: 0, running: 0, switch: 0, "full-server": 0, runs: 3, shots: "", serve: 0, host: "127.0.0.1", bridge: "" };
+const distGiven = process.argv.includes("--dist");
 for (let i = 2; i < process.argv.length; i += 2) {
   const name = process.argv[i].replace(/^--/, "");
   const value = process.argv[i + 1];
@@ -49,22 +63,27 @@ for (let i = 2; i < process.argv.length; i += 2) {
     console.error(`unknown or incomplete option ${process.argv[i]}`);
     process.exit(2);
   }
-  opts[name] = typeof opts[name] === "number" ? Number(value) : name === "dist" || name === "shots" ? resolve(value) : value;
+  opts[name] = typeof opts[name] === "number" ? Number(value) : name === "dist" || name === "shots" || name === "bridge" ? resolve(value) : value;
 }
 const SHAPES = { median: [2, 32, 166], p90: [4, 88, 526], largest: [5, 423, 4460] };
 const NETS = {
   fast: { downloadThroughput: 10e6 / 8, uploadThroughput: 2e6 / 8, latency: 40 },
   slow: { downloadThroughput: 1.6e6 / 8, uploadThroughput: 750e3 / 8, latency: 150 },
 };
-if (!SHAPES[opts.shape] || (opts.net !== "none" && !NETS[opts.net]) || !existsSync(join(opts.dist, "index.html"))) {
+if (!SHAPES[opts.shape] || (opts.net !== "none" && !NETS[opts.net]) || ((!opts.bridge || distGiven) && !existsSync(join(opts.dist, "index.html")))) {
   console.error(`unknown --shape or --net, or ${opts.dist} has no index.html: build the UI first`);
+  process.exit(2);
+}
+if (opts.bridge && (!existsSync(join(opts.bridge, "dist", "index.js")) || opts.drop || opts.running || opts["full-server"] || opts.serve)) {
+  console.error(`${opts.bridge} has no dist/index.js (build the Bridge first), or --bridge was combined with --drop, --running, --full-server or --serve`);
   process.exit(2);
 }
 // The short form of a snapshot, as the Bridge makes it. A tree from before it existed has no such file.
 const lazy = await import(pathToFileURL(join(REPO, "shared", "review-transcript.js")).href).catch(() => null);
 
 const PROJECT = "orchard";
-const REVIEWED = "task-cart-api";
+const REVIEWED = opts.bridge ? "t-reviewed" : "task-cart-api";
+const OTHER = opts.bridge ? "t-other" : "task-summary";
 // Not a loopback name: on one, a page off port 8740 would ask the Bridge of a running Meridian.
 const HOST = "meridian.test";
 const median = (list) => { const s = [...list].sort((a, b) => a - b); return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2; };
@@ -121,7 +140,123 @@ function reviewSnapshot(snapshot, short) {
   return short && lazy && !opts["full-server"] ? lazy.lazyTranscriptSnapshot(full) : full;
 }
 
-// Terminal sockets go nowhere, and each page starts from the fixtures' saved settings.
+// ---- a real Bridge on invented data (--bridge) ---------------------------------------------------------
+const TOKEN = "bench-token-not-a-secret";
+/** The Bridge's own file name for a task's review history. */
+function reviewFileName(key) {
+  const hash = createHash("sha256").update(key, "utf8").digest("hex").slice(0, 16);
+  const safe = key.replace(/\u0000/g, "__").replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "_").slice(0, 64) || "task";
+  return `${safe}-${hash}.json`;
+}
+/** A review history of the asked shape for a task whose copy is on `head`: the newest round asks for changes. */
+function storedHistory(head) {
+  const per = Math.max(1, Math.round(MESSAGES / RUNS));
+  const at = (minutes) => new Date(Date.UTC(2026, 0, 15, 12) - minutes * 60_000).toISOString();
+  return Array.from({ length: RUNS }, (_, i) => ({
+    id: `bench-review-${RUNS - i}`, revision: 1, round: RUNS - i, commitSha: i === 0 ? head : String(i).repeat(40), diffHash: String(i).repeat(64),
+    model: "codex:model-r", authorModel: "claude:model-a", status: "completed", verdict: i === 0 ? "changes_requested" : "approve",
+    summary: i === 0 ? "The cart total is rounded before the discount is applied." : "The change does what the task asked.",
+    findings: i === 0 ? [0, 1, 2].map((k) => ({ severity: k === 0 ? "blocker" : "warning", file: `api/cart/module${k}.ts`, line: 10 + k, title: `Finding ${k}: the total is rounded before the discount is applied`, detail: "The rounding happens per line and again on the order. Round once, on the order." })) : [],
+    effort: "standard", lane: "standard", screenshots: [], messages: i === 0 ? [...runMessages(i, per, (KB * 1024) / RUNS), ...FOLLOW_UP] : runMessages(i, per, (KB * 1024) / RUNS),
+    startedAt: at(60 * (i + 1)), finishedAt: at(60 * (i + 1) - 4),
+  }));
+}
+function freePort() {
+  return new Promise((ok, fail) => {
+    const tryNext = (left) => {
+      const port = 18800 + ((Math.random() * 1000) | 0);
+      const probe = net.createServer();
+      probe.once("error", () => (left ? tryNext(left - 1) : fail(new Error("no free port"))));
+      probe.listen(port, "127.0.0.1", () => probe.close(() => ok(port)));
+    };
+    tryNext(20);
+  });
+}
+/** Builds the invented data in `dir` and starts the Bridge on it. Returns its port and a stop function. */
+async function startBridge(dir) {
+  const [data, home, appdata, tasks, project] = [join(dir, "data"), join(dir, "home"), join(dir, "appdata"), join(dir, "tasks"), join(dir, "projects", PROJECT)];
+  for (const folder of [join(data, "task-reviews"), join(home, ".meridian"), appdata, join(tasks, PROJECT), project, join(dir, "no-hooks")]) mkdirSync(folder, { recursive: true });
+  // Git run by a hook hands its own repository to its children: these commands are for the invented one only.
+  const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  // One date for every commit, so each run makes the same commits and two builds are shown the same ids.
+  const commitEnv = { ...gitEnv, GIT_AUTHOR_DATE: "2026-01-15T09:00:00Z", GIT_COMMITTER_DATE: "2026-01-15T09:00:00Z" };
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=bench", "-c", "user.email=bench@example.invalid", "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${join(dir, "no-hooks")}`, ...args], { cwd, env: commitEnv, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+  git(project, "init", "-q", "-b", "main");
+  writeFileSync(join(project, "README.md"), "# Orchard\n");
+  git(project, "add", "-A");
+  git(project, "commit", "-q", "-m", "Start");
+  const index = { [PROJECT]: { provider: "claude", model: "claude:model-a", sessionId: "bench-main", messageCount: 0, updatedAt: "2026-01-15T11:00:00.000Z" } };
+  let head = "";
+  for (const [id, title] of [[REVIEWED, "Reviewed task"], [OTHER, "Other task"]]) {
+    const folder = join(tasks, PROJECT, id);
+    git(project, "worktree", "add", "-q", "-b", `task/${id}`, folder);
+    writeFileSync(join(folder, `${id}.txt`), `${title}\n`);
+    git(folder, "add", "-A");
+    git(folder, "commit", "-q", "-m", title);
+    const sha = git(folder, "rev-parse", "HEAD");
+    if (id === REVIEWED) head = sha;
+    index[`${PROJECT}\u0000${id}`] = {
+      provider: "claude", model: "claude:model-a", sessionId: `bench-${id}`, messageCount: 0, lastAssistantMessageId: null, project: PROJECT, session: id, kind: "task",
+      title, createdAt: "2026-01-15T09:00:00.000Z", updatedAt: "2026-01-15T10:00:00.000Z", lastTurnAt: "2026-01-15T10:00:00.000Z",
+      root: project, folder, branch: `task/${id}`, base: "main", lastCommitModel: "claude:model-a", lastCommitSha: sha, commits: 1,
+    };
+  }
+  writeFileSync(join(home, ".meridian", "projects.json"), JSON.stringify([{ key: PROJECT, name: "Orchard", folder: project, created_at: "2026-01-01T00:00:00.000Z", last_active_at: "2026-01-15T10:00:00.000Z", permanent: true, order: 0, layout: "", hidden: false }]));
+  writeFileSync(join(data, "project-chat.json"), JSON.stringify(index));
+  writeFileSync(join(data, "daemon-token"), TOKEN);
+  writeFileSync(join(data, "task-reviews", reviewFileName(`${PROJECT}\u0000${REVIEWED}`)), JSON.stringify(storedHistory(head)));
+  const port = await freePort();
+  const child = spawn(process.execPath, ["dist/index.js"], {
+    cwd: opts.bridge, stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...gitEnv, MERIDIAN_BRIDGE_PORT: String(port), MERIDIAN_APP_DATA: data, MERIDIAN_TASK_HOME: tasks, USERPROFILE: home, HOME: home, APPDATA: appdata, LOCALAPPDATA: appdata,
+      // No Runtime: nothing is proxied anywhere. The page comes in by a name of its own, as through a served address.
+      MERIDIAN_TERMHOST_ORIGIN: "http://127.0.0.1:9", MERIDIAN_BRIDGE_SERVED_ORIGIN: `http://${HOST}:${port}`, ...(distGiven ? { MERIDIAN_UI_DIR: opts.dist } : {}),
+    },
+  });
+  let log = "";
+  await new Promise((ok, fail) => {
+    const onData = (chunk) => { log = (log + chunk).slice(-4000); if (log.includes("[bridge] listening")) ok(); };
+    child.stdout.on("data", onData);
+    child.stderr.on("data", onData);
+    child.once("exit", (code) => fail(new Error(`The Bridge exited ${code}.\n${log}`)));
+    setTimeout(() => fail(new Error(`The Bridge did not start.\n${log}`)), 120_000).unref();
+  });
+  if (!/ui served from/.test(log)) throw new Error(`The Bridge has no built UI to serve.\n${log}`);
+  return { port, stop: () => child.kill() };
+}
+/** How many bytes the Bridge answers each of `urls` with (a stream: its first line), asked for once each. */
+const answerSizes = new Map();
+async function answeredBytes(urls, port) {
+  let total = 0;
+  for (const url of urls) {
+    const path = url.replace(/^https?:\/\/[^/]+/, "");
+    if (!answerSizes.has(path)) {
+      const controller = new AbortController();
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { authorization: `Bearer ${TOKEN}` }, signal: controller.signal });
+      let size = 0;
+      if (path.includes("/review/stream")) {
+        const reader = response.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const end = value.indexOf(10);
+          if (end >= 0) { size += end + 1; break; }
+          size += value.length;
+        }
+        controller.abort();
+      } else size = (await response.arrayBuffer()).byteLength;
+      answerSizes.set(path, size);
+    }
+    total += answerSizes.get(path);
+  }
+  return total;
+}
+
+// Terminal sockets go nowhere, and each page starts from saved settings: the fixtures', or ones for the invented project.
+const STORAGE = opts.bridge
+  ? { "meridian.daemon.token": TOKEN, "meridian.theme": "celestial", "meridian.selectedTask": JSON.stringify({ projectKey: PROJECT, sessionId: OTHER }), "meridian.taskDetailsOpen": "1", "meridian.projectChat.detailsWidth": "480" }
+  : FIXTURE_STORAGE;
 const INIT = `(() => {
   class Inert extends EventTarget { constructor(url) { super(); this.url = String(url); this.readyState = 0; this.bufferedAmount = 0; this.binaryType = "blob"; this.protocol = ""; this.extensions = ""; } send() {} close() { this.readyState = 3; } }
   window.WebSocket = function (url) { return new Inert(url); };
@@ -129,7 +264,7 @@ const INIT = `(() => {
   window.__errors = [];
   window.addEventListener("error", (event) => window.__errors.push(String(event.message)));
   window.addEventListener("unhandledrejection", (event) => window.__errors.push(String(event.reason)));
-  try { if (!sessionStorage.getItem("bench")) { localStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify(FIXTURE_STORAGE)})) localStorage.setItem(k, v); sessionStorage.setItem("bench", "1"); } } catch {}
+  try { if (!sessionStorage.getItem("bench")) { localStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify(STORAGE)})) localStorage.setItem(k, v); sessionStorage.setItem("bench", "1"); } } catch {}
 })();`;
 
 // ---- the stand-in Bridge -------------------------------------------------------------------------------
@@ -224,8 +359,10 @@ if (opts.serve) {
   console.log(`The stand-in Bridge is on port ${opts.serve} of ${opts.host}. Open it by a name that is not loopback (on one, the page asks port 8740 instead). Ctrl+C stops it.`);
   await new Promise(() => {});
 }
-await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
-const ORIGIN = `http://${HOST}:${server.address().port}`;
+const scratch = opts.bridge ? mkdtempSync(join(tmpdir(), "meridian-bench-bridge-")) : "";
+const bridge = opts.bridge ? await startBridge(scratch).catch((error) => { rmSync(scratch, { recursive: true, force: true }); console.error(String(error?.message ?? error)); process.exit(1); }) : null;
+if (!bridge) await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+const ORIGIN = `http://${HOST}:${bridge ? bridge.port : server.address().port}`;
 
 // ---- the browser ---------------------------------------------------------------------------------------
 function findBrowser() {
@@ -257,10 +394,11 @@ const browser = spawn(executable, [
 ], { stdio: "ignore", windowsHide: true });
 function stop() {
   browser.kill();
+  bridge?.stop();
   server.close();
   server.closeAllConnections();
   for (let attempt = 0; attempt < 10; attempt++) {
-    try { rmSync(profile, { recursive: true, force: true }); return; } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); }
+    try { rmSync(profile, { recursive: true, force: true }); if (scratch) rmSync(scratch, { recursive: true, force: true }); return; } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); }
   }
 }
 async function debugPort() {
@@ -280,7 +418,7 @@ const WHEN = (condition, seconds) => `new Promise((done, fail) => {
   check();
 })`;
 // A row is found by the title the sidebar shows for it.
-const TITLES = { [REVIEWED]: "Checkout: Cart API", "task-summary": "Checkout: Order summary panel" };
+const TITLES = opts.bridge ? { [REVIEWED]: "Reviewed task", [OTHER]: "Other task" } : { [REVIEWED]: "Checkout: Cart API", [OTHER]: "Checkout: Order summary panel" };
 const ROW = (id) => `[...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(TITLES[id])})`;
 
 async function onePage(port, last) {
@@ -296,8 +434,19 @@ async function onePage(port, last) {
   await cdp.send("Network.enable");
   // What the page has received of the review routes' answers, as the browser counts it.
   const reviewRequests = new Set();
+  const asked = [];
   let received = 0;
-  cdp.on("Network.requestWillBeSent", (event) => { if (/\/project-chat\/review(?:\/stream|\/transcript)?\?.*session=task-cart-api/.test(event.request.url)) reviewRequests.add(event.requestId); });
+  cdp.on("Network.requestWillBeSent", (event) => {
+    if (!/\/project-chat\/review(?:\/stream|\/transcript)?\?/.test(event.request.url) || !event.request.url.includes(`session=${REVIEWED}`)) return;
+    reviewRequests.add(event.requestId);
+    asked.push(event.request.url);
+  });
+  /** What was asked of the review routes and how much they answered: the stand-in counts it itself, a real Bridge is asked again. */
+  const tally = async () => {
+    if (!bridge) return { ...sent };
+    const count = (pattern) => asked.filter((url) => pattern.test(url)).length;
+    return { bytes: await answeredBytes(asked, bridge.port), snapshots: count(/\/review\?/), streams: count(/\/review\/stream\?/), transcripts: count(/\/review\/transcript\?/), short: count(/transcript=lazy/) };
+  };
   cdp.on("Network.dataReceived", (event) => { if (reviewRequests.has(event.requestId)) received += event.dataLength; });
   // Only the stand-in Bridge answers.
   await cdp.send("Network.setBlockedURLs", { urls: ["*://127.0.0.1:*", "*://localhost:*", "*://[::1]:*"] });
@@ -312,12 +461,13 @@ async function onePage(port, last) {
   Object.assign(sent, { bytes: 0, snapshots: 0, streams: 0, transcripts: 0, short: 0 });
   dropsLeft = opts.drop;
   received = 0;
+  asked.length = 0;
   const tab = (label) => (opts.phone ? `${PHONE_TAB}(${JSON.stringify(label)})?.click();` : "");
   const openTask = (id) => `${tab("Tasks")} (${ROW(id)}).click();`;
   if (opts.switch) {
     await evaluate(openTask(REVIEWED));
     await sleep(50);
-    await evaluate(openTask("task-summary"));
+    await evaluate(openTask(OTHER));
     await sleep(50);
   }
   await evaluate(`window.__t0 = performance.now(); ${openTask(REVIEWED)}`);
@@ -325,7 +475,8 @@ async function onePage(port, last) {
   const section = opts.running ? `document.querySelector('[data-testid="review-live-stream"] .task-review-feed')?.children.length > 1` : `document.querySelector(".task-review-finding-item")`;
   const ms = await evaluate(WHEN(section, 180));
   await sleep(1500);
-  const row = { ms, snapshots: sent.snapshots, streams: sent.streams, kb: sent.bytes / 1024, receivedKb: received / 1024, short: sent.short > 0 };
+  const opened = await tally();
+  const row = { ms, snapshots: opened.snapshots, streams: opened.streams, kb: opened.bytes / 1024, receivedKb: received / 1024, short: opened.short > 0 };
   /** A picture of the Details column with `selector` scrolled into view. */
   const shot = async (name, selector) => {
     if (!opts.shots || !last) return;
@@ -350,8 +501,8 @@ async function onePage(port, last) {
     row.shown = await evaluate(read);
   }
   if (opts.transcript) {
-    const at = sent.bytes;
-    if (opts.shots && last && opts.drop < 2) {
+    const at = opened.bytes;
+    if (opts.shots && last && opts.drop < 4) {
       // Hold the transcript's answer long enough to picture the wait.
       await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 1500, downloadThroughput: -1, uploadThroughput: -1 });
       await evaluate(`document.querySelector("[data-testid='review-transcript-toggle']").click(), new Promise((done) => setTimeout(done, 300))`);
@@ -359,15 +510,17 @@ async function onePage(port, last) {
       await evaluate(`document.querySelector("[data-testid='review-transcript-toggle']").click(), new Promise((done) => setTimeout(done, 2500))`);
       await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1, ...(NETS[opts.net] ?? {}) });
     }
-    if (opts.drop > 1) {
+    if (opts.drop > 3) {
       await evaluate(`(window.__t0 = performance.now(), document.querySelector("[data-testid='review-transcript-toggle']").click(), ${WHEN(`document.querySelector("[data-testid='review-transcript-retry']")`, 180)})`);
       await shot("transcript-error", ".task-review-transcript");
     }
-    const press = opts.drop > 1 ? "review-transcript-retry" : "review-transcript-toggle";
-    row.transcriptMs = await evaluate(`(${opts.drop > 1 ? "0" : "window.__t0 = performance.now()"}, document.querySelector("[data-testid='${press}']").click(), ${WHEN(`document.querySelector("[data-testid='review-transcript-body'] .project-chat-message, [data-testid='review-transcript-body'] .project-chat-activity")`, 180)})`);
+    const press = opts.drop > 3 ? "review-transcript-retry" : "review-transcript-toggle";
+    row.transcriptMs = await evaluate(`(${opts.drop > 3 ? "0" : "window.__t0 = performance.now()"}, document.querySelector("[data-testid='${press}']").click(), ${WHEN(`document.querySelector("[data-testid='review-transcript-body'] .project-chat-message, [data-testid='review-transcript-body'] .project-chat-activity")`, 180)})`);
     await sleep(500);
-    row.transcriptKb = (sent.bytes - at) / 1024;
-    row.transcriptGets = sent.transcripts;
+    const after = await tally();
+    row.transcriptKb = (after.bytes - at) / 1024;
+    row.transcriptGets = after.transcripts;
+    row.wholeReadsForTranscript = after.snapshots - opened.snapshots;
     row.transcriptShown = await evaluate(`(${HASH})(document.querySelector("[data-testid='review-transcript-body']").innerText)`);
     await shot("transcript", ".task-review-transcript");
   }
@@ -383,12 +536,12 @@ try {
   const med = (key) => round1(median(rows.map((row) => row[key])));
   const same = (key) => (new Set(rows.map((row) => row[key])).size === 1 ? rows[0][key] : rows.map((row) => row[key]));
   console.log(JSON.stringify({
-    bench: "review-open", shape: opts.shape, net: opts.net, cpu: opts.cpu, phone: Boolean(opts.phone), running: Boolean(opts.running), switched: Boolean(opts.switch),
-    shortFormAsked: rows.every((row) => row.short), shortFormServed: Boolean(lazy) && !opts["full-server"] && rows.every((row) => row.short), runs: opts.runs,
+    bench: "review-open", server: bridge ? "bridge" : "stand-in", shape: opts.shape, net: opts.net, cpu: opts.cpu, phone: Boolean(opts.phone), running: Boolean(opts.running), switched: Boolean(opts.switch),
+    shortFormAsked: rows.every((row) => row.short), ...(bridge ? {} : { shortFormServed: Boolean(lazy) && !opts["full-server"] && rows.every((row) => row.short) }), runs: opts.runs,
     msToSection: med("ms"), all: rows.map((row) => round1(row.ms)), reviewKb: med("kb"), receivedKb: med("receivedKb"), snapshotGets: med("snapshots"), streamOpens: med("streams"),
     shown: same("shown"), transcriptLabel: same("label"),
     ...(opts.running ? { liveArrived: rows.every((row) => row.liveArrived) } : {}),
-    ...(opts.transcript ? { msToTranscript: med("transcriptMs"), transcriptKb: med("transcriptKb"), transcriptGets: med("transcriptGets"), transcriptShown: same("transcriptShown") } : {}),
+    ...(opts.transcript ? { msToTranscript: med("transcriptMs"), transcriptKb: med("transcriptKb"), transcriptGets: med("transcriptGets"), wholeReadsForTranscript: med("wholeReadsForTranscript"), transcriptShown: same("transcriptShown") } : {}),
     pageErrors: rows.reduce((sum, row) => sum + row.errors, 0),
   }));
 } catch (error) {

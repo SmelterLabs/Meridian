@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ProjectChatMessage } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewRun, TaskReviewSnapshot, TaskReviewStreamEvent } from "../../../../shared/contracts/review.js";
 import {
-  keepLoadedTranscript, lazyTranscriptRun, lazyTranscriptSnapshot, reviewMessageCount, reviewTranscriptLead, withLoadedTranscript,
+  keepLoadedTranscript, lazyTranscriptRun, lazyTranscriptSnapshot, reviewMessageCount, reviewTranscriptKey, reviewTranscriptLead, withLoadedTranscript,
 } from "../../../../shared/review-transcript.js";
 import { createAccountBindingRegistry } from "../account-auth.js";
 import { AccountStore, DurableAccountManager } from "../account-store.js";
@@ -49,7 +49,7 @@ const WHOLE: TaskReviewSnapshot = {
   uiFilesTouched: false, stale: false, comparisonConfirmed: true, nextFallbackModel: null, suggestedEffort: "standard",
   suggestedLane: "standard", laneOverride: null, lane: "standard",
 };
-const withoutMessages = ({ messages: _messages, messagesOmitted: _omitted, ...rest }: TaskReviewRun) => rest;
+const withoutMessages = ({ messages: _messages, messagesOmitted: _omitted, messagesOmittedKey: _key, ...rest }: TaskReviewRun) => rest;
 
 describe("the short form of a review history", () => {
   it("keeps the follow-up questions and answers and leaves out the reviewer's own transcript", () => {
@@ -135,6 +135,33 @@ describe("the short form of a review history", () => {
     expect(keepLoadedTranscript(OLDER, NEWEST)).toBe(NEWEST);
     expect(reviewTranscriptLead([])).toBe(0);
   });
+
+  it("fingerprints what it leaves out, so a message changed in place is not mistaken for the one held", () => {
+    const short = lazyTranscriptRun(NEWEST);
+    expect(short.messagesOmittedKey).toBe(reviewTranscriptKey(NEWEST.messages, OWN.length));
+    // The follow-ups are not part of it: a new answer leaves it as it was.
+    expect(lazyTranscriptRun({ ...NEWEST, messages: [...NEWEST.messages, reply("a9", "More.")] }).messagesOmittedKey).toBe(short.messagesOmittedKey);
+    const changes: ProjectChatMessage[][] = [
+      [reply("m1", "Reading the chanGe."), ...OWN.slice(1)],
+      [{ ...OWN[0]!, id: "m0" }, ...OWN.slice(1)],
+      [OWN[0]!, { ...OWN[1]!, status: "failed" }, ...OWN.slice(2)],
+      [OWN[0]!, { ...OWN[1]!, title: "Read: src/m9.ts" }, ...OWN.slice(2)],
+      [OWN[0]!, OWN[2]!, OWN[1]!, OWN[3]!],
+    ];
+    for (const own of changes) {
+      expect(own).toHaveLength(OWN.length);
+      const edited = lazyTranscriptRun({ ...NEWEST, messages: [...own, ...ASKED] });
+      expect(edited.messagesOmitted).toBe(short.messagesOmitted);
+      expect(edited.messagesOmittedKey).not.toBe(short.messagesOmittedKey);
+      // Held from before the change: not kept. Fetched from before the change: the fetched one is not spliced in.
+      expect(keepLoadedTranscript(NEWEST, edited)).toBe(edited);
+      expect(withLoadedTranscript(edited, NEWEST.messages).messages).toEqual(NEWEST.messages);
+      expect(withLoadedTranscript(edited, [...own, ...ASKED]).messages).toEqual([...own, ...ASKED]);
+    }
+    // A short form from before the fingerprint is matched on the count, as it was.
+    const { messagesOmittedKey: _key, ...unkeyed } = short;
+    expect(keepLoadedTranscript(NEWEST, unkeyed)).toEqual(NEWEST);
+  });
 });
 
 describe("review routes with and without the short form", () => {
@@ -214,6 +241,8 @@ describe("review routes with and without the short form", () => {
       expect(short.latest).toBeNull();
       expect(short.history[0]!.messages).toEqual(ASKED);
       expect(short.history[0]!.messagesOmitted).toBe(OWN.length);
+      expect(short.history[0]!.messagesOmittedKey).toBe(reviewTranscriptKey(NEWEST.messages, OWN.length));
+      expect(wholeText).not.toContain("messagesOmittedKey");
       expect(short.history[0]!.findings).toEqual(whole.latest!.findings);
       expect(short.history[1]!.messages).toEqual([]);
       expect(shortText.length).toBeLessThan(wholeText.length / 3);

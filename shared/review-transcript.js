@@ -22,6 +22,43 @@ export function reviewTranscriptLead(messages) {
   return firstQuestion === -1 ? messages.length : firstQuestion;
 }
 
+/**
+ * A fingerprint of the first `count` messages: their ids, roles, states, titles and every character of their
+ * text. Two transcripts with the same fingerprint are the same transcript, so a held one is kept only while
+ * the Bridge still describes the one it holds; a message edited in place changes it even when no count does.
+ * FNV-1a over UTF-16 units: a few milliseconds for the largest transcripts, and no hash library in the page.
+ * @param {readonly { id?: string, role?: string, status?: string, title?: string, text?: string }[]} messages
+ * @param {number} count
+ */
+export function reviewTranscriptKey(messages, count) {
+  let hash = 0x811c9dc5;
+  let length = 0;
+  const add = (/** @type {unknown} */ value) => {
+    const text = typeof value === "string" ? value : "";
+    for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+    // A separator, so moving a character from one field to the next is a different transcript.
+    hash = Math.imul(hash ^ 0x1f, 0x01000193);
+    length += text.length;
+  };
+  for (let i = 0; i < count && i < messages.length; i++) {
+    const message = messages[i];
+    add(message?.id); add(message?.role); add(message?.status); add(message?.title); add(message?.text);
+  }
+  return `${Math.min(count, messages.length)}:${length}:${(hash >>> 0).toString(16)}`;
+}
+
+// What the page holds does not change in place, so its fingerprints are worked out once.
+/** @type {WeakMap<object, { count: number, key: string }>} */
+const heldKeys = new WeakMap();
+/** @param {Run["messages"]} messages @param {number} count */
+function heldKey(messages, count) {
+  const known = heldKeys.get(messages);
+  if (known?.count === count) return known.key;
+  const key = reviewTranscriptKey(messages, count);
+  heldKeys.set(messages, { count, key });
+  return key;
+}
+
 /** How many messages the run has in all, whether or not they were all sent. @param {Run} run */
 export function reviewMessageCount(run) {
   return (run.messagesOmitted ?? 0) + run.messages.length;
@@ -36,7 +73,8 @@ export function reviewMessageCount(run) {
 export function lazyTranscriptRun(run) {
   if (run.status === "running" || run.messagesOmitted || !Array.isArray(run.messages)) return run;
   const lead = reviewTranscriptLead(run.messages);
-  return lead === 0 ? run : { ...run, messages: run.messages.slice(lead), messagesOmitted: lead };
+  if (lead === 0) return run;
+  return { ...run, messages: run.messages.slice(lead), messagesOmitted: lead, messagesOmittedKey: reviewTranscriptKey(run.messages, lead) };
 }
 
 /**
@@ -57,8 +95,8 @@ export function lazyTranscriptSnapshot(snapshot) {
 
 /**
  * `next` with the transcript `held` already has, when `next` is a short form of the same run and the
- * messages left out of it are the ones `held` opens with. A transcript only ever loses messages from its
- * front (the cap on a run's messages, the tool rows of old rounds), so an equal count is the same messages.
+ * messages left out of it are the ones `held` opens with: the same count and the same fingerprint
+ * (`messagesOmittedKey`). A short form without a fingerprint is matched on the count alone.
  * @param {Run | null | undefined} held
  * @param {Run} next
  * @returns {Run}
@@ -67,14 +105,15 @@ export function keepLoadedTranscript(held, next) {
   const omitted = next.messagesOmitted ?? 0;
   if (!omitted || !held || held.id !== next.id || held.messagesOmitted) return next;
   if (reviewTranscriptLead(held.messages) !== omitted) return next;
-  const { messagesOmitted: _omitted, ...rest } = next;
+  if (next.messagesOmittedKey && heldKey(held.messages, omitted) !== next.messagesOmittedKey) return next;
+  const { messagesOmitted: _omitted, messagesOmittedKey: _key, ...rest } = next;
   return { ...rest, messages: [...held.messages.slice(0, omitted), ...next.messages] };
 }
 
 /**
  * `run` with the whole transcript that was fetched for it. The messages `run` already shows are kept as
  * they are, because they may have moved on since the fetch was answered. When the fetched transcript does
- * not open with the messages `run` left out (the run lost some meanwhile), it is taken as it came.
+ * not open with the messages `run` left out (the run lost or changed some meanwhile), it is taken as it came.
  * @param {Run} run
  * @param {readonly Run["messages"][number][]} messages
  * @returns {Run}
@@ -82,8 +121,9 @@ export function keepLoadedTranscript(held, next) {
 export function withLoadedTranscript(run, messages) {
   const omitted = run.messagesOmitted ?? 0;
   if (!omitted) return run;
-  const { messagesOmitted: _omitted, ...rest } = run;
-  return reviewTranscriptLead(messages) === omitted
+  const { messagesOmitted: _omitted, messagesOmittedKey: key, ...rest } = run;
+  const same = reviewTranscriptLead(messages) === omitted && (!key || reviewTranscriptKey(messages, omitted) === key);
+  return same
     ? { ...rest, messages: [...messages.slice(0, omitted), ...run.messages] }
     : { ...rest, messages: [...messages] };
 }

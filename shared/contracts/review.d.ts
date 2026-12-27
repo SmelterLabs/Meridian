@@ -113,6 +113,9 @@ export interface TaskReviewRun {
    *  the reviewer's own transcript before the first follow-up question. Absent when `messages` is the whole
    *  run. `GET /project-chat/review/transcript` returns them all. Never stored. */
   messagesOmitted?: number;
+  /** With `messagesOmitted`: a fingerprint of the messages left out (`reviewTranscriptKey`), so a reader that
+   *  already holds them can tell they are still the same ones. Never stored. */
+  messagesOmittedKey?: string;
   startedAt: string;
   finishedAt: string | null;
   error?: string | null;
