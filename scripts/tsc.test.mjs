@@ -41,6 +41,15 @@ test('errors the native compiler reports fail the run without a second opinion',
   assert.equal(result.text, 'a.ts(1,1): error TS2322: wrong\n');
 });
 
+test('pretty diagnostics retain their colours and fail without a classic retry', async (t) => {
+  const diagnostic = '\x1b[91merror\x1b[0m\x1b[90m TS2322: \x1b[0mwrong';
+  const result = await run(['-e', `console.log(${JSON.stringify(diagnostic)}); process.exit(2)`], {
+    find: nativeIsNode,
+    findClassic: classicStub(t, 0),
+  });
+  assert.deepEqual(result, { code: 2, text: diagnostic + '\n' });
+});
+
 test('a native compiler that is not installed is said so, and the classic compiler decides', async (t) => {
   for (const classicCode of [0, 2]) {
     const result = await run(['--noEmit'], {

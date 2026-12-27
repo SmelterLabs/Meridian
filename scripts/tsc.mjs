@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import module from 'node:module';
 import path from 'node:path';
 import url from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
 const rootRequire = module.createRequire(path.join(here, '..', 'package.json'));
@@ -68,7 +69,8 @@ export async function runTsc(args, { cwd = process.cwd(), out = (chunk) => proce
       const result = await run(native.exe, args, cwd, out);
       // The compiler names every error it finds ("error TS2322"). Any other failure is the compiler itself
       // not working, which must not be read as a verdict on the code.
-      const verdict = result.started && !result.signal && (result.code === 0 || /error TS\d+/.test(result.text));
+      // --pretty inserts colour codes between "error" and " TS". Keep them in the output.
+      const verdict = result.started && !result.signal && (result.code === 0 || /error TS\d+/.test(stripVTControlCharacters(result.text)));
       if (verdict) return result.code;
       why = result.started
         ? `it stopped with ${result.signal ?? `exit code ${result.code}`} and reported no error`

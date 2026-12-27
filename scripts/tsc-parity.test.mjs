@@ -5,21 +5,22 @@
 //   node --test scripts/tsc-parity.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compareBridgeEmit } from './emit-parity.mjs';
-import { findNativeTsc, runTsc } from './tsc.mjs';
+import { findClassicTsc, findNativeTsc, runTsc } from './tsc.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const slash = (file) => file.replaceAll('\\', '/');
 
-async function compile(which, args, cwd) {
+async function compile(which, args, packageDir, cwd = packageDir) {
   let text = '';
   const code = await runTsc(args, {
     cwd,
+    findClassic: () => findClassicTsc(packageDir),
     out: (chunk) => (text += chunk),
     env: which === 'classic' ? { MERIDIAN_TSC: 'classic' } : {},
   });
@@ -34,8 +35,8 @@ function errors(text) {
     .sort();
 }
 
-async function both(args, cwd) {
-  const [native, classic] = await Promise.all([compile('native', args, cwd), compile('classic', args, cwd)]);
+async function both(args, packageDir, cwd = packageDir) {
+  const [native, classic] = await Promise.all([compile('native', args, packageDir, cwd), compile('classic', args, packageDir, cwd)]);
   return { native, classic };
 }
 
@@ -130,8 +131,13 @@ for (const dir of Object.keys(expected)) {
         references: [],
       }),
     );
-    const { native, classic } = await both(['-p', 'tsconfig.json', '--noEmit'], project);
+    // Catch accidental resolution from the scratch project even if the machine's other compiler agrees.
+    const decoy = path.join(project, 'node_modules/typescript/lib');
+    mkdirSync(decoy, { recursive: true });
+    writeFileSync(path.join(decoy, 'tsc.js'), 'throw new Error("Resolved TypeScript from the scratch project");');
+    const { native, classic } = await both(['-p', 'tsconfig.json', '--noEmit'], path.join(repoRoot, dir), project);
     assert.notEqual(classic.code, 0);
+    assert.ok(errors(classic.text).length > 0, classic.text);
     assert.equal(native.code, classic.code);
     assert.deepEqual(errors(native.text), errors(classic.text));
     for (const [name, code] of Object.entries(expected[dir])) {
@@ -234,7 +240,7 @@ test('a stack trace from natively built code names the TypeScript line', async (
       exclude: [],
     }),
   );
-  const built = await compile('native', ['-p', 'tsconfig.json'], project);
+  const built = await compile('native', ['-p', 'tsconfig.json'], path.join(repoRoot, 'apps/bridge'), project);
   assert.equal(built.code, 0, built.text);
   let stack = '';
   try {
