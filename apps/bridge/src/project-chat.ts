@@ -200,7 +200,7 @@ type Conversation = {
 };
 type ProjectState = {
   conversation: Conversation | undefined;
-  opening: { folder: string; result: Promise<Conversation> } | undefined;
+  opening: { folder: string; result: Promise<Conversation>; reportsFailure?: boolean } | undefined;
   editing: boolean;
   turn: Turn | null;
   streams: Set<ServerResponse>;
@@ -2214,7 +2214,11 @@ export class ProjectChat {
    *  conversation when the CLI is up. One that cannot start is said in the conversation, with what the CLI
    *  said: the chat stays as shown, and its next message, or Reconnect, starts the CLI again. */
   private openBehind(project: Project, state: ProjectState): void {
-    void this.open(project, state).catch((error: unknown) => {
+    // One handler broadcasts to every tab. A start initiated by another path may still need one.
+    if (state.opening?.reportsFailure && state.opening.folder === project.folder) return;
+    const start = this.open(project, state);
+    if (state.opening?.folder === project.folder) state.opening.reportsFailure = true;
+    void start.catch((error: unknown) => {
       state.behind = undefined;
       // A turn that was waiting for this start reports the failure itself; a wait for a CLI update that
       // was stopped, or a Bridge that is stopping, is not a CLI that failed to start.

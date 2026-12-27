@@ -280,6 +280,31 @@ describe("opening a saved chat whose CLI is not running", () => {
     expect(tab.shown().at(-1)!.text).toContain("after the failure");
   });
 
+  it("reports a shared failed start once to each tab, including on a later retry", async () => {
+    const w = world();
+    const { target } = await w.saved("alpha", "codex");
+    await w.restart();
+    w.cli({ fault: "exit", startMs: 200 });
+    const first = w.open(target);
+    await first.opened;
+    const second = w.open(target);
+    await second.opened;
+    expect(w.starting("alpha")).toBe(true);
+    const errors = (tab: typeof first) => tab.events().filter((event) => event.type === "error");
+    await eventually(() => errors(second).length > 0, "both tabs to see the failed start");
+    expect(w.spawns).toHaveLength(1);
+    expect(errors(first)).toHaveLength(1);
+    expect(errors(second)).toEqual(errors(first));
+
+    const retry = w.open(target);
+    await retry.opened;
+    await eventually(() => errors(retry).length > 0, "the retry to report its own failure");
+    expect(w.spawns).toHaveLength(2);
+    expect(errors(retry)).toHaveLength(1);
+    expect(errors(first)).toHaveLength(2);
+    expect(errors(second)).toEqual(errors(first));
+  });
+
   it("says a failed start once when a message was waiting for it: the turn reports it", async () => {
     const w = world();
     const { target } = await w.saved("alpha", "codex");
