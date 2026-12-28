@@ -1,8 +1,8 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { access, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,14 +11,9 @@ import { RegistryWriter } from "./registry-writer.js";
 import type { RegistryRouteDeps } from "./registry-routes.js";
 import { handleRegistryRoute } from "./registry-routes.js";
 import { allowedMethodsFor, isTermhostProxyDenied } from "./routes-table.js";
-import { scaffoldProject } from "./projects.js";
+import { projectFiles, scaffoldProject } from "./projects.js";
 import { initRepository } from "./tests/test-repositories.js";
 import { fixtureGitEnv, removeTestDirectory } from "./tests/workspace-fixtures.js";
-
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, rm: vi.fn(actual.rm) };
-});
 
 class FakeRes {
   statusCode = 0;
@@ -311,13 +306,12 @@ describe("Bridge-owned project mutations", () => {
     await cp(template!, local, { recursive: true });
     await writeFile(registryPath, JSON.stringify([{ ...SAMPLE_PROJECTS[0], folder: local }]));
     const canonical = await realpath(local);
-    const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
     const lockError = Object.assign(new Error("fixture directory is busy"), { code: "EBUSY" });
     let removals = 0;
     const deps = makeDeps();
-    await vi.mocked(rm).withImplementation(async (path, options) => {
+    await vi.spyOn(projectFiles, "removeTree").withImplementation(async (path) => {
       if (path === canonical && (++removals === 1 || lock === "permanent")) throw lockError;
-      await actualFs.rm(path, options);
+      await rm(path, { recursive: true });
     }, async () => {
       const result = await post("delete", { folder: local, delete_files: true },
         { ...deps, git });
@@ -334,6 +328,93 @@ describe("Bridge-owned project mutations", () => {
         await access(local);
       }
     });
+  });
+
+  it("deletes the repository when a task copy it checked is gone by the time it is removed", async () => {
+    const local = join(tmpDir, "primary"), linked = join(tmpDir, "linked"), kept = join(tmpDir, "second");
+    await cp(template!, local, { recursive: true });
+    expect((await git(["worktree", "add", "-b", "fixture-linked", linked], local)).exitCode).toBe(0);
+    expect((await git(["worktree", "add", "-b", "fixture-second", kept], local)).exitCode).toBe(0);
+    await writeFile(registryPath, JSON.stringify([{ ...SAMPLE_PROJECTS[0], folder: local }]));
+    // Meridian's clean-up of finished task copies removes one after the delete has checked it.
+    const sweeping: typeof git = async (args, cwd) => {
+      const result = await git(args, cwd);
+      if (args.includes("--git-common-dir") && basename(cwd) === "linked") await rm(linked, { recursive: true });
+      return result;
+    };
+    const result = await post("delete", { folder: local, delete_files: true }, { ...makeDeps(), git: sweeping });
+    expect(result.jsonBody).toEqual({ ok: true });
+    for (const gone of [local, linked, kept]) await expect(access(gone)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("lets the project list change while a repository's files are being deleted, except to add a folder inside it", async () => {
+    const local = join(tmpDir, "primary"), linked = join(tmpDir, "linked");
+    await cp(template!, local, { recursive: true });
+    expect((await git(["worktree", "add", "-b", "fixture-linked", linked], local)).exitCode).toBe(0);
+    await mkdir(join(local, "inner"));
+    await writeFile(registryPath, JSON.stringify([{ ...SAMPLE_PROJECTS[0], key: "doomed", folder: local }, SAMPLE_PROJECTS[0]]));
+    const withGit = { ...makeDeps(), git };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let deleting!: () => void;
+    const started = new Promise<void>((resolve) => { deleting = resolve; });
+    await vi.spyOn(projectFiles, "removeTree").withImplementation(async (path) => {
+      deleting();
+      await held;
+      await rm(path, { recursive: true });
+    }, async () => {
+      const deletion = post("delete", { folder: local, delete_files: true }, withGit);
+      await started;
+      expect(await rows()).toMatchObject([{ key: "meridian" }]);
+      await expect(access(`${registryPath}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
+      // Another Bridge would be a second writer; neither it nor this one waits for the files.
+      expect((await post("pinned", { folder, pinned: true }, { ...withGit, writer: new RegistryWriter(registryPath) })).status).toBe(200);
+      expect((await post("order", { order: [folder] }, withGit)).status).toBe(200);
+      for (const inside of [local, join(local, "inner"), linked]) {
+        const refused = await post("scaffold", { name: "Inside", folder: inside, create_folder: false }, withGit);
+        expect(refused.status).toBe(400);
+        expect(refused.jsonBody).toMatchObject({ error: expect.stringContaining("is being deleted from disk") });
+      }
+      expect(await rows()).toMatchObject([{ key: "meridian", pinned: true, order: 0 }]);
+      await access(join(local, "inner"));
+      release();
+      expect((await deletion).status).toBe(200);
+    });
+    await expect(access(local)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(linked)).rejects.toMatchObject({ code: "ENOENT" });
+    // Once the files are gone the same path is an ordinary folder again.
+    await mkdir(local);
+    expect((await post("scaffold", { name: "Again", folder: local, create_folder: false }, withGit)).status).toBe(200);
+  });
+
+  it.skipIf(process.platform !== "win32")("reports a file that is open in another program, and leaves the project list free to change", async () => {
+    const local = join(tmpDir, "primary");
+    await cp(template!, local, { recursive: true });
+    const open = join(local, "open.txt");
+    await writeFile(open, "in use");
+    await writeFile(registryPath, JSON.stringify([{ ...SAMPLE_PROJECTS[0], key: "doomed", folder: local }, SAMPLE_PROJECTS[0]]));
+    // Node opens files so that they can still be deleted; most programs do not.
+    const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "$file = [IO.File]::Open($env:HELD_FILE, 'Open', 'Read', 'None'); 'open'; [Console]::In.ReadLine() | Out-Null; $file.Close()"],
+    { env: { ...process.env, HELD_FILE: open }, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once("data", () => resolve());
+        holder.once("exit", () => reject(new Error("the file could not be held open")));
+      });
+      const result = await post("delete", { folder: local, delete_files: true }, { ...makeDeps(), git });
+      expect(result.status).toBe(400);
+      // The reason comes from the process that did the deleting, and names the file.
+      expect(result.jsonBody).toMatchObject({ error: expect.stringMatching(/^registry entry removed; primary folder could not be deleted: E[A-Z]+: .*open\.txt/) });
+      expect(await rows()).toMatchObject([{ key: "meridian" }]);
+      await access(open);
+      await expect(access(`${registryPath}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await post("pinned", { folder, pinned: true })).status).toBe(200);
+    } finally {
+      const closed = new Promise((resolve) => holder.once("exit", resolve));
+      holder.stdin.end("\n");
+      await closed;
+    }
   });
 });
 describe("unmatched routes", () => {

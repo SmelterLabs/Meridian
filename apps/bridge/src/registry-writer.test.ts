@@ -386,4 +386,58 @@ describe("RegistryWriter when another program holds the registry", () => {
 
     await rm(dir, { recursive: true, force: true });
   });
+
+  it("runs the work that follows a commit with the lock released, so other changes do not wait for it", async () => {
+    const dir = await makeDir();
+    const registryPath = join(dir, "projects.json");
+    await writeFile(registryPath, JSON.stringify([baseEntry({ key: "one" }), baseEntry({ key: "two", folder: "C:\\dev\\two" })]), "utf8");
+    const writer = new RegistryWriter(registryPath);
+    let finish!: () => void;
+    let slow!: Promise<string>;
+    let lockHeldDuringWork: boolean | undefined;
+    const started = new Promise<void>((begun) => {
+      slow = writer.rmw((list) => ({
+        list: list.slice(1),
+        result: "removed",
+        afterCommit: async () => {
+          lockHeldDuringWork = (await readdir(dir)).includes("projects.json.lock");
+          begun();
+          await new Promise<void>((resolve) => { finish = resolve; });
+        },
+      }));
+    });
+    await started;
+    expect(lockHeldDuringWork).toBe(false);
+
+    // A second writer, as another Bridge would be, and this one: neither waits for the slow work.
+    const pin = (target: RegistryWriter) => target.rmw((list) => ({ list: list.map((row) => ({ ...row, pinned: true })), result: "pinned" }));
+    expect(await pin(new RegistryWriter(registryPath))).toBe("pinned");
+    expect(await pin(writer)).toBe("pinned");
+    expect(JSON.parse(await readFile(registryPath, "utf8"))).toMatchObject([{ key: "two", pinned: true }]);
+
+    let settled = false;
+    void slow.then(() => { settled = true; });
+    await delay(20);
+    expect(settled).toBe(false);
+    finish();
+    expect(await slow).toBe("removed");
+
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("reports a failure of the work that follows a commit, with the change saved and the lock free", async () => {
+    const dir = await makeDir();
+    const registryPath = join(dir, "projects.json");
+    await writeFile(registryPath, JSON.stringify([baseEntry({ key: "one" })]), "utf8");
+    const writer = new RegistryWriter(registryPath);
+
+    await expect(writer.rmw(() => ({
+      list: [], result: undefined, afterCommit: async () => { throw new Error("files could not be deleted"); },
+    }))).rejects.toThrow("files could not be deleted");
+    expect(JSON.parse(await readFile(registryPath, "utf8"))).toEqual([]);
+    expect((await readdir(dir)).sort()).toEqual(["projects.json", "projects.json.bak"]);
+    expect(await writer.rmw((list) => ({ list, result: "next", skipWrite: true }))).toBe("next");
+
+    await rm(dir, { recursive: true, force: true });
+  });
 });
