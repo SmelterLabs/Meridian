@@ -550,15 +550,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const canShip = canAct && !offBranch;
   const shipTitle = offBranch ? OFF_BRANCH_DISABLED : undefined;
   const mergeBlocked = planIncomplete || planInProgress || commitFailure || offBranch || mergeRefused;
-  // A passed rollup can include skipped checks. Only the Bridge can confirm each named success.
-  const cause = task?.automationPaused?.cause;
-  const recovers = cause?.kind === "checks_failed" && cause.pr === pr?.number;
+  // Only legacy stops rely on the reason text. TaskAutomation uses the latest settings for saved causes.
   const stoppedForChecks = isChecksFailedReason(task ? automationStopReason(task) : null) && statusCurrent && pr?.state === "open"
     && pr.checks && (!taskStatusData?.headSha || pr.checks.headSha === taskStatusData.headSha) ? pr.checks.state : null;
-  const automationSince = recovers && (stoppedForChecks === "pending" || stoppedForChecks === "passed")
-    ? (stoppedForChecks === "pending" ? "Checks are running again. " : "") +
-      "Automation resumes once Meridian confirms that each failed check has passed."
-    : stoppedForChecks === "passed" ? "Those checks have passed since. Resume automation to let it go on, or merge it yourself."
+  const automationSince = stoppedForChecks === "passed" ? "Those checks have passed since. Resume automation to let it go on, or merge it yourself."
     : stoppedForChecks === "pending" ? "Those checks are running again. Resume automation to let it go on when they pass."
     : null;
   const recommendsMerge = !mergeBlocked && !advisory && recommendation?.action === "ship_merge" && !recommendation.blocked;
@@ -1517,6 +1512,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
             automation={task.automation}
             automationPaused={task.automationPaused}
             automationStatus={task.automationStatus}
+            openPr={pr?.state === "open" ? pr.number : undefined}
+            checksRerunning={stoppedForChecks === "pending"}
             since={automationSince}
             onChanged={onAutomationChanged}
           />

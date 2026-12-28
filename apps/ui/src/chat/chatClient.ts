@@ -1,5 +1,5 @@
 import type { AutomationPatch, TaskAutomationResponse } from "../../../../shared/contracts/automation";
-import { automationStopReason } from "../automation/automationText";
+import { automationRecoveryText, automationStopReason } from "../automation/automationText";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatEarlierSession, ProjectChatFileRef,
   ProjectChatInterrupt,
@@ -935,7 +935,8 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   }
   if (done) return { kind: "done", label: "Done" };
   if (isProjectChatSession({ id, kind })) return opts?.unread ? { kind: "replied", label: "Replied" } : { kind: "idle", label: "Idle" };
-  if (open?.conflicted) return { kind: "pr", label: `PR #${open.number} · conflict` };
+  const recovery = automationRecoveryText(row, open?.number);
+  if (open?.conflicted) return { kind: "pr", label: `PR #${open.number} · conflict`, ...(recovery ? { detail: recovery } : {}) };
   if (row.hasLocalConflicts) return { kind: "failed", label: "Merge conflict" };
   if (open?.mergeError) return { kind: "pr", label: `PR #${open.number} · merge failed` };
   // Before the plan and review states: none of them can move while the work cannot reach the branch.
@@ -951,12 +952,12 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   if (plan?.state === "failed" || failedStep) return { kind: "failed", label: "Plan step failed" };
   if (plan?.state === "paused") return { kind: "waiting", label: "Plan paused · resume" };
   if (plan?.state === "idle") return { kind: "waiting", label: "Start plan" };
-  // Automation stopped itself for this task: a person has to look, and the row says why. After the states
+  // Automation stopped itself for this task. Explain what can lift the stop after the states
   // above, which name the same trouble more exactly (a conflict, a refused commit, a failed step).
   const stopped = automationStopReason(row);
   if (stopped) {
     const reason = stopped.replace(/\.$/, "");
-    return { kind: "waiting", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} Resume it in Details when you have looked.` };
+    return { kind: "waiting", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
   }
   if (open || commits > 0) {
     const lane = row.reviewLaneOverride ?? row.suggestedLane;

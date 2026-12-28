@@ -1473,9 +1473,41 @@ describe("an approved task whose pull request checks failed", () => {
     task.automationPaused = { ...task.automationPaused!, cause: { kind: "checks_failed", pr: 18, head: HEAD, failed: ["semgrep", "unit tests"] } };
     const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: pending }), snapshot: approved() });
     const message = "Automation resumes once Meridian confirms that each failed check has passed.";
+    expect(chatClient.taskStatus(task).detail).toContain(message);
     expect(byTestId(container, "task-automation-since").textContent).toBe("Checks are running again. " + message);
     const passed: ProjectChatPullRequest = { ...open, checks: { state: "passed", headSha: HEAD, failed: [] } };
     await rail.show({ task: { ...task, pr: passed }, status: makeStatus({ headSha: HEAD, pr: passed }) });
+    expect(byTestId(container, "task-automation-since").textContent).toBe(message);
+  });
+
+  it("explains conflict recovery on the row and in Details only for the same open PR", async () => {
+    const pr = { ...open, conflicted: true };
+    const task = stoppedTask(pr);
+    task.automationPaused = { ...task.automationPaused!, reason: "Conflicts remain.", cause: { kind: "conflict", pr: 18, head: HEAD } };
+    const message = "Automation resumes once GitHub confirms this pull request has no conflicts.";
+    expect(chatClient.taskStatus(task)).toMatchObject({ label: "PR #18 · conflict", detail: message });
+    expect(chatClient.taskStatus({ ...task, pr: open }).detail).toContain(message);
+    const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr }) });
+    expect(byTestId(container, "task-automation-since").textContent).toBe(message);
+    const other = { ...open, number: 19 };
+    await rail.show({ task: { ...task, pr: other }, status: makeStatus({ headSha: HEAD, pr: other }) });
+    expect(optional("task-automation-since")).toBeUndefined();
+    expect(chatClient.taskStatus({ ...task, pr: other }).detail).not.toContain(message);
+  });
+
+  it("does not promise recovery with only holds enabled, for either cause", async () => {
+    const pr: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
+    const task = stoppedTask(pr);
+    task.automation = { ...task.automation!, values: { autoReview: "off", autoMerge: "off", autoResolveConflicts: "off",
+      autoSendFindings: "off", holdUiChanges: "on", holdDeepLane: "on" } };
+    task.automationPaused = { ...task.automationPaused!, cause: { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] } };
+    const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr }) });
+    const message = "Automation is off. Turn on an automatic action to check again.";
+    expect(chatClient.taskStatus(task).detail).toContain(message);
+    expect(byTestId(container, "task-automation-since").textContent).toBe("Checks are running again. " + message);
+    const conflict = { ...task, automationPaused: { ...task.automationPaused, reason: "Conflicts remain.", cause: { kind: "conflict" as const, pr: 18, head: HEAD } } };
+    await rail.show({ task: conflict });
+    expect(chatClient.taskStatus(conflict).detail).toContain(message);
     expect(byTestId(container, "task-automation-since").textContent).toBe(message);
   });
 
