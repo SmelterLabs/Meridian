@@ -270,6 +270,39 @@ describe("Bridge server", () => {
     expect(await deep.text()).toBe("<html>cockpit</html>");
   });
 
+  it("hands the request's own headers to the static files: a page already held is a 304 with its framing rules", async () => {
+    const first = await fetch(`${base}/`);
+    const etag = first.headers.get("etag");
+    expect(etag).toMatch(/^W\/"[0-9a-f]{32}"$/);
+    const again = await fetch(`${base}/`, { headers: { "if-none-match": etag! } });
+    expect(again.status).toBe(304);
+    expect(await again.text()).toBe("");
+    for (const answer of [first, again]) {
+      expect(answer.headers.get("cache-control")).toBe("no-cache");
+      expect(answer.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+      expect(answer.headers.get("x-frame-options")).toBe("DENY");
+    }
+    // Saying the page is already held changes nothing about who may ask for it.
+    const foreign = await fetch(`${base}/`, { headers: { origin: "https://other.invalid" } });
+    const foreignHeld = await fetch(`${base}/`, { headers: { origin: "https://other.invalid", "if-none-match": etag! } });
+    expect(foreignHeld.status).toBe(foreign.status === 200 ? 304 : foreign.status);
+    const missing = await fetch(`${base}/assets/index-AbCd1234.js`);
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("keeps image authentication and the live stream upgrade path ahead of static validation", async () => {
+    const shell = await fetch(`${base}/`);
+    const headers = { "if-none-match": shell.headers.get("etag")!, "accept-encoding": "br, gzip" };
+    for (const [path, status] of [["/project-chat/image", 401], ["/live-ws", 404]] as const) {
+      const response = await fetch(base + path, { headers });
+      expect(response.status, path).toBe(status);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(response.headers.has("etag")).toBe(false);
+      expect(response.headers.has("content-encoding")).toBe(false);
+    }
+  });
+
   it("gives the token only for the code, once, to a page of its own", async () => {
     const page = { origin: "http://127.0.0.1:8740", "content-type": "application/json" };
     // What a browser would send is no proof: any program can send it.
