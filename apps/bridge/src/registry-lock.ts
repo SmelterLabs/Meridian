@@ -28,13 +28,17 @@ function processStartMs(pid: number): Promise<number | undefined> {
   });
 }
 
+/** A lock record as one waiting writer has watched it. */
+interface SeenRecord { raw: string; since: number; startChecked: boolean }
+
 /**
  * True only when the process that wrote this lock record certainly no longer exists: the record
  * names this computer, and no process has its id, or the one that has it started at another time.
  * Everything else (another computer, a record that cannot be read, no start time to compare, a
  * check that fails) is a writer that may still be alive.
  */
-async function ownerIsGone(raw: string, seenForMs: number): Promise<boolean> {
+async function ownerIsGone(seen: SeenRecord): Promise<boolean> {
+  const { raw } = seen;
   let owner: unknown;
   try { owner = JSON.parse(raw); } catch { return false; }
   if (owner === null || typeof owner !== "object") return false;
@@ -44,7 +48,11 @@ async function ownerIsGone(raw: string, seenForMs: number): Promise<boolean> {
   if (pid === process.pid) return !ownRecords.has(raw);
   try { process.kill(pid, 0); }
   catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
-  if (typeof recordedStart !== "number" || !Number.isFinite(recordedStart) || seenForMs < START_CHECK_AFTER_MS) return false;
+  if (typeof recordedStart !== "number" || !Number.isFinite(recordedStart)) return false;
+  // Asked once for each record: the answer for a process that is still there does not change, and
+  // asking starts a program, which a writer waiting on a live one would otherwise do over and over.
+  if (seen.startChecked || Date.now() - seen.since < START_CHECK_AFTER_MS) return false;
+  seen.startChecked = true;
   const actualStart = await processStartMs(pid);
   return actualStart !== undefined && Math.abs(actualStart - recordedStart) > START_TOLERANCE_MS;
 }
@@ -93,7 +101,7 @@ export async function withRegistryLock<T>(
   try {
     await writeFile(staged, metadata, { flag: "wx" });
     const deadline = Date.now() + waitMs;
-    let seen: { raw: string; since: number } | undefined;
+    let seen: SeenRecord | undefined;
     while (!owned) {
       try { await link(staged, lockPath); owned = true; }
       catch (error) {
@@ -102,8 +110,8 @@ export async function withRegistryLock<T>(
         // left it behind. It is taken over only when that writer is certainly gone.
         const raw = await readFile(lockPath, "utf8").catch(() => undefined);
         if (raw !== undefined) {
-          if (seen?.raw !== raw) seen = { raw, since: Date.now() };
-          if (await ownerIsGone(raw, Date.now() - seen.since) && await removeDeadLock(lockPath, raw, staged)) continue;
+          if (seen?.raw !== raw) seen = { raw, since: Date.now(), startChecked: false };
+          if (await ownerIsGone(seen) && await removeDeadLock(lockPath, raw, staged)) continue;
         }
         // Preserve a live or ambiguous owner's lock, including during a rolling upgrade.
         if (Date.now() >= deadline) throw new Error("Project registry is busy; retry after its current writer finishes.");

@@ -1,11 +1,16 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { withRegistryLock } from "./registry-lock.js";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFile: vi.fn(actual.execFile) };
+});
 
 it("independent writers serialize read-modify-write without losing an update", async () => {
   const root = await mkdtemp(join(tmpdir(), "meridian-lock-"));
@@ -134,10 +139,15 @@ describe("a lock whose writer is gone", () => {
     children.push(idle);
     const { startMs } = await firstLine(idle);
     // Older metadata has no start time to compare, so a live process id is taken at its word.
-    for (const record of [ownerRecord({ pid: idle.pid }), ownerRecord({ pid: idle.pid, process_start_ms: Math.round(startMs) })]) {
+    const records = [ownerRecord({ pid: idle.pid }), ownerRecord({ pid: idle.pid, process_start_ms: Math.round(startMs) })];
+    for (const record of records) {
+      vi.mocked(execFile).mockClear();
       await writeFile(lock, record);
-      await expect(withRegistryLock(file, async () => "taken", { waitMs: 2_000 })).rejects.toThrow(BUSY);
+      await expect(withRegistryLock(file, async () => "taken", { waitMs: 4_000 })).rejects.toThrow(BUSY);
       expect(await readFile(lock, "utf8")).toBe(record);
+      // The system is asked when the process started once for a record, however long the wait.
+      const asked = record === records[1] && process.platform === "win32" ? 1 : 0;
+      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(asked);
     }
   });
 
