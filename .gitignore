@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# A build in progress, the build it replaces, and the lock (scripts/staged-build.mjs)
+dist.*
 target/
 *.local
 .env
