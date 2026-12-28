@@ -1,3 +1,4 @@
+import type { PollGit } from "../sessions/poll-git.js";
 import { isDeepStrictEqual } from "node:util";
 import { taskTimeout } from "../task-timeout.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
@@ -3496,7 +3497,7 @@ export class TaskReviewRunner {
     return updated;
   }
 
-  private async readGitState(task: TaskReviewInfo, opts: { freshBase?: boolean } = {}): Promise<TaskGitState> {
+  private async readGitState(task: TaskReviewInfo, opts: { freshBase?: boolean; poll?: PollGit } = {}): Promise<TaskGitState> {
     if (task.landed) {
       return {
         headSha: null,
@@ -3510,7 +3511,8 @@ export class TaskReviewRunner {
       };
     }
     const git = this.deps.git ?? runGit;
-    const headRes = await git(["rev-parse", "HEAD"], task.folder);
+    const read = opts.poll && !opts.freshBase ? opts.poll.runner(task.root, git) : git;
+    const headRes = await read(["rev-parse", "HEAD"], task.folder);
     const headSha = headRes.code === 0 ? headRes.stdout.trim() || null : null;
     const base = headSha ? await this.bases.read(task, { fresh: Boolean(opts.freshBase), head: headSha }) : null;
     if (!headSha || !base) {
@@ -3605,7 +3607,7 @@ export class TaskReviewRunner {
   }
 
   /** `freshBase` asks `origin` for the base again instead of using a recent answer. */
-  async snapshot(projectKey: string, sessionId: string, opts: { freshBase?: boolean } = {}): Promise<TaskReviewSnapshot> {
+  async snapshot(projectKey: string, sessionId: string, opts: { freshBase?: boolean; poll?: PollGit } = {}): Promise<TaskReviewSnapshot> {
     if (this.disposed) throw new ProjectChatError(503, "Review service is unavailable.");
     const key = taskKey(projectKey, sessionId);
     const task = this.deps.getTask(projectKey, sessionId);

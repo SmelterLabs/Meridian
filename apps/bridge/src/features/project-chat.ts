@@ -116,7 +116,7 @@ export function createProjectChatFeature(
       }
 
       if (path === "/project-chat/sessions") {
-        let sessions = await chat.listSessions(key);
+        let sessions = await chat.listSessions(key, chat.pollGit);
         // All projects poll together. Share one snapshot without sending other projects' paths to the page.
         if (sessions.some(row => row.kind === "task" && row.folder)) {
           if (Date.now() >= refreshAt) {
@@ -143,7 +143,7 @@ export function createProjectChatFeature(
         const rawSession = url.searchParams.get("session");
         if (rawSession !== null && !limitedString(rawSession, 64)) throw new ProjectChatError(400, "Invalid session id.");
         // The Details panel's read, repeated every few seconds: it never waits for GitHub.
-        sendJson(res, 200, { ...await chat.projectStatus(root, rawSession ?? undefined, { github: "background" }) });
+        sendJson(res, 200, { ...await chat.projectStatus(root, rawSession ?? undefined, { github: "background", poll: chat.pollGit }) });
         return true;
       }
       if (path === "/project-chat/context") {
