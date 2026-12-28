@@ -1660,6 +1660,7 @@ async function stepBar(page) {
     if (buttons.some((b) => b.height < 44 || b.width < 44)) faults.push("a button is smaller than 44 px");
     if (document.documentElement.scrollWidth > innerWidth + 1) faults.push("the page scrolls sideways");
     return {
+      spinner: Boolean(bar.querySelector(".project-chat-task-spinner")),
       kind: bar.dataset.kind, tone: bar.dataset.tone, compact: bar.dataset.compact === "true", height: Math.round(box.height),
       words: bar.querySelector(".phone-next-step-state").textContent.trim(),
       detail: bar.querySelector(".phone-next-step-detail")?.textContent.trim() ?? "",
@@ -1703,6 +1704,32 @@ async function expectBadges(page, { details }) {
   if (cut) throw new Error(`The Tasks badge does not show all of "${seen.tasks}".`);
   if (seen.details !== details) throw new Error(`The Details badge is ${seen.details ? "shown" : "not shown"}.`);
   if (!/tasks? needs? you/.test(seen.said)) throw new Error(`The Tasks badge has no words for a screen reader: ${seen.said}.`);
+}
+
+/** With the list grouped by status: the task's row is in Working with these amber words, and the Needs you
+ *  filter counts exactly the rows of the Needs you group, so it leaves this one out. */
+async function expectWaitingRow(page, title, words) {
+  await page.settle();
+  const seen = await page.evaluate(`(() => {
+    const row = [...document.querySelectorAll(".project-chat-session")]
+      .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)});
+    const toned = row?.closest("[data-tone]") ?? row?.querySelector("[data-tone]");
+    row?.scrollIntoView({ block: "center" });
+    return {
+      text: row?.textContent ?? "",
+      group: row?.closest("section.project-chat-group")?.getAttribute("aria-label") ?? "",
+      tone: toned?.getAttribute("data-tone") ?? "",
+      spinner: Boolean(row?.querySelector(".project-chat-task-spinner")),
+      needsYou: document.querySelectorAll("section.project-chat-group[aria-label='Needs you'] .project-chat-session").length,
+      counted: [...document.querySelectorAll(".project-chat-filter-pill")].find((el) => el.textContent.includes("Needs you"))
+        ?.querySelector(".project-chat-filter-count")?.textContent.trim() ?? "",
+    };
+  })()`);
+  if (!seen.text.includes(words)) throw new Error(`The task's row reads "${seen.text}", not "${words}".`);
+  if (seen.group !== "Working") throw new Error(`The task waiting for its checks is in the group "${seen.group}", not Working.`);
+  if (seen.tone !== "attention") throw new Error(`The row's colour is "${seen.tone}", not amber.`);
+  if (seen.spinner) throw new Error("The row shows the spinner of a working agent.");
+  if (seen.counted !== String(seen.needsYou)) throw new Error(`The Needs you filter counts ${seen.counted} and its group holds ${seen.needsYou}.`);
 }
 
 /** Details says the findings were not worked on, offers sending them again, and does not lead with a merge. */
@@ -2693,6 +2720,44 @@ export const SHOTS = [
       if (seen.marked !== 0) throw new Error("A button is highlighted while the checks are still running.");
       if (seen.merge !== "project-chat-pill-btn") throw new Error(`The merge button is "${seen.merge}".`);
       if (!seen.row.includes("PR #242 · checks running")) throw new Error(`The task's row reads "${seen.row}".`);
+    },
+  },
+  {
+    // A task that is only waiting for its checks needs nobody: its row is in Working, not in Needs you,
+    // and keeps its amber words. Asking for the merge changes the words, not the group.
+    file: "54w-checks-running-in-working.png",
+    storage: { "meridian.taskSidebarGroupBy": "status" },
+    async prepare(page) {
+      resetStepScene();
+      await openTask(page, "Store pickup");
+      await page.waitFor("[data-testid='pr-checks-line']");
+      await expectWaitingRow(page, "Store pickup", "PR #242 · checks running");
+      await page.click("[data-testid='pr-merge-btn']");
+      await page.waitFor("[role='alertdialog']");
+      await page.evaluate(`[...document.querySelectorAll("[role='alertdialog'] button")].find((el) => el.textContent.trim() === "Merge when checks pass").click()`);
+      await page.waitFor("[data-testid='pr-merge-waiting']");
+      await page.settle();
+      await expectWaitingRow(page, "Store pickup", "PR #242 · waiting for checks");
+    },
+  },
+  {
+    // The same on a phone: the row is in Working, the bar says the words with nothing to press, Details
+    // has no dot, and the Tasks badge is the list's Needs you count, which leaves the task out.
+    file: "54x-phone-checks-running.png",
+    ...PHONE,
+    storage: { ...STEP_STORAGE, "meridian.taskSidebarGroupBy": "status" },
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Store pickup");
+      await tapPhoneTab(page, "Chat");
+      await onePhonePane(page, ".project-chat-shell");
+      await expectStepBar(page, { kind: "quiet", words: "PR #242 · checks running", tone: "attention", label: "", details: false, spinner: false });
+      await page.snap("54x-phone-checks-running-bar");
+      await tapPhoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await expectBadges(page, { details: false });
+      await expectWaitingRow(page, "Store pickup", "PR #242 · checks running");
     },
   },
   {

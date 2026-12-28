@@ -113,7 +113,7 @@ When multi-step work belongs on one shared branch and one final pull request, Pr
 
 ### Find work across projects
 
-Use **Filter projects or tasks** with **All**, **Active**, **Needs you**, **Draft** or **Idle**. Active includes work, review and merge in progress. Needs you can mean an approval, unread reply, a change ready for a decision or a PR to inspect. Return to **All** for project conversations and finished work.
+Use **Filter projects or tasks** with **All**, **Active**, **Needs you**, **Draft** or **Idle**. Active includes work, review and merge in progress. Needs you can mean an approval, unread reply, a change ready for a decision or a PR to inspect. A task is there only when you have something to do. One that is only waiting for its pull request's checks (**PR #n · checks running**, or **waiting for checks** when you asked for the merge) is under **Active**, in the **Working** group, in amber and without the working spinner; it moves to **Needs you** when the checks fail, when they pass and the merge is yours to press, or when they have still not finished after half an hour (**checks still running**). Return to **All** for project conversations and finished work.
 
 Read the icon, status line and chips together. **Green** means ready to finish. **Amber** means you have a decision or next step. **Red** means blocked or failed. **Blue or violet** means work is in progress. **Grey** means resting, waiting or finished.
 
@@ -482,12 +482,12 @@ On a phone every button is finger-sized and nothing waits for a mouse:
 - **The button is the button in Details.** It asks the same questions first and is off for the same reasons, which the bar then says. **Details** beside it opens the rest: the findings, the reviewer model, the lane.
 - **A step with a choice opens Details where the choice is.** A decision after the third review, a commit that needs your OK, a failed review and a copy off its branch are not one tap, so the button takes you to that section.
 - **A task that is waiting for your answer says so.** The button is **Reply** (the cursor goes to the message box), **Answer** for an approval prompt, or **Retry step**, **Resume** or **Start plan** for a stalled plan. Open **Details** for the other plan actions.
-- **While a review, a merge or a conflict fix runs** the bar says so quietly and has no button. When nothing is needed there is no bar. Red is only for a blocker or a real failure.
+- **While a review, a merge or a conflict fix runs** the bar says so quietly and has no button. A task that is only waiting for its pull request's checks says so in amber, also without a button: there is nothing to press until they finish. When nothing is needed there is no bar. Red is only for a blocker or a real failure.
 - **With the keyboard up** the bar is one line, so the last message and the message box keep their room.
 
 **Which screen opens.** Tapping a task opens Details, at the recommended button, when its next step is there; otherwise its conversation. When a review finishes, or a pull request becomes conflicted or cannot be merged, while you are looking at that task's conversation, Meridian shows Details at the result, because the chat has nothing new to read. It never does this while you are typing, have unsent text or files, have the keyboard open, are scrolling or selecting text, have a sheet, menu or dialog open, or are on the task list or another task: then only the bar and the badge tell you. It happens once for each event, and not when a reply finishes, which is what you were waiting to read. **Chat** in the bottom bar is one tap back.
 
-**Badges.** The **Tasks** tab shows how many tasks are in **Needs you**, the same number as the list's own filter. The **Details** tab shows a dot when the open task's next step is there. No badge means nothing is waiting.
+**Badges.** The **Tasks** tab shows how many tasks are in **Needs you**, the same number as the list's own filter; a task that is only waiting for its checks is not counted. The **Details** tab shows a dot when the open task's next step is there. No badge means nothing is waiting.
 
 In Details on a phone the section with the recommended button comes first, so it is on screen when you arrive.
 

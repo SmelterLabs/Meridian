@@ -873,6 +873,9 @@ export type TaskStatus = {
   detail?: string;
   /** The label says automation is not going on for the task: it stopped itself, or a person paused it. */
   automation?: "stopped" | "paused";
+  /** The task's only next step is its pull request's checks finishing: there is nothing for a person to
+   *  press, so its row is not in "Needs you" (`sidebarState`). The words and the colour stay the row's own. */
+  waitsOn?: "checks";
 };
 
 export function taskReviewState(
@@ -940,6 +943,10 @@ export function waitingForTestsText(slots: ChatSessionSummary["testSlots"]): str
   const usage = testSlotUsage(slots);
   return `Waiting for a test slot${usage ? `: ${usage} by other test runs` : ""}. Tests start automatically when one opens.`;
 }
+
+/** What a row says once its pull request's checks have been unfinished for half an hour. */
+export const CHECKS_OVERDUE_LABEL = "checks still running";
+const CHECKS_OVERDUE_DETAIL = "They have not finished in half an hour: open the pull request to see what they are waiting for.";
 
 type StatusRow = Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> & Partial<ChatSessionSummary>;
 
@@ -1030,10 +1037,18 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
       if (action === "inspect_checks" || action === "send_failed_checks") return { kind: "pr", label: `PR #${open.number} · checks failed`, detail: recommendation?.reason };
       // Ready but for checks that have not finished: nothing to press, and not yet "approved".
       // A merge the person asked for is remembered: the row says what the task is doing about it.
+      // Either way the next thing that happens is GitHub's, so the row waits on the checks, not on a person.
       if (action === "wait_for_checks" && row.mergeWhenChecksPass) {
-        return { kind: "pr", label: `PR #${open.number} · ${WAITING_FOR_CHECKS_LABEL.toLowerCase()}`, review: "check", detail: recommendation?.reason };
+        return { kind: "pr", waitsOn: "checks", label: `PR #${open.number} · ${WAITING_FOR_CHECKS_LABEL.toLowerCase()}`, review: "check", detail: recommendation?.reason };
       }
-      if (action === "wait_for_checks") return { kind: "pr", label: `PR #${open.number} · checks running`, review: "check", detail: recommendation?.reason };
+      if (action === "wait_for_checks") {
+        // Unfinished for so long that waiting is no longer the whole step: a person looks at them. Not
+        // while automation is waiting for them itself, which has a limit of its own and says when it is up.
+        if (open.checks?.overdue && row.automationStatus?.state !== "waiting_checks") {
+          return { kind: "pr", label: `PR #${open.number} · ${CHECKS_OVERDUE_LABEL}`, review: "check", detail: `${recommendation?.reason ?? ""} ${CHECKS_OVERDUE_DETAIL}`.trim() };
+        }
+        return { kind: "pr", waitsOn: "checks", label: `PR #${open.number} · checks running`, review: "check", detail: recommendation?.reason };
+      }
       const head = latestReview?.headSha ?? latestReview?.commitSha;
       if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
         return { kind: "pr", label: `PR #${open.number} · approved · check PR`, review: "check" };

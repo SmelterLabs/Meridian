@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ChatSessionSummary } from "./chatClient";
+import { taskStatus, taskStatusText, taskStatusTone, type ChatSessionSummary } from "./chatClient";
 import {
   createNeedsYouDingTracker, HIDDEN_DING_HEARTBEAT_MS, needsYouStates, projectsToPollForDing, sidebarState, type ActiveTaskRow,
 } from "./needsYou";
+import { phoneNextStep, stepInDetails } from "./phoneNextStep";
 import { markTaskRead, taskReadStamp, type TaskReadMap } from "./projectChatAttention";
 
 function task(id: string, over: Partial<ChatSessionSummary> = {}): ChatSessionSummary {
@@ -211,5 +212,140 @@ describe("the Needs you ding", () => {
     ui.show({ p: [] });
     ui.show({ p: [approval("a")] });
     expect(ui.play).not.toHaveBeenCalled();
+  });
+});
+
+describe("a task whose only next step is its pull request's checks finishing", () => {
+  const HEAD = "a".repeat(40);
+  const approved = {
+    id: "review-1", revision: 1, commitSha: HEAD, headSha: HEAD, model: "codex:gpt", status: "completed", verdict: "approve",
+    findingCount: 0, blockerCount: 0, warningCount: 0, nitCount: 0, round: 1, stale: false, finishedAt: "2026-12-08T10:10:00Z",
+  } as ChatSessionSummary["latestReview"];
+  type Checks = NonNullable<NonNullable<ChatSessionSummary["pr"]>["checks"]>;
+  const running: Checks = { state: "pending", headSha: HEAD, failed: [] };
+  const pr = (checks: Checks | null, over: Partial<NonNullable<ChatSessionSummary["pr"]>> = {}) => ({
+    number: 7, url: "https://example.test/pull/7", state: "open" as const, base: "main", headSha: HEAD, mergeableHead: HEAD,
+    ...(checks ? { checks } : {}), ...over,
+  });
+  /** Approved, pull request open, checks running. `over` says who merges: nobody yet unless it says so. */
+  const waiting = (id: string, over: Partial<ChatSessionSummary> = {}) =>
+    task(id, { commits: 2, latestReview: approved, pr: pr(running), ...over });
+  const words = (row: ChatSessionSummary) => taskStatusText(taskStatus(row), row.commits);
+  const automationWaiting = { automationStatus: { state: "waiting_checks", detail: "its checks are still running" } } as Partial<ChatSessionSummary>;
+  const merge = { mergeWhenChecksPass: { since: "2026-12-08T10:00:00Z", head: HEAD } } as Partial<ChatSessionSummary>;
+
+  const whoMerges: Array<{ name: string; row: ChatSessionSummary; says: string }> = [
+    { name: "automatic merge is on", row: waiting("auto", automationWaiting), says: "PR #7 · checks running" },
+    { name: "the person asked for the merge", row: waiting("asked", merge), says: "PR #7 · waiting for checks" },
+    { name: "merging is left to the person", row: waiting("manual"), says: "PR #7 · checks running" },
+  ];
+  for (const { name, row, says } of whoMerges) {
+    it(`is in Working, not in Needs you, when ${name}`, () => {
+      expect(sidebarState(row)).toBe("Working");
+      // The filter count, the phone's Tasks badge and the sound all read this one map.
+      expect(needsYouStates(["p"], { p: [row] }, {}, null).get(`p\u0000${row.id}`)).toBe(false);
+    });
+
+    it(`keeps its amber words when ${name}, so it does not look as if the agent is working`, () => {
+      const status = taskStatus(row);
+      expect(taskStatusText(status, row.commits)).toBe(says);
+      expect(taskStatusTone(status)).toBe("attention");
+      expect(status.kind).toBe("pr");
+      // The phone's bar says the same words in the same colour and offers nothing to press.
+      const step = phoneNextStep({ row });
+      expect(step).toEqual({ kind: "quiet", words: says, tone: "attention" });
+      expect(stepInDetails(step)).toBe(false);
+    });
+  }
+
+  it("makes no sound when a turn ends into waiting for checks, and one when the checks pass and the merge is the person's", () => {
+    const { play, show, advance } = page();
+    show({ p: [task("t", { running: true, commits: 2, latestReview: approved, pr: pr(running) })] });
+    show({ p: [waiting("t")] });
+    advance(5_000);
+    show({ p: [waiting("t")] });
+    expect(play).not.toHaveBeenCalled();
+    const passed = waiting("t", { pr: pr({ state: "passed", headSha: HEAD, failed: [] }) });
+    expect(words(passed)).toBe("PR #7 · approved");
+    expect(show({ p: [passed] }).get("p\u0000t")).toBe(true);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  const needsAPerson: Array<{ name: string; row: ChatSessionSummary; says: string }> = [
+    {
+      name: "the checks failed",
+      row: waiting("failed", { pr: pr({ state: "failed", headSha: HEAD, failed: ["build"] }) }),
+      says: "PR #7 · checks failed",
+    },
+    {
+      name: "the checks failed under a merge the person asked for",
+      row: waiting("failed-asked", { ...merge, pr: pr({ state: "failed", headSha: HEAD, failed: ["build"] }) }),
+      says: "PR #7 · checks failed",
+    },
+    {
+      name: "automation stopped itself",
+      row: waiting("stopped", { automationPaused: { reason: "The checks of pull request #7 had not finished after 30 minutes.", at: "t", by: "automation" } } as Partial<ChatSessionSummary>),
+      says: "Automation stopped: The checks of pull request #7 had not finished after 30 minutes",
+    },
+    { name: "the pull request conflicts", row: waiting("conflict", { pr: pr(running, { conflicted: true }) }), says: "PR #7 · conflict" },
+    {
+      name: "a commit is held for the person's OK",
+      row: waiting("hold", { commitFailure: { at: "t", step: "checks-changed", reason: "The task changed a script that runs at a commit.", files: 1, output: "" } } as Partial<ChatSessionSummary>),
+      says: "Needs your OK",
+    },
+    {
+      name: "the checks passed and merging is left to the person",
+      row: waiting("passed", { pr: pr({ state: "passed", headSha: HEAD, failed: [] }) }),
+      says: "PR #7 · approved",
+    },
+    {
+      name: "the work is unreviewed and the review is left to the person: Run Review can be pressed now",
+      row: waiting("unreviewed", { latestReview: null }),
+      says: "PR #7 · not reviewed",
+    },
+    {
+      name: "the checks have not finished in half an hour and nobody else is waiting for them",
+      row: waiting("overdue", { pr: pr({ ...running, overdue: true }) }),
+      says: "PR #7 · checks still running",
+    },
+  ];
+  for (const { name, row, says } of needsAPerson) {
+    it(`is in Needs you when ${name}`, () => {
+      expect(words(row)).toBe(says);
+      expect(sidebarState(row)).toBe("Needs you");
+      expect(needsYouStates(["p"], { p: [row] }, {}, null).get(`p\u0000${row.id}`)).toBe(true);
+      // The phone's bar has a step for it: never the quiet line of a task nobody is needed for.
+      expect(phoneNextStep({ row })?.kind).not.toBe("quiet");
+    });
+  }
+
+  it("dings when running checks turn into failed ones", () => {
+    const { play, show } = page();
+    show({ p: [waiting("t")] });
+    show({ p: [waiting("t", { pr: pr({ state: "failed", headSha: HEAD, failed: ["build"] }) })] });
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays out of Needs you past half an hour while automation or a requested merge is still waiting: each has its own limit", () => {
+    const overdue = pr({ ...running, overdue: true });
+    expect(sidebarState(waiting("auto", { ...automationWaiting, pr: overdue }))).toBe("Working");
+    expect(sidebarState(waiting("asked", { ...merge, pr: overdue }))).toBe("Working");
+    // Amber, with what to do in the tooltip: nothing failed.
+    const status = taskStatus(waiting("manual", { pr: overdue }));
+    expect(taskStatusTone(status)).toBe("attention");
+    expect(status.detail).toContain("They have not finished in half an hour");
+  });
+
+  it("is unreviewed work that still waits for nobody once the person asked for the merge", () => {
+    const row = waiting("asked-unreviewed", { ...merge, latestReview: null });
+    expect(words(row)).toBe("PR #7 · waiting for checks");
+    expect(sidebarState(row)).toBe("Working");
+  });
+
+  it("keeps a hidden page asking for its project, so the list hears that the checks finished", () => {
+    const projects = [{ key: "alpha" }, { key: "beta" }];
+    expect(projectsToPollForDing(projects, { alpha: [waiting("t")], beta: [task("idle")] })).toEqual([{ key: "alpha" }]);
+    // Once they are overdue the row is in Needs you and only the heartbeat asks.
+    expect(projectsToPollForDing(projects, { alpha: [waiting("t", { pr: pr({ ...running, overdue: true }) })], beta: [] })).toEqual([]);
   });
 });
