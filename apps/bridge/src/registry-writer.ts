@@ -122,6 +122,12 @@ interface RegistryMutation<T> {
   list: ProjectEntry[];
   result: T;
   skipWrite?: boolean;
+  /**
+   * Work that follows the saved change, such as deleting a removed project's files. It runs with
+   * the registry lock released and outside the writer queue, because it can take a minute and a
+   * process stopped while it holds the lock leaves the lock behind. `rmw` still waits for it and
+   * reports its failure.
+   */
   afterCommit?: () => Promise<void>;
 }
 
@@ -172,7 +178,7 @@ export class RegistryWriter {
     mutate: (list: ProjectEntry[]) => RegistryMutation<T> | Promise<RegistryMutation<T>>,
     options: RegistryMutationOptions = {},
   ): Promise<T> {
-    const run = async (): Promise<T> => {
+    const run = async (): Promise<{ result: T; afterCommit?: (() => Promise<void>) | undefined }> => {
       let raw: string | undefined;
       try {
         raw = await readRegistryFile(this.registryPath, this.io.readFile);
@@ -191,14 +197,13 @@ export class RegistryWriter {
       for (const entry of list) migrateRegistryRow(entry);
       if (options.operation) validateProjectEntries(list);
       const { list: updated, result, skipWrite, afterCommit } = await mutate(list);
-      if (skipWrite) return result;
+      if (skipWrite) return { result };
       validateProjectEntries(updated);
       const content = serializeProjectList(updated);
-      if (content === raw) return result;
+      if (content === raw) return { result };
       await replaceRegistry(this.registryPath, raw, content, this.io);
       if (options.operation) console.info(`[bridge] project registry committed ${options.operation}`);
-      await afterCommit?.();
-      return result;
+      return { result, afterCommit };
     };
 
     const lockedRun = async () => {
@@ -207,6 +212,8 @@ export class RegistryWriter {
     };
     const next = this.writer.then(lockedRun, lockedRun);
     this.writer = next.catch(() => {});
-    return next;
+    const { result, afterCommit } = await next;
+    await afterCommit?.();
+    return result;
   }
 }
