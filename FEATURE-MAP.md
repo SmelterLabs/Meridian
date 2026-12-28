@@ -5,6 +5,8 @@ Each entry describes one capability. Follow the links under a heading to trace t
 ## Test capacity
 
 - [Share test slots across task folders](TECHNICAL-GUIDE.md#shared-test-capacity) without limiting concurrent agents. [Queue and cancellation tests](scripts/test-capacity.test.mjs).
+- [See which tasks are running tests and which are waiting](TECHNICAL-GUIDE.md#sidebar-status-vocabulary): a task holding a slot reads **Running tests**; one in line reads **Waiting for a test slot (3 of 3 in use)**. [Route test](apps/bridge/src/project-chat-accounts.test.ts) · [label test](apps/ui/src/chat/chatClient.test.ts).
+- [See which tasks are running tests and which are waiting](TECHNICAL-GUIDE.md#sidebar-status-vocabulary): a task holding a slot reads **Running tests**; one in line reads **Waiting for a test slot (3 of 3 in use)**. [Route test](apps/bridge/src/project-chat-accounts.test.ts) · [label test](apps/ui/src/chat/chatClient.test.ts).
 
 ## Connect and navigate
 
@@ -221,6 +223,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Open several tiles in one folder and arrange them into a responsive grid.
 - Switch workspaces and return to existing terminals or recent conversations.
 - Open a desktop app on the host from the foot of the rail: a button for each installed app and none for the rest, with the reason shown when one does not open ([rules](docs/terminals.md), [component tests](apps/ui/src/mc/AppButtons.test.tsx)).
+- Type on a slow or uneven connection and have every key reach the program in the order typed, without a wait added to each key ([rule](docs/terminals.md#input-and-ownership), [page tests](apps/ui/src/mc/terminal/terminalWriteOrder.test.ts), [Bridge tests](apps/bridge/src/pty-write-order.test.ts)).
 - Observe another terminal read-only, then explicitly take over input.
 - Copy selections, interrupt with no selection, paste text or supported images and use right-click.
 - Search scrollback with Ctrl/Command+Shift+F, match case and step with Enter or Shift+Enter.

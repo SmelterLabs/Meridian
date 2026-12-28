@@ -36,7 +36,8 @@ export const TERMHOST_PROJECT_DELETE_PATH = "/projects/delete";
 export const TERMHOST_PROJECT_DELETE_TIMEOUT_MS = 10 * 60 * 1000;
 export const TERMHOST_CLIENT_HEADER_VALUE = "cockpit";
 
-const DEFAULT_PROXY_MAX_BODY_BYTES = 64 * 1024 * 1024;
+/** The largest body the proxy reads before forwarding; the Runtime applies its own, smaller, limit. */
+export const TERMHOST_PROXY_MAX_BODY_BYTES = 64 * 1024 * 1024;
 
 /** Termhost origin: MERIDIAN_TERMHOST_ORIGIN override, else 127.0.0.1:8750. */
 export function resolveTermhostOrigin(
@@ -95,7 +96,7 @@ export function createTermhostProxy(
   options: TermhostProxyOptions,
 ): TermhostProxyHandler {
   const timeoutMs = options.timeoutMs ?? TERMHOST_PROXY_TIMEOUT_MS;
-  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_PROXY_MAX_BODY_BYTES;
+  const maxBodyBytes = options.maxBodyBytes ?? TERMHOST_PROXY_MAX_BODY_BYTES;
   const target = new URL(options.origin);
   const targetPort = target.port
     ? Number(target.port)

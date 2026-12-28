@@ -6,6 +6,7 @@ import { decodeB64 } from "../decodeB64";
 import { PtyAckLedger } from "../ptyAckLedger";
 import { ptyDataEvent, ptyExitEvent } from "../ptyEvents";
 import type { createPtyWriteCoalescer } from "../ptyWriteCoalescer";
+import { createPtyWriteQueue } from "../ptyWriteQueue";
 import {
   pickClipboardText,
   pickClipboardHasImage,
@@ -343,11 +344,16 @@ export function bindTerminalInput({
   reportColorScheme: () => void;
   markBackendDead: (action: string, error: unknown) => void;
 }) {
-  const writeToPty = (data: string) => {
-    transport().call("pty_write", { id, data }).catch((e) => {
+  // Everything this terminal sends goes through one queue, which numbers the writes so they reach the program
+  // in the order typed (ptyWriteQueue.ts).
+  const writes = createPtyWriteQueue({
+    send: (data, order) => transport().call("pty_write", { id, data, ...order }),
+    onError: (e) => {
       if (!demoteOnConflict(e)) markBackendDead("write", e);
-    });
-  };
+    },
+    maySend: () => !isReadOnly(),
+  });
+  const writeToPty = (data: string) => writes.write(data);
   reportColorSchemeRef.current = () => {
     if (!isReadOnly()) writeToPty(colorSchemeReport(getTheme()));
   };
@@ -358,6 +364,7 @@ export function bindTerminalInput({
     reportColorScheme();
   };
   cleanups.push(() => {
+    writes.dispose();
     reportColorSchemeRef.current = null;
     sendHeldRepliesRef.current = null;
     heldRepliesRef.current.clear();
@@ -436,9 +443,7 @@ export function bindTerminalInput({
         if (action === "paste-text") {
           if (!nativeTextPaste) void pasteText(text);
         } else if (action === "send-alt-v") {
-          transport().call("pty_write", { id, data: ALT_V }).catch((e) => {
-            if (!demoteOnConflict(e)) markBackendDead("write", e);
-          });
+          writeToPty(ALT_V);
         }
         // "none": do nothing (no text, no image)
       })

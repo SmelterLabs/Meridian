@@ -115,6 +115,8 @@ const TASK_OUTSIDE_MERGE = "task-stock-badges";
 const TASK_CONFLICT_CHECK = "task-stock-alerts";
 const TASK_REVIEW_MOVED_ON = "task-return-labels";
 const TASK_REVIEW_LOOSE = "task-order-notes";
+const TASK_RUNNING_TESTS = "task-search-speed";
+const TASK_WAITING_TESTS = "task-order-export";
 // One task per state the automation line can be in. A task with nothing set reads "Automation off".
 const TASK_AUTO_REVIEWING = "task-gift-notes";
 const TASK_AUTO_CHECKS = "task-loyalty-tiers";
@@ -443,6 +445,11 @@ const SESSIONS = [
   }),
   // A message was sent while the review ran, and the task is still working on it.
   session(TASK_REVIEW_MOVED_ON, "Printable return labels", { running: true, commits: 2, lastCommitModel: MODELS[0].id, latestReview: MOVED_ON_SUMMARY, lastTurnAt: ago(1) }),
+  // The shared test slots: one task holds one (and has a second command in line), one only waits.
+  session(TASK_RUNNING_TESTS, "Faster product search", { running: true, commits: 1, lastCommitModel: MODELS[0].id, lastTurnAt: ago(1), runningTests: true }),
+  session(TASK_WAITING_TESTS, "Order export to CSV", {
+    running: true, commits: 1, lastCommitModel: MODELS[0].id, lastTurnAt: ago(1), waitingForTests: true, testSlots: { inUse: 3, limit: 3 },
+  }),
   session(TASK_REVIEW_LOOSE, "Notes on an order", { commits: 2, lastCommitModel: MODELS[0].id, latestReview: LOOSE_SUMMARY, lastTurnAt: ago(15) }),
   session(TASK_CONFLICT_CHECK, "Back-in-stock alerts", { commits: 3, lastCommitModel: MODELS[0].id, latestReview: CONFLICT_CHECK_SUMMARY, lastTurnAt: ago(18) }),
   session(TASK_AUTO_REVIEWING, "Gift notes at checkout", {
@@ -681,6 +688,7 @@ function taskStatus(id) {
 
 /** Unreviewed tasks whose review read agrees with their status read about the commit they are on. */
 const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TASK_CONFLICT_CHECK, TASK_REVIEW_MOVED_ON, TASK_REVIEW_LOOSE,
+  TASK_RUNNING_TESTS, TASK_WAITING_TESTS,
   TASK_AUTO_REVIEWING, TASK_AUTO_CHECKS, TASK_AUTO_PAUSED, TASK_AUTO_STOPPED, TASK_AUTO_HELD, ...STEP_TASKS];
 
 /** The task list as the Bridge sends it: each task with its resolved automation and its pause. */
@@ -1962,6 +1970,47 @@ export const SHOTS = [
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");
       await onePhonePane(page, ".project-chat-shell");
+    },
+  },
+  {
+    file: "44-test-slots.png",
+    async prepare(page) {
+      await openTask(page, "Order export to CSV");
+      await page.waitFor(".project-chat-status");
+      const line = await page.evaluate(`document.querySelector(".project-chat-status")?.textContent?.trim() ?? ""`);
+      const told = "Waiting for a test slot: 3 of 3 in use by other test runs. Tests start automatically when one opens.";
+      if (line !== told) throw new Error(`The line above the message box reads "${line}".`);
+      const rows = await page.evaluate(`JSON.stringify(["Faster product search", "Order export to CSV"].map((title) => {
+        const row = [...document.querySelectorAll(".project-chat-session")]
+          .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === title);
+        const stand = row?.querySelector(".project-chat-task-stand");
+        return [stand?.textContent?.trim() ?? "", stand?.getAttribute("title") ?? ""];
+      }))`);
+      const expected = JSON.stringify([["Running tests", "Running tests"], ["Waiting for a test slot (3 of 3 in use)", told]]);
+      if (rows !== expected) throw new Error(`The two rows read ${rows}.`);
+    },
+  },
+  {
+    file: "45-phone-test-slots.png",
+    ...PHONE,
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await openTask(page, "Order export to CSV");
+      await page.waitFor(".project-chat-status");
+      const line = await page.evaluate(`document.querySelector(".project-chat-status")?.textContent?.trim() ?? ""`);
+      const told = "Waiting for a test slot: 3 of 3 in use by other test runs. Tests start automatically when one opens.";
+      if (line !== told) throw new Error(`The line above the message box reads "${line}".`);
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      const rows = await page.evaluate(`JSON.stringify(["Faster product search", "Order export to CSV"].map((title) => {
+        const row = [...document.querySelectorAll(".project-chat-session")]
+          .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === title);
+        const stand = row?.querySelector(".project-chat-task-stand");
+        return [stand?.textContent?.trim() ?? "", stand?.getAttribute("title") ?? ""];
+      }))`);
+      const expected = JSON.stringify([["Running tests", "Running tests"], ["Waiting for a test slot (3 of 3 in use)", told]]);
+      if (rows !== expected) throw new Error(`The two rows read ${rows}.`);
+      await onePhonePane(page, ".project-chat-sessions");
     },
   },
   {
