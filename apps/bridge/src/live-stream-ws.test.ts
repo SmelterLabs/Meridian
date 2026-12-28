@@ -281,6 +281,18 @@ describe("live streams over a WebSocket", () => {
     expect(JSON.stringify(overSocket)).not.toContain(image.base64);
   });
 
+  it("pushes the same scoped task-list hint over a socket and a fetched chat with image references", async () => {
+    const path = CHAT + "&list=1&images=ref";
+    const plain = await get(path);
+    const socket = await ws(path);
+    expect(await socket.answer()).toEqual({ status: 200 });
+    expect(await socket.event()).toEqual(await plain.event());
+    expect((await post("session/create", { title: "List update", draft: true })).status).toBe(200);
+    const hint = { type: "list-changed", project: "alpha" };
+    expect(await socket.event()).toEqual(hint);
+    expect(await plain.event()).toEqual(hint);
+  });
+
   it("carries a task's review stream as the plain stream does", async () => {
     const created = await post("session/create", { title: "A task to review" });
     expect(created.status).toBe(200);

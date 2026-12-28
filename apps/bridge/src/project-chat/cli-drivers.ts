@@ -442,6 +442,7 @@ export class ClaudeDriver implements ChatDriver {
             : undefined;
         this.cb.onPermission({
           title,
+          ...(limitedString(req.tool_use_id, 256) ? { toolId: req.tool_use_id } : {}),
           toolKind,
           command,
           toolName,
