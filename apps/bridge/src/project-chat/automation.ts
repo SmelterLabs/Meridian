@@ -641,7 +641,9 @@ export class TaskAutomation {
     } catch (error) {
       // The task started working while the merge waited its turn, or in the moment before it was asked for:
       // a person sent it a message. Nothing was merged, and the end of that reply decides afresh.
-      if ((error instanceof MergeHold ? error.why === "changed" : refusedAsBusy(error)) &&
+      // That holds for a hold of either kind: a sync that moved the head is not "waiting for checks"
+      // while the task is answering.
+      if ((error instanceof MergeHold || refusedAsBusy(error)) &&
           this.stepAside(projectKey, session, `merge pull request #${pr}`, { key })) return;
       if (error instanceof MergeHold) {
         // Held back for a change a second time on the same commit: the outside look and the look inside the

@@ -1151,7 +1151,9 @@ sessions already at work are told once.
 `pauseAutomationForPerson`. `POST /project-chat/send` without a `reviewId` records nothing: a working
 task is skipped by the executor, and the end of the reply is a settle event that reads it again. A call
 the executor had chosen and that the service refuses with `detail.busy` (`TASK_BUSY`: the task started
-working on a message first) has its once-per-state record released and is not a pause (`stepAside`). At
+working on a message first) has its once-per-state record released and is not a pause (`stepAside`). `openPr` makes that refusal
+again inside the project's merge lock, before the push and the sync and once more before the merge, so
+a turn that began during the wait for the lock is never pushed, synced or merged under. At
 start, `releaseMessagePauses` clears each `automationPaused` whose reason is "You sent the task a
 message." and that has no `by: "automation"`, before the startup pass reads every task. `POST /project-chat/review/start`,
 `POST /project-chat/send` with a `reviewId`, and `POST /project-chat/pr` call

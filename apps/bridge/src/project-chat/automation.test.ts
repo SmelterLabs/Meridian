@@ -924,11 +924,14 @@ describe("TaskAutomation: merging", () => {
 
     // A message reached the task while the merge waited its turn: nothing merges under a working task, the
     // merge is not counted as tried, and nobody is asked to look. The reply ends and the merge is made.
-    for (const when of ["in the lock", "before the call"] as const) {
+    for (const when of ["in the lock", "in the lock, after a sync that moved the head", "before the call"] as const) {
       const message = world(settings);
       approved(message);
-      if (when === "in the lock") message.task.inLock = () => { message.task.running = true; message.task.inLock = undefined; };
-      else {
+      if (when !== "before the call") {
+        message.task.inLock = () => { message.task.running = true; message.task.inLock = undefined; };
+        // The branch was behind: the merge's own sync adds a commit before the guard is reached.
+        if (when !== "in the lock") message.task.syncTo = "fffffff6666666666666666666666666666666666";
+      } else {
         // The pull request is open, so the next call automation makes is the merge itself.
         message.task.messageFirst = true;
       }
@@ -939,9 +942,16 @@ describe("TaskAutomation: merging", () => {
       expect(message.task.acted, when).not.toContain(`merge-held:${HEAD}`);
       expect(message.notices.at(-1), when).toBe("Automation: did not merge pull request #7: the task started working on a message first. It is looked at again when that reply ends.");
       expect(message.task.activity, when).toBeNull();
+      expect(message.task.said, when).not.toContain("waiting_checks");
       message.task.running = false;
       await message.settle();
-      expect(merges(message), when).toEqual(["merge aaaaaaa"]);
+      if (when === "in the lock, after a sync that moved the head") {
+        // The new head's checks decide, as after any sync.
+        expect(merges(message), when).toEqual([]);
+        message.task.checks = { state: "passed", headSha: "fffffff6666666666666666666666666666666666", total: 2, failed: [] };
+        await message.settle();
+        expect(merges(message), when).toEqual(["merge fffffff"]);
+      } else expect(merges(message), when).toEqual(["merge aaaaaaa"]);
     }
 
     const checks = world(settings);

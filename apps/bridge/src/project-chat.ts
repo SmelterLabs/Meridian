@@ -4330,6 +4330,10 @@ export class ProjectChat {
         if (!merge) throw new ProjectChatError(409, `Pull request #${task.pr.number} is already open for this task.`);
         const pr = task.pr;
         await this.withProjectMergeLock(project.key, async () => {
+          // The wait for the lock can be long, and a message sent meanwhile starts a turn in the copy.
+          // Nothing below (the push, the sync with the base, the merge) may run under a working task, so
+          // the question asked on the way in is asked again here, before git is touched.
+          busy();
           await this.assertOnTaskBranch(task);
           const existing = await pullRequestState(task.root, pr.url, this.deps.gh);
           if (existing?.state === "merged") {
@@ -4386,6 +4390,9 @@ export class ProjectChat {
             const pushedSync = await pushTaskBranch(task, this.deps.git, { noVerify: true });
             if (pushedSync) throw new ProjectChatError(409, `Could not push the synced branch: ${pushedSync}`);
           }
+          // And once more after the push and the sync, which take time of their own: nothing merges
+          // while the task is answering.
+          busy();
           await opts.beforeMerge?.({ headMoved: Boolean(synced.synced) });
           // If we just synced cleanly with origin/<base>, attempt the merge directly (retrying once on
           // transient GitHub mergeability recomputation) and only mark conflicted if GitHub confirms CONFLICTING.

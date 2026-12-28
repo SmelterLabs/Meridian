@@ -26,18 +26,19 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-/** The task's CLI: `[[write:NAME]]` writes a file, `[[ask]]` ends the reply with the waiting line, and a
+/** The task's CLI: `[[write:NAME]]` writes a file, `[[ask]]` ends the reply with the waiting line,
+ *  `[[hold]]` keeps the reply back until the test releases it (`releaseTask`), and a
  *  message that hands back review findings is answered with a fix (a new file). */
 function taskCli(dir: string): string {
   const path = join(dir, "fake-task-cli.mjs");
   writeFileSync(path, `
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 let n = 0;
-createInterface({ input: process.stdin }).on("line", (line) => {
+createInterface({ input: process.stdin }).on("line", async (line) => {
   const msg = JSON.parse(line);
   if (msg.type !== "user") return;
   const content = msg.message?.content;
@@ -66,6 +67,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     reply = "Fixed what the review found.";
   }
   if (text.includes("[[ask]]")) reply = "I need to know one thing first.\\n\\n${TASK_WAITING_MARKER} Which currency should totals use?\\n";
+  // [[hold]] keeps the task working until the test lets it go.
+  while (text.includes("[[hold]]") && !existsSync(process.env.FAKE_TASK_PROMPTS + ".go")) await new Promise((resolve) => setTimeout(resolve, 20));
   send({ type: "system", subtype: "init", session_id: "task-sess", cwd: process.cwd() });
   send({ type: "assistant", message: { id: "m" + Date.now() + n, content: [{ type: "text", text: reply }] } });
   send({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "task-sess" });
@@ -233,6 +236,8 @@ function start(world: World, automation: Partial<AutomationSettings>) {
   const saved = (id: string) =>
     (JSON.parse(readFileSync(join(dataDir, "project-chat.json"), "utf8")) as Record<string, Record<string, unknown>>)[`alpha\u0000${id}`]!;
   const stop = async () => { await feature.stop(); await chat.dispose(); };
+  /** Lets a task that was told to `[[hold]]` give its reply. */
+  const releaseTask = () => writeFileSync(`${prompts}.go`, "");
   /** Lets a review queued with `hold` give its answer. */
   const releaseReview = () => writeFileSync(`${verdicts}.go`, "");
   /** What sending a message from the task's composer does: the route calls this and nothing else. */
@@ -257,7 +262,7 @@ function start(world: World, automation: Partial<AutomationSettings>) {
     (await chat.createSession(project, { title: "Cart totals", model: author, prompt, start: true })).id;
   return {
     chat, feature, project, configure, row, settle, task, begin, merged, queue, reviewsRun, taskPrompts, transcript, notices, history,
-    saved, stop, releaseReview, message, until, github: github!,
+    saved, stop, releaseReview, releaseTask, message, until, github: github!,
   };
 }
 
@@ -622,6 +627,51 @@ describe("automatic merge, end to end", () => {
       expect(second.reviewsRun()).toBe(1);
     } finally {
       await second.stop();
+    }
+  }, 180_000);
+
+  it("does not push, sync or merge a task that started answering a message while its merge was on its way to the lock", async () => {
+    const world = newWorld({ remote: true });
+    // Nothing automatic: this is the Merge PR call itself, which automation's merge goes through too.
+    const s = start(world, {});
+    try {
+      await s.configure();
+      const id = await s.task("Change line two. [[two:two from the task]]");
+      const project = { key: "alpha", folder: await s.chat.sessionFolder(s.project, id), session: id };
+      await s.chat.openPr(project, { merge: false });
+      await s.settle(id);
+      expect((await s.row(id)).pr).toMatchObject({ state: "open", number: 101 });
+      // The base gains a commit, so the merge's own sync would add a merge commit to the task's copy.
+      const clone = join(world.scripts, "base-clone");
+      execFileSync("git", ["clone", "-q", world.origin!, clone], { stdio: "pipe" });
+      writeFileSync(join(clone, "other.txt"), "from the base\n");
+      for (const args of [["add", "-A"], ["-c", "user.name=Base", "-c", "user.email=base@example.test", "commit", "-q", "-m", "base moves"], ["push", "-q", "origin", "main"]]) {
+        execFileSync("git", args, { cwd: clone, stdio: "pipe" });
+      }
+      const head = () => execFileSync("git", ["rev-parse", "HEAD"], { cwd: project.folder, stdio: "pipe" }).toString().trim();
+      const before = head();
+
+      // The merge is asked for, and before it has the project's merge lock a message starts the task working.
+      const merge = s.chat.openPr(project, { merge: true });
+      s.chat.send(project, "One more thing. [[write:more.txt]] [[hold]]", []);
+      await expect(merge).rejects.toMatchObject({ status: 409, detail: { busy: true } });
+      // Git was not touched under the working task: no sync commit in its copy, and nothing merged.
+      expect((await s.row(id)).running).toBe(true);
+      expect(head()).toBe(before);
+      expect(existsSync(join(project.folder, "other.txt"))).toBe(false);
+      expect(s.github.seen.merges).toEqual([]);
+
+      s.releaseTask();
+      await s.settle(id);
+      expect((await s.row(id)).pr?.state).toBe("open");
+      expect((await s.row(id)).merging).toBeFalsy();
+      // At rest again, the same call merges.
+      await s.chat.openPr(project, { merge: true });
+      expect((await s.merged(id)).pr?.state).toBe("merged");
+      expect(s.github.seen.merges).toHaveLength(1);
+    } finally {
+      s.releaseTask();
+      await s.stop();
     }
   }, 180_000);
 
