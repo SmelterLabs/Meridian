@@ -932,6 +932,19 @@ describe("buildFailureLine", () => {
     expect(elsewhere).toBe("build: Cannot find module 'x.js' imported from y.mjs");
   });
 
+  it("cuts out a checkout whose name has regular expression characters, in any letter case and either slash", () => {
+    for (const odd of ["C:\\Work (new)\\C++ [v1.2]\\meridian$", "/srv/Work (new)/C++ [v1.2]/meridian$"]) {
+      const line = `${odd}/apps/bridge/src/Config.ts(3,1): error TS2322: '${odd}\\shared\\A.ts' is broken`;
+      const shown = "apps/bridge/src/Config.ts(3,1): error TS2322: 'shared\\A.ts' is broken";
+      expect(buildFailureLine(line, odd)).toBe(shown);
+      expect(buildFailureLine(line, `${odd}/`)).toBe(shown);
+      expect(buildFailureLine(line, odd.toUpperCase())).toBe(shown);
+      expect(buildFailureLine(line, odd.replaceAll("\\", "/").toLowerCase())).toBe(shown);
+    }
+    // The dot is a dot: a folder that only looks alike is not the checkout.
+    expect(buildFailureLine("lib/v1x2/a.ts(1,1): error TS1: broken", "lib/v1.2")).toBe("lib/v1x2/a.ts(1,1): error TS1: broken");
+  });
+
   it("is what a failed build's notice shows", async () => {
     const output = "$ node ../../scripts/staged-build.mjs bridge\nsrc/config.ts(121,7): error TS2322: Type 'string' is not assignable to type 'number'.\nbuild: failed; dist is unchanged\n[ELIFECYCLE] Command failed with exit code 2.\n";
     const deploy = new PostMergeDeploy({
