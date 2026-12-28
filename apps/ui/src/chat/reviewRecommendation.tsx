@@ -68,7 +68,7 @@ export interface DecisionCardActions {
 export interface TaskRecommendationInput extends Omit<SharedRecommendationInput, "evidence" | "lane" | "pr"> {
   readonly evidence?: ReviewEvidence | undefined;
   readonly lane?: TaskReviewLane | null | undefined;
-  readonly pr?: (Pick<ProjectChatPullRequest, "state" | "conflicted" | "base" | "checks" | "checksSent"> & { readonly number?: number | undefined }) | null | undefined;
+  readonly pr?: (Pick<ProjectChatPullRequest, "state" | "conflicted" | "base" | "checks" | "checksSent" | "checksOnBase"> & { readonly number?: number | undefined }) | null | undefined;
 }
 
 /** Which right-rail section owns the button an action points at. */

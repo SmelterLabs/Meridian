@@ -32,6 +32,8 @@ export type FailedChecksRefusal =
   | "not_failed"
   /** Something stopped the merge and none of it is a verdict on the code. */
   | "not_fixable"
+  /** Every check that failed the commit fails on the base branch too: not this task's work. */
+  | "on_base"
   | "already_sent";
 
 export type FailedChecksVerdict =
@@ -71,13 +73,39 @@ export function trustedRunLink(prUrl: string, link: string | undefined): { url: 
   };
 }
 
+/** The GitHub Actions runs behind the checks that failed the code, each once: what can be run again.
+ *  A check that ran somewhere else, or whose link is not one of this repository's runs, has none. */
+export function rerunnableRuns(prUrl: string, details: readonly FailedCheck[] | undefined): string[] {
+  const runs = new Set<string>();
+  for (const check of details ?? []) {
+    if (!check.codeFailure) continue;
+    const run = trustedRunLink(prUrl, check.link);
+    if (run) runs.add(run.runId);
+  }
+  return [...runs].slice(0, MAX_SENT_CHECKS);
+}
+
+/** One or more checks as a person would say them: `The check "unit tests"`, `The checks "build" and "lint"`,
+ *  `3 checks ("build", "lint" and 1 more)`. */
+export function checksInWords(names: readonly string[]): { what: string; many: boolean } {
+  const plain = names.map((name) => plainCheckText(name, 40) || "a check");
+  const quoted = plain.slice(0, 2).map((name) => `“${name}”`);
+  if (plain.length <= 1) return { what: `The check ${quoted[0] ?? "of this pull request"}`, many: false };
+  if (plain.length === 2) return { what: `The checks ${quoted[0]} and ${quoted[1]}`, many: true };
+  return { what: `${plain.length} checks (${quoted[0]}, ${quoted[1]} and ${plain.length - 2} more)`, many: true };
+}
+
 /** The hand-overs that count: delivered ones, and (while `turnRunning`) one that is on its way. A claim left
  *  undelivered with no turn running was cut off before the task saw anything. */
 export function countedChecksSent(sent: readonly TaskChecksSent[] | undefined, turnRunning: boolean): TaskChecksSent[] {
   return (sent ?? []).filter((entry) => entry.delivered === true || turnRunning);
 }
 
+/** Stands in for a conclusion: the check failed, and fails on the base branch as well. */
+const ON_BASE = "fails_on_base";
+
 const CONCLUSION_WORDS: Record<string, string> = {
+  [ON_BASE]: "already fails on the base branch",
   cancelled: "cancelled", timed_out: "timed out", stale: "stale", startup_failure: "could not start",
   action_required: "waiting for someone", error: "errored",
 };
@@ -102,6 +130,8 @@ export function judgeFailedChecksSend(input: {
   expectedHead?: string | undefined;
   /** Hand-overs that count (`countedChecksSent`). */
   sent: readonly TaskChecksSent[];
+  /** Names of failed checks the caller found failing on the base branch too: not the task's to fix. */
+  onBase?: { base: string; failed: readonly string[] } | undefined;
 }): FailedChecksVerdict {
   const { pr, seen, head } = input;
   const no = (code: FailedChecksRefusal, reason: string): FailedChecksVerdict => ({ ok: false, code, reason });
@@ -121,8 +151,14 @@ export function judgeFailedChecksSend(input: {
         : `No check has reported on pull request #${pr.number}. Nothing was sent.`);
   }
   const details = checks.details ?? [];
-  const fixable = details.filter((check) => check.codeFailure);
-  const other = details.filter((check) => !check.codeFailure);
+  const failsOnBase = (check: FailedCheck) => check.codeFailure && Boolean(input.onBase?.failed.includes(check.name));
+  const fixable = details.filter((check) => check.codeFailure && !failsOnBase(check));
+  const other = details.filter((check) => !check.codeFailure || failsOnBase(check))
+    .map((check) => failsOnBase(check) ? { ...check, conclusion: ON_BASE } : check);
+  if (!fixable.length && input.onBase && other.some((check) => check.conclusion === ON_BASE)) {
+    const names = other.filter((check) => check.conclusion === ON_BASE).map((check) => check.name);
+    return no("on_base", `${checksFailedReason(pr.number, names)} The same failure is on ${plainCheckText(input.onBase.base) || "the base branch"}, so it is not this task's to fix. Nothing was sent.`);
+  }
   if (!fixable.length) {
     const what = other.slice(0, 5).map((check) => `${plainCheckText(check.name) || "a check"} (${conclusionWords(check)})`).join(", ");
     return no("not_fixable", `${checksFailedReason(pr.number, checks.failed)} None of them is a failure of the task's work${what ? `: ${what}` : ""}. Run them again on GitHub or look at the pull request.`);

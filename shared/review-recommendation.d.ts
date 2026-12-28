@@ -41,9 +41,17 @@ export declare function knownFailedChecks(
 /** The failed checks a task can be asked to fix, or `null`: the task's commit must be known and be the one
  *  they ran on, and at least one must have run to its end and failed. */
 export declare function fixableFailedChecks(
-  pr: { state?: string | undefined; checks?: import("./contracts/project-chat.js").ProjectChatPullRequestChecks | null | undefined } | null | undefined,
+  pr: {
+    state?: string | undefined; checks?: import("./contracts/project-chat.js").ProjectChatPullRequestChecks | null | undefined;
+    checksOnBase?: import("./contracts/project-chat.js").ProjectChatChecksOnBase | null | undefined;
+  } | null | undefined,
   headSha?: string | null | undefined,
 ): string[] | null;
+/** The failed checks of `headSha` that also fail on the base branch, with that branch, or `null`. */
+export declare function failedChecksOnBase(
+  pr: { state?: string | undefined; checksOnBase?: import("./contracts/project-chat.js").ProjectChatChecksOnBase | null | undefined } | null | undefined,
+  headSha?: string | null | undefined,
+): { base: string; failed: string[] } | null;
 /** Whether the failed checks of `headSha` were already handed to the task. */
 export declare function failedChecksSentFor(
   pr: { checksSent?: readonly { headSha?: unknown; delivered?: unknown }[] | null | undefined } | null | undefined,
@@ -140,6 +148,8 @@ export interface RecommendationState {
     fixableChecks?: readonly string[];
     /** The failed checks of this commit were already handed to the task. */
     checksSentHere?: boolean;
+    /** The base branch, when what failed here fails there too and nothing else is the task's to fix. */
+    checksOnBase?: string;
     /** Set while the checks of the commit that would merge are still running: the sentence that says so. */
     runningChecks?: string;
     /** The person asked for the merge and it is remembered: Meridian makes it when the checks pass. */
@@ -204,6 +214,7 @@ export interface TaskRecommendationInput {
     state: "open" | "merged" | "closed"; conflicted?: boolean | undefined; base?: string | undefined; number?: number | undefined;
     checks?: import("./contracts/project-chat.js").ProjectChatPullRequestChecks | undefined;
     checksSent?: readonly import("./contracts/project-chat.js").ProjectChatChecksSent[] | undefined;
+    checksOnBase?: import("./contracts/project-chat.js").ProjectChatChecksOnBase | undefined;
   } | null | undefined;
   /** The commit the task's copy is on, when known: checks of another commit say nothing about this one. */
   readonly headSha?: string | null | undefined;

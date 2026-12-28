@@ -35,7 +35,7 @@ import { recordTokenUsage } from "./usage/tokens.js";
 import { KnownContextWindows, type ContextReading } from "./usage/context-usage.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
-import { countedChecksSent, failedChecksMessage, judgeFailedChecksSend, sentCheckNames } from "./project-chat/failed-checks.js";
+import { countedChecksSent, failedChecksMessage, judgeFailedChecksSend, plainCheckText, rerunnableRuns, sentCheckNames, trustedRunLink } from "./project-chat/failed-checks.js";
 import { MERGE_HEAD_READS, mergeChecksHold } from "./project-chat/merge-gate.js";
 import { explainMergeRefusal, MERGE_ATTEMPTS, mergeHeldForChecks, mergeRefusalPasses, mergeWaitsForChecks } from "../../../shared/merge-refusal.js";
 import { taskPreview } from "../../../shared/task-preview.js";
@@ -88,7 +88,7 @@ import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, countCommitsInRange, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, isFolderInUse, NO_HOOKS, originHasBranchTip, isMergeConflict, mergePlanStepBranch, mergePullRequest,
-  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, type PullRequestSeen, MAX_CHECKS_SENT_KEPT, type TaskChecksSent, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
+  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, baseBranchChecks, rerunFailedJobs, pushTaskBranch, type PullRequestChecks, type PullRequestSeen, MAX_CHECKS_SENT_KEPT, type TaskChecksSent, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree, copyBranch, findBranchPullRequests,
   type BranchPullRequest, type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type ProcessSnapshot, type PruneBuildCachesResult,
@@ -1719,6 +1719,8 @@ export class ProjectChat {
     planUnfinished: boolean;
     /** The merge a person asked for, waiting for the pull request's checks. */
     ship: { since: string; head?: string } | undefined;
+    /** The commit whose checks a merge is waiting for, with the rerun asked for its failed checks, if any. */
+    wait: { head: string; since: string; rerun?: { at: string; runs: number } } | undefined;
   } | null {
     if (this.disposed) return null;
     const key = storeKey(projectKey, session);
@@ -1735,6 +1737,7 @@ export class ProjectChat {
       // Read from the steps, like the cockpit's warning: a plan is finished when none is left to run or fix.
       planUnfinished: Boolean(row.plan && row.plan.steps.some((step) => step.status !== "done" && step.status !== "skipped")),
       ship: row.mergeWhenChecksPass ? { ...row.mergeWhenChecksPass } : undefined,
+      wait: row.automationWait ? { ...row.automationWait } : undefined,
     };
   }
 
@@ -1796,6 +1799,84 @@ export class ProjectChat {
     if (this.trySave()) return row.automationWait.since;
     if (before) row.automationWait = before; else delete row.automationWait;
     return null;
+  }
+
+  /**
+   * Asks GitHub to run the failed checks of `head` once more, before anyone is troubled with them: a check
+   * that fails for no reason of the code's (a network fault, a flaky test) passes the second time and costs
+   * no turn. Only GitHub Actions runs of the pull request's own repository can be run again, and only those
+   * behind a check that failed the code.
+   *
+   * Once per commit: the rerun is written on the row (`automationWait.rerun`) before GitHub is asked, so a
+   * second look and a Bridge restart find it there, and it starts the wait for that commit's checks again.
+   *
+   * - `rerun`: GitHub accepted at least one run. The checks are running again.
+   * - `none`: nothing that failed is a run that can be run again. `refused`: GitHub refused every one.
+   * - `done`: already asked for this commit. `moved`: GitHub no longer shows failed checks on `head`.
+   */
+  async rerunFailedChecks(projectKey: string, session: string, head: string, now = new Date()): Promise<
+    { outcome: "rerun"; checks: string[]; runs: number } | { outcome: "none" | "refused" | "done" | "moved" }
+  > {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    if (this.disposed || !row?.root || row.pr?.state !== "open" || !head) return { outcome: "moved" };
+    if (row.automationWait?.head === head && row.automationWait.rerun) return { outcome: "done" };
+    const { root } = row;
+    const { url, number } = row.pr;
+    const seen = await pullRequestState(root, url, this.deps.gh, { checks: true }).catch(() => null);
+    const checks = seen?.checks;
+    if (!seen || seen.state !== "open" || seen.number !== number || seen.headSha !== head ||
+        !checks || checks.state !== "failed" || checks.headSha !== head) return { outcome: "moved" };
+    const runs = rerunnableRuns(url, checks.details);
+    const at = now.toISOString();
+    /** Writes the record. A rerun that GitHub took starts the wait again; one that was not made leaves it. */
+    const record = (count: number): boolean => {
+      const current = this.loadStore().get(key);
+      if (!current || current.pr?.state !== "open" || current.pr.number !== number) return false;
+      const since = count > 0 || current.automationWait?.head !== head ? at : current.automationWait.since;
+      current.automationWait = { head, since, rerun: { at, runs: count } };
+      return this.trySave();
+    };
+    // Recorded before GitHub is asked. A record that cannot be saved means nothing is asked.
+    if (!record(runs.length)) return { outcome: "moved" };
+    if (!runs.length) return { outcome: "none" };
+    let accepted = 0;
+    for (const runId of runs) {
+      if (await rerunFailedJobs(root, url, runId, this.deps.gh)) accepted += 1;
+    }
+    record(accepted);
+    if (!accepted) return { outcome: "refused" };
+    const named = (checks.details ?? []).filter((check) => check.codeFailure && trustedRunLink(url, check.link))
+      .map((check) => plainCheckText(check.name) || "a check");
+    return { outcome: "rerun", checks: named, runs: accepted };
+  }
+
+  /**
+   * What the checks say of the branch a task's pull request goes into: the names of those that ran to their
+   * end and failed its latest commit with finished checks. Asked of GitHub for this call. Null when it
+   * cannot be read, which is never taken to mean "fails there too".
+   */
+  async taskBaseChecks(projectKey: string, session: string): Promise<{ base: string; headSha: string; failed: string[] } | null> {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (this.disposed || !row?.root || row.pr?.state !== "open") return null;
+    const { root } = row;
+    const { url } = row.pr;
+    const base = row.pr.base || (await pullRequestState(root, url, this.deps.gh).catch(() => null))?.base;
+    if (!base) return null;
+    const found = await baseBranchChecks(root, url, base, this.deps.gh);
+    return found ? { base, headSha: found.headSha, failed: found.failed } : null;
+  }
+
+  /** Records that these failed checks of `head` fail on the base branch too, so the task's screen says so
+   *  and does not advise sending them to the task. */
+  recordChecksOnBase(projectKey: string, session: string, head: string, base: string, failed: readonly string[]): void {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    if (!row?.pr || row.pr.state !== "open" || !failed.length) return;
+    const next = { headSha: head, base, failed: failed.slice(0, 100) };
+    if (JSON.stringify(row.pr.checksOnBase ?? null) === JSON.stringify(next)) return;
+    row.pr = { ...row.pr, checksOnBase: next };
+    if (this.trySave()) this.listChanged(key);
   }
 
   /** The checks of a task's open pull request, as GitHub has them now. */
@@ -4846,14 +4927,14 @@ export class ProjectChat {
     const checks = read && (!head || head === read.headSha) ? read : undefined;
     // Checks that pass on the pull request's head end whatever was said about failed ones: the record of
     // what was handed to the task goes with them, so the advice and the count start again from nothing.
-    const passedNow = checks?.state === "passed" && Boolean(row.pr.checksSent);
+    const passedNow = checks?.state === "passed" && Boolean(row.pr.checksSent || row.pr.checksOnBase);
     if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head &&
         JSON.stringify(row.pr.checks ?? null) === JSON.stringify(checks ?? null) && !passedNow) return false;
     const becameConflicted = seen.conflicted && !row.pr.conflicted;
     // Newly known to have failed, for this head: automation hears of it, as it does of a new conflict.
     const checksFailedNow = checks?.state === "failed" && (row.pr.checks?.state !== "failed" || row.pr.checks.headSha !== checks.headSha);
     row.pr = { ...row.pr, conflicted: seen.conflicted, ...(head ? { headSha: head } : {}) };
-    if (passedNow) delete row.pr.checksSent;
+    if (passedNow) { delete row.pr.checksSent; delete row.pr.checksOnBase; }
     if (mergeableHead) row.pr.mergeableHead = mergeableHead;
     else delete row.pr.mergeableHead;
     if (checks) row.pr.checks = checks;
@@ -6038,7 +6119,11 @@ export class ProjectChat {
    * A turn that took the message and then failed or was stopped takes the record back as well.
    * Never while the task is busy, merging or closing.
    */
-  async sendFailedChecks(project: Project, opts: { by?: "person" | "automation"; expectedHead?: string } = {}): Promise<{ pr: number; head: string; failed: string[]; sends: number }> {
+  async sendFailedChecks(
+    project: Project,
+    /** `onBase`: failed checks the caller found failing on the base branch too. They are not asked of the task. */
+    opts: { by?: "person" | "automation"; expectedHead?: string; onBase?: { base: string; failed: readonly string[] } } = {},
+  ): Promise<{ pr: number; head: string; failed: string[]; sends: number }> {
     if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
       throw new ProjectChatError(400, "Only a task has a pull request.");
     }
@@ -6075,6 +6160,7 @@ export class ProjectChat {
     const kept = countedChecksSent(row.pr.checksSent, false);
     const verdict = judgeFailedChecksSend({
       pr, seen, head: stand.head, onBranch: stand.ref === `refs/heads/${row.branch}`, expectedHead: opts.expectedHead, sent: kept,
+      onBase: opts.onBase,
     });
     if (!verdict.ok) throw refuse(verdict.code, verdict.reason);
     const entry: TaskChecksSent = {

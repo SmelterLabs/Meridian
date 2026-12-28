@@ -734,7 +734,10 @@ function listedSessions() {
         // The person asked for this pull request to be merged when its checks pass.
         : listed.id === TASK_STEP_CHECKS_RUNNING && stepScene.mergeWaiting
           ? { ...listed, mergeWhenChecksPass: { since: ago(2), head: REVIEW_RUN.commitSha } }
-          : listed;
+          // The failed check was found failing on the base branch as well: it is not the task's to fix.
+          : listed.id === TASK_STEP_CHECKS && stepScene.checksOnBase
+            ? { ...listed, pr: { ...listed.pr, checksOnBase: { headSha: REVIEW_RUN.commitSha, base: "main", failed: ["static analysis"] } } }
+            : listed;
     if (row.kind !== "task" || row.draft || row.landed) return row;
     const paused = row.id in automationState.paused ? automationState.paused[row.id] : autoPaused;
     return { ...row, automation: resolvedAutomation(row.id, autoBase), ...(paused ? { automationPaused: paused } : {}) };
@@ -1057,7 +1060,7 @@ const ndjson = (events) => ({ body: events.map((event) => JSON.stringify(event))
 /** Every write the page asked for since the last reset, as `path` and the body sent: what a tap really did. */
 const posted = [];
 /** The review of the "Barcode scanner" task: running until a state says it has finished. */
-const stepScene = { reviewFinished: false, conflicted: false, mergeWaiting: false };
+const stepScene = { reviewFinished: false, conflicted: false, mergeWaiting: false, checksOnBase: false };
 /**
  * What `GET /usage` answers. Nothing, unless a state is about the quota strip: then the reading of
  * that state, as the Bridge would send it (the last reading at once, dated when it was taken).
@@ -1096,6 +1099,7 @@ export function resetStepScene() {
   stepScene.reviewFinished = false;
   stepScene.conflicted = false;
   stepScene.mergeWaiting = false;
+  stepScene.checksOnBase = false;
 }
 const finishedStepReview = { ...STEP_REVIEWING_RUN, status: "completed", verdict: "approve", summary: "A scan finds the product, and an unknown code offers to create it.", finishedAt: ago(0) };
 
@@ -2762,6 +2766,30 @@ export const SHOTS = [
       if (!seen.said.includes("Waiting for checks") || !seen.said.includes("Cancel")) throw new Error(`The waiting line reads "${seen.said}".`);
       if (!seen.badges.includes("Waiting for checks")) throw new Error(`The badges read "${seen.badges}".`);
       if (seen.wide) throw new Error("The waiting line makes the page scroll sideways.");
+    },
+  },
+  {
+    // A check that fails on the base branch too is not the task's to fix: the section says where it fails,
+    // sending it to the task is not offered, and the step is to look, with Merge PR still there.
+    file: "54k-check-fails-on-base.png",
+    async prepare(page) {
+      resetStepScene();
+      stepScene.checksOnBase = true;
+      await openTask(page, "Free shipping bar");
+      await page.waitFor("[data-testid='pr-checks-on-base']");
+      const seen = await page.evaluate(`(() => ({
+        line: document.querySelector("[data-testid='pr-checks-line']")?.textContent ?? "",
+        advice: document.querySelector("[data-testid='next-action-recommendation']")?.textContent ?? "",
+        marked: [...document.querySelectorAll(".project-chat-details [data-recommended='true']")].map((el) => el.textContent.trim()).join(" | "),
+        send: Boolean(document.querySelector("[data-testid='pr-send-checks-btn']")),
+        merge: Boolean(document.querySelector("[data-testid='pr-merge-btn']")),
+      }))()`);
+      const short = REVIEW_RUN.commitSha.slice(0, 7);
+      if (seen.line !== `Checks failed on commit ${short}: static analysis. Already failing on main: static analysis.`) throw new Error(`The checks line reads "${seen.line}".`);
+      if (seen.advice !== "Recommended: View failed checks. Checks failed on pull request #241: static analysis. The same failure is on main, so it is not this task's to fix and was not sent to it. Merge anyway, or merge once main is fixed and the checks pass here.") throw new Error(`The recommendation reads "${seen.advice}".`);
+      if (seen.marked !== "View failed checks") throw new Error(`The highlighted control is "${seen.marked}".`);
+      if (seen.send) throw new Error("Send failed checks to task is offered for a check that fails on the base branch.");
+      if (!seen.merge) throw new Error("Merge PR is gone.");
     },
   },
   {

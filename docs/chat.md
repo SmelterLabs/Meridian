@@ -660,13 +660,15 @@ Body `{ project, session }`. The service refuses a task with a turn running or a
 `checksSend: "busy"`), then reads the pull request and its checks on GitHub and the head of the copy, and
 gives them to `judgeFailedChecksSend` ([failed-checks.ts](../apps/bridge/src/project-chat/failed-checks.ts)).
 A refusal is a 409 with `checksSend` set to `unreadable`, `not_open`, `head_mismatch`, `not_failed`,
-`not_fixable` or `already_sent`, or `changed` when the row moved while GitHub was read. Otherwise it
+`not_fixable`, `on_base` or `already_sent`, or `changed` when the row moved while GitHub was read. `on_base`
+is answered only to automation, which passes the checks it found failing on the base branch (`onBase`):
+those are left out of what the task is asked to fix and named as not its work. Otherwise it
 records `{ headSha, at, failed, by }` in `pr.checksSent` (the last `MAX_CHECKS_SENT_KEPT`), saves, and
 sends `failedChecksMessage` as a turn of the task; the record gets `delivered: true` when the CLI accepts
 the message and is removed when it does not, or when that turn fails or is stopped. The answer is
 `{ ok, pr, head, failed, sends }`, `sends` being the consecutive commits sent so far. `markPullRequest`
 keeps `checks.fixable` (the names whose conclusion was `FAILURE`) with each reading and deletes
-`checksSent` when the checks passed. The route calls `resumeAutomationForAction`, as the other Pull
+`checksSent` and `checksOnBase` when the checks passed. The route calls `resumeAutomationForAction`, as the other Pull
 Request buttons do.
 
 ### 7.5 A pull request made outside Meridian (`adoptOutsidePullRequest`)
@@ -1188,8 +1190,21 @@ with one line that is added to the transcript once (`ready:<head>:<why>`). For `
    stays, so that commit is not tried again.
 5. On success, `notifyAll(project)`.
 
-**Failed checks.** With `autoSendFindings` not `off`, a failed verdict at the gate, or failed checks on
-an approved task whose merge is left to a person (`ready`, or `approved` when `autoMerge` is off), calls
+**Failed checks.** A failed verdict at the gate (an automatic merge or `ship`), and failed checks on an
+approved task whose merge is left to a person (`ready`, or `approved` when `autoMerge` is off, with
+`autoSendFindings` not `off`), are first judged by `judgeFailedChecks`:
+
+1. No `automationWait.rerun` for this head: `ProjectChat.rerunFailedChecks(project, session, head)`. It reads
+   the pull request again, writes `automationWait = { head, since, rerun: { at, runs } }` and runs
+   `gh run rerun <id> --failed --repo <host/owner/repo>` for each run of `rerunnableRuns`. `rerun` says one
+   line, sets `waiting_checks` and ends the look with a recheck; `none` and `refused` go on; `moved` reads
+   the task again.
+2. A rerun with `runs > 0` asked less than `settleMs` ago: wait.
+3. `ProjectChat.taskBaseChecks` (`baseBranchChecks`: `gh api graphql`, values passed with `-f`). Names that
+   failed the code on both sides are saved with `recordChecksOnBase` (`pr.checksOnBase`). All of them: a
+   stop with the `checks_failed` cause. Some: they are passed to the send as `onBase`. Unreadable: none.
+
+What is left is the task's own. With `autoSendFindings` not `off` it calls
 `sendFailedChecks` (§7.4a) with `by: "automation"` and the head it judged. The service's record is
 the once-per-commit guard. Before the call it stops, with the reason, when `pr.checksSent` already has
 this head (the task answered without a commit or ended waiting) or has `MAX_AUTOMATIC_CHECK_SENDS`

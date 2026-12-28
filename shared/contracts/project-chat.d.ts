@@ -173,6 +173,8 @@ export interface ProjectChatPullRequest {
   checks?: ProjectChatPullRequestChecks;
   /** The failed checks of this pull request already sent to the task, oldest first, one per commit. */
   checksSent?: ProjectChatChecksSent[];
+  /** The failed checks of the head that Meridian found failing on the base branch as well. */
+  checksOnBase?: ProjectChatChecksOnBase;
   /** When it merged: GitHub's merge time, or when the merge was first seen. Absent on tasks merged before
    *  the field existed. */
   mergedAt?: string;
@@ -184,6 +186,15 @@ export interface ProjectChatPullRequest {
   revertPrNumber?: number;
   /** URL of the merged revert pull request, once Undo ship completes. */
   revertPrUrl?: string;
+}
+/** Failed checks of a pull request's head that fail on its base branch too: they were failing before the
+ *  task's work, so they are not the task's to fix. Means something only for `headSha`. */
+export interface ProjectChatChecksOnBase {
+  /** The pull request's head the checks failed on. */
+  headSha: string;
+  /** The base branch they also fail on. */
+  base: string;
+  failed: string[];
 }
 /** The task's copy has something other than the task's own branch checked out. */
 export interface TaskOffBranch {

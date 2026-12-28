@@ -214,8 +214,24 @@ export function fixableFailedChecks(pr, headSha) {
   const failed = knownFailedChecks(pr, headSha);
   const checks = pr?.checks;
   if (!failed || !checks || !headSha || checks.headSha !== headSha || !Array.isArray(checks.fixable)) return null;
-  const fixable = checks.fixable.filter((name) => typeof name === "string" && failed.includes(name));
+  // A check that fails on the base branch as well is not the task's to fix, so it is not one of these.
+  const onBase = failedChecksOnBase(pr, headSha)?.failed ?? [];
+  const fixable = checks.fixable.filter((name) => typeof name === "string" && failed.includes(name) && !onBase.includes(name));
   return fixable.length ? fixable : null;
+}
+
+/**
+ * The failed checks of `headSha` that Meridian found failing on the base branch too, with that branch, or
+ * `null`. They were failing before this task's work, so they are not sent to it.
+ * @param {{ state?: string, checksOnBase?: { headSha?: unknown, base?: unknown, failed?: unknown } | null } | null | undefined} pr
+ * @param {string | null | undefined} headSha
+ * @returns {{ base: string, failed: string[] } | null}
+ */
+export function failedChecksOnBase(pr, headSha) {
+  const found = pr?.state === "open" ? pr.checksOnBase : null;
+  if (!found || !headSha || found.headSha !== headSha || typeof found.base !== "string" || !Array.isArray(found.failed)) return null;
+  const failed = found.failed.filter((name) => typeof name === "string");
+  return failed.length ? { base: found.base, failed } : null;
 }
 
 /**
@@ -232,7 +248,7 @@ export const SEND_FAILED_CHECKS_LABEL = "Send failed checks to task";
 
 /** How many commits in a row automation sends failed checks back for, on one pull request. One more
  *  failing commit after these is a person's to look at. A person's own press is never counted out. */
-export const MAX_AUTOMATIC_CHECK_SENDS = 3;
+export const MAX_AUTOMATIC_CHECK_SENDS = 2;
 
 /** @param {string} action @param {string} reason @param {"reviewer" | "rule"} [source] @param {boolean} [blocked] */
 function rec(action, reason, source = "rule", blocked = false) {
@@ -264,6 +280,10 @@ export function recommendNextAction(state) {
         return rec("send_failed_checks", `${said} Send them to the task: it fixes the cause, the checks run again on the new commit, and the fix is reviewed before it merges.`);
       }
       return rec("inspect_checks", `${said} They were sent to the task for this commit and it made no new commit. Open the pull request to see why, then tell the task what to do, or run them again on GitHub.`);
+    }
+    // Failing on the base branch too, and nothing else that the task could fix: it was not this task's work.
+    if (state.pr?.checksOnBase) {
+      return rec("inspect_checks", `${said} The same failure is on ${state.pr.checksOnBase}, so it is not this task's to fix and was not sent to it. Merge anyway, or merge once ${state.pr.checksOnBase} is fixed and the checks pass here.`);
     }
     return rec("inspect_checks", `${said} Open the pull request to see why. Merge once they pass: ask the task for a fix, or run them again on GitHub.`);
   }
@@ -597,6 +617,7 @@ export function recommendationStateForTask(input) {
       ? (() => {
         const failedChecks = knownFailedChecks(input.pr, input.headSha);
         const fixableChecks = failedChecks ? fixableFailedChecks(input.pr, input.headSha) : null;
+        const onBase = failedChecks && !fixableChecks ? failedChecksOnBase(input.pr, input.headSha) : null;
         const checks = input.pr.state === "open" ? input.pr.checks : null;
         // Running on the commit that would merge; checks of another commit say nothing about this one.
         const running = !failedChecks && checks?.state === "pending" && typeof checks.headSha === "string" && checks.headSha &&
@@ -607,6 +628,7 @@ export function recommendationStateForTask(input) {
           ...(failedChecks ? { failedChecks } : {}),
           ...(fixableChecks ? { fixableChecks } : {}),
           ...(fixableChecks && failedChecksSentFor(input.pr, input.headSha) ? { checksSentHere: true } : {}),
+          ...(onBase ? { checksOnBase: onBase.base } : {}),
           ...(running ? { runningChecks: running } : {}),
           ...(input.mergeWaiting && input.pr.state === "open" ? { mergeWaiting: true } : {}),
         };

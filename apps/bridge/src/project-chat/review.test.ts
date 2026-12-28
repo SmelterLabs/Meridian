@@ -138,6 +138,36 @@ describe("gatherReviewDiffContext", () => {
     expect((await gatherReviewDiffContext(dir, "main", gone)).previous).toBeUndefined();
   });
 
+  it("reviews only the repair when a commit follows an approval, as one that fixes a failed check does", async () => {
+    const dir = makeTempDir();
+    git(dir, "init", "-q", "-b", "main");
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    git(dir, "add", "."); git(dir, "commit", "-q", "-m", "base");
+    git(dir, "checkout", "-q", "-b", "task/x");
+    writeFileSync(join(dir, "feature.txt"), "the approved work\n");
+    git(dir, "add", "."); git(dir, "commit", "-q", "-m", "feature");
+    // Approved here. Then a check failed on the pull request and the task committed a fix for it.
+    const approved = { commitSha: git(dir, "rev-parse", "HEAD"), verdict: "approve" as const, findings: [] };
+    writeFileSync(join(dir, "lint-fix.txt"), "what the failed check asked for\n");
+    git(dir, "add", "."); git(dir, "commit", "-q", "-m", "fix the failed check");
+    const repair = await gatherReviewDiffContext(dir, "main", approved);
+    // The reviewer is given the repair and told what it follows, not the whole task over again.
+    expect(repair.previous?.commitSha).toBe(approved.commitSha);
+    expect(repair.previous?.verdict).toBe("approve");
+    expect(repair.previous?.diff).toContain("+what the failed check asked for");
+    expect(repair.previous?.diff).not.toContain("+the approved work");
+    expect(repair.previous?.diffStat).toContain("lint-fix.txt");
+    expect(repair.previous?.diffStat).not.toContain("feature.txt");
+    expect(repair.diff).toBeUndefined();
+    // A second repair, after a review of the first, is again only what is new.
+    const second = { commitSha: git(dir, "rev-parse", "HEAD"), verdict: "approve" as const, findings: [] };
+    writeFileSync(join(dir, "lint-fix-2.txt"), "the second try\n");
+    git(dir, "add", "."); git(dir, "commit", "-q", "-m", "fix it again");
+    const again = await gatherReviewDiffContext(dir, "main", second);
+    expect(again.previous?.diff).toContain("+the second try");
+    expect(again.previous?.diff).not.toContain("+what the failed check asked for");
+  });
+
   it("finds a project's review:ui script", () => {
     const dir = makeTempDir();
     expect(detectUiHarnessCommand(dir)).toBeUndefined();

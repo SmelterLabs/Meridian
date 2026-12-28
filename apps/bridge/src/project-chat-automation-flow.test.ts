@@ -639,7 +639,7 @@ describe("a pull request's failed checks, end to end", () => {
       expect(s.notices(id).filter((text) => text.startsWith("Automation"))).toEqual([
         expect.stringMatching(/^Automation: started a review of /),
         expect.stringMatching(/^Automation: opening a pull request for /),
-        expect.stringMatching(new RegExp(`^Automation: sent the failed checks of pull request #101 at ${failedAt.slice(0, 7)} back to the task \\(Semgrep; “Send findings automatically: blockers” is on; commit 1 of 3\\)\\.$`)),
+        expect.stringMatching(new RegExp(`^Automation: sent the failed checks of pull request #101 at ${failedAt.slice(0, 7)} back to the task \\(Semgrep; “Send findings automatically: blockers” is on; commit 1 of 2\\)\\.$`)),
         expect.stringMatching(/^Automation: started a review of /),
         expect.stringMatching(/^Automation: merging pull request #101 at [0-9a-f]{7}\. The review approved it and its checks passed /),
       ]);
@@ -695,7 +695,7 @@ describe("a pull request's failed checks, end to end", () => {
     }
   }, 300_000);
 
-  it("sends back three failing commits in a row, then stops with the reason, and sends nothing more after a restart", async () => {
+  it("sends back two failing commits in a row, then stops with one question for the person, and sends nothing more after a restart", async () => {
     const world = newWorld({ remote: true });
     const first = start(world, SENT);
     let id = "";
@@ -710,16 +710,16 @@ describe("a pull request's failed checks, end to end", () => {
       };
       id = await first.begin("Change line two. [[two:two from the task]]");
       await until(first, id, () => Boolean(paused(first, id)), "automation did not stop after its attempts");
-      expect(handovers(first)).toHaveLength(3);
-      // Three different commits were sent, each once.
+      expect(handovers(first)).toHaveLength(2);
+      // Two different commits were sent, each once.
       const sentFor = handovers(first).map((text) => /at commit ([0-9a-f]{40})/.exec(text)?.[1]);
-      expect(new Set(sentFor).size).toBe(3);
+      expect(new Set(sentFor).size).toBe(2);
       expect(paused(first, id)).toMatchObject({
         by: "automation",
-        reason: "Checks failed on pull request #101: Semgrep. They were sent to the task for 3 commits in a row and still fail: look at the pull request.",
+        reason: "The check “Semgrep” still fails on pull request #101 after the task tried to fix it twice. Let it try again, merge anyway, or leave it?",
       });
       // Each fix was reviewed before its checks were read: the first review and one per fix.
-      expect(first.reviewsRun()).toBe(4);
+      expect(first.reviewsRun()).toBe(3);
       expect(first.github.seen.merges).toEqual([]);
     } finally {
       await first.stop();
@@ -739,9 +739,9 @@ describe("a pull request's failed checks, end to end", () => {
       await second.settle(id);
       second.feature.automation.notify("alpha", id);
       await second.settle(id);
-      expect(handovers(second)).toHaveLength(3);
+      expect(handovers(second)).toHaveLength(2);
       expect(second.github.seen.merges).toEqual([]);
-      expect(second.reviewsRun()).toBe(4);
+      expect(second.reviewsRun()).toBe(3);
     } finally {
       await second.stop();
     }

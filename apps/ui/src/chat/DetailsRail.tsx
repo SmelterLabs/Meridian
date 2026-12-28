@@ -36,7 +36,7 @@ import { pullRequestChecksUrl, RecommendationLine, recommendationSection, recomm
 import { reviewFindingCounts } from "./reviewStatus";
 import { TaskAutomation } from "./TaskAutomation";
 import { automationStopReason } from "../automation/automationText";
-import { failedChecksSentFor, isChecksFailedReason, SEND_FAILED_CHECKS_LABEL } from "../../../../shared/review-recommendation.js";
+import { failedChecksOnBase, failedChecksSentFor, isChecksFailedReason, SEND_FAILED_CHECKS_LABEL } from "../../../../shared/review-recommendation.js";
 import { explainMergeRefusal, mergeOverChecksQuestion, pullRequestChecksSaid, WAITING_FOR_CHECKS_LABEL } from "../../../../shared/merge-refusal.js";
 import type { TaskPullRequest } from "./chatClient";
 import {
@@ -574,6 +574,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   // Failed or still running: the pull request is not ready, whatever the review said of the work.
   const checksHold = checksSaid && checksSaid.state !== "passed" ? checksSaid : null;
   const checksSentHere = checksHold?.state === "failed" && failedChecksSentFor(pr, pr?.checks?.headSha);
+  // Failed checks that fail on the base branch as well: said, because they are why nothing was sent to the task.
+  const checksOnBase = checksHold?.state === "failed" ? failedChecksOnBase(pr, pr?.checks?.headSha) : null;
   // The person asked for the merge and Meridian is waiting for the checks to make it. Shown as waiting
   // unless a check failed, which has words of its own; never as a plain approval.
   const mergeWaiting = Boolean(task?.mergeWhenChecksPass) && pr?.state === "open" && !isMerged;
@@ -1130,6 +1132,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 <p className="project-chat-pr-checks" data-state={checksSaid.state} data-testid="pr-checks-line" role="status">
                   {checksSaid.text}
                   {checksSentHere ? " They were sent to the task." : ""}
+                  {checksOnBase ? <span data-testid="pr-checks-on-base">{` Already failing on ${checksOnBase.base}: ${checksOnBase.failed.slice(0, 5).join(", ")}${checksOnBase.failed.length > 5 ? ` and ${checksOnBase.failed.length - 5} more` : ""}.`}</span> : null}
                 </p>
               )}
               {mergeWaiting && pr && !resolving && (

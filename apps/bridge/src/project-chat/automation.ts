@@ -1,5 +1,5 @@
 import { isAccountFailureText } from "./account-failure.js";
-import { anyAutomationOn, AUTOMATION_SETTING_NAMES, MAX_PAUSE_CAUSE_CHECKS } from "../../../../shared/automation-settings.js";
+import { anyAutomationOn, AUTOMATION_SETTING_NAMES, MAX_AUTOMATION_PAUSE_REASON, MAX_PAUSE_CAUSE_CHECKS } from "../../../../shared/automation-settings.js";
 import type { AutomationSettings, TaskAutomationPauseCause } from "../../../../shared/contracts/automation.js";
 import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
@@ -12,7 +12,7 @@ import {
 } from "../../../../shared/review-recommendation.js";
 import type { ProjectChat } from "../project-chat.js";
 import type { PullRequestChecks, PullRequestSeen } from "../sessions/worktree.js";
-import { countedChecksSent } from "./failed-checks.js";
+import { checksInWords, countedChecksSent, plainCheckText } from "./failed-checks.js";
 import type { TaskReviewRunner } from "./review.js";
 import type { TaskLastTurn } from "./store.js";
 
@@ -206,8 +206,21 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
   }
 }
 
-function oneLine(text: string | null | undefined): string {
-  return (text ?? "").replace(/\s+/g, " ").trim().slice(0, 160) || "no reason was given.";
+function oneLine(text: string | null | undefined, max = 160): string {
+  return (text ?? "").replace(/\s+/g, " ").trim().slice(0, max) || "no reason was given.";
+}
+
+/** "once", "twice", "3 times". */
+function times(count: number): string {
+  return count === 1 ? "once" : count === 2 ? "twice" : `${count} times`;
+}
+
+/** What a failed check that is the task's own turned out to be, once it was judged (`judgeFailedChecks`). */
+interface JudgedFailure {
+  /** The checks that failed the code and do not fail on the base branch: the task's to fix. */
+  own: string[];
+  /** Those that fail on the base branch as well, with that branch: named to the task as not its own. */
+  onBase?: { base: string; failed: string[] };
 }
 
 /** The rule's input for a task, from the same reads the cockpit's Details pane makes. */
@@ -338,6 +351,8 @@ interface FailedChecksContext {
   /** Which setting, at which level, acts: for the transcript line. */
   source: string;
   lastTurn: TaskLastTurn | undefined;
+  /** The merge is one a person asked for: Meridian's lines say so in place of "Automation". */
+  ship?: boolean;
 }
 
 /** Thrown inside the merge lock when a merge that was about to be made must not be. Nothing was merged. */
@@ -349,6 +364,7 @@ type Chat = Pick<ProjectChat,
   "automationTask" | "automationTasks" | "automationFor" | "claimAutomationAction" | "releaseAutomationAction" |
   "automationNotice" | "automationWaitSince" | "taskPullRequestChecks" | "setTaskAutomationPaused" | "setAutomationActivity" |
   "taskPullRequestEvidence" | "liftAutomaticStop" | "cancelMergeWhenChecksPass" | "settleMergeWhenChecksPassHead" |
+  "rerunFailedChecks" | "taskBaseChecks" | "recordChecksOnBase" |
   "projectStatus" |
   "sessionFolder" | "sendReviewFindings" | "sendFailedChecks" | "openPr">;
 type Reviews = Pick<TaskReviewRunner, "snapshot" | "start" | "activeRuns">;
@@ -558,7 +574,11 @@ export class TaskAutomation {
         // A cancellation cannot block an automatic merge when the merge is already a person's.
         if (checks.state === "failed" && checks.headSha === detail.headSha &&
             (!checks.details || checks.details.some(check => check.codeFailure))) {
-          if (await this.sendFailedChecks(projectKey, session, checksFor(detail.pr.number), checks.failed) !== "no") return;
+          // Judged first, as before a merge: run once more, then held against the base branch.
+          const judged = await this.judgeFailedChecks(projectKey, session, checksFor(detail.pr.number), checks);
+          if (judged === "wait" || judged === "moved") { this.recheckLater(projectKey, session); return; }
+          if (judged === "stopped") return;
+          if (await this.sendFailedChecks(projectKey, session, checksFor(detail.pr.number), checks.failed, judged) !== "no") return;
           if (choice.kind === "ready" && choice.held) say({ state: "held", detail: choice.held });
         }
       }
@@ -662,7 +682,7 @@ export class TaskAutomation {
     if (detail.pr.mergeError) return "handled";
     await this.merge(projectKey, session, {
       root: task.root, head, pr: detail.pr, key: `ship:${head}`, source: "", ship: true,
-      checksFor: (pr) => ({ root: task.root, head, pr, merging: true, settings: resolved.values, source: settingSource(resolved, "autoSendFindings"), lastTurn: task.lastTurn }),
+      checksFor: (pr) => ({ root: task.root, head, pr, merging: true, settings: resolved.values, source: settingSource(resolved, "autoSendFindings"), lastTurn: task.lastTurn, ship: true }),
     });
     return "handled";
   }
@@ -709,9 +729,12 @@ export class TaskAutomation {
       return;
     }
     const pr = seen.pr.number;
-    const since = this.chat.automationWaitSince(projectKey, session, head, new Date(this.now()));
-    if (!since) return;
-    const waited = () => this.now() - Date.parse(since);
+    if (!this.chat.automationWaitSince(projectKey, session, head, new Date(this.now()))) return;
+    // Read from the row each time: a rerun of failed checks starts the wait for this commit again.
+    const waited = () => {
+      const wait = this.chat.automationTask(projectKey, session)?.wait;
+      return wait?.head === head ? this.now() - Date.parse(wait.since) : 0;
+    };
     const checks = await this.chat.taskPullRequestChecks(projectKey, session);
     const verdict = judgeChecks(checks, head, waited(), pr, this.settleMs);
     if (!verdict.go) {
@@ -723,10 +746,23 @@ export class TaskAutomation {
         this.recheckLater(projectKey, session, Math.min(this.recheckMs, settles));
         return;
       }
-      // Checks that failed the task's work go back to the task when sending back is on. `moved`: GitHub
-      // answered differently a moment later, so the task is read again as a merge that waits would be.
-      const sent = isChecksFailedReason(verdict.reason) && checks.state === "failed"
-        ? await this.sendFailedChecks(projectKey, session, seen.checksFor(pr), checks.failed) : "no";
+      // A failure is judged before anyone is troubled with it: run once more on GitHub, then held against
+      // the base branch. What is left is the task's own, and goes back to the task when sending back is on.
+      // `moved`: GitHub answered differently a moment later, so the task is read again as a merge that waits
+      // would be.
+      let sent: "sent" | "stopped" | "moved" | "no" = "no";
+      if (isChecksFailedReason(verdict.reason) && checks.state === "failed") {
+        const judged = await this.judgeFailedChecks(projectKey, session, seen.checksFor(pr), checks);
+        if (judged === "wait") {
+          // Read again when GitHub has had time to show the rerun, and then at the usual interval.
+          const rerun = this.chat.automationTask(projectKey, session)?.wait?.rerun;
+          const shows = rerun ? Math.max(0, this.settleMs - (this.now() - Date.parse(rerun.at))) + 1 : this.recheckMs;
+          this.recheckLater(projectKey, session, Math.min(this.recheckMs, shows));
+          return;
+        }
+        if (judged === "stopped") return;
+        sent = judged === "moved" ? "moved" : await this.sendFailedChecks(projectKey, session, seen.checksFor(pr), checks.failed, judged);
+      }
       if (sent === "moved") this.recheckLater(projectKey, session);
       if (sent !== "no") return;
       // Anything else that failed is reported, here and in the pause.
@@ -832,6 +868,70 @@ export class TaskAutomation {
   }
 
   /**
+   * Judges failed checks before anyone is troubled with them, for an automatic merge and for a merge a
+   * person asked for alike. Two things can show that a failure is not the task's work, and each is tried
+   * once per commit:
+   *
+   * 1. The failed runs are run once more on GitHub (`rerunFailedChecks`). A check that failed for no reason
+   *    of the code's passes the second time, the merge goes ahead, and no turn was spent. The rerun is on the
+   *    row with the wait it restarts, so a restart neither asks again nor forgets it.
+   * 2. A check that still fails is read on the base branch (`taskBaseChecks`). One that fails there too was
+   *    failing before this task: it is not sent to the task. When that is all that failed, the task is
+   *    stopped once, with a reason that says so and the cause that lifts the stop when the checks pass.
+   *
+   * - `wait`: the checks are running again, or about to show as running. The caller reads the task again.
+   * - `stopped`: every failure of the code is the base branch's. Said, with the stop.
+   * - `moved`: GitHub answered differently a moment later.
+   * - otherwise what is the task's own (`JudgedFailure`), for `sendFailedChecks`. A base that cannot be read
+   *   blames nothing on the base: the failure is the task's. Checks that were cancelled or timed out are not
+   *   failures of the code; they are never run again here, never looked up on the base and never sent.
+   */
+  private async judgeFailedChecks(
+    projectKey: string, session: string, ctx: FailedChecksContext, checks: Extract<PullRequestChecks, { state: "failed" }> | PullRequestChecks,
+  ): Promise<"wait" | "stopped" | "moved" | JudgedFailure> {
+    const { head, pr } = ctx;
+    if (checks.state !== "failed") return "moved";
+    // Without the details of what failed, every failed check is taken for one that failed the code.
+    const code = checks.details ? checks.details.filter((check) => check.codeFailure).map((check) => check.name) : [...checks.failed];
+    if (!code.length) return { own: [] };
+    const task = this.chat.automationTask(projectKey, session);
+    if (!task || task.paused || task.summary.running || task.summary.merging || this.stopped) return "moved";
+    const lead = ctx.ship ? "Merge when checks pass" : "Automation";
+    const running = () => this.chat.setAutomationActivity(projectKey, session, { state: "waiting_checks", detail: "its failed checks are running once more" });
+    const rerun = task.wait?.head === head ? task.wait.rerun : undefined;
+    if (!rerun) {
+      const asked = await this.chat.rerunFailedChecks(projectKey, session, head, new Date(this.now()));
+      if (asked.outcome === "moved") return "moved";
+      if (asked.outcome === "rerun") {
+        const { what, many } = checksInWords(asked.checks);
+        this.chat.automationNotice(projectKey, session,
+          `${lead}: ${what} failed on pull request #${pr} at ${head.slice(0, 7)}. Running ${many ? "them" : "it"} once more on GitHub before anything else is done.`);
+        running();
+        return "wait";
+      }
+      // Nothing to run again, or GitHub refused: the failure is judged as it stands.
+    } else if (rerun.runs > 0 && this.now() - Date.parse(rerun.at) < this.settleMs) {
+      // Asked a moment ago: GitHub may still show the old result. It is given the time a new commit gets.
+      running();
+      return "wait";
+    }
+    const base = await this.chat.taskBaseChecks(projectKey, session);
+    const onBase = base ? code.filter((name) => base.failed.includes(name)) : [];
+    if (!base || !onBase.length) return { own: code };
+    this.chat.recordChecksOnBase(projectKey, session, head, base.base, onBase);
+    const own = code.filter((name) => !onBase.includes(name));
+    if (own.length) return { own, onBase: { base: base.base, failed: onBase } };
+    const { what, many } = checksInWords(onBase);
+    const branch = plainCheckText(base.base, 30) || "the base branch";
+    this.chat.setAutomationActivity(projectKey, session, null);
+    await this.stopOnce(projectKey, session, head,
+      `${what} failed on pull request #${pr} and already ${many ? "fail" : "fails"} on ${branch}, so the task was not asked to fix ${many ? "them" : "it"}. Merge anyway, or wait for a fix there?`,
+      checksFailedCause(pr, head, checks.failed),
+      `To merge anyway, press Merge PR and choose Merge anyway. Otherwise nothing is needed: it carries on by itself once Meridian sees ${many ? "those checks" : "that check"} pass on the pull request's latest commit.`);
+    return "stopped";
+  }
+
+  /**
    * Presses Send failed checks to task for a pull request whose checks GitHub just reported failed on the
    * task's commit, when sending findings back is on (either value: a failed check blocks the merge).
    * The service call asks GitHub again and refuses anything short of a check that failed the code.
@@ -845,7 +945,9 @@ export class TaskAutomation {
    * - `no`: not automation's to send (the setting is off, or the last turn was stopped, failed or ended
    *   waiting before anything was sent). The caller does what it did before.
    */
-  private async sendFailedChecks(projectKey: string, session: string, ctx: FailedChecksContext, failed: readonly string[]): Promise<"sent" | "stopped" | "moved" | "no"> {
+  private async sendFailedChecks(
+    projectKey: string, session: string, ctx: FailedChecksContext, failed: readonly string[], judged: JudgedFailure,
+  ): Promise<"sent" | "stopped" | "moved" | "no"> {
     const { head, pr, settings, lastTurn } = ctx;
     if (settings.autoSendFindings === "off") return "no";
     const task = this.chat.automationTask(projectKey, session);
@@ -854,7 +956,7 @@ export class TaskAutomation {
     const sent = countedChecksSent(task.summary.pr?.state === "open" ? task.summary.pr.checksSent : undefined, false);
     const said = checksFailedReason(pr, failed);
     // A stop for failed checks keeps its cause, so it is lifted once GitHub shows them passed.
-    const stop = async (reason: string) => { await this.stopOnce(projectKey, session, head, reason, checksFailedCause(pr, head, failed)); return "stopped" as const; };
+    const stop = async (reason: string, next?: string) => { await this.stopOnce(projectKey, session, head, reason, checksFailedCause(pr, head, failed), next); return "stopped" as const; };
     if (sent.some((entry) => entry.headSha === head)) {
       if (lastTurn?.waiting) return stop(`${said} They were sent to the task, which is waiting for you: ${oneLine(lastTurn.waiting)}`);
       if (lastTurn && lastTurn.outcome !== "finished") return stop(`${said} They were sent to the task, and its reply ${lastTurn.outcome === "stopped" ? "was stopped" : "failed"} before it fixed them.`);
@@ -863,23 +965,30 @@ export class TaskAutomation {
     // A turn that was stopped, failed or ended with a question is the person's, as it is for a review.
     if (lastTurn && (lastTurn.outcome !== "finished" || lastTurn.waiting)) return "no";
     if (sent.length >= MAX_AUTOMATIC_CHECK_SENDS) {
-      return stop(`${said} They were sent to the task for ${MAX_AUTOMATIC_CHECK_SENDS} commits in a row and still fail: look at the pull request.`);
+      // The task had its tries. What is left is one question for the person, in words that need no log.
+      const { what, many } = checksInWords(judged.own.length ? judged.own : failed);
+      return stop(
+        `${what} still ${many ? "fail" : "fails"} on pull request #${pr} after the task tried to fix ${many ? "them" : "it"} ${times(MAX_AUTOMATIC_CHECK_SENDS)}. Let it try again, merge anyway, or leave it?`,
+        "To let the task try again, press Send failed checks to task. To merge anyway, press Merge PR and choose Merge anyway. To leave it, do nothing. It also carries on by itself once Meridian sees those checks pass on the pull request's latest commit.",
+      );
     }
     this.chat.setAutomationActivity(projectKey, session, { state: "sending" });
     try {
       const folder = await this.chat.sessionFolder(ctx.root, session);
       // The same call as the Send failed checks to task button.
-      const done = await this.chat.sendFailedChecks({ key: projectKey, folder, session }, { by: "automation", expectedHead: head });
+      const done = await this.chat.sendFailedChecks({ key: projectKey, folder, session }, {
+        by: "automation", expectedHead: head, ...(judged.onBase ? { onBase: judged.onBase } : {}),
+      });
       const names = done.failed.slice(0, 5).join(", ") + (done.failed.length > 5 ? ` and ${done.failed.length - 5} more` : "");
       // Said once it is in the task's conversation, never before.
       this.chat.automationNotice(projectKey, session,
-        `Automation: sent the failed checks of pull request #${pr} at ${head.slice(0, 7)} back to the task (${names}; ${ctx.source}; commit ${done.sends} of ${MAX_AUTOMATIC_CHECK_SENDS}).`);
+        `${ctx.ship ? "Merge when checks pass" : "Automation"}: sent the failed checks of pull request #${pr} at ${head.slice(0, 7)} back to the task (${names}; ${ctx.source}; commit ${done.sends} of ${MAX_AUTOMATIC_CHECK_SENDS}).`);
       return "sent";
     } catch (error) {
       this.chat.setAutomationActivity(projectKey, session, null);
       const code = (error as { detail?: { checksSend?: unknown } } | null)?.detail?.checksSend;
       const message = error instanceof Error ? error.message : String(error);
-      if (code === "not_fixable") return ctx.merging ? stop(message) : "no";
+      if (code === "not_fixable" || code === "on_base") return ctx.merging ? stop(message) : "no";
       if (code === "already_sent") return stop(`${said} They were sent to the task for this commit and it made no new commit.`);
       // GitHub or the task moved on between the two reads: nothing was sent and nothing is wrong.
       if (typeof code === "string") return "moved";
@@ -907,20 +1016,21 @@ export class TaskAutomation {
 
   /** Pauses for a state a person has to look at, once for that state. Resumed with nothing changed, the
    *  task is left alone, not paused again with the same words. */
-  private async stopOnce(projectKey: string, session: string, head: string, reason: string, cause?: TaskAutomationPauseCause): Promise<void> {
+  private async stopOnce(projectKey: string, session: string, head: string, reason: string, cause?: TaskAutomationPauseCause, next?: string): Promise<void> {
     if (!this.chat.claimAutomationAction(projectKey, session, stopKey(head, reason))) return;
-    await this.pause(projectKey, session, reason, cause);
+    await this.pause(projectKey, session, reason, cause, next);
   }
 
   /** `cause`: saved with the pause when the stop is one GitHub can later show to be over (`recover`). */
-  private async pause(projectKey: string, session: string, reason: string, cause?: TaskAutomationPauseCause): Promise<void> {
-    const line = oneLine(reason);
+  private async pause(projectKey: string, session: string, reason: string, cause?: TaskAutomationPauseCause, ask?: string): Promise<void> {
+    // A reason that is a question to the person is kept whole, up to what a pause keeps.
+    const line = oneLine(reason, ask ? MAX_AUTOMATION_PAUSE_REASON : undefined);
     try {
       const answer = await this.chat.setTaskAutomationPaused(projectKey, session, { reason: line, by: "automation", ...(cause ? { cause } : {}) });
       // Said once: a task that was already paused keeps its first reason.
       if (answer.automationPaused?.reason === line) {
         // What is left for the person is said as it is: nothing, if GitHub comes to show the cause gone.
-        const next = answer.automationPaused.cause?.kind === "checks_failed"
+        const next = ask ? ask : answer.automationPaused.cause?.kind === "checks_failed"
           ? "It carries on by itself once Meridian sees those checks pass on the pull request's latest commit, or when you resume it."
           : answer.automationPaused.cause?.kind === "conflict"
             ? "It carries on by itself once Meridian sees GitHub report the pull request free of conflicts at its latest commit, or when you resume it."

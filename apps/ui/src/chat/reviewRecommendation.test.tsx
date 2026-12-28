@@ -1624,6 +1624,22 @@ describe("Send failed checks to task", () => {
     expect(optional("pr-send-checks-btn")).toBeUndefined();
   });
 
+  it("is not offered for a check that fails on the base branch too: the section says where it fails and the step is to look", async () => {
+    const onBase: ProjectChatPullRequest = { ...failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["Semgrep"] } };
+    await mountRail({ task: task(onBase), status: makeStatus({ headSha: HEAD, pr: onBase }), snapshot: approved() });
+    expect(lines().map((n) => n.textContent)).toEqual([
+      `Recommended: View failed checks. ${SAID} The same failure is on main, so it is not this task's to fix and was not sent to it. Merge anyway, or merge once main is fixed and the checks pass here.`,
+    ]);
+    expect(highlighted()).toEqual([["A", "pr-checks-link", "View failed checks"]]);
+    expect(optional("pr-send-checks-btn")).toBeUndefined();
+    expect(byTestId(container, "pr-checks-on-base").textContent).toBe(" Already failing on main: Semgrep.");
+    // Merge PR stays, for the person who decides to merge anyway.
+    expect(optional("pr-merge-btn")).toBeDefined();
+    // Found for another commit, it says nothing about this one.
+    const stale: ProjectChatPullRequest = { ...failed, checksOnBase: { headSha: "0000000aaaaaaaaa", base: "main", failed: ["Semgrep"] } };
+    expect(recommendForTask({ commits: 2, pr: stale, headSha: HEAD, review: summaryOf() })?.action).toBe("send_failed_checks");
+  });
+
   it("is offered once per commit: sent and not fixed, the step is to look at the checks", async () => {
     const sent: ProjectChatPullRequest = { ...failed, checksSent: [{ headSha: HEAD, at: "2026-12-08T10:20:00Z", failed: ["Semgrep"], by: "person", delivered: true }] };
     await mountRail({ task: task(sent), status: makeStatus({ headSha: HEAD, pr: sent }), snapshot: approved() });
