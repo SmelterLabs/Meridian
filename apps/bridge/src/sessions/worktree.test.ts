@@ -557,7 +557,7 @@ it("updates a project's folder only by a fast-forward to the merge, on the merge
     asked.length = 0;
     answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE", headRefOid: checked, statusCheckRollup: rollup }), stderr: "" };
     expect(await pullRequestState(project, url, gh, { checks: true }))
-      .toEqual({ number: 7, url, state: "open", base: "main", headSha: checked, mergeable: "MERGEABLE", checks: { state: "failed", headSha: checked, total: 2, failed: ["semgrep"] } });
+      .toEqual({ number: 7, url, state: "open", base: "main", headSha: checked, mergeable: "MERGEABLE", checks: { state: "failed", headSha: checked, total: 2, failed: ["semgrep"], succeeded: ["tests"] } });
     expect(asked[0]).toEqual(["pr", "view", url, "--json", "number,url,state,baseRefName,mergeable,headRefOid,mergedAt,mergeCommit,statusCheckRollup"]);
     expect((await pullRequestState(project, url, gh))?.checks).toBeUndefined();
     // Checks GitHub did not list are unreadable, never passed.
@@ -1203,10 +1203,10 @@ it("reads a pull request's checks, and never reads something it does not know as
   const status = (context: string, state: string) => ({ __typename: "StatusContext", context, state });
 
   expect(await read([run("tests", "COMPLETED", "SUCCESS"), run("docs", "COMPLETED", "SKIPPED"), run("lint", "COMPLETED", "NEUTRAL"), status("deploy preview", "SUCCESS")]))
-    .toEqual({ state: "passed", headSha: head, total: 4, failed: [] });
+    .toEqual({ state: "passed", headSha: head, total: 4, failed: [], succeeded: ["tests", "deploy preview"] });
   expect(asked[0]).toEqual(["pr", "view", url, "--json", "headRefOid,statusCheckRollup"]);
   // No check has reported for this commit.
-  expect(await read([])).toEqual({ state: "none", headSha: head, total: 0, failed: [] });
+  expect(await read([])).toEqual({ state: "none", headSha: head, total: 0, failed: [], succeeded: [] });
   // One still running makes the whole pending, whatever else failed.
   expect(await read([run("tests", "IN_PROGRESS", null), run("lint", "COMPLETED", "FAILURE")])).toMatchObject({ state: "pending" });
   expect(await read([run("tests", "QUEUED", null)])).toMatchObject({ state: "pending" });
@@ -1214,7 +1214,7 @@ it("reads a pull request's checks, and never reads something it does not know as
   expect(await read([status("required", "EXPECTED")])).toMatchObject({ state: "pending" });
   // Failed, cancelled and timed out are all failures, and are named.
   expect(await read([run("tests", "COMPLETED", "FAILURE"), run("build", "COMPLETED", "CANCELLED"), run("e2e", "COMPLETED", "TIMED_OUT"), status("ci", "ERROR"), run("lint", "COMPLETED", "SUCCESS")]))
-    .toEqual({ state: "failed", headSha: head, total: 5, failed: ["tests", "build", "e2e", "ci"] });
+    .toEqual({ state: "failed", headSha: head, total: 5, failed: ["tests", "build", "e2e", "ci"], succeeded: ["lint"] });
   // Anything this does not know, and any answer that is not what was asked for, is unreadable.
   expect(await read([run("tests", "COMPLETED", "SOMETHING_NEW")])).toEqual({ state: "unreadable" });
   expect(await read([run("tests", "COMPLETED", null)])).toEqual({ state: "unreadable" });

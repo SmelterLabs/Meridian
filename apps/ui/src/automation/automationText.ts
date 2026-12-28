@@ -114,6 +114,19 @@ export function automationActive(task: AutomationFacts): boolean {
   return Boolean(resolved && anyAutomationOn(resolved.values) && !task.automationPaused);
 }
 
+/** The row and Details use the same conditions as the executor. Holds alone cannot wake a stop. */
+export function automationRecoveryText(task: AutomationFacts, openPr: number | undefined): string | null {
+  const pause = task.automationPaused;
+  const cause = pause?.cause;
+  if (pause?.by !== "automation" || !cause || cause.pr !== openPr) return null;
+  const resolved = readResolvedAutomation(task.automation);
+  if (!resolved) return null;
+  if (!anyAutomationOn(resolved.values)) return "Automation is off. Turn on an automatic action to check again.";
+  if (cause.kind === "conflict") return "Automation resumes once GitHub confirms this pull request has no conflicts.";
+  if (cause.kind === "checks_failed") return "Automation resumes once Meridian confirms that each failed check has passed.";
+  return null;
+}
+
 /** The reason automation stopped itself for a task, when it did. A pause the person made is not a stop. */
 export function automationStopReason(task: AutomationFacts): string | null {
   return task.automationPaused?.by === "automation" ? task.automationPaused.reason : null;

@@ -4,9 +4,9 @@ import type { AutomationSettings, ResolvedAutomation, TaskAutomationPause } from
 import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewFinding, TaskReviewRun, TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
 import { recommendationStateForTask, recommendNextAction } from "../../../../shared/review-recommendation.js";
-import type { PullRequestChecks } from "../sessions/worktree.js";
+import type { PullRequestChecks, PullRequestSeen } from "../sessions/worktree.js";
 import {
-  automationRecommendationInput, CHECKS_TIMEOUT_MS, chooseAutomaticAction, judgeChecks, MAX_AUTOMATIC_RESOLVES,
+  automaticStopIsOver, automationRecommendationInput, CHECKS_TIMEOUT_MS, chooseAutomaticAction, judgeChecks, MAX_AUTOMATIC_RESOLVES,
   MAX_AUTOMATIC_REVIEWS, TaskAutomation,
 } from "./automation.js";
 import type { TaskLastTurn } from "./store.js";
@@ -294,7 +294,7 @@ describe("chooseAutomaticAction: automatic conflict resolution", () => {
   it("stops after two attempts", () => {
     expect(choose({ settings, history: [run()], detail: conflicted, resolves: MAX_AUTOMATIC_RESOLVES - 1 }).choice).toMatchObject({ kind: "resolve" });
     expect(choose({ settings, history: [run()], detail: conflicted, resolves: MAX_AUTOMATIC_RESOLVES }).choice)
-      .toEqual({ kind: "stop", reason: "The pull request still conflicts after 2 automatic attempts to resolve it." });
+      .toEqual({ kind: "stop", conflict: true, reason: "The pull request still conflicts after 2 automatic attempts to resolve it." });
   });
 });
 
@@ -326,6 +326,14 @@ function world(settings: AutomationSettings) {
     activity: null as { state: string; detail?: string } | null,
     /** Every state it was told, in order. */
     said: [] as string[],
+    /** What GitHub answers when asked afresh about the pull request. Unset: its head is the copy's, it is
+     *  mergeable unless the task's row says it conflicts, and its checks are `checks`. */
+    evidence: undefined as PullRequestSeen | null | undefined,
+    /** How many times GitHub was asked afresh. */
+    evidenceReads: 0,
+    /** Runs while GitHub is being asked: something a person does while the answer is on its way. */
+    duringEvidence: undefined as (() => void) | undefined,
+    pauses: 0,
   };
   const resolved = (): ResolvedAutomation => ({
     values: task.settings,
@@ -354,10 +362,35 @@ function world(settings: AutomationSettings) {
     taskPullRequestChecks: async () => task.checks,
     automationNotice: (_p: string, _s: string, text: string) => { notices.push(text); },
     setAutomationActivity: (_p: string, _s: string, status: { state: string; detail?: string } | null) => { task.activity = status; if (status) task.said.push(status.state); },
-    setTaskAutomationPaused: async (_p: string, _s: string, pause: { reason?: unknown; by?: "person" | "automation" } | null) => {
-      if (pause && !task.paused) task.paused = { reason: String(pause.reason), at: "now", ...(pause.by === "automation" ? { by: pause.by } : {}) };
+    setTaskAutomationPaused: async (_p: string, _s: string, pause: { reason?: unknown; by?: "person" | "automation"; cause?: TaskAutomationPause["cause"] } | null) => {
+      // As the service does: the first pause is kept, except that a person's replaces a stop that lifts itself.
+      const takesOver = pause && pause.by !== "automation" && task.paused?.by === "automation" && task.paused.cause;
+      if (pause && (!task.paused || takesOver)) {
+        task.paused = {
+          reason: String(pause.reason), at: `pause-${++task.pauses}`,
+          ...(pause.by === "automation" ? { by: pause.by, ...(pause.cause ? { cause: pause.cause } : {}) } : {}),
+        };
+      }
       if (!pause) task.paused = undefined;
       return { ok: true as const, overrides: {}, automation: resolved(), automationPaused: task.paused ?? null };
+    },
+    taskPullRequestEvidence: async (): Promise<PullRequestSeen | null> => {
+      task.evidenceReads += 1;
+      task.duringEvidence?.();
+      if (task.evidence !== undefined) return task.evidence;
+      const pr = task.detail.pr;
+      if (!pr || pr.state !== "open" || !task.detail.headSha) return null;
+      return {
+        number: pr.number, url: pr.url, state: "open", base: "main", headSha: task.detail.headSha,
+        mergeable: pr.conflicted ? "CONFLICTING" : "MERGEABLE", checks: task.checks,
+      };
+    },
+    liftAutomaticStop: (_p: string, _s: string, expected: TaskAutomationPause, notice: string) => {
+      const now = task.paused;
+      if (!now || now.by !== "automation" || !now.cause || now.at !== expected.at || JSON.stringify(now.cause) !== JSON.stringify(expected.cause)) return false;
+      task.paused = undefined;
+      notices.push(notice);
+      return true;
     },
     projectStatus: async (...asked: unknown[]) => { statusReads.push(asked); return { project: {} as never, task: task.detail }; },
     sessionFolder: async () => "/copies/cart",
@@ -670,7 +703,7 @@ describe("judgeChecks", () => {
 
   it("stops on a failed or cancelled check at once, naming it", () => {
     expect(judgeChecks(checks("failed", { failed: ["unit tests", "lint"] }), HEAD, 0, 7))
-      .toEqual({ go: false, wait: false, reason: "Checks failed on pull request #7: unit tests, lint." });
+      .toEqual({ go: false, wait: false, reason: "Checks failed on pull request #7: unit tests, lint.", failed: ["unit tests", "lint"] });
   });
 
   it("allows no checks at all once the commit has been on GitHub long enough for them to appear", () => {
@@ -923,6 +956,315 @@ describe("checks that failed at the last status read", () => {
     expect(choose({ settings: on({ autoReview: "on", autoMerge: "on", holdUiChanges: "off" }), history: [run()], detail: { pr } }))
       .toEqual({ recommendation: "ship_merge", choice: { kind: "merge", key: `merge:${HEAD}` } });
     expect(judgeChecks({ state: "failed", headSha: HEAD, total: 2, failed: ["unit tests"] }, HEAD, 0, 7))
-      .toEqual({ go: false, wait: false, reason: "Checks failed on pull request #7: unit tests." });
+      .toEqual({ go: false, wait: false, reason: "Checks failed on pull request #7: unit tests.", failed: ["unit tests"] });
+  });
+});
+
+describe("automaticStopIsOver", () => {
+  const NEXT = "ccccccc3333333333333333333333333333333333";
+  const seen = (overrides: Partial<PullRequestSeen> = {}): PullRequestSeen => ({
+    number: 7, url: "https://example.test/pull/7", state: "open", base: "main", headSha: HEAD, mergeable: "MERGEABLE",
+    checks: { state: "passed", headSha: HEAD, total: 2, failed: [], succeeded: ["unit tests", "lint"] }, ...overrides,
+  });
+  const checks = { kind: "checks_failed" as const, pr: 7, head: HEAD, failed: ["unit tests"] };
+  const conflict = { kind: "conflict" as const, pr: 7, head: HEAD };
+
+  it("is yes for failed checks only when each one finished and succeeded, on this pull request at this commit", () => {
+    expect(automaticStopIsOver(checks, seen(), HEAD)).toBe(true);
+    // A new commit whose checks passed is evidence too: what counts is the commit the task is on now.
+    expect(automaticStopIsOver(checks, seen({ headSha: NEXT, checks: { state: "passed", headSha: NEXT, total: 1, failed: [], succeeded: ["unit tests"] } }), NEXT)).toBe(true);
+    const no: [string, PullRequestSeen | null, string?][] = [
+      ["GitHub did not answer", null],
+      ["checks still running", seen({ checks: { state: "pending", headSha: HEAD, total: 2, failed: [], succeeded: ["unit tests"] } })],
+      ["no checks reported", seen({ checks: { state: "none", headSha: HEAD, total: 0, failed: [], succeeded: [] } })],
+      ["checks that still fail", seen({ checks: { state: "failed", headSha: HEAD, total: 2, failed: ["unit tests"], succeeded: ["lint"] } })],
+      ["checks that could not be read", seen({ checks: { state: "unreadable" } })],
+      ["no checks in the answer", (() => { const { checks: _checks, ...rest } = seen(); return rest; })()],
+      ["the failed check skipped this time", seen({ checks: { state: "passed", headSha: HEAD, total: 2, failed: [], succeeded: ["lint"] } })],
+      ["every check skipped", seen({ checks: { state: "passed", headSha: HEAD, total: 2, failed: [], succeeded: [] } })],
+      ["a reading that does not say which succeeded", seen({ checks: { state: "passed", headSha: HEAD, total: 2, failed: [] } })],
+      ["checks of another commit", seen({ checks: { state: "passed", headSha: OLD, total: 2, failed: [], succeeded: ["unit tests"] } })],
+      ["GitHub on an older commit than the copy", seen(), NEXT],
+      ["GitHub on a newer commit than the copy", seen({ headSha: NEXT, checks: { state: "passed", headSha: NEXT, total: 2, failed: [], succeeded: ["unit tests"] } })],
+      ["another pull request", seen({ number: 8 })],
+      ["a pull request that was closed", seen({ state: "closed" })],
+      ["a pull request that was merged", seen({ state: "merged" })],
+    ];
+    for (const [name, answer, head] of no) expect(automaticStopIsOver(checks, answer, head ?? HEAD), name).toBe(false);
+    expect(automaticStopIsOver(checks, seen(), "")).toBe(false);
+  });
+
+  it("is yes for a conflict only when GitHub says the pull request is mergeable at this commit", () => {
+    expect(automaticStopIsOver(conflict, seen({ checks: { state: "failed", headSha: HEAD, total: 1, failed: ["unit tests"] } }), HEAD)).toBe(true);
+    for (const mergeable of ["UNKNOWN", "CONFLICTING", undefined]) {
+      const { mergeable: _mergeable, ...rest } = seen();
+      expect(automaticStopIsOver(conflict, mergeable ? { ...rest, mergeable } : rest, HEAD), String(mergeable)).toBe(false);
+    }
+    expect(automaticStopIsOver(conflict, seen(), NEXT)).toBe(false);
+    expect(automaticStopIsOver(conflict, seen({ number: 8 }), HEAD)).toBe(false);
+    expect(automaticStopIsOver(conflict, seen({ state: "closed" }), HEAD)).toBe(false);
+    expect(automaticStopIsOver(conflict, null, HEAD)).toBe(false);
+  });
+});
+
+describe("TaskAutomation: a stop whose cause is over", () => {
+  const NEXT = "ccccccc3333333333333333333333333333333333";
+  const pr = { number: 7, url: "https://example.test/pull/7", state: "open" as const, base: "main" };
+  const merge = on({ autoMerge: "on" });
+  const failed = (head = HEAD): PullRequestChecks => ({ state: "failed", headSha: head, total: 2, failed: ["unit tests"], succeeded: ["lint"] });
+  const passed = (head = HEAD): PullRequestChecks => ({ state: "passed", headSha: head, total: 2, failed: [], succeeded: ["unit tests", "lint"] });
+  const merges = (w: ReturnType<typeof world>) => w.calls.filter((call) => call.startsWith("merge"));
+  const RESUMED_CHECKS = "Automation resumed for this task: the checks that had failed on pull request #7 have passed at aaaaaaa.";
+  const STOPPED_CHECKS = "Automation paused for this task: Checks failed on pull request #7: unit tests. It carries on by itself once Meridian sees those checks pass on the pull request's latest commit, or when you resume it.";
+  /** An approved task with an open pull request whose checks failed: automation has stopped itself. */
+  const stoppedOnChecks = async (settings = merge) => {
+    const w = world(settings);
+    w.task.history = [run()];
+    w.task.detail = detailOf({ pr });
+    w.task.checks = failed();
+    await w.settle();
+    expect(w.paused()).toMatchObject({
+      reason: "Checks failed on pull request #7: unit tests.", by: "automation",
+      cause: { kind: "checks_failed", pr: 7, head: HEAD, failed: ["unit tests"] },
+    });
+    expect(w.notices.at(-1)).toBe(STOPPED_CHECKS);
+    return w;
+  };
+  /** A task whose pull request still conflicted after both automatic attempts. */
+  const stoppedOnConflict = async (settings: AutomationSettings) => {
+    const w = world(settings);
+    w.task.history = [run()];
+    w.task.resolves = MAX_AUTOMATIC_RESOLVES;
+    w.task.detail = detailOf({ pr: { ...pr, conflicted: true } });
+    await w.settle();
+    expect(w.paused()).toMatchObject({
+      reason: "The pull request still conflicts after 2 automatic attempts to resolve it.", by: "automation",
+      cause: { kind: "conflict", pr: 7, head: HEAD },
+    });
+    expect(w.notices.at(-1)).toBe("Automation paused for this task: The pull request still conflicts after 2 automatic attempts to resolve it. " +
+      "It carries on by itself once Meridian sees GitHub report the pull request free of conflicts at its latest commit, or when you resume it.");
+    return w;
+  };
+
+  it("lifts a stop for failed checks when they pass on a rerun of the same commit, and merges through the ordinary gate", async () => {
+    const w = await stoppedOnChecks();
+    // Told about the task again with nothing changed: GitHub is asked, and the stop stays.
+    await w.settle();
+    expect(w.task.evidenceReads).toBe(1);
+    expect(w.paused()?.by).toBe("automation");
+    expect(merges(w)).toEqual([]);
+    // The failed check is run again and passes, on the same commit.
+    w.task.checks = passed();
+    await w.settle();
+    expect(w.paused()).toBeUndefined();
+    expect(w.notices.slice(-2)).toEqual([
+      RESUMED_CHECKS,
+      "Automation: merging pull request #7 at aaaaaaa. The review approved it and its checks passed (“Merge automatically” is on).",
+    ]);
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+  });
+
+  it("lifts the stop and nothing more: the merge gate reads the checks for itself, and a new failure stops again", async () => {
+    const w = await stoppedOnChecks();
+    // GitHub answers "passed" to the question about the stop, and "failed" a moment later at the merge gate.
+    w.task.evidence = { ...pr, headSha: HEAD, mergeable: "MERGEABLE", checks: passed() };
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    expect(w.notices.slice(-2)).toEqual([RESUMED_CHECKS, STOPPED_CHECKS]);
+    expect(w.paused()?.cause).toEqual({ kind: "checks_failed", pr: 7, head: HEAD, failed: ["unit tests"] });
+  });
+
+  it("lifts it for a new commit whose checks passed, and that commit is reviewed before anything merges", async () => {
+    const w = await stoppedOnChecks(on({ autoReview: "on", autoMerge: "on" }));
+    // The copy moved on and GitHub has not caught up: its passing checks are of the older commit.
+    w.task.detail = detailOf({ pr, headSha: NEXT });
+    w.task.evidence = { ...pr, headSha: HEAD, mergeable: "MERGEABLE", checks: passed() };
+    await w.settle();
+    expect(w.paused()?.by).toBe("automation");
+    // GitHub is at the copy's commit, but the checks in the answer are still the older commit's.
+    w.task.evidence = { ...pr, headSha: NEXT, mergeable: "MERGEABLE", checks: passed() };
+    await w.settle();
+    expect(w.paused()?.by).toBe("automation");
+    expect(w.calls).toEqual([]);
+    // The checks of the new commit pass.
+    w.task.evidence = undefined;
+    w.task.checks = passed(NEXT);
+    await w.settle();
+    expect(w.paused()).toBeUndefined();
+    expect(w.notices.at(-2)).toBe("Automation resumed for this task: the checks that had failed on pull request #7 have passed at ccccccc.");
+    // The approval was of the older commit: the new one is reviewed, and nothing is merged on the lift.
+    expect(w.calls).toEqual(["review ccccccc"]);
+  });
+
+  it("never lifts it on checks that are missing, running, skipped, unreadable, or of another commit or pull request", async () => {
+    const answers: [string, PullRequestSeen | null][] = [
+      ["no answer", null],
+      ["running", { ...pr, headSha: HEAD, mergeable: "MERGEABLE", checks: { state: "pending", headSha: HEAD, total: 2, failed: [], succeeded: ["unit tests"] } }],
+      ["none", { ...pr, headSha: HEAD, mergeable: "MERGEABLE", checks: { state: "none", headSha: HEAD, total: 0, failed: [], succeeded: [] } }],
+      ["skipped", { ...pr, headSha: HEAD, mergeable: "MERGEABLE", checks: { state: "passed", headSha: HEAD, total: 2, failed: [], succeeded: ["lint"] } }],
+      ["unreadable", { ...pr, headSha: HEAD, mergeable: "MERGEABLE", checks: { state: "unreadable" } }],
+      ["another commit", { ...pr, headSha: OLD, mergeable: "MERGEABLE", checks: passed(OLD) }],
+      ["another pull request", { ...pr, number: 8, headSha: HEAD, mergeable: "MERGEABLE", checks: passed() }],
+      ["closed", { ...pr, state: "closed", headSha: HEAD, mergeable: "MERGEABLE", checks: passed() }],
+    ];
+    for (const [name, answer] of answers) {
+      const w = await stoppedOnChecks();
+      const said = w.notices.length;
+      w.task.evidence = answer;
+      await w.settle();
+      expect(w.task.evidenceReads, name).toBe(1);
+      expect(w.paused()?.reason, name).toBe("Checks failed on pull request #7: unit tests.");
+      expect(w.notices, name).toHaveLength(said);
+      expect(w.calls, name).toEqual([]);
+    }
+  });
+
+  it("lifts a stop for a conflict that was not resolved once GitHub says the pull request is mergeable, keeping the attempts used", async () => {
+    const w = await stoppedOnConflict(on({ autoResolveConflicts: "on", autoMerge: "on" }));
+    // GitHub is still working it out: no answer is not "no conflict".
+    w.task.evidence = { ...pr, headSha: HEAD, mergeable: "UNKNOWN" };
+    await w.settle();
+    expect(w.paused()?.by).toBe("automation");
+    w.task.evidence = { ...pr, headSha: HEAD, mergeable: "CONFLICTING" };
+    await w.settle();
+    expect(w.paused()?.by).toBe("automation");
+    // The base moved and the conflict is gone.
+    w.task.evidence = undefined;
+    w.task.detail = detailOf({ pr });
+    await w.settle();
+    expect(w.paused()).toBeUndefined();
+    expect(w.notices.at(-2)).toBe("Automation resumed for this task: GitHub now reports that pull request #7 has no conflicts with its base at aaaaaaa.");
+    expect(w.task.resolves).toBe(MAX_AUTOMATIC_RESOLVES);
+    // The approved commit goes on through the ordinary merge, with its checks read at the gate.
+    expect(w.calls).toEqual(["merge aaaaaaa"]);
+  });
+
+  it("stops again, with the reason said again, when the conflict comes back, and starts no third attempt", async () => {
+    const w = await stoppedOnConflict(on({ autoResolveConflicts: "on" }));
+    w.task.detail = detailOf({ pr });
+    await w.settle();
+    expect(w.paused()).toBeUndefined();
+    const said = w.notices.length;
+    w.task.detail = detailOf({ pr: { ...pr, conflicted: true } });
+    await w.settle();
+    expect(w.paused()?.cause).toEqual({ kind: "conflict", pr: 7, head: HEAD });
+    expect(w.notices).toHaveLength(said + 1);
+    expect(w.calls).toEqual([]);
+    // Conflicts still in the copy itself are a person's, whatever GitHub says of the pull request.
+    w.task.detail = detailOf({ pr, conflictingFiles: ["src/cart.ts"] });
+    await w.settle();
+    expect(w.paused()?.by).toBe("automation");
+  });
+
+  it("leaves every other pause alone: a person's, another failure, and a stop saved without its cause", async () => {
+    const others: TaskAutomationPause[] = [
+      { reason: "You sent the task a message.", at: "t" },
+      { reason: "Paused by you.", at: "t", by: "person" },
+      { reason: "The review failed twice.", at: "t", by: "automation" },
+      // The same words as a stop for failed checks, saved before causes were: nothing is read into them.
+      { reason: "Checks failed on pull request #7: unit tests.", at: "t", by: "automation" },
+      { reason: "The pull request still conflicts after 2 automatic attempts to resolve it.", at: "t", by: "automation" },
+    ];
+    for (const pause of others) {
+      const w = world(on({ autoReview: "on", autoResolveConflicts: "on", autoMerge: "on" }));
+      w.task.history = [run()];
+      w.task.detail = detailOf({ pr });
+      w.task.checks = passed();
+      w.task.paused = pause;
+      await w.settle();
+      w.automation.notifyAll();
+      await w.automation.idle();
+      expect(w.paused(), pause.reason).toEqual(pause);
+      expect(w.task.evidenceReads, pause.reason).toBe(0);
+      expect(w.statusReads, pause.reason).toEqual([]);
+      expect(w.calls, pause.reason).toEqual([]);
+    }
+  });
+
+  it("lifts it once however many things report the task at once", async () => {
+    const w = await stoppedOnChecks();
+    w.task.checks = passed();
+    w.automation.notify("proj", "task-1");
+    w.automation.notify("proj", "task-1");
+    w.automation.reviewFinished("proj", "task-1");
+    w.automation.notifyAll();
+    await w.automation.idle();
+    expect(w.notices.filter((text) => text === RESUMED_CHECKS)).toHaveLength(1);
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+  });
+
+  it("gives way to a person who steps in while GitHub is being asked", async () => {
+    // They paused it, or sent a message: the pause is theirs now, and it is not the one that was read.
+    const paused = await stoppedOnChecks();
+    paused.task.checks = passed();
+    paused.task.duringEvidence = () => { paused.task.paused = { reason: "You sent the task a message.", at: "later" }; };
+    await paused.settle();
+    expect(paused.paused()).toEqual({ reason: "You sent the task a message.", at: "later" });
+    expect(merges(paused)).toEqual([]);
+    expect(paused.notices).not.toContain(RESUMED_CHECKS);
+
+    // They resumed it and automation stopped again for the same thing: a later stop than the one read.
+    const again = await stoppedOnChecks();
+    again.task.checks = passed();
+    again.task.duringEvidence = () => { again.task.paused = { ...again.task.paused!, at: "later" }; again.task.duringEvidence = undefined; };
+    await again.settle();
+    expect(again.paused()?.at).toBe("later");
+    expect(merges(again)).toEqual([]);
+
+    // The task started working, which only a person or one of the task's own buttons can have caused.
+    const working = await stoppedOnChecks();
+    working.task.checks = passed();
+    working.task.duringEvidence = () => { working.task.running = true; };
+    await working.settle();
+    expect(working.paused()?.by).toBe("automation");
+    expect(merges(working)).toEqual([]);
+  });
+
+  it("reads nothing with every setting off, while the task is working, or after a merge GitHub refused", async () => {
+    const off = await stoppedOnChecks();
+    off.task.checks = passed();
+    const reads = off.statusReads.length;
+    off.task.settings = { ...AUTOMATION_DEFAULTS };
+    await off.settle();
+    expect(off.statusReads).toHaveLength(reads);
+    expect(off.task.evidenceReads).toBe(0);
+    expect(off.paused()?.by).toBe("automation");
+
+    const working = await stoppedOnChecks();
+    working.task.checks = passed();
+    working.task.running = true;
+    await working.settle();
+    expect(working.task.evidenceReads).toBe(0);
+    expect(working.paused()?.by).toBe("automation");
+
+    // A person tried the merge and GitHub refused it: that refusal is theirs to look at.
+    const refused = await stoppedOnChecks();
+    refused.task.checks = passed();
+    refused.task.detail = detailOf({ pr: { ...pr, mergeError: "The base branch requires a review approval." } });
+    await refused.settle();
+    expect(refused.task.evidenceReads).toBe(0);
+    expect(refused.paused()?.by).toBe("automation");
+    expect(merges(refused)).toEqual([]);
+  });
+
+  it("saves no cause for a stop it could not later prove over: other reasons, and more failed checks than it keeps", async () => {
+    const late = world(merge);
+    late.task.history = [run()];
+    late.task.detail = detailOf({ pr });
+    late.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
+    await late.settle();
+    late.task.clock += CHECKS_TIMEOUT_MS + 60_000;
+    await late.settle();
+    expect(late.paused()).toMatchObject({ reason: "The checks of pull request #7 had not finished after 30 minutes.", by: "automation" });
+    expect(late.paused()?.cause).toBeUndefined();
+    expect(late.notices.at(-1)).toBe("Automation paused for this task: The checks of pull request #7 had not finished after 30 minutes. Resume it when you have looked.");
+
+    const many = world(merge);
+    many.task.history = [run()];
+    many.task.detail = detailOf({ pr });
+    many.task.checks = { state: "failed", headSha: HEAD, total: 60, failed: Array.from({ length: 51 }, (_, i) => `job ${i}`) };
+    await many.settle();
+    expect(many.paused()?.by).toBe("automation");
+    expect(many.paused()?.cause).toBeUndefined();
   });
 });

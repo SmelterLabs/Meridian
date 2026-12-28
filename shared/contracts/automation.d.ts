@@ -33,6 +33,18 @@ export interface ResolvedAutomation {
   sources: { [K in keyof AutomationSettings]: AutomationSource };
 }
 
+/**
+ * Why automation stopped itself, saved only for the two stops GitHub can later show to be over, with the
+ * pull request and the commit they were about. A pause that has one is lifted by Meridian when GitHub
+ * shows, for the same pull request at the task's latest commit, that the cause is gone. A pause without
+ * one is never lifted by anything but a person.
+ */
+export type TaskAutomationPauseCause =
+  /** Checks of the pull request finished and at least one did not succeed. `failed` names them. */
+  | { kind: "checks_failed"; pr: number; head: string; failed: string[] }
+  /** The pull request still conflicted with its base after the automatic attempts to resolve it. */
+  | { kind: "conflict"; pr: number; head: string };
+
 /** Automation is stopped for one task until it is resumed. */
 export interface TaskAutomationPause {
   /** One line saying why. */
@@ -42,6 +54,8 @@ export interface TaskAutomationPause {
   /** `automation`: it stopped itself because it could not go on, and the reason says why. Absent or
    *  `person`: the person paused it, by a message, Stop or the Pause button. */
   by?: "person" | "automation";
+  /** Only with `by: "automation"`: the cause, when it is one that can be seen to be over. */
+  cause?: TaskAutomationPauseCause;
 }
 
 /** What automation is doing for a task right now, for the task's own screen. Not saved: it is what the

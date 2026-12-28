@@ -36,7 +36,7 @@ import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
 import { taskPreview } from "../../../shared/task-preview.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
-import { anyAutomationOn, automationInputError, automationPauseReason, resolveAutomation } from "../../../shared/automation-settings.js";
+import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, resolveAutomation } from "../../../shared/automation-settings.js";
 import type {
   AutomationOverrides, AutomationPatch, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse,
   TaskAutomationStatus,
@@ -84,7 +84,7 @@ import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, countCommitsInRange, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, isFolderInUse, NO_HOOKS, originHasBranchTip, isMergeConflict, mergePlanStepBranch, mergePullRequest,
-  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
+  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, type PullRequestSeen, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree, copyBranch, findBranchPullRequests,
   type BranchPullRequest, type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type ProcessSnapshot, type PruneBuildCachesResult,
@@ -346,6 +346,13 @@ export function isTaskMerged(
   row: { landed?: boolean | undefined; pr?: { state: string } | null | undefined } | null | undefined,
 ): boolean {
   return Boolean(row?.landed || row?.pr?.state === "merged");
+}
+
+/** A stop automation made for a cause it saved: the only kind of pause Meridian may lift without a person,
+ *  and the only kind a person's own pause replaces. A pause with no saved cause (a person's, any other
+ *  failure, one saved before causes were) is never either. */
+function liftsItself(pause: TaskAutomationPause): boolean {
+  return pause.by === "automation" && Boolean(pause.cause);
 }
 
 /** The outside merge a task's row records, while it still applies: the task is not merged and has no open
@@ -1510,16 +1517,21 @@ export class ProjectChat {
   }
 
   /** Stops automation for one task (`pause` with an optional reason) or resumes it (`null`). Pausing a
-   *  task that is already paused keeps the first reason and time. */
+   *  task that is already paused keeps the first reason and time, with one exception: a person's pause
+   *  replaces a stop that automation could lift by itself (`liftsItself`), because theirs is the one that
+   *  must stay until they end it. `cause` is kept only with a stop automation made, and only when every
+   *  part of it can be read. */
   async setTaskAutomationPaused(
-    projectKey: string, session: string, pause: { reason?: unknown; by?: "person" | "automation" } | null,
+    projectKey: string, session: string, pause: { reason?: unknown; by?: "person" | "automation"; cause?: unknown } | null,
   ): Promise<TaskAutomationResponse> {
     const row = this.automationRow(projectKey, session);
     const before = { automationPaused: row.automationPaused, updatedAt: row.updatedAt };
-    if (pause && !row.automationPaused) {
+    if (pause && (!row.automationPaused || (pause.by !== "automation" && liftsItself(row.automationPaused)))) {
+      const cause = pause.by === "automation" ? readAutomationPauseCause(pause.cause) : undefined;
       row.automationPaused = {
         reason: automationPauseReason(pause.reason ?? "Paused by you."), at: new Date().toISOString(),
         ...(pause.by === "automation" ? { by: "automation" as const } : {}),
+        ...(cause ? { cause } : {}),
       };
       this.automationActivity.delete(storeKey(projectKey, session));
     } else if (!pause && row.automationPaused) {
@@ -1536,16 +1548,23 @@ export class ProjectChat {
   }
 
   /** A person sent the task a message or pressed Stop: whatever automation was doing for the task waits
-   *  until they resume it. Does nothing for a task with every setting off, or one already paused. */
+   *  until they resume it. Does nothing for a task with every setting off, or one already paused, except
+   *  that it takes over a stop automation could lift by itself: once a person has stepped in, carrying on
+   *  is theirs to say. That is done before anything is awaited, so a lift already on its way finds a pause
+   *  that is no longer the one it read. */
   async pauseAutomationForPerson(projectKey: string, session: string, reason: string): Promise<void> {
     try {
       const key = storeKey(projectKey, session);
       const row = this.loadStore().get(key);
-      if (this.disposed || !this.isTask(key, row, projectKey) || row.automationPaused || isTaskMerged(row)) return;
-      const settings = this.taskAutomation(row, await this.projectSettings(projectKey).catch(() => null)).automation.values;
-      if (!anyAutomationOn(settings)) return;
-      const current = this.loadStore().get(key);
-      if (!current || current.automationPaused || this.closing.has(key)) return;
+      if (this.disposed || !this.isTask(key, row, projectKey) || isTaskMerged(row)) return;
+      if (row.automationPaused && !liftsItself(row.automationPaused)) return;
+      if (!row.automationPaused) {
+        const settings = this.taskAutomation(row, await this.projectSettings(projectKey).catch(() => null)).automation.values;
+        if (!anyAutomationOn(settings)) return;
+        const current = this.loadStore().get(key);
+        if (!current || (current.automationPaused && !liftsItself(current.automationPaused))) return;
+      }
+      if (this.closing.has(key)) return;
       await this.setTaskAutomationPaused(projectKey, session, { reason });
       this.automationNotice(projectKey, session, `Automation paused for this task: ${reason} Resume it when you want it to carry on.`);
     } catch (error) {
@@ -1564,6 +1583,30 @@ export class ProjectChat {
     } catch (error) {
       this.deps.log?.(`[project-chat] could not resume automation: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /** Lifts a stop automation made, and only the very one the caller read: same time, same cause, still
+   *  automation's. Anything a person did since (a pause, a message, Stop, a resume) changed or removed that
+   *  pause, and then nothing is touched. The compare and the write happen together, with nothing awaited
+   *  between them. Says `notice` in the transcript; false when nothing was lifted. */
+  liftAutomaticStop(projectKey: string, session: string, expected: TaskAutomationPause, notice: string): boolean {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    const now = row?.automationPaused;
+    if (this.disposed || !row || !now || !this.isTask(key, row, projectKey) || this.closing.has(key)) return false;
+    if (!liftsItself(now) || now.at !== expected.at || JSON.stringify(now.cause) !== JSON.stringify(expected.cause)) return false;
+    const before = { automationPaused: now, updatedAt: row.updatedAt };
+    delete row.automationPaused;
+    try { this.saveAutomationRow(row, before); } catch { return false; }
+    this.automationNotice(projectKey, session, notice);
+    return true;
+  }
+
+  /** Something read a task's open pull request again (the sweep that follows pull requests): a task whose
+   *  automation stopped for a cause that may be over is looked at again. Nothing is decided here. */
+  pullRequestReadAgain(projectKey: string, session: string): void {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (row?.automationPaused && liftsItself(row.automationPaused)) this.emitTaskSettled(projectKey, session);
   }
 
   /** What the automation executor needs to know about a task before it reads anything slow. Null when the
@@ -1656,6 +1699,15 @@ export class ProjectChat {
     const row = this.loadStore().get(storeKey(projectKey, session));
     if (!row?.root || row.pr?.state !== "open") return { state: "unreadable" };
     return pullRequestChecks(row.root, row.pr.url, this.deps.gh);
+  }
+
+  /** What GitHub says of a task's open pull request and its head's checks, asked for this call and
+   *  answered from nothing Meridian remembered. Null when there is no open pull request or GitHub did not
+   *  answer. */
+  async taskPullRequestEvidence(projectKey: string, session: string): Promise<PullRequestSeen | null> {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (!row?.root || row.pr?.state !== "open") return null;
+    return pullRequestState(row.root, row.pr.url, this.deps.gh, { checks: true }).catch(() => null);
   }
 
   /** Adds Meridian's own line to a task's transcript, outside any turn. */
@@ -4589,8 +4641,14 @@ export class ProjectChat {
     const head = seen.headSha ?? row.pr.headSha;
     // A mark for another commit than the known head says nothing about the pull request as it is.
     const mergeableHead = seen.mergeableHead && (!head || head === seen.mergeableHead) ? seen.mergeableHead : undefined;
+    // Skipped and successful reruns can both look passed. Track only the bounded names from the stop,
+    // in their original order, so a real success wakes recovery even on the same head. It reads afresh.
+    const cause = row.automationPaused?.cause;
+    const passed = seen.checks?.state === "passed" ? seen.checks.succeeded : undefined;
+    const succeeded = cause?.kind === "checks_failed" && cause.pr === row.pr.number && passed
+      ? cause.failed.filter((name) => passed.includes(name)) : undefined;
     const read = seen.checks && seen.checks.state !== "unreadable"
-      ? { state: seen.checks.state, headSha: seen.checks.headSha, failed: seen.checks.failed.slice(0, 100) }
+      ? { state: seen.checks.state, headSha: seen.checks.headSha, failed: seen.checks.failed.slice(0, 100), ...(succeeded ? { succeeded } : {}) }
       : row.pr.checks;
     const checks = read && (!head || head === read.headSha) ? read : undefined;
     if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head &&
@@ -4604,7 +4662,11 @@ export class ProjectChat {
     if (error) row.pr.mergeError = error;
     else delete row.pr.mergeError;
     this.trySave();
-    if (becameConflicted && row.project && row.session) this.emitTaskSettled(row.project, row.session);
+    // What is known of the pull request changed. A new conflict is automation's to hear of, and so is any
+    // change for a task whose automation stopped for a cause this may have ended; it reads for itself.
+    if ((becameConflicted || (row.automationPaused && liftsItself(row.automationPaused))) && row.project && row.session) {
+      this.emitTaskSettled(row.project, row.session);
+    }
     return true;
   }
 

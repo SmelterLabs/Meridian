@@ -1,6 +1,6 @@
 import { isAccountFailureText } from "./account-failure.js";
-import { anyAutomationOn, AUTOMATION_SETTING_NAMES } from "../../../../shared/automation-settings.js";
-import type { AutomationSettings } from "../../../../shared/contracts/automation.js";
+import { anyAutomationOn, AUTOMATION_SETTING_NAMES, MAX_PAUSE_CAUSE_CHECKS } from "../../../../shared/automation-settings.js";
+import type { AutomationSettings, TaskAutomationPauseCause } from "../../../../shared/contracts/automation.js";
 import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
 import {
@@ -11,7 +11,7 @@ import {
   type RecommendationState, type ReviewRecommendation,
 } from "../../../../shared/review-recommendation.js";
 import type { ProjectChat } from "../project-chat.js";
-import type { PullRequestChecks } from "../sessions/worktree.js";
+import type { PullRequestChecks, PullRequestSeen } from "../sessions/worktree.js";
 import type { TaskReviewRunner } from "./review.js";
 import type { TaskLastTurn } from "./store.js";
 
@@ -25,8 +25,8 @@ import type { TaskLastTurn } from "./store.js";
  * for something acting unasked, the difference is a guard in `chooseAutomaticAction`, with its reason.
  *
  * It runs when something happens to a task (a turn ends, a plan completes, a review finishes, a setting
- * changes, the Bridge starts) and never on a timer. It keeps no queue: a task it could not act on is
- * looked at again at the next thing that happens.
+ * changes, its pull request is read again, the Bridge starts) and never on a timer. It keeps no queue: a
+ * task it could not act on is looked at again at the next thing that happens.
  */
 
 /** Reviews that automation runs at once, across every project. One more waits for a review to finish. */
@@ -57,8 +57,9 @@ export type AutomaticAction =
   | { kind: "merge"; key: string }
   /** The task is ready to merge and automation leaves the merge to a person: said once, quietly. */
   | { kind: "ready"; key: string; text: string; /** Which hold kept it, for the task's screen. */ held?: string }
-  /** Nothing can be done unasked and a person has to look: automation pauses with this one line. */
-  | { kind: "stop"; reason: string };
+  /** Nothing can be done unasked and a person has to look: automation pauses with this one line.
+   *  `conflict`: the stop is for a pull request that still conflicts, which GitHub can later show to be over. */
+  | { kind: "stop"; reason: string; conflict?: true };
 
 export interface AutomaticActionInput {
   settings: AutomationSettings;
@@ -191,7 +192,7 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
     case "resolve_conflicts": {
       if (settings.autoResolveConflicts !== "on" || !(state.pr?.state === "open" && state.pr.conflicted)) return null;
       if (input.resolves >= MAX_AUTOMATIC_RESOLVES) {
-        return { kind: "stop", reason: `The pull request still conflicts after ${MAX_AUTOMATIC_RESOLVES} automatic attempts to resolve it.` };
+        return { kind: "stop", conflict: true, reason: `The pull request still conflicts after ${MAX_AUTOMATIC_RESOLVES} automatic attempts to resolve it.` };
       }
       return { kind: "resolve", key: `resolve:${head}` };
     }
@@ -247,7 +248,7 @@ function withoutChecks<T extends { checks?: unknown }>(pr: T): Omit<T, "checks">
 export type ChecksVerdict =
   | { go: true; none: boolean }
   | { go: false; wait: true; why: string }
-  | { go: false; wait: false; reason: string };
+  | { go: false; wait: false; reason: string; /** The checks that finished and did not succeed, when that is the reason. */ failed?: string[] };
 
 /**
  * Whether a pull request's checks allow a merge of `head`. Fails closed: only checks that have all
@@ -268,7 +269,7 @@ export function judgeChecks(checks: PullRequestChecks, head: string, waitedMs: n
       : { go: false, wait: true, why: "GitHub does not have the task's latest commit yet" };
   }
   if (checks.state === "failed") {
-    return { go: false, wait: false, reason: checksFailedReason(pr, checks.failed) };
+    return { go: false, wait: false, reason: checksFailedReason(pr, checks.failed), failed: checks.failed };
   }
   if (checks.state === "pending") {
     return late
@@ -279,6 +280,29 @@ export function judgeChecks(checks: PullRequestChecks, head: string, waitedMs: n
   return { go: true, none: checks.state === "none" };
 }
 
+/**
+ * Whether what automation stopped for is over, judged from one answer GitHub just gave. Fails closed: the
+ * answer has to be about the same pull request, still open, at exactly the commit the task's copy is on.
+ *
+ * - A conflict is over only when GitHub says the pull request is mergeable. "Unknown" is not an answer.
+ * - Failed checks are over only when every check has finished, none failed, and each check that had failed
+ *   is there again by name and succeeded. A check that is now missing, skipped, neutral or still running
+ *   proves nothing, and neither do checks of another commit or an answer that could not be read.
+ */
+export function automaticStopIsOver(cause: TaskAutomationPauseCause, seen: PullRequestSeen | null, head: string): boolean {
+  if (!seen || seen.state !== "open" || seen.number !== cause.pr || !head || seen.headSha !== head) return false;
+  if (cause.kind === "conflict") return seen.mergeable === "MERGEABLE";
+  const checks = seen.checks;
+  if (!checks || checks.state !== "passed" || checks.headSha !== head || checks.failed.length > 0) return false;
+  const succeeded = new Set(checks.succeeded ?? []);
+  return cause.failed.length > 0 && cause.failed.every((name) => succeeded.has(name));
+}
+
+/** The record that a stop was made for a commit and a reason, so it is said once per state. */
+function stopKey(head: string, reason: string): string {
+  return `stop:${head}:${oneLine(reason).slice(0, 80)}`;
+}
+
 /** Thrown inside the merge lock when a merge that was about to be made must not be. Nothing was merged. */
 class MergeHold extends Error {
   constructor(readonly why: "synced" | "changed") { super(why); }
@@ -287,6 +311,7 @@ class MergeHold extends Error {
 type Chat = Pick<ProjectChat,
   "automationTask" | "automationTasks" | "automationFor" | "claimAutomationAction" | "releaseAutomationAction" |
   "automationNotice" | "automationWaitSince" | "taskPullRequestChecks" | "setTaskAutomationPaused" | "setAutomationActivity" |
+  "taskPullRequestEvidence" | "liftAutomaticStop" |
   "projectStatus" |
   "sessionFolder" | "sendReviewFindings" | "openPr">;
 type Reviews = Pick<TaskReviewRunner, "snapshot" | "start" | "activeRuns">;
@@ -424,7 +449,46 @@ export class TaskAutomation {
     return { task, resolved, settings, detail: { ...detail, headSha: detail.headSha }, snapshot, choice };
   }
 
+  /**
+   * A task whose automation stopped itself over failed checks, or over a pull request that still conflicted,
+   * and whose pull request GitHub now shows to be past that: the stop is lifted, and nothing else is done
+   * here. What happens next is the ordinary look at the task that follows, with its review, its checks at the
+   * gate, its attempt limits and its once-per-state records all as they were. This never merges.
+   *
+   * It runs on the same notices as everything else (a turn or review ends, the pull request is read again,
+   * a setting changes, the Bridge starts) and asks GitHub itself each time: nothing Meridian remembered
+   * about the pull request counts. Any other pause is left exactly as it is, and so is this one whenever
+   * the answer is anything short of a clear yes.
+   */
+  private async recover(projectKey: string, session: string): Promise<void> {
+    const before = this.chat.automationTask(projectKey, session);
+    const pause = before?.paused;
+    const cause = pause?.by === "automation" ? pause.cause : undefined;
+    if (!before || !pause || !cause || this.stopped) return;
+    const busy = (task: typeof before) => task.summary.running || Boolean(task.summary.merging);
+    if (busy(before)) return;
+    // Every setting off: nothing is read, as everywhere else. The pause waits for a person.
+    if (!anyAutomationOn((await this.chat.automationFor(projectKey, session)).values)) return;
+    const detail = (await this.chat.projectStatus(before.root, session)).task;
+    const head = detail?.headSha;
+    if (!detail || !head || detail.pr?.state !== "open" || detail.pr.number !== cause.pr) return;
+    // A merge GitHub refused for another reason, or conflicts still in the copy, are a person's to look at.
+    if ((detail.pr.mergeError && !detail.pr.conflicted) || (detail.conflictingFiles ?? []).length > 0) return;
+    const seen = await this.chat.taskPullRequestEvidence(projectKey, session);
+    if (!automaticStopIsOver(cause, seen, head)) return;
+    // Read again after the slow part: a person may have sent a message or started something meanwhile.
+    const task = this.chat.automationTask(projectKey, session);
+    if (!task || busy(task) || this.stopped) return;
+    const short = head.slice(0, 7);
+    const lifted = this.chat.liftAutomaticStop(projectKey, session, pause, cause.kind === "conflict"
+      ? `Automation resumed for this task: GitHub now reports that pull request #${cause.pr} has no conflicts with its base at ${short}.`
+      : `Automation resumed for this task: the checks that had failed on pull request #${cause.pr} have passed at ${short}.`);
+    // The same state coming back is a new stop, said again.
+    if (lifted) this.chat.releaseAutomationAction(projectKey, session, stopKey(cause.head, pause.reason));
+  }
+
   private async evaluate(projectKey: string, session: string): Promise<void> {
+    await this.recover(projectKey, session);
     const seen = await this.read(projectKey, session);
     // A task that was read at rest is doing nothing until something below says otherwise. One that is
     // busy (a turn, a review, a merge) keeps what was said when that work was started.
@@ -433,7 +497,8 @@ export class TaskAutomation {
     if (!seen?.choice) return;
     const { task, resolved, settings, detail, snapshot, choice } = seen;
     if (choice.kind === "stop") {
-      await this.stopOnce(projectKey, session, detail.headSha, choice.reason);
+      await this.stopOnce(projectKey, session, detail.headSha, choice.reason,
+        choice.conflict && detail.pr ? { kind: "conflict", pr: detail.pr.number, head: detail.headSha } : undefined);
       return;
     }
     if (choice.kind === "ready") {
@@ -539,7 +604,12 @@ export class TaskAutomation {
         this.recheckLater(projectKey, session);
       }
       // Failed checks are reported, here and in the pause. They are not sent to the task.
-      else await this.stopOnce(projectKey, session, head, verdict.reason);
+      else {
+        const failed = verdict.failed?.slice(0, MAX_PAUSE_CAUSE_CHECKS);
+        // More failed than a pause keeps: then it could not be told that every one of them passed later.
+        const all = failed && failed.length === verdict.failed?.length;
+        await this.stopOnce(projectKey, session, head, verdict.reason, all ? { kind: "checks_failed", pr, head, failed } : undefined);
+      }
       return;
     }
     // A merge is tried once for a commit. Refused, it is final for that commit.
@@ -616,18 +686,25 @@ export class TaskAutomation {
 
   /** Pauses for a state a person has to look at, once for that state. Resumed with nothing changed, the
    *  task is left alone, not paused again with the same words. */
-  private async stopOnce(projectKey: string, session: string, head: string, reason: string): Promise<void> {
-    if (!this.chat.claimAutomationAction(projectKey, session, `stop:${head}:${oneLine(reason).slice(0, 80)}`)) return;
-    await this.pause(projectKey, session, reason);
+  private async stopOnce(projectKey: string, session: string, head: string, reason: string, cause?: TaskAutomationPauseCause): Promise<void> {
+    if (!this.chat.claimAutomationAction(projectKey, session, stopKey(head, reason))) return;
+    await this.pause(projectKey, session, reason, cause);
   }
 
-  private async pause(projectKey: string, session: string, reason: string): Promise<void> {
+  /** `cause`: saved with the pause when the stop is one GitHub can later show to be over (`recover`). */
+  private async pause(projectKey: string, session: string, reason: string, cause?: TaskAutomationPauseCause): Promise<void> {
     const line = oneLine(reason);
     try {
-      const answer = await this.chat.setTaskAutomationPaused(projectKey, session, { reason: line, by: "automation" });
+      const answer = await this.chat.setTaskAutomationPaused(projectKey, session, { reason: line, by: "automation", ...(cause ? { cause } : {}) });
       // Said once: a task that was already paused keeps its first reason.
       if (answer.automationPaused?.reason === line) {
-        this.chat.automationNotice(projectKey, session, `Automation paused for this task: ${line} Resume it when you have looked.`, "failed");
+        // What is left for the person is said as it is: nothing, if GitHub comes to show the cause gone.
+        const next = answer.automationPaused.cause?.kind === "checks_failed"
+          ? "It carries on by itself once Meridian sees those checks pass on the pull request's latest commit, or when you resume it."
+          : answer.automationPaused.cause?.kind === "conflict"
+            ? "It carries on by itself once Meridian sees GitHub report the pull request free of conflicts at its latest commit, or when you resume it."
+            : "Resume it when you have looked.";
+        this.chat.automationNotice(projectKey, session, `Automation paused for this task: ${line} ${next}`, "failed");
       }
     } catch (error) {
       this.log?.(`[automation] could not pause ${projectKey}/${session}: ${error instanceof Error ? error.message : String(error)}`);

@@ -3,6 +3,7 @@ import type {
   AutomationSettings,
   ResolvedAutomation,
   TaskAutomationPause,
+  TaskAutomationPauseCause,
 } from "./contracts/automation.js";
 
 export declare const AUTOMATION_VALUES: { readonly [K in keyof AutomationSettings]: readonly AutomationSettings[K][] };
@@ -22,6 +23,9 @@ export declare function readGlobalAutomation(raw: unknown): AutomationSettings;
 /** Task, then project, then install. */
 export declare function resolveAutomation(levels: { global?: unknown; project?: unknown; task?: unknown }): ResolvedAutomation;
 export declare function readAutomationPause(raw: unknown): TaskAutomationPause | undefined;
+export declare const MAX_PAUSE_CAUSE_CHECKS: number;
+/** The saved cause of a stop automation made; `undefined` unless every part of it can be read. */
+export declare function readAutomationPauseCause(raw: unknown): TaskAutomationPauseCause | undefined;
 export declare function automationPauseReason(raw: unknown): string;
 /** Whether any setting is on that could make Meridian act for a task. */
 export declare function anyAutomationOn(settings: AutomationSettings): boolean;

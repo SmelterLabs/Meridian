@@ -451,7 +451,7 @@ export interface TaskPullRequest {
   mergeError?: string;
   /** What GitHub's checks said of the open pull request's head at the last status read that could read
    *  them. Cleared by a push, which makes a new head. Absent is unknown, never "passed". */
-  checks?: { state: "none" | "passed" | "pending" | "failed"; headSha: string; failed: string[] };
+  checks?: { state: "none" | "passed" | "pending" | "failed"; headSha: string; failed: string[]; succeeded?: string[] };
   /** When the pull request merged: GitHub's own merge time when it gave one, else when the merge was first
    *  seen. Written once, when the row first records the merge, and never changed after. */
   mergedAt?: string;
@@ -518,7 +518,13 @@ export type PullRequestChecks =
     total: number;
     /** Names of the checks that did not succeed. */
     failed: string[];
+    /** Names of the checks that ran and succeeded. A skipped or neutral check is in neither list: it does
+     *  not fail the whole, and it is not evidence that anything passed. */
+    succeeded?: string[];
   };
+
+/** GitHub's answer about one pull request, as `pullRequestState` reads it. */
+export type PullRequestSeen = NonNullable<Awaited<ReturnType<typeof pullRequestState>>>;
 
 const CHECK_PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 const CHECK_FAILED = new Set(["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "STARTUP_FAILURE", "ERROR"]);
@@ -543,6 +549,7 @@ function readChecks(head: unknown, rollup: unknown): PullRequestChecks {
   if (!headSha || !Array.isArray(rollup)) return { state: "unreadable" };
   let pending = 0;
   const failed: string[] = [];
+  const succeeded: string[] = [];
   for (const raw of rollup) {
     if (!raw || typeof raw !== "object") return { state: "unreadable" };
     const item = raw as { __typename?: unknown; name?: unknown; context?: unknown; status?: unknown; conclusion?: unknown; state?: unknown };
@@ -550,12 +557,12 @@ function readChecks(head: unknown, rollup: unknown): PullRequestChecks {
     if (item.__typename === "CheckRun") {
       if (item.status !== "COMPLETED") { pending += 1; continue; }
       const conclusion = typeof item.conclusion === "string" ? item.conclusion.toUpperCase() : "";
-      if (CHECK_PASSED.has(conclusion)) continue;
+      if (CHECK_PASSED.has(conclusion)) { if (conclusion === "SUCCESS") succeeded.push(name); continue; }
       if (!CHECK_FAILED.has(conclusion)) return { state: "unreadable" };
       failed.push(name);
     } else if (item.__typename === "StatusContext") {
       const state = typeof item.state === "string" ? item.state.toUpperCase() : "";
-      if (state === "SUCCESS") continue;
+      if (state === "SUCCESS") { succeeded.push(name); continue; }
       if (state === "PENDING" || state === "EXPECTED") { pending += 1; continue; }
       if (!CHECK_FAILED.has(state)) return { state: "unreadable" };
       failed.push(name);
@@ -564,7 +571,7 @@ function readChecks(head: unknown, rollup: unknown): PullRequestChecks {
     }
   }
   const total = rollup.length;
-  return { state: total === 0 ? "none" : pending > 0 ? "pending" : failed.length > 0 ? "failed" : "passed", headSha, total, failed };
+  return { state: total === 0 ? "none" : pending > 0 ? "pending" : failed.length > 0 ? "failed" : "passed", headSha, total, failed, succeeded };
 }
 
 /** One pull request GitHub lists for a head branch name. */
