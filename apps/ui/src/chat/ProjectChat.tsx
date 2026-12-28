@@ -24,7 +24,7 @@ import { sentReviewHeader } from "../../../../shared/review-recommendation.js";
 import {
   ChatSession, MAIN_SESSION, closeChatSession, createChatSession, isProjectChatSession,
   isTaskDone, isTaskMerged, keepUnchangedRows, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone,
-  startDraftSession, taskStatus,
+  startDraftSession, taskStatus, waitingForTestsText,
   type ChatSessionSummary,
 } from "./chatClient";
 import { providerName } from "./ChatModelPicker";
@@ -2688,7 +2688,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
             onClear={() => void clearChat()}
           />
         )}
-        {task?.waitingForTests && <div className="project-chat-status" role="status">Waiting for a test slot. Tests start automatically when one opens.</div>}
+        {task?.waitingForTests && <div className="project-chat-status" role="status">{waitingForTestsText(task.testSlots)}</div>}
         {!readOnly && composerNotice}
         <ChatComposer
           projectName={project.name}

@@ -5,6 +5,8 @@ Each entry describes one capability. Follow the links under a heading to trace t
 ## Test capacity
 
 - [Share test slots across task folders](TECHNICAL-GUIDE.md#shared-test-capacity) without limiting concurrent agents. [Queue and cancellation tests](scripts/test-capacity.test.mjs).
+- [See which tasks are running tests and which are waiting](TECHNICAL-GUIDE.md#sidebar-status-vocabulary): a task holding a slot reads **Running tests**; one in line reads **Waiting for a test slot (3 of 3 in use)**. [Route test](apps/bridge/src/project-chat-accounts.test.ts) · [label test](apps/ui/src/chat/chatClient.test.ts).
+- [See which tasks are running tests and which are waiting](TECHNICAL-GUIDE.md#sidebar-status-vocabulary): a task holding a slot reads **Running tests**; one in line reads **Waiting for a test slot (3 of 3 in use)**. [Route test](apps/bridge/src/project-chat-accounts.test.ts) · [label test](apps/ui/src/chat/chatClient.test.ts).
 
 ## Connect and navigate
 
@@ -190,7 +192,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Git lifecycle](docs/chat.md) · [Worktree implementation](apps/bridge/src/sessions/worktree.ts) · [Details rail](apps/ui/src/chat/DetailsRail.tsx)
 
-- See a task's Git details (commits, changed files, unsaved files, how far behind its base it is) without waiting for GitHub: local changes show on the next read, and a pull request's state from GitHub about a second after GitHub answers ([rule](TECHNICAL-GUIDE.md#state-and-recovery), [tests](apps/bridge/src/project-chat-status-read.test.ts), [benchmark](scripts/bench-task-status.mjs)).
+- See a task's Git details (commits, changed files, unsaved files, how far behind its base it is) without waiting for GitHub: on Windows the list, Details and review polls reuse unchanged copy reads until a file notification or a one-minute refresh ([watch tests](apps/bridge/src/sessions/poll-git.test.ts)), and a pull request's state from GitHub about a second after GitHub answers ([rule](TECHNICAL-GUIDE.md#state-and-recovery), [tests](apps/bridge/src/project-chat-status-read.test.ts), [benchmark](scripts/bench-task-status.mjs)).
 
 - Attempt a task commit at turn end and report uncommitted work.
 - [See a refused commit](TECHNICAL-GUIDE.md#task-setup-and-preview) wherever it matters: a red **Commits blocked** callout in Pull Request naming the check that refused and the files left off the branch, the check's full output behind a disclosure, **Commit blocked** on the sidebar row, and **Nothing committed** in place of the empty commit and review wording. **Send to task** drafts the fix request in the composer without sending it, and the task is told about the refusal with your next message. It clears when a commit goes through or the copy has no changes left ([Bridge tests](apps/bridge/src/project-chat.test.ts), [hook detection](apps/bridge/src/sessions/worktree.test.ts), [callout tests](apps/ui/src/chat/TaskReviewPanel.test.tsx)).
@@ -222,6 +224,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Open several tiles in one folder and arrange them into a responsive grid.
 - Switch workspaces and return to existing terminals or recent conversations.
 - Open a desktop app on the host from the foot of the rail: a button for each installed app and none for the rest, with the reason shown when one does not open ([rules](docs/terminals.md), [component tests](apps/ui/src/mc/AppButtons.test.tsx)).
+- Type on a slow or uneven connection and have every key reach the program in the order typed, without a wait added to each key ([rule](docs/terminals.md#input-and-ownership), [page tests](apps/ui/src/mc/terminal/terminalWriteOrder.test.ts), [Bridge tests](apps/bridge/src/pty-write-order.test.ts)).
 - Observe another terminal read-only, then explicitly take over input.
 - Copy selections, interrupt with no selection, paste text or supported images and use right-click.
 - Search scrollback with Ctrl/Command+Shift+F, match case and step with Enter or Shift+Enter.
@@ -285,3 +288,4 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Have a Bridge that its launcher started restart in about a second, see an outage notice during a build or restart, and check `bridge-restart.log` for failed starts ([rules](TECHNICAL-GUIDE.md#updates-and-service-boundaries); [helper](apps/bridge/src/launcher-restart.test.ts), [launcher](scripts/pm/service_launcher_test.py) and [banner](apps/ui/src/DeployBanner.test.tsx) tests).
 - Optionally [start Meridian at sign-in](USER-GUIDE.md#start-meridian-at-sign-in) with `scripts\install-services.ps1`, and remove the tasks again with `-Remove`.
 - Inspect, retry or dismiss build errors and recheck running versions.
+- Keep the working build when an update's build fails or is cut off, read the compiler's error in the notice, and open the page while it is rebuilt ([rule](TECHNICAL-GUIDE.md#build-and-verification); [staged build](apps/bridge/src/staged-build.test.ts) and [landing](apps/bridge/src/post-merge-deploy.test.ts) tests).

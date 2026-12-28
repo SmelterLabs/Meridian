@@ -56,7 +56,7 @@ export function createProjectChatFeature(
     log,
     prepare: (projectFolder, taskFolder) => prepareTask({ projectFolder, taskFolder }),
   });
-  let waiting: string[] = [];
+  let capacity: ReturnType<typeof capacityStatus> = { limit: 0, waiting: [], running: [] };
   let refreshAt = 0;
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
     if (!requireAuth(req, res)) return true;
@@ -116,23 +116,29 @@ export function createProjectChatFeature(
       }
 
       if (path === "/project-chat/sessions") {
-        let sessions = await chat.listSessions(key);
+        let sessions = await chat.listSessions(key, chat.pollGit);
         // All projects poll together. Share one snapshot without sending other projects' paths to the page.
         if (sessions.some(row => row.kind === "task" && row.folder)) {
           if (Date.now() >= refreshAt) {
             refreshAt = Date.now() + 1000;
             // A busy or unavailable capacity ledger must not hide the task list.
-            try { waiting = capacityStatus().waiting; }
+            try { capacity = capacityStatus(); }
             catch (error) {
-              waiting = [];
-              log(`[test-capacity] Could not read waiting tasks: ${String(error)}`);
+              capacity = { limit: 0, waiting: [], running: [] };
+              log(`[test-capacity] Could not read test slots: ${String(error)}`);
             }
           }
-          // Never modify a shared list. The waiting state belongs to this response's ETag.
-          if (waiting.length) sessions = sessions.map(row => {
+          const { limit, waiting, running } = capacity;
+          // Never modify a shared list. The test state belongs to this response's ETag.
+          if (waiting.length || running.length) sessions = sessions.map(row => {
             const folder = row.folder;
-            return row.kind === "task" && folder && waiting.some(cwd => insideFolder(folder, cwd))
-              ? { ...row, waitingForTests: true } : row;
+            if (row.kind !== "task" || !folder) return row;
+            const inside = (cwd: string) => insideFolder(folder, cwd);
+            // A copy that holds a slot is testing, even while a second command of its own is in line.
+            if (running.some(inside)) return { ...row, runningTests: true };
+            // Counts only: the holders may be other projects' folders.
+            return waiting.some(inside)
+              ? { ...row, waitingForTests: true, testSlots: { inUse: running.length, limit } } : row;
           });
         }
         // Asked every few seconds by every open tab: an unchanged list costs its headers, not its body.
@@ -143,7 +149,7 @@ export function createProjectChatFeature(
         const rawSession = url.searchParams.get("session");
         if (rawSession !== null && !limitedString(rawSession, 64)) throw new ProjectChatError(400, "Invalid session id.");
         // The Details panel's read, repeated every few seconds: it never waits for GitHub.
-        sendJson(res, 200, { ...await chat.projectStatus(root, rawSession ?? undefined, { github: "background" }) });
+        sendJson(res, 200, { ...await chat.projectStatus(root, rawSession ?? undefined, { github: "background", poll: chat.pollGit }) });
         return true;
       }
       if (path === "/project-chat/context") {

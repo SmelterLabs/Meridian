@@ -927,6 +927,17 @@ export function taskStatusTone({ kind, review, cleanupFailed, severity }: TaskSt
   return "attention";
 }
 
+/** "3 of 3 in use": how full the shared test slots are, so a waiting task is seen to wait on other runs. */
+function testSlotUsage(slots: ChatSessionSummary["testSlots"]): string {
+  return slots && slots.limit > 0 ? `${slots.inUse} of ${slots.limit} in use` : "";
+}
+
+/** The waiting row's tooltip and the line above the task's message box. */
+export function waitingForTestsText(slots: ChatSessionSummary["testSlots"]): string {
+  const usage = testSlotUsage(slots);
+  return `Waiting for a test slot${usage ? `: ${usage} by other test runs` : ""}. Tests start automatically when one opens.`;
+}
+
 type StatusRow = Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> & Partial<ChatSessionSummary>;
 
 export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskStatus {
@@ -935,7 +946,12 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   const open = pr?.state === "open" ? pr : null;
   if (merging) return { kind: "merging", label: pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…" };
   if (needsAttention) return { kind: "waiting", label: "Needs approval" };
-  if (row.waitingForTests) return { kind: "working", label: "Waiting for a test slot" };
+  // A copy that holds a test slot is testing, even while a second command of its own is in line.
+  if (row.runningTests) return { kind: "working", label: "Running tests" };
+  if (row.waitingForTests) {
+    const usage = testSlotUsage(row.testSlots);
+    return { kind: "working", label: `Waiting for a test slot${usage ? ` (${usage})` : ""}`, detail: waitingForTestsText(row.testSlots) };
+  }
   if (running || (!draft && plan?.state === "running")) return { kind: "working", label: plan?.state === "running" ? "Running plan" : "Working" };
   if (isTaskReviewing(row)) return { kind: "reviewing", label: "Reviewing…" };
   if (draft) return { kind: "draft", label: "Draft" };

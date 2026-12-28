@@ -1249,7 +1249,9 @@ before the hand-off (to the launcher that started the Bridge, otherwise to `rest
 (`resume_marks_unsaved`, retried at the next `onChatIdle`). The script's own wait reads
 `/health.restartBlocking`. `restart-runtime` is explicit (stamped `cargo build --release --target-dir
 target-staging --locked`, then the swap script) because it closes every tile. `bridgeStale` compares
-the running build stamp with `apps/bridge/dist/build-info.json`.
+the running build stamp with `apps/bridge/dist/build-info.json`. A build
+that fails leaves `dist` and that stamp as they were (`scripts/staged-build.mjs`), and `lastError` carries
+the compiler's first error line with machine paths removed (`buildFailureLine`).
 
 ## 12. Invariants (check these when changing the code)
 
