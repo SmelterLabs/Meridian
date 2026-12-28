@@ -2,6 +2,10 @@
 
 Each entry describes one capability. Follow the links under a heading to trace that workflow and its checks. “API” and “tool” identify functions outside the normal screen flow. For instructions see the [user guide](USER-GUIDE.md); for setup and verification see the [technical guide](TECHNICAL-GUIDE.md).
 
+## Test capacity
+
+- [Share test slots across task folders](TECHNICAL-GUIDE.md#shared-test-capacity) without limiting concurrent agents. [Queue and cancellation tests](scripts/test-capacity.test.mjs).
+
 ## Connect and navigate
 
 [Architecture](TECHNICAL-GUIDE.md#architecture) · [Browser behavior](TECHNICAL-GUIDE.md#browser-behavior) · [Shell](apps/ui/src/Shell.tsx)

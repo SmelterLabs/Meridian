@@ -1117,6 +1117,7 @@ export function answerRequest(method, url, postData) {
     case "/projects":
       if (phoneScene.projects === "down") return { status: 503, body: { error: "The project registry could not be read." } };
       return { body: phoneScene.projects === "none" ? [] : PROJECTS };
+    case "/test-capacity": return { body: { limit: 3, running: 0, waiting: 0 } };
     case "/tools/settings": return { body: {
       approvals: { claude: "ask", codex: "auto", antigravity: "ask", grok: "ask", opencode: "ask", muse: "ask" },
       passApiKeys: false,

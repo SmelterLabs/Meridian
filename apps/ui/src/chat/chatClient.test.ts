@@ -991,6 +991,7 @@ describe("a task's pull request", () => {
       ["Idle", { id: MAIN_SESSION }, "rest", null],
       ["Needs approval", { id: MAIN_SESSION, needsAttention: true }, "attention", null],
       ["Working", { running: true }, "active", null],
+      ["Waiting for a test slot", { running: true, waitingForTests: true }, "active", null],
       ["Merging…", { merging: true }, "active", null],
       ["Merging PR #101…", { merging: true, pr }, "active", null],
       ["Draft", { draft: true, draftDependency: "Waiting for step 1" }, "rest", null],

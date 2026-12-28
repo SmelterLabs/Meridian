@@ -998,6 +998,16 @@ Verify with the [set-up tests](scripts/bench-review-open.test.mjs) (`node --test
 
 ## Build and verification
 
+### Shared test capacity
+
+Settings → Automation → Test capacity reads and saves a limit of 1–64 via authenticated `GET` and `POST /test-capacity`. The response contains counts, not worktree paths. The ordinary task list poll matches waiting directories to their containing task and shows the wait in its row and conversation. ACP prompt, review and hook-enabled push deadlines exclude sampled queue time in that folder. The Bridge does not control a provider's own command timeouts.
+
+Expensive commands share three slots by default, independent of the number of tasks or projects. The [admission module](shared/test-capacity.mjs) uses Node's built-in SQLite (use a current Node 22 LTS or newer). Each request gets a ticket under a short transaction. Only the first waiter can take a free slot. Lowering the setting lets existing runs finish. No Bridge process has to stay alive: a fresh reader sees live holders and removes dead ones. The database lives under the OS user's `.meridian` directory; processes with different home directories must use the same local `MERIDIAN_CAPACITY_DIR` to share a pool. Do not put it on a network share.
+
+The full gate, including the pre-push hook, enters once. The quick gate does not wait. The [Vitest adapter](scripts/vitest-capacity.ts) covers direct `vitest run` in both packages except a single named test file. Watch sessions are not reservations. An inherited live slot covers **sequential** nested steps; put independent parallel suites behind separate top-level requests. Do not cache success by commit alone: a worktree, its dependencies or the requested gate can differ even at the same commit.
+
+For other projects, put `node "<Meridian checkout>/shared/test-capacity.mjs" -- executable arg ...` around the expensive command in the project's test script or hook. Pass an executable, not a shell string; on Windows use the real executable rather than a batch shim. The wrapper preserves the command's exit status and provides `MERIDIAN_TEST_WORKERS` for runner-specific worker options. The supervisor watches the caller's IPC connection and stops the command tree on disconnect. The outer CLI also watches its immediate parent. An unrelated external shell command that does not use an adapter or wrapper is not intercepted. Test with `node --test scripts/test-capacity.test.mjs` in an isolated pool.
+
 Run from the repository root. `pnpm build` builds the Bridge and UI, **not** Rust. Do not build into the checkout serving an active installation just to test a patch: the next page load can pick up those assets. Use an isolated checkout with its own dependencies. The Bridge compilation is followed by [build stamping](apps/bridge/scripts/stamp-build.mjs). The [UI build](apps/ui/vite.config.ts) stamps version and source identifiers and ends by writing compressed copies and the list of content-hashed files into `dist/.meridian-static/` (Browser behavior, "Static files"; it adds a few seconds); `MERIDIAN_VERSION` and `MERIDIAN_UI_BUILD_SHA` override its defaults. For Rust, [build.rs](apps/runtime/build.rs) consumes `MERIDIAN_BUILD_SHA`, `MERIDIAN_BUILD_DATE` and `MERIDIAN_BUILD_DIRTY`; absent provenance is not a successful match.
 
 ```powershell

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "node ../../scripts/tsc.mjs && vite build",
     "typecheck": "node ../../scripts/tsc.mjs --noEmit",
-    "test": "vitest run --maxWorkers=2"
+    "test": "vitest run"
   },
   "dependencies": {
     "@xterm/addon-serialize": "^0.14.0",

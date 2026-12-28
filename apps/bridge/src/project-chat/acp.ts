@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { findOpenCodeProgram } from "../opencode-install.js";
 import { killProcessTreeAndWait } from "../bounded-spawn.js";
+import { taskTimeout } from "../task-timeout.js";
 import { programPath } from "../program-path.js";
 import { CLAUDE_ASK_ENV, accessOf, acpAccessStart, claudeAccessArgs, type AcpTool, type ToolAccess } from "./tool-access.js";
 
@@ -409,7 +410,7 @@ export class JsonRpcStdio {
   private ended: { code?: number | null; signal?: string | null; spawnError?: string } | undefined;
   private leaving = false;
   private readonly pending = new Map<number, {
-    timer: NodeJS.Timeout;
+    stopTimer: () => void;
     resolve: (value: unknown) => void;
     reject: (error: Error) => void;
     onSettled?: (() => void) | undefined;
@@ -421,6 +422,7 @@ export class JsonRpcStdio {
     onRequest: (id: RpcId, method: string, params: Fields) => void,
     private readonly onClose: (exit?: ChatExitError) => void,
     private readonly label = "The CLI",
+    private readonly promptFolder?: string,
   ) {
     this.exited = new Promise((resolve) => { this.resolveExited = resolve; });
     this.childClosed = new Promise((resolve) => {
@@ -479,7 +481,7 @@ export class JsonRpcStdio {
           const pending = this.pending.get(id);
           if (!pending) continue;
           this.pending.delete(id);
-          clearTimeout(pending.timer);
+          pending.stopTimer();
           pending.onSettled?.();
           if ("error" in frame || !("result" in frame)) {
             const said = fields(frame.error)?.message;
@@ -495,8 +497,14 @@ export class JsonRpcStdio {
     if (this.closed || this.pending.size >= MAX_PENDING) return Promise.reject(new Error("Chat backend is unavailable."));
     const id = ++this.serial;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.close(), timeoutMs).unref();
-      this.pending.set(id, { timer, resolve, reject, onSettled });
+      let stopTimer: () => void;
+      if (method === "session/prompt" && this.promptFolder) {
+        stopTimer = taskTimeout(this.promptFolder, timeoutMs, () => this.close());
+      } else {
+        const timer = setTimeout(() => this.close(), timeoutMs).unref();
+        stopTimer = () => clearTimeout(timer);
+      }
+      this.pending.set(id, { stopTimer, resolve, reject, onSettled });
       this.write({ id, method, params });
     });
   }
@@ -546,7 +554,7 @@ export class JsonRpcStdio {
       ? new ChatExitError(describeCliExit(this.label, { ...this.ended, stderr: this.stderrTail.toString() }))
       : undefined;
     for (const pending of this.pending.values()) {
-      clearTimeout(pending.timer);
+      pending.stopTimer();
       pending.reject(exit ?? new Error("Chat connection closed."));
     }
     this.pending.clear();

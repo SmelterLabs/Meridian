@@ -230,6 +230,8 @@ describe("task list reads asked for at the same time", () => {
   });
 
   it("covers every live in-memory ChatSessionSummary field source and invalidates running reads on each transition", async () => {
+    // Applied by the HTTP route after the shared read, not by a chat turn.
+    expect(SUMMARY_FIELD_EPOCH_SOURCES.waitingForTests).toBe("capacity-ledger");
     const liveCategories = new Set(
       (Object.values(SUMMARY_FIELD_EPOCH_SOURCES) as SummaryFieldEpochSource[]).filter((s) => s.startsWith("live-")),
     );

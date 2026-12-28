@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
+import * as capacity from "../../../shared/test-capacity.mjs";
 import * as enrollment from "./account-enrollment.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { DEFAULT_ACCOUNT_POLICY, type AccountPolicyDocument } from "./account-types.js";
@@ -269,6 +270,33 @@ async function startHarness(opts: {
     homes: { claudePersonal, claudeWork, codexPersonal, codexWork1 },
   };
 }
+
+it("authenticates test capacity and reports waiting tasks without disclosing queue paths", async () => {
+  const h = await startHarness({ gitInit: true });
+  const created = await h.api("/project-chat/session/create", { method: "POST", body: JSON.stringify({ project: "demo", title: "Capacity" }) });
+  const { session } = await created.json() as { session: { folder: string; id: string } };
+  const status = { limit: 3, waiting: [join(session.folder, "apps"), `${session.folder}-other`], running: ["unrelated"] };
+  const read = vi.spyOn(capacity, "capacityStatus").mockReturnValue(status);
+  const save = vi.spyOn(capacity, "setCapacity").mockImplementation(limit => { status.limit = limit; });
+  try {
+    const path = "/test-capacity";
+    for (const method of ["GET", "POST"]) {
+      expect((await h.api(path, { method, headers: { Authorization: "" } })).status).toBe(401);
+    }
+    expect(await (await h.api(path)).json()).toEqual({ limit: 3, waiting: 2, running: 1 });
+    const post = (limit: unknown) => h.api(path, { method: "POST", body: JSON.stringify({ limit }) });
+    for (const invalid of [0, 65, 1.5, "3", null]) expect((await post(invalid)).status).toBe(400);
+    expect(save).not.toHaveBeenCalled();
+    expect(await (await post(64)).json()).toEqual({ limit: 64, waiting: 2, running: 1 });
+    const list = async () => (await h.api("/project-chat/sessions?project=demo")).json();
+    expect(await list()).toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining({ id: session.id, waitingForTests: true })]) });
+    status.waiting = [`${session.folder}-other`];
+    await vi.waitFor(async () => expect(JSON.stringify(await list())).not.toContain("waitingForTests"), { timeout: 3000, interval: 300 });
+  } finally {
+    save.mockRestore();
+    read.mockRestore();
+  }
+});
 
 describe("ProjectChat account switching", () => {
   it("continues sequential turns on the verified fallback while one primary check is hung", async () => {
