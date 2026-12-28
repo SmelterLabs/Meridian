@@ -607,6 +607,7 @@ export class ProjectChatStore {
                   if (Array.isArray(checks.succeeded) && checks.succeeded.length <= 100 && checks.succeeded.every((name) => limitedString(name, 200))) {
                     row.pr.checks.succeeded = [...checks.succeeded] as string[];
                   }
+                  if (checks.state === "pending" && checks.overdue === true) row.pr.checks.overdue = true;
                 }
                 // Failed checks already handed to the task. An entry that cannot be read is dropped, which
                 // can only mean one more hand-over, never one fewer check.

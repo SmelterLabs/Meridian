@@ -456,6 +456,8 @@ export interface TaskPullRequest {
     state: "none" | "passed" | "pending" | "failed"; headSha: string; failed: string[]; succeeded?: string[];
     /** Those of `failed` that ran to their end and failed the commit: what a task can be asked to fix. */
     fixable?: string[];
+    /** Still `pending` after `PENDING_CHECKS_OVERDUE_MS` on this commit: a person is asked to look. */
+    overdue?: true;
   };
   /** The failed checks of this pull request that were sent to the task, oldest first: one entry per commit
    *  they failed on. It is what keeps a failure from being sent twice and bounds how many commits in a row

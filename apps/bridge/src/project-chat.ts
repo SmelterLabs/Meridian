@@ -375,6 +375,15 @@ function outsideMergeOf(row: PersistedProject): TaskOutsideMerge | undefined {
 const OUTSIDE_PR_RECHECK_MS = 120_000;
 /** How often, at most, the Details panel's status read has GitHub asked for an open pull request's state. */
 const PR_STATE_RECHECK_MS = 5_000;
+/** How often, at most, the task list has GitHub asked again about a pull request whose saved checks are
+ *  unfinished. The list is what shows such a task as waiting, and nothing else reads a task that is not
+ *  open on screen, so without this the saved reading would never learn that the checks finished. */
+export const PENDING_CHECKS_RECHECK_MS = 60_000;
+/** How long one commit's checks may stay unfinished before the saved reading says `overdue`, which brings
+ *  the task back to a person: the same half hour an automatic merge waits (`CHECKS_TIMEOUT_MS`). */
+export const PENDING_CHECKS_OVERDUE_MS = 30 * 60_000;
+/** How often checks that are overdue are still asked about: they may finish after all. */
+export const OVERDUE_CHECKS_RECHECK_MS = 10 * 60_000;
 /** How long what a status read worked out from commits is used before git is asked again. The answers follow
  *  from the commits, but how git prints them also follows from its settings (`KEPT_GIT_ANSWER_MAX_AGE_MS` in
  *  the technical guide lists them), which no read can watch without a git process of its own. */
@@ -480,6 +489,10 @@ export interface ProjectChatDeps {
   readonly onChatIdle?: (() => void) | undefined;
   /** Delay before retrying `gh pr merge` once after a clean base-branch sync push (default 1500 ms). */
   readonly mergeRetryDelayMs?: number | undefined;
+  /** How often the task list re-reads unfinished checks (default `PENDING_CHECKS_RECHECK_MS`). */
+  readonly pendingChecksRecheckMs?: number | undefined;
+  /** How long checks may stay unfinished before they are overdue (default `PENDING_CHECKS_OVERDUE_MS`). */
+  readonly pendingChecksOverdueMs?: number | undefined;
   /** OS process check before removing a worktree (Rule 3). Defaults to `findProcessesInFolder`. */
   readonly findProcessesInFolder?: ProcessFinder | undefined;
   /** Shared process snapshot used by idle build-cache pruning and manual cache sweeps when `isFolderInUse` is not overridden. */
@@ -1426,6 +1439,9 @@ export class ProjectChat {
   /** Open pull requests whose state GitHub is being asked for behind a status read, and when each was last
    *  answered: the Details panel never waits for GitHub, and asks it at most every `PR_STATE_RECHECK_MS`. */
   private readonly prStateReads = new Map<string, { reading: boolean; at: number }>();
+  /** The commit whose checks each task's pull request was first seen waiting on, and when, keyed by storeKey.
+   *  In memory: a restart starts the half hour again, and a reading already saved as overdue stays so. */
+  private readonly pendingChecksSeen = new Map<string, { head: string; at: number }>();
   /** A close or merge made outside Meridian that such a read found, shown by the reads after it. */
   private readonly prObserved = new Map<string, TaskPullRequest>();
   /** Streams opened with `planSteps=1`: the only ones sent plan step events. */
@@ -4924,7 +4940,8 @@ export class ProjectChat {
     const read = seen.checks && seen.checks.state !== "unreadable"
       ? { state: seen.checks.state, headSha: seen.checks.headSha, failed: seen.checks.failed.slice(0, 100), ...(fixable.length ? { fixable } : {}), ...(succeeded ? { succeeded } : {}) }
       : row.pr.checks;
-    const checks = read && (!head || head === read.headSha) ? read : undefined;
+    const current = read && (!head || head === read.headSha) ? read : undefined;
+    const checks = current && this.pendingChecksOverdue(key, current, row.pr.checks) ? { ...current, overdue: true as const } : current;
     // Checks that pass on the pull request's head end whatever was said about failed ones: the record of
     // what was handed to the task goes with them, so the advice and the count start again from nothing.
     const passedNow = checks?.state === "passed" && Boolean(row.pr.checksSent || row.pr.checksOnBase);
@@ -4949,6 +4966,43 @@ export class ProjectChat {
       this.emitTaskSettled(row.project, row.session);
     }
     return true;
+  }
+
+  /** Whether checks that are still running have been so for `PENDING_CHECKS_OVERDUE_MS` on the same commit,
+   *  counted from the first reading that showed them unfinished. Once said of a commit it stays said while
+   *  its checks are unfinished. Any other reading ends the count. */
+  private pendingChecksOverdue(key: string, checks: NonNullable<TaskPullRequest["checks"]>, before: TaskPullRequest["checks"]): boolean {
+    if (checks.state !== "pending") {
+      this.pendingChecksSeen.delete(key);
+      return false;
+    }
+    const seen = this.pendingChecksSeen.get(key);
+    const now = Date.now();
+    if (seen?.head !== checks.headSha) this.pendingChecksSeen.set(key, { head: checks.headSha, at: now });
+    if (before?.state === "pending" && before.overdue && before.headSha === checks.headSha) return true;
+    return seen?.head === checks.headSha && now - seen.at >= (this.deps.pendingChecksOverdueMs ?? PENDING_CHECKS_OVERDUE_MS);
+  }
+
+  /**
+   * Has GitHub asked again, behind a read of the task list, about a pull request whose saved checks are
+   * unfinished: at most once every `PENDING_CHECKS_RECHECK_MS` per task, and only while some page is asking
+   * for the list. The Details panel's own read shares the mark, so an open task is not asked about twice.
+   * Not for a merge that is waiting for these checks, by a person's press or by automation: that wait reads
+   * them itself every minute, acts on the answer and gives up by itself. Nor while a turn, a merge or a close
+   * is under way.
+   */
+  private rereadPendingChecks(key: string, projectKey: string): void {
+    const row = this.loadStore().get(key);
+    if (this.disposed || !this.isTask(key, row, projectKey) || row.landed || row.pr?.state !== "open" || row.pr.checks?.state !== "pending") return;
+    if (this.projects.get(key)?.turn || this.merging.has(key) || this.closing.has(key)) return;
+    if (row.mergeWhenChecksPass || this.automationActivity.get(key)?.state === "waiting_checks") return;
+    const last = this.prStateReads.get(key);
+    const every = row.pr.checks.overdue ? OVERDUE_CHECKS_RECHECK_MS : this.deps.pendingChecksRecheckMs ?? PENDING_CHECKS_RECHECK_MS;
+    if (last?.reading || Date.now() - (last?.at ?? 0) < every) return;
+    const read = { reading: true, at: 0 };
+    this.prStateReads.set(key, read);
+    void this.readPullRequestState(key, row, read).catch(() => null)
+      .finally(() => { read.reading = false; read.at = Date.now(); });
   }
 
   /** Tells every open chat that asked about a phase of a model change on a local server. */
@@ -5683,6 +5737,8 @@ export class ProjectChat {
       if (this.isTask(key, current, projectKey)) tasks.push(this.summary(key, current, row.session!, fallback));
     }
     for (const task of tasks) Object.assign(task, this.taskAutomation(store.get(storeKey(projectKey, task.id)), settings));
+    // Checks that were unfinished at the last reading are asked about again, behind this read.
+    for (const task of tasks) if (task.pr?.state === "open" && task.pr.checks?.state === "pending") this.rereadPendingChecks(storeKey(projectKey, task.id), projectKey);
     if (counted) this.trySave(projectKey);
     // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
     // exact HEAD and dirty/conflict state together, including commits made outside a turn.

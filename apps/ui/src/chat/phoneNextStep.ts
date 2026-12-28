@@ -42,7 +42,7 @@ interface StepWords {
 
 /** What the bar above the message box shows. `null` is no bar. */
 export type PhoneNextStep =
-  /** Something is running; nothing to press. */
+  /** Nothing to press: something is running (`active`), or the task only waits for its pull request's checks. */
   | (StepWords & { readonly kind: "quiet" })
   /** One tap: the button presses the recommended button in Details. */
   | (StepWords & { readonly kind: "action"; readonly label: string; readonly disabled: boolean; readonly reason?: string | undefined; readonly section: DetailsSection | null })
@@ -112,6 +112,8 @@ export function phoneNextStep({ row, details = null }: {
   if (row.plan && row.plan.state !== "completed" && /^(Plan |Start plan)/.test(status.label)) {
     return { kind: "chat", ...said, label: "Show plan", target: "plan" };
   }
+  // Waiting only for the pull request's checks: nothing to press, here or in Details. The words stay amber.
+  if (status.waitsOn === "checks") return { kind: "quiet", ...said };
   if (status.kind === "idle" || status.kind === "replied") return null;
   const recommendation = details?.recommendation ?? null;
   if (recommendation && details) {
@@ -120,7 +122,7 @@ export function phoneNextStep({ row, details = null }: {
     // A failed review comes with a choice (run it again, or with another reviewer): that is made in Details.
     const oneTap = ONE_TAP.has(action) && !blocked && details.button.present && row.latestReview?.status !== "failed";
     if (oneTap) return { kind: "action", ...said, label, disabled: details.button.disabled, reason: details.button.reason, section };
-    // Waiting for checks has no button of its own: Details shows them and what they are of.
+    // Checks that are overdue have no button of their own: Details shows them and what they are of.
     return { kind: "details", ...said, label: action === "decide" ? "Decide" : action === "wait_for_checks" || (ONE_TAP.has(action) && !blocked) ? "Open Details" : label, section };
   }
   return { kind: "details", ...said, label: "Open Details", section: details?.section ?? rowStepSection(row) };
