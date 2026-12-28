@@ -13,7 +13,7 @@ import { bindTerminalInput } from "./terminalConnection";
 import { MAX_OPEN_WRITES, WRITE_ANSWER_WAIT_MS } from "../ptyWriteQueue";
 
 /** A terminal's input path with a transport whose answers the test gives one by one, as a slow link does. */
-function setup(opts: { readOnly?: () => boolean } = {}) {
+function setup(opts: { readOnly?: () => boolean; demoteOnConflict?: () => boolean } = {}) {
   let onData: (data: string) => void = () => {};
   const term = {
     modes: { bracketedPasteMode: true },
@@ -32,7 +32,7 @@ function setup(opts: { readOnly?: () => boolean } = {}) {
     id: "t1", term, cleanups, confirmPaste: async () => true,
     host: { addEventListener: () => {}, removeEventListener: () => {} },
     reportColorScheme: () => {}, reportColorSchemeRef: ref(null), sendHeldRepliesRef: ref(null), heldRepliesRef: ref({ hold: () => {}, take: () => [], clear: () => {} }),
-    ownershipRef: ref({ role: "owner" }), demoteOnConflict: () => false, isReadOnly: opts.readOnly ?? (() => false), isObservingOnly: () => false,
+    ownershipRef: ref({ role: "owner" }), demoteOnConflict: opts.demoteOnConflict ?? (() => false), isReadOnly: opts.readOnly ?? (() => false), isObservingOnly: () => false,
     setSearchOpen: () => {}, markBackendDead,
   } as unknown as Parameters<typeof bindTerminalInput>[0]);
   return {
@@ -103,6 +103,16 @@ describe("the order of a terminal's writes", () => {
     tile.sent()[1]!.answer();
     await turn();
     expect(tile.sent().at(-1)!.args.data).toBe("h");
+  });
+
+  it("sends nothing that was waiting when a write is refused because the terminal was taken over", async () => {
+    let readOnly = false;
+    const tile = setup({ readOnly: () => readOnly, demoteOnConflict: () => { readOnly = true; return true; } });
+    for (const key of "abcdefgh") tile.type(key);
+    tile.sent()[0]!.fail(new Error("owner_conflict"));
+    await turn();
+    expect(tile.sent()).toHaveLength(MAX_OPEN_WRITES);
+    expect(tile.markBackendDead).not.toHaveBeenCalled();
   });
 
   it("stops waiting for a write that gets no answer", async () => {

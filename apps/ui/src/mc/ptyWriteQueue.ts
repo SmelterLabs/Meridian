@@ -77,8 +77,13 @@ export function createPtyWriteQueue(options: {
     options.send(data, order).then(
       () => settle(seq),
       (error: unknown) => {
-        settle(seq);
-        options.onError(error);
+        // Reported first: a refusal because another viewer took the terminal makes this tile read-only,
+        // and the text still waiting must then be dropped, not sent.
+        try {
+          options.onError(error);
+        } finally {
+          settle(seq);
+        }
       },
     );
   };
