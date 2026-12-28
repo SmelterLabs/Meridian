@@ -550,11 +550,15 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const canShip = canAct && !offBranch;
   const shipTitle = offBranch ? OFF_BRANCH_DISABLED : undefined;
   const mergeBlocked = planIncomplete || planInProgress || commitFailure || offBranch || mergeRefused;
-  // What has become of the checks automation stopped for, when they are no longer failing: the stop keeps
-  // its reason and stays a stop until the person resumes it, and this says the reason is in the past.
+  // A passed rollup can include skipped checks. Only the Bridge can confirm each named success.
+  const cause = task?.automationPaused?.cause;
+  const recovers = cause?.kind === "checks_failed" && cause.pr === pr?.number;
   const stoppedForChecks = isChecksFailedReason(task ? automationStopReason(task) : null) && statusCurrent && pr?.state === "open"
     && pr.checks && (!taskStatusData?.headSha || pr.checks.headSha === taskStatusData.headSha) ? pr.checks.state : null;
-  const automationSince = stoppedForChecks === "passed" ? "Those checks have passed since. Resume automation to let it go on, or merge it yourself."
+  const automationSince = recovers && (stoppedForChecks === "pending" || stoppedForChecks === "passed")
+    ? (stoppedForChecks === "pending" ? "Checks are running again. " : "") +
+      "Automation resumes once Meridian confirms that each failed check has passed."
+    : stoppedForChecks === "passed" ? "Those checks have passed since. Resume automation to let it go on, or merge it yourself."
     : stoppedForChecks === "pending" ? "Those checks are running again. Resume automation to let it go on when they pass."
     : null;
   const recommendsMerge = !mergeBlocked && !advisory && recommendation?.action === "ship_merge" && !recommendation.blocked;

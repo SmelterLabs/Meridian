@@ -4396,8 +4396,14 @@ export class ProjectChat {
     const head = seen.headSha ?? row.pr.headSha;
     // A mark for another commit than the known head says nothing about the pull request as it is.
     const mergeableHead = seen.mergeableHead && (!head || head === seen.mergeableHead) ? seen.mergeableHead : undefined;
+    // Skipped and successful reruns can both look passed. Track only the bounded names from the stop,
+    // in their original order, so a real success wakes recovery even on the same head. It reads afresh.
+    const cause = row.automationPaused?.cause;
+    const passed = seen.checks?.state === "passed" ? seen.checks.succeeded : undefined;
+    const succeeded = cause?.kind === "checks_failed" && cause.pr === row.pr.number && passed
+      ? cause.failed.filter((name) => passed.includes(name)) : undefined;
     const read = seen.checks && seen.checks.state !== "unreadable"
-      ? { state: seen.checks.state, headSha: seen.checks.headSha, failed: seen.checks.failed.slice(0, 100) }
+      ? { state: seen.checks.state, headSha: seen.checks.headSha, failed: seen.checks.failed.slice(0, 100), ...(succeeded ? { succeeded } : {}) }
       : row.pr.checks;
     const checks = read && (!head || head === read.headSha) ? read : undefined;
     if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head &&

@@ -581,6 +581,9 @@ export class ProjectChatStore {
                     limitedString(checks.headSha, 128) && (!row.pr.headSha || row.pr.headSha === checks.headSha) &&
                     Array.isArray(checks.failed) && checks.failed.length <= 100 && checks.failed.every((name) => limitedString(name, 200))) {
                   row.pr.checks = { state: checks.state, headSha: checks.headSha, failed: [...checks.failed] as string[] };
+                  if (Array.isArray(checks.succeeded) && checks.succeeded.length <= 100 && checks.succeeded.every((name) => limitedString(name, 200))) {
+                    row.pr.checks.succeeded = [...checks.succeeded] as string[];
+                  }
                 }
                 if (limitedString(pr.mergedAt, 64)) row.pr.mergedAt = pr.mergedAt;
                 if (limitedString(pr.mergeCommitSha, 128)) row.pr.mergeCommitSha = pr.mergeCommitSha;

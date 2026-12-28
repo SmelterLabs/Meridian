@@ -575,14 +575,15 @@ describe("a stop whose cause is over, end to end", () => {
       expect((await second.row(id)).automationPaused).toEqual(pause);
       // The rerun skips the check: nothing passed, so nothing is lifted.
       tests = "SKIPPED";
-      second.feature.automation.notify("alpha", id);
+      await second.chat.projectStatus(second.project, id);
       await second.settle(id);
+      expect(second.saved(id).pr).toMatchObject({ checks: { state: "passed", succeeded: [] } });
       expect((await second.row(id)).automationPaused).toEqual(pause);
       expect(second.github.seen.merges).toEqual([]);
       // It runs and passes, on the same commit, and the pull request is read again.
       tests = "SUCCESS";
-      second.chat.pullRequestReadAgain("alpha", id);
-      second.chat.pullRequestReadAgain("alpha", id);
+      // Both status reads say "passed". The named success alone must wake recovery without a sweep.
+      await second.chat.projectStatus(second.project, id);
       const landed = await second.merged(id);
       expect(landed.pr).toMatchObject({ state: "merged", number: 101 });
       expect(landed.automationPaused).toBeUndefined();

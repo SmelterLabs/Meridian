@@ -451,7 +451,7 @@ export interface TaskPullRequest {
   mergeError?: string;
   /** What GitHub's checks said of the open pull request's head at the last status read that could read
    *  them. Cleared by a push, which makes a new head. Absent is unknown, never "passed". */
-  checks?: { state: "none" | "passed" | "pending" | "failed"; headSha: string; failed: string[] };
+  checks?: { state: "none" | "passed" | "pending" | "failed"; headSha: string; failed: string[]; succeeded?: string[] };
   /** When the pull request merged: GitHub's own merge time when it gave one, else when the merge was first
    *  seen. Written once, when the row first records the merge, and never changed after. */
   mergedAt?: string;

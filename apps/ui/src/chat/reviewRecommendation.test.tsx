@@ -1467,6 +1467,18 @@ describe("an approved task whose pull request checks failed", () => {
     expect(byTestId(container, "pr-merge-btn").getAttribute("class")).toBe("project-chat-pill-btn");
   });
 
+  it("explains automatic recovery while checks rerun without treating a passed rollup as proof", async () => {
+    const pending: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
+    const task = stoppedTask(pending);
+    task.automationPaused = { ...task.automationPaused!, cause: { kind: "checks_failed", pr: 18, head: HEAD, failed: ["semgrep", "unit tests"] } };
+    const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: pending }), snapshot: approved() });
+    const message = "Automation resumes once Meridian confirms that each failed check has passed.";
+    expect(byTestId(container, "task-automation-since").textContent).toBe("Checks are running again. " + message);
+    const passed: ProjectChatPullRequest = { ...open, checks: { state: "passed", headSha: HEAD, failed: [] } };
+    await rail.show({ task: { ...task, pr: passed }, status: makeStatus({ headSha: HEAD, pr: passed }) });
+    expect(byTestId(container, "task-automation-since").textContent).toBe(message);
+  });
+
   it("recommends the merge again once the checks pass, and says the stop's reason is in the past", async () => {
     const passed: ProjectChatPullRequest = { ...open, checks: { state: "passed", headSha: HEAD, failed: [] } };
     const rail = await mountRail({ task: stoppedTask(failed), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved() });
