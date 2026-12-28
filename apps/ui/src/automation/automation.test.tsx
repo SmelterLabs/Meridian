@@ -117,6 +117,61 @@ describe("what a task's automation says in one line", () => {
     expect(automationRecoveryText({ automation: resolved(), automationPaused: stop }, 7)).toBe("Automation is off. Turn on an automatic action to check again.");
   });
 
+  it("names the recommended step when its setting is off and something else is on", () => {
+    const sendOnly = resolved({ autoSendFindings: "blockers_and_warnings" });
+    const step = (action: string, label: string, more: object = {}) => ({ action, label, ...more }) as never;
+    // The agreed example: only sending is automatic, and the task waits for a review nobody started.
+    expect(automationLine({ automation: sendOnly, next: step("run_review", "Run Review") }))
+      .toEqual({ tone: "manual", text: "Review is manual: press Run Review", also: "Automatic: send findings back" });
+    // The button's own name on screen, whichever review it is.
+    expect(automationLine({ automation: sendOnly, next: step("re_review", "Review fixes") }).text).toBe("Review is manual: press Review fixes");
+    // The other steps, each by its setting and its button.
+    const reviewOnly = resolved({ autoReview: "on" });
+    expect(automationLine({ automation: reviewOnly, next: step("send_findings", "Send findings to task") }))
+      .toEqual({ tone: "manual", text: "Sending findings is manual: press Send findings to task", also: "Automatic: review" });
+    expect(automationLine({ automation: reviewOnly, next: step("send_findings", "Send findings again") }).text).toBe("Sending findings is manual: press Send findings again");
+    expect(automationLine({ automation: reviewOnly, next: step("resolve_conflicts", "Resolve conflicts") }).text).toBe("Resolving conflicts is manual: press Resolve conflicts");
+    expect(automationLine({ automation: reviewOnly, next: step("ship_merge", "Merge PR") }).text).toBe("Merge is manual: press Merge PR");
+    expect(automationLine({ automation: reviewOnly, next: step("ship_merge", "Ship & Merge") }))
+      .toEqual({ tone: "manual", text: "Merge is manual: press Ship & Merge", also: "Automatic: review" });
+  });
+
+  it("never calls a step manual when its setting is on, or when another line already explains the task", () => {
+    const sendOnly = resolved({ autoSendFindings: "blockers" });
+    const review = { action: "run_review", label: "Run Review" } as never;
+    const automatic = { tone: "on", text: "Automatic: review, send findings back, resolve conflicts, merge" };
+    // Fully automatic: whatever is recommended, the line is what is on.
+    for (const [action, label] of [["run_review", "Run Review"], ["re_review", "Re-review"], ["send_findings", "Send findings to task"], ["resolve_conflicts", "Resolve conflicts"], ["ship_merge", "Merge PR"]]) {
+      expect(automationLine({ automation: ALL, next: { action, label } as never })).toEqual(automatic);
+    }
+    // Sending is on in either form: "Blockers only" has reasons of its own not to send, and they are not this line's to guess.
+    expect(automationLine({ automation: sendOnly, next: { action: "send_findings", label: "Send findings to task" } as never }))
+      .toEqual({ tone: "on", text: "Automatic: send findings back" });
+    // Automation off says only that: every step is the person's, and naming one would single it out.
+    expect(automationLine({ automation: resolved(), next: review })).toEqual({ tone: "off", text: "Automation off" });
+    // Paused and stopped lines explain themselves.
+    expect(automationLine({ automation: sendOnly, next: review, automationPaused: { reason: "Paused by you.", at: "t" } }).text).toBe("Paused: paused by you");
+    expect(automationLine({ automation: sendOnly, next: review, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" } }).text).toBe("Stopped: The review failed twice.");
+    // What automation is doing, or waiting for, comes first.
+    expect(automationLine({ automation: sendOnly, next: review, automationStatus: { state: "sending" } }).text).toBe("Sending findings back");
+    expect(automationLine({ automation: sendOnly, next: review, automationStatus: { state: "held", detail: "UI files changed" } }).tone).toBe("held");
+    // A merge the person asked for is waiting for checks: nothing is theirs to press.
+    expect(automationLine({ automation: sendOnly, next: { action: "ship_merge", label: "Merge PR" } as never, mergeWhenChecksPass: { since: "t" } }))
+      .toEqual({ tone: "waiting", text: "Waiting for checks", reason: "its checks are still running" });
+    // Steps no setting takes, and a step that cannot be taken yet, are said by their own card.
+    for (const action of ["decide", "check_work", "inspect_checks", "send_failed_checks", "wait_for_checks"]) {
+      expect(automationLine({ automation: sendOnly, next: { action, label: "x" } as never }).tone).toBe("on");
+    }
+    expect(automationLine({ automation: sendOnly, next: { action: "run_review", label: "Add a reviewer model", blocked: true } as never }).tone).toBe("on");
+    // An unreviewed Fast-lane task may be shipped by a person, but automatic review reviews it first.
+    const reviewOnly = resolved({ autoReview: "on" });
+    expect(automationLine({ automation: reviewOnly, next: { action: "ship_merge", label: "Ship & Merge", unreviewed: true } as never }))
+      .toEqual({ tone: "on", text: "Automatic: review" });
+    expect(automationLine({ automation: sendOnly, next: { action: "ship_merge", label: "Ship & Merge", unreviewed: true } as never }).text).toBe("Merge is manual: press Ship & Merge");
+    // No recommendation (the task is working, reviewing or merging): what is on, as before.
+    expect(automationLine({ automation: sendOnly, next: null })).toEqual({ tone: "on", text: "Automatic: send findings back" });
+  });
+
   it("shows nothing for a row whose settings are missing or cannot be read", () => {
     expect(readResolvedAutomation(undefined)).toBeNull();
     expect(readResolvedAutomation({ values: { ...AUTOMATION_DEFAULTS, autoMerge: "yes" }, sources: {} })).toBeNull();
@@ -314,6 +369,20 @@ describe("a task's automation line in Details", () => {
     await press("task-automation-resume");
     expect(line()).toBe("Stopped: The review failed twice.");
     expect(findOne(doc.body, (node) => node.getAttribute("role") === "alert").textContent).toBe("This task is closing.");
+  });
+
+  it("says which step is the person's, with what is automatic under it, and still offers Pause", async () => {
+    const sendOnly = resolved({ autoSendFindings: "blockers_and_warnings" });
+    await render({ automation: sendOnly, next: { action: "run_review", label: "Run Review" } });
+    expect(line()).toBe("Review is manual: press Run Review");
+    expect(byTestId("task-automation").getAttribute("data-tone")).toBe("manual");
+    expect(byTestId("task-automation-also").textContent).toBe("Automatic: send findings back");
+    expect(byTestId("task-automation-line").getAttribute("title")).toBe("Review is manual: press Run Review. Automatic: send findings back.");
+    expect(maybe("task-automation-pause")).toBeDefined();
+    // The step's setting on: only what is automatic, on one line.
+    await render({ automation: resolved({ autoReview: "on", autoSendFindings: "blockers_and_warnings" }), next: { action: "run_review", label: "Run Review" } });
+    expect(line()).toBe("Automatic: review, send findings back");
+    expect(maybe("task-automation-also")).toBeUndefined();
   });
 
   it("says what it is waiting for, and is not drawn for a row with no settings", async () => {

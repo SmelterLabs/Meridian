@@ -123,6 +123,8 @@ const TASK_AUTO_CHECKS = "task-loyalty-tiers";
 const TASK_AUTO_PAUSED = "task-size-guide";
 const TASK_AUTO_STOPPED = "task-delivery-slots";
 const TASK_AUTO_HELD = "task-wishlist-badge";
+// Only sending findings back is automatic, and nobody has started a review: the step is the person's.
+const TASK_AUTO_MANUAL_REVIEW = "task-recently-viewed";
 
 // Tasks for the phone's next-step bar: one per state the bar has words and a button for.
 const TASK_STEP_UNREVIEWED = "task-search-suggestions";
@@ -489,6 +491,12 @@ const SESSIONS = [
     commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(28), autoBase: AUTOMATION_ALL, latestReview: AUTO_APPROVED_SUMMARY,
     automationStatus: { state: "held", detail: "UI files changed" },
   }),
+  session(TASK_AUTO_MANUAL_REVIEW, "Recently viewed products", {
+    commits: 2, lastCommitModel: MODELS[0].id, lastTurnAt: ago(6), autoBase: { autoSendFindings: "blockers_and_warnings" },
+    // An open pull request at a commit nobody reviewed, with GitHub's checks still running on it.
+    pr: { number: 234, url: "https://example.com/orchard/pull/234", state: "open", base: "main",
+      checks: { state: "pending", headSha: REVIEW_RUN.commitSha, failed: [] } },
+  }),
   session(TASK_STEP_UNREVIEWED, "Search suggestions", { commits: 2, lastCommitModel: MODELS[0].id, lastTurnAt: ago(5) }),
   session(TASK_STEP_FINDINGS, "Promo banner", { commits: 2, lastCommitModel: MODELS[0].id, latestReview: STEP_FINDINGS_SUMMARY, lastTurnAt: ago(11) }),
   session(TASK_STEP_UNWORKED, "Gift card balance", {
@@ -723,7 +731,7 @@ function taskStatus(id) {
 /** Unreviewed tasks whose review read agrees with their status read about the commit they are on. */
 const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TASK_CONFLICT_CHECK, TASK_REVIEW_MOVED_ON, TASK_REVIEW_LOOSE,
   TASK_RUNNING_TESTS, TASK_WAITING_TESTS,
-  TASK_AUTO_REVIEWING, TASK_AUTO_CHECKS, TASK_AUTO_PAUSED, TASK_AUTO_STOPPED, TASK_AUTO_HELD, ...STEP_TASKS];
+  TASK_AUTO_REVIEWING, TASK_AUTO_CHECKS, TASK_AUTO_PAUSED, TASK_AUTO_STOPPED, TASK_AUTO_HELD, TASK_AUTO_MANUAL_REVIEW, ...STEP_TASKS];
 
 /** The task list as the Bridge sends it: each task with its resolved automation and its pause. */
 function listedSessions() {
@@ -1775,6 +1783,28 @@ async function choose(page, testId, value, within = "") {
     select.dispatchEvent(new Event("change", { bubbles: true }));
   })()`);
 }
+
+/** What is wrong, if anything, at the top of Details for a task that waits for a review nobody started
+ *  while its pull request's checks run: the words, and that none of them is cut short or off the screen. */
+const MANUAL_REVIEW_FAULT = `(() => {
+  const card = document.querySelector("[data-testid='task-automation']");
+  const line = card?.querySelector("[data-testid='task-automation-line']");
+  const also = card?.querySelector("[data-testid='task-automation-also']");
+  const badges = [...document.querySelectorAll(".project-chat-pr-review-row > *")];
+  const words = badges.map((el) => el.textContent.trim());
+  if (card?.getAttribute("data-tone") !== "manual" || line?.textContent.trim() !== "Review is manual: press Run Review") return "the automation line reads '" + (line?.textContent ?? "") + "'";
+  if (also?.textContent !== "Automatic: send findings back") return "under the line it reads '" + (also?.textContent ?? "") + "'";
+  if (words.join(" | ") !== "Checks running | Not reviewed | Standard lane") return "the badges read '" + words.join(" | ") + "'";
+  const step = document.querySelector("[data-testid='next-action-recommendation']")?.textContent ?? "";
+  if (!step.startsWith("Recommended: Run Review.")) return "the recommendation reads '" + step + "'";
+  for (const el of [line, also, ...badges, ...card.querySelectorAll("button")]) {
+    const box = el.getBoundingClientRect();
+    if (!box.width || box.left < 0 || box.right > innerWidth + 1) return "'" + el.textContent.trim() + "' is off the screen";
+    if (el.scrollWidth > el.clientWidth + 1) return "'" + el.textContent.trim() + "' is cut short";
+  }
+  if (document.documentElement.scrollWidth > innerWidth) return "the page scrolls sideways";
+  return "";
+})()`;
 
 /** What a task's automation shows: its line and buttons in Details, and its row in the sidebar. */
 async function automationSeen(page, title) {
@@ -3312,6 +3342,74 @@ export const SHOTS = [
       if (step.conflict) throw new Error("The Pull Request section speaks of a conflict.");
     },
   })),
+  {
+    // An unreviewed pull request whose checks are running, with only "send findings back" automatic: the
+    // badges say Not reviewed beside Checks running, and the automation line says the review is the person's.
+    file: "34b-automation-manual-review.png",
+    async prepare(page) {
+      resetAutomation();
+      await openTask(page, "Recently viewed products");
+      await page.waitFor("[data-testid='task-automation-also']");
+      await page.waitFor("[data-testid='pr-not-reviewed-pill']");
+      await page.settle();
+      const fault = await page.evaluate(MANUAL_REVIEW_FAULT);
+      if (fault) throw new Error(`A task waiting for a review nobody started: ${fault}.`);
+      const seen = await automationSeen(page, "Recently viewed products");
+      if (seen.buttons !== "Pause, Change") throw new Error(`The line offers "${seen.buttons}".`);
+      // The row is where it was, in the words it had.
+      if (seen.row !== "PR #234 · not reviewed") throw new Error(`The task's row reads "${seen.row}".`);
+      // And it is still one of the tasks that need the person: the Needs you filter keeps it.
+      const listed = `Boolean([...document.querySelectorAll(".project-chat-session-title")].find((el) => el.textContent.trim() === "Recently viewed products"))`;
+      const pill = (name) => `[...document.querySelectorAll(".project-chat-filter-pill")].find((el) => el.textContent.includes("${name}")).click()`;
+      await page.evaluate(pill("Needs you"));
+      await page.settle();
+      const kept = await page.evaluate(listed);
+      await page.evaluate(pill("All"));
+      await page.settle();
+      if (!kept) throw new Error("The task is not in Needs you.");
+      await page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
+        .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Recently viewed products")?.scrollIntoView({ block: "center" })`);
+    },
+  },
+  {
+    // The same task on a phone: the line, what is automatic under it and the three badges fit the screen.
+    file: "34c-phone-automation-manual-review.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetAutomation();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Recently viewed products");
+      await tapPhoneTab(page, "Details");
+      await page.waitFor("[data-testid='task-automation-also']");
+      await page.waitFor("[data-testid='pr-not-reviewed-pill']");
+      await page.settle();
+      const fault = await page.evaluate(MANUAL_REVIEW_FAULT);
+      if (fault) throw new Error(`A task waiting for a review nobody started, on a phone: ${fault}.`);
+      // Details opens at the recommended button, further down: the picture is of the top, where the line is.
+      await page.evaluate(`document.querySelector("[data-testid='task-automation']").scrollIntoView({ block: "start" })`);
+      await page.settle();
+    },
+  },
+  {
+    // And further down on the phone, the Pull Request section's badges, none cut short.
+    file: "34d-phone-automation-not-reviewed.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetAutomation();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Recently viewed products");
+      await tapPhoneTab(page, "Details");
+      await page.waitFor("[data-testid='task-automation-also']");
+      await page.waitFor("[data-testid='pr-not-reviewed-pill']");
+      await page.settle();
+      const fault = await page.evaluate(MANUAL_REVIEW_FAULT);
+      if (fault) throw new Error(`A task waiting for a review nobody started, on a phone: ${fault}.`);
+      await page.evaluate(`document.querySelector("[data-testid='right-rail-section-pr']").scrollIntoView({ block: "center" })`);
+      await page.settle();
+    },
+  },
   {
     // Automation off, then changed for this task only: turned on, paused and resumed, and put back.
     file: "35-automation-task-menu.png",

@@ -10,6 +10,7 @@ import * as reviewTransport from "../transport/review";
 import * as visualProofTransport from "../transport/visualProof";
 import * as chatClient from "./chatClient";
 import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer } from "./DetailsRail";
+import { sidebarState } from "./needsYou";
 import { phoneNextStep, type DetailsStepFacts } from "./phoneNextStep";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
 import { compareRoundFindings, summaryFromSnapshot } from "./TaskReviewPanel";
@@ -1971,5 +1972,74 @@ describe("the Pull Request section and the pull request's checks", () => {
     expect(checks.label).toBe("PR #18 · checks failed");
     expect(checks.detail).toContain(`Checks failed on commit ${SHORT}: security mistakes (semgrep).`);
     for (const status of [again, rule, checks]) expect(status.label).not.toMatch(/merge failed|GraphQL/);
+  });
+});
+
+describe("a task that waits for a review nobody started", () => {
+  const url = "https://example.test/o/r/pull/18";
+  const running: ProjectChatPullRequest = { number: 18, url, state: "open", base: "main", checks: { state: "pending", headSha: HEAD, failed: [] } };
+  const automation = (values: Record<string, string> = {}) => {
+    const all = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on", ...values };
+    return { values: all, sources: Object.fromEntries(Object.keys(all).map((key) => [key, "project"])) };
+  };
+  const SEND_ONLY = automation({ autoSendFindings: "blockers_and_warnings" });
+  const optional = (id: string) => findAll(container, (n) => n.getAttribute("data-testid") === id)[0];
+  const badges = () => (byTestId(container, "pr-checks-pill").parentNode as TestNode).children.map((n) => n.textContent);
+  const unreviewed = (overrides: Partial<chatClient.ChatSessionSummary> = {}) => makeTask({ pr: running, automation: SEND_ONLY, ...overrides } as never);
+  const show = (task: chatClient.ChatSessionSummary, pr: ProjectChatPullRequest | null = running) =>
+    mountRail({ task, status: makeStatus({ headSha: HEAD, pr }) });
+
+  it("says Not reviewed beside Checks running, and that the review is the person's to start", async () => {
+    const task = unreviewed();
+    await show(task);
+    // 1. The badge row: the checks, and that nobody has reviewed the work.
+    expect(badges().slice(0, 2)).toEqual(["Checks running", "Not reviewed"]);
+    expect(byTestId(container, "pr-not-reviewed-pill").getAttribute("data-state")).toBe("unreviewed");
+    // 2. The automation line names the step and its button, and what is automatic.
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Review is manual: press Run Review");
+    expect(byTestId(container, "task-automation").getAttribute("data-tone")).toBe("manual");
+    expect(byTestId(container, "task-automation-also").textContent).toBe("Automatic: send findings back");
+    // The step named is the one the shared rule recommends, and the button it names is on screen.
+    expect(lines().map((n) => n.textContent)).toEqual(["Recommended: Run Review. This task has changes that have never been reviewed."]);
+    expect(recommended().map((n) => n.textContent)).toEqual(["Run Review"]);
+    // 3. The row is where it was, in the words it had.
+    expect(sidebarState(task)).toBe("Needs you");
+    expect(chatClient.taskStatus(task)).toMatchObject({ kind: "pr", label: "PR #18 · not reviewed" });
+  });
+
+  it("does not call the review manual when it is automatic, and still says Not reviewed", async () => {
+    await show(unreviewed({ automation: automation({ autoReview: "on", autoSendFindings: "blockers_and_warnings" }) } as never));
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Automatic: review, send findings back");
+    expect(optional("task-automation-also")).toBeUndefined();
+    expect(badges().slice(0, 2)).toEqual(["Checks running", "Not reviewed"]);
+  });
+
+  it("reads Automation off with every setting off, with the badge", async () => {
+    await show(unreviewed({ automation: automation() } as never));
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Automation off");
+    expect(optional("task-automation-also")).toBeUndefined();
+    expect(badges().slice(0, 2)).toEqual(["Checks running", "Not reviewed"]);
+  });
+
+  it("claims nothing while the task is working, or while automation is paused", async () => {
+    await show(unreviewed({ running: true }));
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Automatic: send findings back");
+    expect(optional("task-automation-also")).toBeUndefined();
+    await act(async () => root?.unmount());
+    root = null;
+    await show(unreviewed({ automationPaused: { reason: "Paused by you.", at: "2026-12-08T10:06:00Z" } } as never));
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Paused: paused by you");
+    expect(optional("task-automation-also")).toBeUndefined();
+  });
+
+  it("says Not reviewed without a pull request too, and not once a review exists", async () => {
+    await show(unreviewed({ pr: null }), null);
+    expect(byTestId(container, "pr-not-reviewed-pill").textContent).toBe("Not reviewed");
+    await act(async () => root?.unmount());
+    root = null;
+    const reviewed = makeTask({ pr: running, automation: SEND_ONLY, latestReview: summaryOf({ headSha: HEAD }) } as never);
+    await mountRail({ task: reviewed, status: makeStatus({ headSha: HEAD, pr: running }), snapshot: makeSnapshot(makeRun()) });
+    expect(optional("pr-not-reviewed-pill")).toBeUndefined();
+    expect(byTestId(container, "pr-review-pill").textContent).toContain("Approved");
   });
 });

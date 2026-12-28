@@ -44,6 +44,7 @@
 .task-automation[data-tone="on"] .task-automation-line,
 .task-automation[data-tone="busy"] .task-automation-line,
 .task-automation[data-tone="waiting"] .task-automation-line { color: var(--indigo); }
+.task-automation[data-tone="manual"] .task-automation-line,
 .task-automation[data-tone="paused"] .task-automation-line,
 .task-automation[data-tone="held"] .task-automation-line { color: var(--warn-text); }
 .task-automation[data-tone="stopped"] .task-automation-line { color: var(--err-text); }
