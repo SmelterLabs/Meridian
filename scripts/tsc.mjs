@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // The TypeScript compiler for typechecks and builds: `node ../../scripts/tsc.mjs <tsc arguments>`, run from a
 // package folder. It runs the native compiler (the `typescript` 7 package, installed at the workspace root
 // under the name `@typescript/native`), which reports the same errors about twenty times sooner. When that

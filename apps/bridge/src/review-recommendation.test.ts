@@ -3,8 +3,12 @@ import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   REVIEW_NEXT_ACTIONS,
   checksFailedReason,
+  failedChecksSentFor,
+  fixableFailedChecks,
   isChecksFailedReason,
   knownFailedChecks,
+  MAX_AUTOMATIC_CHECK_SENDS,
+  SEND_FAILED_CHECKS_LABEL,
   recommendNextAction,
   recommendationStateForTask,
   type RecommendationReviewState,
@@ -502,5 +506,76 @@ describe("a pull request whose checks failed", () => {
     expect(recommendNextAction(recommendationStateForTask({ ...input, pr: { ...open, checks: { state: "failed", headSha: "bbb2222", failed: ["semgrep"] } } }))?.action).toBe("ship_merge");
     expect(recommendNextAction(recommendationStateForTask({ ...input, pr: { ...open, checks: { state: "pending", headSha: "aaa1111", failed: [] } } }))?.action).toBe("ship_merge");
     expect(recommendNextAction(recommendationStateForTask({ ...input, pr: open }))?.action).toBe("ship_merge");
+  });
+});
+
+describe("failed checks a task can be asked to fix", () => {
+  const HEAD = "aaa1111";
+  const SAID = "Checks failed on pull request #7: semgrep, build.";
+  const fixable = (extra: Record<string, unknown> = {}) =>
+    ({ state: "open" as const, number: 7, failedChecks: ["semgrep", "build"], fixableChecks: ["semgrep"], ...extra });
+
+  it("are sent to the task, once per commit, and only where a merge would have been the advice", () => {
+    expect(recommendNextAction(state({ pr: fixable(), review: review(), behindCount: 0 }))).toEqual({
+      action: "send_failed_checks", source: "rule",
+      reason: `${SAID} Send them to the task: it fixes the cause, the checks run again on the new commit, and the fix is reviewed before it merges.`,
+    });
+    // Sent for this commit and still failing: the step is to look, and the reason says what was tried.
+    expect(recommendNextAction(state({ pr: fixable({ checksSentHere: true }), review: review() }))).toEqual({
+      action: "inspect_checks", source: "rule",
+      reason: `${SAID} They were sent to the task for this commit and it made no new commit. Open the pull request to see why, then tell the task what to do, or run them again on GitHub.`,
+    });
+    // Nothing that failed is a verdict on the code.
+    expect(recommendNextAction(state({ pr: fixable({ fixableChecks: [] }), review: review() }))?.action).toBe("inspect_checks");
+    expect(recommendNextAction(state({ pr: { state: "open", number: 7, failedChecks: ["build"] }, review: review() }))?.action).toBe("inspect_checks");
+    // Never ahead of a review, findings, a conflict, uncommitted work or something in flight.
+    expect(recommendNextAction(state({ pr: fixable() }))?.action).toBe("run_review");
+    expect(recommendNextAction(state({ pr: fixable(), review: review({ verdict: "changes_requested", blockerCount: 1 }) }))?.action).toBe("send_findings");
+    expect(recommendNextAction(state({ pr: fixable(), review: review({ stale: true }) }))?.action).toBe("re_review");
+    expect(recommendNextAction(state({ pr: fixable({ conflicted: true }), review: review() }))?.action).toBe("resolve_conflicts");
+    expect(recommendNextAction(state({ pr: fixable(), review: review(), hasUncommitted: true }))?.action).toBe("check_work");
+    expect(recommendNextAction(state({ pr: fixable(), review: review(), taskRunning: true }))).toBeNull();
+    expect(recommendNextAction(state({ pr: fixable(), review: review(), merging: true }))).toBeNull();
+    expect(REVIEW_NEXT_ACTIONS).toContain("send_failed_checks");
+    expect(SEND_FAILED_CHECKS_LABEL).toBe("Send failed checks to task");
+    expect(MAX_AUTOMATIC_CHECK_SENDS).toBe(3);
+  });
+
+  it("need the task's commit known and the same as the one the checks ran on", () => {
+    const pr = (checks: unknown, extra: Record<string, unknown> = {}) => ({ state: "open" as const, number: 7, checks, ...extra }) as Parameters<typeof fixableFailedChecks>[0];
+    const failed = { state: "failed", headSha: HEAD, failed: ["semgrep", "build"], fixable: ["semgrep"] };
+    expect(fixableFailedChecks(pr(failed), HEAD)).toEqual(["semgrep"]);
+    // A row in the list does not know the copy's commit: it can say the checks failed, never send for them.
+    expect(knownFailedChecks(pr(failed), undefined)).toEqual(["semgrep", "build"]);
+    expect(fixableFailedChecks(pr(failed), undefined)).toBeNull();
+    expect(fixableFailedChecks(pr(failed), null)).toBeNull();
+    expect(fixableFailedChecks(pr(failed), "bbb2222")).toBeNull();
+    // Running, none, passed, unread, a closed pull request, a Bridge that did not say which are fixable.
+    for (const state of ["pending", "none", "passed"]) expect(fixableFailedChecks(pr({ ...failed, state }), HEAD)).toBeNull();
+    expect(fixableFailedChecks(pr(undefined), HEAD)).toBeNull();
+    expect(fixableFailedChecks({ ...pr(failed), state: "closed" }, HEAD)).toBeNull();
+    expect(fixableFailedChecks(pr({ state: "failed", headSha: HEAD, failed: ["semgrep"] }), HEAD)).toBeNull();
+    expect(fixableFailedChecks(pr({ ...failed, fixable: [] }), HEAD)).toBeNull();
+    // Only names that are among the failed ones count.
+    expect(fixableFailedChecks(pr({ ...failed, fixable: ["something else", 7, "build"] }), HEAD)).toEqual(["build"]);
+
+    const sent = (headSha: string, delivered?: boolean) => ({ checksSent: [{ headSha, ...(delivered ? { delivered: true } : {}) }] });
+    expect(failedChecksSentFor(sent(HEAD, true), HEAD)).toBe(true);
+    // One still on its way, one for another commit, none, and an unknown commit are not "sent for this commit".
+    expect(failedChecksSentFor(sent(HEAD), HEAD)).toBe(false);
+    expect(failedChecksSentFor(sent("bbb2222", true), HEAD)).toBe(false);
+    expect(failedChecksSentFor({}, HEAD)).toBe(false);
+    expect(failedChecksSentFor(sent(HEAD, true), null)).toBe(false);
+
+    const input = { commits: 2, headSha: HEAD, review: { id: "r", commitSha: HEAD, model: "m", status: "completed", verdict: "approve", findingCount: 0, stale: false } as NonNullable<TaskRecommendationInput["review"]> };
+    const open = { state: "open" as const, number: 7 };
+    const built = (pr: object, headSha: string | null = HEAD) => recommendationStateForTask({ ...input, headSha, pr: { ...open, ...pr } as never });
+    expect(built({ checks: failed }).pr).toEqual({ state: "open", conflicted: false, number: 7, failedChecks: ["semgrep", "build"], fixableChecks: ["semgrep"] });
+    expect(built({ checks: failed, checksSent: [{ headSha: HEAD, at: "2026-12-01T10:00:00.000Z", failed: ["semgrep"], by: "person", delivered: true }] }).pr)
+      .toMatchObject({ fixableChecks: ["semgrep"], checksSentHere: true });
+    expect(recommendNextAction(built({ checks: failed }))?.action).toBe("send_failed_checks");
+    expect(recommendNextAction(built({ checks: failed }, null))?.action).toBe("inspect_checks");
+    expect(recommendNextAction(built({ checks: failed }, "bbb2222"))?.action).toBe("ship_merge");
+    expect(recommendNextAction(built({ checks: { ...failed, state: "passed", failed: [], fixable: [] } }))?.action).toBe("ship_merge");
   });
 });

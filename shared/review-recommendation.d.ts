@@ -14,7 +14,9 @@ export type ReviewNextAction =
   | "ship_merge"
   | "resolve_conflicts"
   /** The pull request's checks failed: look at them on the pull request. Only the rule recommends it. */
-  | "inspect_checks";
+  | "inspect_checks"
+  /** Checks ran to their end and failed the commit the task is on: hand them to the task. Only the rule recommends it. */
+  | "send_failed_checks";
 
 export declare const REVIEW_NEXT_ACTIONS: readonly ReviewNextAction[];
 export declare const MAX_RECOMMENDATION_REASON_LENGTH: number;
@@ -34,6 +36,19 @@ export declare function knownFailedChecks(
   pr: { state?: string | undefined; checks?: import("./contracts/project-chat.js").ProjectChatPullRequestChecks | null | undefined } | null | undefined,
   headSha?: string | null | undefined,
 ): string[] | null;
+/** The failed checks a task can be asked to fix, or `null`: the task's commit must be known and be the one
+ *  they ran on, and at least one must have run to its end and failed. */
+export declare function fixableFailedChecks(
+  pr: { state?: string | undefined; checks?: import("./contracts/project-chat.js").ProjectChatPullRequestChecks | null | undefined } | null | undefined,
+  headSha?: string | null | undefined,
+): string[] | null;
+/** Whether the failed checks of `headSha` were already handed to the task. */
+export declare function failedChecksSentFor(
+  pr: { checksSent?: readonly { headSha?: unknown; delivered?: unknown }[] | null | undefined } | null | undefined,
+  headSha?: string | null | undefined,
+): boolean;
+export declare const SEND_FAILED_CHECKS_LABEL: string;
+export declare const MAX_AUTOMATIC_CHECK_SENDS: number;
 /** Why the task stopped before it worked on the findings, as one sentence. */
 export declare function sendBackStoppedReason(standing: { how?: "failed" | "stopped" | undefined; cause?: string | undefined } | null | undefined): string;
 export declare function verdictLabel(verdict: string | null): string;
@@ -114,6 +129,11 @@ export interface RecommendationState {
     state: "open" | "merged" | "closed"; conflicted?: boolean; number?: number;
     /** Names of the checks known to have failed on the commit that would merge. Absent when none is known to have. */
     failedChecks?: readonly string[];
+    /** Those of them the task can be asked to fix: they ran to their end and failed the very commit the
+     *  task is on. Absent when that commit is not known, or nothing that failed is a verdict on the code. */
+    fixableChecks?: readonly string[];
+    /** The failed checks of this commit were already handed to the task. */
+    checksSentHere?: boolean;
   } | null;
   /** The task copy has local unresolved merge conflicts (e.g. `status.task.conflictingFiles.length > 0`). */
   hasLocalConflicts?: boolean;
@@ -173,6 +193,7 @@ export interface TaskRecommendationInput {
   readonly pr?: {
     state: "open" | "merged" | "closed"; conflicted?: boolean | undefined; base?: string | undefined; number?: number | undefined;
     checks?: import("./contracts/project-chat.js").ProjectChatPullRequestChecks | undefined;
+    checksSent?: readonly import("./contracts/project-chat.js").ProjectChatChecksSent[] | undefined;
   } | null | undefined;
   /** The commit the task's copy is on, when known: checks of another commit say nothing about this one. */
   readonly headSha?: string | null | undefined;

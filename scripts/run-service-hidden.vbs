@@ -94,6 +94,20 @@ Sub WriteLog(text)
   On Error GoTo 0
 End Sub
 
+' A build puts the new Bridge in place with two renames: dist to dist.previous, then the folder it
+' built to dist (scripts\staged-build.mjs). Stopped between the two, there is no dist to start
+' from, and the build it held is whole in dist.previous: put it back. Looked at before every start.
+Sub RestoreBridgeBuild()
+  built = repo & "\apps\bridge\dist"
+  replaced = repo & "\apps\bridge\dist.previous"
+  If fso.FolderExists(built) Or Not fso.FolderExists(replaced) Then Exit Sub
+  On Error Resume Next
+  fso.MoveFolder replaced, built
+  If Err.Number = 0 Then WriteLog "a build was stopped while it was being put in place; the build before it was put back"
+  Err.Clear
+  On Error GoTo 0
+End Sub
+
 ' One line in the restart log, in the form restart-service.ps1 writes there.
 Sub WriteRestartLog(text)
   stamp = Year(Now) & "-" & Right("0" & Month(Now), 2) & "-" & Right("0" & Day(Now), 2) & "T" & Right("0" & Hour(Now), 2) & ":" & Right("0" & Minute(Now), 2) & ":" & Right("0" & Second(Now), 2)
@@ -131,6 +145,7 @@ Do
     If restartAttempt > 0 Then readyFile = fso.BuildPath(logDir, fso.GetTempName)
     processEnv("MERIDIAN_RESTART_READY") = readyFile
   End If
+  If service = "bridge" Then RestoreBridgeBuild
   command = ServiceCommand()
   exitCode = -1
   If command = "" Then
