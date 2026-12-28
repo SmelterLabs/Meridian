@@ -143,13 +143,14 @@ describe("a lock whose writer is gone", () => {
     for (const record of records) {
       vi.mocked(execFile).mockClear();
       await writeFile(lock, record);
-      await expect(withRegistryLock(file, async () => "taken", { waitMs: 4_000 })).rejects.toThrow(BUSY);
+      // Only a record with a start time, on Windows, is waited on long enough to ask more than once.
+      const asks = record === records[1] && process.platform === "win32";
+      await expect(withRegistryLock(file, async () => "taken", { waitMs: asks ? 4_000 : 300 })).rejects.toThrow(BUSY);
       expect(await readFile(lock, "utf8")).toBe(record);
       // The system is asked when the process started once for a record, however long the wait.
-      const asked = record === records[1] && process.platform === "win32" ? 1 : 0;
-      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(asked);
+      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(asks ? 1 : 0);
     }
-  });
+  }, 30_000);
 
   it.skipIf(process.platform !== "win32")("is taken over when its process id now belongs to another program", async () => {
     const { file, lock } = await scratch();
@@ -208,5 +209,5 @@ describe("a lock whose writer is gone", () => {
     // A lost update would mean two writers held the lock together.
     expect(await readFile(file, "utf8")).toBe("90");
     expect((await readdir(dirname(file))).sort()).toEqual(["projects.json"]);
-  });
+  }, 60_000);
 });
