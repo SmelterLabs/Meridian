@@ -23,6 +23,7 @@ export const REVIEW_NEXT_ACTIONS = Object.freeze([
   "ship_merge",
   "resolve_conflicts",
   "inspect_checks",
+  "send_failed_checks",
 ]);
 
 /** Longest reviewer-written reason that is kept. */
@@ -187,6 +188,40 @@ export function knownFailedChecks(pr, headSha) {
   return checks.failed.filter((name) => typeof name === "string");
 }
 
+/**
+ * The failed checks a task can be asked to fix, or `null`. Stricter than `knownFailedChecks`, because this
+ * is what a message to the task rests on: the commit the task is on must be known and must be the one the
+ * checks ran on, and at least one check must have run to its end and failed. A check that was cancelled,
+ * timed out, went stale or could not start is not in `fixable`, and one that is missing, still running or
+ * unreadable never makes the state `failed` at all.
+ * @param {{ state?: string, checks?: { state?: unknown, headSha?: unknown, failed?: unknown, fixable?: unknown } | null } | null | undefined} pr
+ * @param {string | null | undefined} headSha
+ * @returns {string[] | null}
+ */
+export function fixableFailedChecks(pr, headSha) {
+  const failed = knownFailedChecks(pr, headSha);
+  const checks = pr?.checks;
+  if (!failed || !checks || !headSha || checks.headSha !== headSha || !Array.isArray(checks.fixable)) return null;
+  const fixable = checks.fixable.filter((name) => typeof name === "string" && failed.includes(name));
+  return fixable.length ? fixable : null;
+}
+
+/**
+ * Whether the failed checks of `headSha` were already handed to the task: said once per commit.
+ * @param {{ checksSent?: readonly { headSha?: unknown, delivered?: unknown }[] | null } | null | undefined} pr
+ * @param {string | null | undefined} headSha
+ */
+export function failedChecksSentFor(pr, headSha) {
+  return Boolean(headSha && Array.isArray(pr?.checksSent) && pr.checksSent.some((sent) => sent?.headSha === headSha && sent.delivered === true));
+}
+
+/** The button that hands a pull request's failed checks to its task. */
+export const SEND_FAILED_CHECKS_LABEL = "Send failed checks to task";
+
+/** How many commits in a row automation sends failed checks back for, on one pull request. One more
+ *  failing commit after these is a person's to look at. A person's own press is never counted out. */
+export const MAX_AUTOMATIC_CHECK_SENDS = 3;
+
 /** @param {string} action @param {string} reason @param {"reviewer" | "rule"} [source] @param {boolean} [blocked] */
 function rec(action, reason, source = "rule", blocked = false) {
   return blocked ? { action, reason, source, blocked: true } : { action, reason, source };
@@ -204,6 +239,15 @@ export function recommendNextAction(state) {
   const failed = found?.action === "ship_merge" && state.pr?.state === "open" ? state.pr.failedChecks : undefined;
   if (failed) {
     const said = checksFailedReason(state.pr?.number ?? 0, failed).replace(" #0", "");
+    // Checks that ran to their end and failed this very commit are the task's to fix: they are handed to
+    // it, once per commit. Looking at them stays one press away, and is the step when they were already
+    // handed over and nothing came of it, or when what failed is not a verdict on the code.
+    if (state.pr?.fixableChecks?.length) {
+      if (!state.pr.checksSentHere) {
+        return rec("send_failed_checks", `${said} Send them to the task: it fixes the cause, the checks run again on the new commit, and the fix is reviewed before it merges.`);
+      }
+      return rec("inspect_checks", `${said} They were sent to the task for this commit and it made no new commit. Open the pull request to see why, then tell the task what to do, or run them again on GitHub.`);
+    }
     return rec("inspect_checks", `${said} Open the pull request to see why. Merge once they pass: ask the task for a fix, or run them again on GitHub.`);
   }
   return found;
@@ -530,10 +574,13 @@ export function recommendationStateForTask(input) {
     pr: input.pr
       ? (() => {
         const failedChecks = knownFailedChecks(input.pr, input.headSha);
+        const fixableChecks = failedChecks ? fixableFailedChecks(input.pr, input.headSha) : null;
         return {
           state: input.pr.state, conflicted: Boolean(input.pr.conflicted),
           ...(typeof input.pr.number === "number" ? { number: input.pr.number } : {}),
           ...(failedChecks ? { failedChecks } : {}),
+          ...(fixableChecks ? { fixableChecks } : {}),
+          ...(fixableChecks && failedChecksSentFor(input.pr, input.headSha) ? { checksSentHere: true } : {}),
         };
       })()
       : null,

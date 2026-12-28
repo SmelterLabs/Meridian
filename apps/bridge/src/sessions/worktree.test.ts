@@ -557,7 +557,7 @@ it("updates a project's folder only by a fast-forward to the merge, on the merge
     asked.length = 0;
     answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE", headRefOid: checked, statusCheckRollup: rollup }), stderr: "" };
     expect(await pullRequestState(project, url, gh, { checks: true }))
-      .toEqual({ number: 7, url, state: "open", base: "main", headSha: checked, mergeable: "MERGEABLE", checks: { state: "failed", headSha: checked, total: 2, failed: ["semgrep"], succeeded: ["tests"] } });
+      .toEqual({ number: 7, url, state: "open", base: "main", headSha: checked, mergeable: "MERGEABLE", checks: { state: "failed", headSha: checked, total: 2, failed: ["semgrep"], succeeded: ["tests"], details: [{ name: "semgrep", conclusion: "failure", codeFailure: true }] } });
     expect(asked[0]).toEqual(["pr", "view", url, "--json", "number,url,state,baseRefName,mergeable,headRefOid,mergedAt,mergeCommit,statusCheckRollup"]);
     expect((await pullRequestState(project, url, gh))?.checks).toBeUndefined();
     // Checks GitHub did not list are unreadable, never passed.
@@ -1214,7 +1214,22 @@ it("reads a pull request's checks, and never reads something it does not know as
   expect(await read([status("required", "EXPECTED")])).toMatchObject({ state: "pending" });
   // Failed, cancelled and timed out are all failures, and are named.
   expect(await read([run("tests", "COMPLETED", "FAILURE"), run("build", "COMPLETED", "CANCELLED"), run("e2e", "COMPLETED", "TIMED_OUT"), status("ci", "ERROR"), run("lint", "COMPLETED", "SUCCESS")]))
-    .toEqual({ state: "failed", headSha: head, total: 5, failed: ["tests", "build", "e2e", "ci"], succeeded: ["lint"] });
+    .toEqual({
+      state: "failed", headSha: head, total: 5, failed: ["tests", "build", "e2e", "ci"], succeeded: ["lint"],
+      // Only a check that ran to its end and failed is a verdict on the code.
+      details: [
+        { name: "tests", conclusion: "failure", codeFailure: true },
+        { name: "build", conclusion: "cancelled", codeFailure: false },
+        { name: "e2e", conclusion: "timed_out", codeFailure: false },
+        { name: "ci", conclusion: "error", codeFailure: false },
+      ],
+    });
+  // Where a check ran and the workflow it belongs to are kept as GitHub gave them, for the hand-over to judge.
+  expect(await read([{ ...run("semgrep", "COMPLETED", "FAILURE"), workflowName: " security ", detailsUrl: "https://example.test/o/r/actions/runs/9/job/3" }, { ...status("ci/outside", "FAILURE"), targetUrl: "https://ci.example/build/1" }]))
+    .toMatchObject({ details: [
+      { name: "semgrep", codeFailure: true, workflow: "security", link: "https://example.test/o/r/actions/runs/9/job/3" },
+      { name: "ci/outside", conclusion: "failure", codeFailure: true, link: "https://ci.example/build/1" },
+    ] });
   // Anything this does not know, and any answer that is not what was asked for, is unreadable.
   expect(await read([run("tests", "COMPLETED", "SOMETHING_NEW")])).toEqual({ state: "unreadable" });
   expect(await read([run("tests", "COMPLETED", null)])).toEqual({ state: "unreadable" });
