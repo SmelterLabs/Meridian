@@ -1,3 +1,4 @@
+import { PollGit } from "./sessions/poll-git.js";
 import { planQuickTask, plannedOpening, PlannerAccountError, PlanningError, supportsQuickPlanning, type QuickPlan, type QuickPlanAcpSpawn } from "./project-chat/quick-planner.js";
 import {
   ACCOUNT_FAILURE_WORDS, ACCOUNT_RETRY_AFTER_MS, NO_ACCOUNT_LEFT, accountFailureOfError, classifyAccountFailure, classifyAccountReply,
@@ -5348,23 +5349,24 @@ export class ProjectChat {
       for (const state of this.projects.values()) publish(state, event, this.listStreams);
     });
   }
-  private readonly listReads = new Map<string, { epoch: number; rows: Promise<ChatSessionSummary[]> }>();
+  readonly pollGit = new PollGit();
+  private readonly listReads = new Map<string, { epoch: number; poll: PollGit | undefined; rows: Promise<ChatSessionSummary[]> }>();
 
   /** A project's rows. Callers that ask while a read of the same project is running share that read (several
    *  tabs, or a poll that overlaps the last one, would otherwise each run the same git reads), unless a task
    *  changed since it began: an answer never predates a change its caller has already been told of.
    *  The rows are shared, so a caller does not change them. */
-  listSessions(projectKey: string): Promise<ChatSessionSummary[]> {
+  listSessions(projectKey: string, poll?: PollGit): Promise<ChatSessionSummary[]> {
     const running = this.listReads.get(projectKey);
-    if (running && running.epoch === this.listEpoch && !this.disposed) return running.rows;
-    const read = { epoch: this.listEpoch, rows: this.readSessions(projectKey) };
+    if (running && running.poll === poll && running.epoch === this.listEpoch && !this.disposed) return running.rows;
+    const read = { epoch: this.listEpoch, poll, rows: this.readSessions(projectKey, poll) };
     this.listReads.set(projectKey, read);
     const done = () => { if (this.listReads.get(projectKey) === read) this.listReads.delete(projectKey); };
     read.rows.then(done, done);
     return read.rows;
   }
 
-  private async readSessions(projectKey: string): Promise<ChatSessionSummary[]> {
+  private async readSessions(projectKey: string, poll?: PollGit): Promise<ChatSessionSummary[]> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     await this.settleInterrupted();
     const store = this.loadStore();
@@ -5414,7 +5416,13 @@ export class ProjectChat {
         row.pr?.state !== "merged" && (actionable(row) || row.commitFailure));
       const readNext = async () => {
         for (let row = pending.pop(); row; row = pending.pop()) {
-          const status = await (this.deps.git ?? runGit)(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], row.folder!);
+          const rowKey = storeKey(projectKey, row.id);
+          const root = store.get(rowKey)?.root;
+          const git = this.deps.git ?? runGit;
+          // A clean answer can dismiss a commit failure. Only a fresh read may do that or update counts.
+          let reused = false;
+          const read = poll && root && !row.commitFailure ? poll.runner(root, git, () => { reused = true; }) : git;
+          const status = await read(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], row.folder!);
           const { head, ref, entries } = readStatus(status.stdout);
           if (status.code !== 0 || !head) {
             if (reviewable(row)) row.workUnknown = true;
@@ -5426,9 +5434,8 @@ export class ProjectChat {
           if (!onBranch) row.offBranch = { on: ref ? ref.slice("refs/heads/".length) : null };
           // The saved count is the branch's own. A tip that moved since it was taken (a commit made by
           // hand, a reset) makes it stale, so it is taken again; the same tip is never counted twice.
-          const rowKey = storeKey(projectKey, row.id);
           const saved = store.get(rowKey);
-          if (this.isTask(rowKey, saved, projectKey)) {
+          if (!reused && this.isTask(rowKey, saved, projectKey)) {
             const tip = onBranch ? head : await taskBranchTip(saved, this.deps.git).catch(() => "");
             if (tip && !this.countTips.has(rowKey) && this.counted.has(rowKey)) {
               // This Bridge has just counted the task itself (above, or when its last turn ended).
@@ -5497,7 +5504,7 @@ export class ProjectChat {
     /** `github: "background"` is the Details panel's read, which repeats every few seconds: it answers from
      *  what the task's row holds and has GitHub asked behind it, so a slow GitHub never holds the panel. Any
      *  other caller waits for GitHub's answer in the read, because it may act on it. */
-    opts: { github?: "wait" | "background" } = {},
+    opts: { github?: "wait" | "background"; poll?: PollGit } = {},
   ): Promise<ProjectChatStatus> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     const git = this.deps.git ?? runGit;
@@ -5508,7 +5515,9 @@ export class ProjectChat {
     // they are needed, so the task's own reads below do not wait behind them.
     const projectBranchRead = git(["symbolic-ref", "--short", "-q", "HEAD"], project.folder)
       .then((res) => (res.code === 0 ? res.stdout.trim() || null : null));
-    const projectStatusRead = git(["status", "--porcelain", "--untracked-files=normal"], project.folder, 30_000)
+    // A project index lock also wakes every copy sharing the repository.
+    const statusArgs = opts.poll && process.platform === "win32" ? ["--no-optional-locks"] : [];
+    const projectStatusRead = git([...statusArgs, "status", "--porcelain", "--untracked-files=normal"], project.folder, 30_000)
       .then((res) => (res.code === 0 ? res.stdout.split(/\r?\n/).filter(Boolean) : []));
     // Neither is left unhandled if the task's part below throws first.
     projectBranchRead.catch(() => {});
@@ -5549,19 +5558,22 @@ export class ProjectChat {
         // answers "merged" without waiting for the copy to be removed.
         // The short way first: two git processes for the copy, and the rest from what was worked out for the
         // same commits before. Anything it cannot read with certainty leaves the longer way below to answer.
+        let reused = false;
+        const read = !row.lastCommitFailure && opts.poll
+          ? opts.poll.runner(project.folder, git, () => { reused = true; }) : git;
         const glance = copyExists
-          ? await this.copyAtAGlance(key, row, row.pr?.base || row.baseBranch || await projectBranchRead || "main").catch(() => null)
+          ? await this.copyAtAGlance(key, row, row.pr?.base || row.baseBranch || await projectBranchRead || "main", read).catch(() => null)
           : null;
         const outside = !copyExists || (background && glance?.derived.count === 0) ? undefined
           // The lookup would find it has asked about this tip lately, after a git process of its own.
           : glance && this.outsidePrAskedLately(key, glance.tip) ? undefined
           : this.adoptOutsidePullRequest(project.key, session, {
-            background: true, ...(background && glance ? { glance } : {}),
+            background: true, ...(background && glance && !reused ? { glance } : {}),
           }).catch((): OutsidePullRequest => ({ found: "unknown" }));
         if (glance) {
           ({ offBranch, headSha, rawCopyStatus } = glance);
           const { derived } = glance;
-          if (!this.projects.get(key)?.turn && !this.merging.has(key)) {
+          if (!reused && !this.projects.get(key)?.turn && !this.merging.has(key)) {
             const current = store.get(key);
             if (derived.count !== undefined && current && !current.landed && current.commits !== derived.count) {
               current.commits = derived.count;
@@ -5571,7 +5583,7 @@ export class ProjectChat {
           commits.push(...derived.commits);
           changedFiles.push(...derived.changedFiles);
           taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
-          if (!rawCopyStatus.trim() && row.lastCommitFailure && !this.projects.get(key)?.turn) this.clearCommitFailure(key);
+          if (!reused && !rawCopyStatus.trim() && row.lastCommitFailure && !this.projects.get(key)?.turn) this.clearCommitFailure(key);
         } else if (copyExists) {
           offBranch = await this.offTaskBranch(row);
           // The count the list, the cards and the recommendation read is the branch's own, taken again here.
@@ -5709,17 +5721,16 @@ export class ProjectChat {
    * A status read's view of a task's copy from two git processes run together: one `status` that also names
    * the branch, and one `rev-parse` for HEAD, the task branch's tip and `origin`'s base. What follows from
    * commits alone is worked out once per set of commits (`statusDerived`) and is asked for again the moment
-   * any of them moves, so a new commit, a branch change or a fetch shows on the next read; the files with
-   * unsaved changes are read every time. Null when anything is not read with certainty: `projectStatus`
-   * then asks git one question at a time, as it always did.
+   * any of them moves. Only the Details poll can reuse a watched status and ids. On uncertainty this
+   * returns null and projectStatus asks git one question at a time.
    */
-  private async copyAtAGlance(key: string, row: PersistedProject & TaskPlace, base: string): Promise<{
+  private async copyAtAGlance(key: string, row: PersistedProject & TaskPlace, base: string, pollRead: GitRunner): Promise<{
     base: string; tip: string; headSha: string; offBranch: TaskOffBranch | null; rawCopyStatus: string; derived: StatusDerived;
   } | null> {
     const git = this.deps.git ?? runGit;
     const [status, ids] = await Promise.all([
-      git(["status", "--porcelain", "--branch", "--untracked-files=normal"], row.folder, 30_000),
-      git(["rev-parse", "HEAD^{commit}", `refs/heads/${row.branch}^{commit}`, `refs/remotes/origin/${base}^{commit}`], row.folder),
+      pollRead(["status", "--porcelain", "--branch", "--untracked-files=normal"], row.folder, 30_000),
+      pollRead(["rev-parse", "HEAD^{commit}", `refs/heads/${row.branch}^{commit}`, `refs/remotes/origin/${base}^{commit}`], row.folder),
     ]);
     const read = status.code === 0 ? readBranchStatus(status.stdout) : null;
     // `rev-parse` stops at the first name it cannot resolve, having printed the ones before it: a base that
@@ -8642,6 +8653,7 @@ export class ProjectChat {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.pollGit.dispose();
     // Nothing waits for a CLI update across a stop: a waiting turn ends here, with its message saved.
     this.disposing.abort();
     this.rested.clear();
