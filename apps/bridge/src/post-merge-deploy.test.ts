@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDeployFeature } from "./features/deploy.js";
 import type { FeatureContext } from "./features/context.js";
 import {
+  buildFailureLine,
   classifyChangedPaths,
   detachedSpawnOptions,
   isBridgeBuildStale,
@@ -886,5 +887,60 @@ describe("/deploy routes", () => {
     expect(await started.json()).toEqual({ ok: true, started: true });
     const again = await call("/deploy/restart-runtime", { method: "POST" });
     expect(again.status).toBe(409);
+  });
+});
+
+describe("buildFailureLine", () => {
+  const checkout = "C:\\work\\Some Folder\\meridian";
+
+  it("shows the compiler's first error, not the package manager's last line", () => {
+    const output = [
+      "> @meridian/bridge@0.4.1 build",
+      "$ node ../../scripts/staged-build.mjs bridge",
+      "src/config.ts(121,7): error TS2322: Type 'string' is not assignable to type 'number'.",
+      "src/server.ts(9,1): error TS2304: Cannot find name 'nope'.",
+      "build: failed; dist is unchanged",
+      "[ELIFECYCLE] Command failed with exit code 2.",
+      "Exit status 2",
+    ].join("\r\n");
+    expect(buildFailureLine(output, checkout)).toBe("src/config.ts(121,7): error TS2322: Type 'string' is not assignable to type 'number'.");
+  });
+
+  it("reads through the colours a compiler writes for a terminal", () => {
+    expect(buildFailureLine("\u001b[96msrc/a.ts\u001b[0m:\u001b[93m3\u001b[0m - \u001b[91merror\u001b[0m\u001b[90m TS2322: \u001b[0mbroken\n", checkout))
+      .toBe("src/a.ts:3 - error TS2322: broken");
+  });
+
+  it("shows what the build script said when the compiler found nothing", () => {
+    const output = "Error: EACCES\n    at writeFileSync (node:fs:1)\nbuild: the build stamp could not be written\nbuild: failed; dist is unchanged\nExit status 1\n";
+    expect(buildFailureLine(output, checkout)).toBe("build: the build stamp could not be written");
+    expect(buildFailureLine("build: a file or folder of dist is in use by another program, so the new build was not put in place; dist is unchanged\n[ELIFECYCLE] Command failed with exit code 1.\n", checkout))
+      .toMatch(/^build: a file or folder of dist is in use/);
+  });
+
+  it("shows the bundler's error, and otherwise the last line that is not the package manager's", () => {
+    expect(buildFailureLine("vite v7 building for production...\nerror during build:\n[vite:css] Unknown word\n    at parse (x.js:1:1)\n", checkout)).toBe("[vite:css] Unknown word");
+    expect(buildFailureLine("something went wrong\n[ELIFECYCLE] Command failed with exit code 1.\nExit status 1\n", checkout)).toBe("something went wrong");
+    expect(buildFailureLine("", checkout)).toBe("");
+  });
+
+  it("names no folder of the computer it ran on", () => {
+    const inside = `${checkout}\\apps\\bridge\\src\\config.ts(3,1): error TS2322: broken`;
+    expect(buildFailureLine(inside, checkout)).toBe("apps\\bridge\\src\\config.ts(3,1): error TS2322: broken");
+    expect(buildFailureLine(inside.replaceAll("\\", "/").toLowerCase(), checkout)).toBe("apps/bridge/src/config.ts(3,1): error ts2322: broken");
+    const elsewhere = buildFailureLine("build: Cannot find module 'D:\\Tools\\My Node\\lib\\x.js' imported from /srv/checkouts/meridian/scripts/y.mjs", checkout);
+    expect(elsewhere).toBe("build: Cannot find module 'x.js' imported from y.mjs");
+  });
+
+  it("is what a failed build's notice shows", async () => {
+    const output = "$ node ../../scripts/staged-build.mjs bridge\nsrc/config.ts(121,7): error TS2322: Type 'string' is not assignable to type 'number'.\nbuild: failed; dist is unchanged\n[ELIFECYCLE] Command failed with exit code 2.\n";
+    const deploy = new PostMergeDeploy({
+      git: fakeGit({ "a..b": ["apps/bridge/1.ts"] }),
+      run: async () => ({ code: 2, output }),
+      servedRepo: repo,
+    });
+    deploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
+    await deploy.idle();
+    expect(deploy.status().lastError).toBe("Bridge build failed at b: src/config.ts(121,7): error TS2322: Type 'string' is not assignable to type 'number'.");
   });
 });

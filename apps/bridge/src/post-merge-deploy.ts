@@ -9,6 +9,7 @@ import { spawn, type SpawnOptionsWithStdioTuple, type StdioNull, type StdioPipe 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { replaceFileAtomicSync } from "./atomic-file.js";
 import { BUILD_IDENTITY } from "./config.js";
 import type { GitRunner } from "./sessions/worktree.js";
@@ -207,6 +208,31 @@ export function sameFolder(a: string, b: string): boolean {
 function tail(text: string): string {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   return (lines.at(-1) ?? "").slice(0, 300);
+}
+
+/** pnpm's own lines about a script that failed: they say that it failed, never why. */
+const PACKAGE_MANAGER_LINE = /^(?:\[?ELIFECYCLE\]?|\[?ERR_PNPM|Exit status \d+|\$ |> |.*\bERR_PNPM_)/;
+
+/**
+ * The one line of a failed build's output to show in the update notice: the compiler's first error, else
+ * what the build script itself said (`build: ...`), else what the bundler reported, else the last line
+ * that is not the package manager's. Folder names of this computer are cut out: `folder`, the checkout,
+ * leaves a path inside the repository, and any other full path is cut down to its file name.
+ */
+export function buildFailureLine(output: string, folder: string): string {
+  const lines = stripVTControlCharacters(output).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const bundler = lines.findIndex((l) => /^error during build:?/i.test(l));
+  const line = lines.find((l) => /\berror TS\d+/.test(l))
+    ?? lines.find((l) => l.startsWith("build: ") && !/^build: failed;/.test(l))
+    ?? (bundler >= 0 ? lines[bundler]!.replace(/^error during build:?\s*/i, "") || lines[bundler + 1] : undefined)
+    ?? lines.filter((l) => !PACKAGE_MANAGER_LINE.test(l) && !l.startsWith("build: ")).at(-1)
+    ?? "";
+  const checkout = folder.replace(/[\\/]+$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/(?:\\\\|\/)/g, "[\\\\/]");
+  return line
+    .replace(new RegExp(`${checkout}[\\\\/]`, "gi"), "")
+    .replace(/(?:[A-Za-z]:|\\)[\\/](?:[^\\/:*?"'<>|\r\n]+[\\/])*/g, "")
+    .replace(/(^|[\s'"(=])\/(?:[^\s/:'"]+\/)+/g, "$1")
+    .slice(0, 300);
 }
 
 /** Production runner: no shell, except Windows' `cmd /c` for `pnpm`, which is a `.cmd` shim. */
@@ -547,7 +573,7 @@ export class PostMergeDeploy {
     try {
       const result = await this.run("pnpm", ["--filter", `@meridian/${layer}`, "build"], folder);
       if (result.code !== 0) {
-        return this.fail(layer, `${layer === "ui" ? "UI" : "Bridge"} build failed at ${sha.slice(0, 12)}: ${tail(result.output) || `exit ${result.code}`}`);
+        return this.fail(layer, `${layer === "ui" ? "UI" : "Bridge"} build failed at ${sha.slice(0, 12)}: ${buildFailureLine(result.output, folder) || `exit ${result.code}`}`);
       }
       this.pending[layer]++;
       if (layer === "ui") this.uiSha = sha;
