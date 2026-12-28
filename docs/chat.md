@@ -622,6 +622,21 @@ fast-forwards the local project folder (notifying `onLanded`; the served checkou
 `revert/...` worktree (with its active conflict state) is registered as a normal task so the user can resolve
 conflicts and ship the revert branch.
 
+### 7.4a Failed checks to the task (`sendFailedChecks` / `POST /project-chat/pr/checks/send`)
+
+Body `{ project, session }`. The service refuses a task with a turn running or a merge in flight (409,
+`checksSend: "busy"`), then reads the pull request and its checks on GitHub and the head of the copy, and
+gives them to `judgeFailedChecksSend` ([failed-checks.ts](../apps/bridge/src/project-chat/failed-checks.ts)).
+A refusal is a 409 with `checksSend` set to `unreadable`, `not_open`, `head_mismatch`, `not_failed`,
+`not_fixable` or `already_sent`, or `changed` when the row moved while GitHub was read. Otherwise it
+records `{ headSha, at, failed, by }` in `pr.checksSent` (the last `MAX_CHECKS_SENT_KEPT`), saves, and
+sends `failedChecksMessage` as a turn of the task; the record gets `delivered: true` when the CLI accepts
+the message and is removed when it does not, or when that turn fails or is stopped. The answer is
+`{ ok, pr, head, failed, sends }`, `sends` being the consecutive commits sent so far. `markPullRequest`
+keeps `checks.fixable` (the names whose conclusion was `FAILURE`) with each reading and deletes
+`checksSent` when the checks passed. The route calls `resumeAutomationForAction`, as the other Pull
+Request buttons do.
+
 ### 7.5 A pull request made outside Meridian (`adoptOutsidePullRequest`)
 
 For a task with commits and no open or merged `pr` on its row. `findBranchPullRequests` runs
@@ -1120,7 +1135,8 @@ with one line that is added to the transcript once (`ready:<head>:<why>`). For `
    first look). `go`: every check finished and passed for this head, or there are none and the head has
    been waited on for `CHECKS_SETTLE_MS`. `wait`: pending, unreadable, or GitHub's head is another
    commit; the task is read again after `CHECKS_RECHECK_MS` (`recheckLater`, one timer per task). `stop`:
-   a failed check, or a wait longer than `CHECKS_TIMEOUT_MS`.
+   a failed check, or a wait longer than `CHECKS_TIMEOUT_MS`. A failed check goes to the task first
+   when `autoSendFindings` is not `off` (below); the stop is what is left when it does not.
 3. Claims `merge:<head>`, adds its line, and calls `openPr({ merge: true, beforeMerge })`. Inside the
    merge lock, after the push and the sync with the base, `beforeMerge({ headMoved })` throws when the sync
    added a commit, or when a fresh `read` of the task no longer answers `merge` for the same head, or the
@@ -1130,6 +1146,17 @@ with one line that is added to the transcript once (`ready:<head>:<why>`). For `
    read again (the rule recommends resolving); otherwise the task is paused with the reason and the claim
    stays, so that commit is not tried again.
 5. On success, `notifyAll(project)`.
+
+**Failed checks.** With `autoSendFindings` not `off`, a failed verdict at the gate, or failed checks on
+an approved task whose merge is left to a person (`ready`, or `approved` when `autoMerge` is off), calls
+`sendFailedChecks` (§7.4a) with `by: "automation"` and the head it judged. The service's record is
+the once-per-commit guard. Before the call it stops, with the reason, when `pr.checksSent` already has
+this head (the task answered without a commit or ended waiting) or has `MAX_AUTOMATIC_CHECK_SENDS`
+consecutive commits; a last turn that failed, was stopped or ended waiting is left to the person, with
+the ordinary stop for failed checks. When a person owns the merge, checks with no code failure leave the ready notice, hold or quiet approval intact, including a second read that returns `not_fixable`. At the automatic merge gate that refusal stops with the service's
+sentence; `head_mismatch`, `not_failed`, `busy` and `changed` mean the world moved and the task is read
+again; any other fault pauses with "Could not send the failed checks…". The turn's end brings the task
+back as a new commit, which is reviewed like any other.
 
 `restartBlockers.shipping` counts every key in `merging` that has no turn, so a merge or a landing in
 flight holds a restart whoever started it.
@@ -1156,7 +1183,8 @@ again inside the project's merge lock, before the push and the sync and once mor
 a turn that began during the wait for the lock is never pushed, synced or merged under. At
 start, `releaseMessagePauses` clears each `automationPaused` whose reason is "You sent the task a
 message." and that has no `by: "automation"`, before the startup pass reads every task. `POST /project-chat/review/start`,
-`POST /project-chat/send` with a `reviewId`, and `POST /project-chat/pr` call
+`POST /project-chat/send` with a `reviewId`, `POST /project-chat/pr` and
+`POST /project-chat/pr/checks/send` call
 `resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`. Each
 adds a line to the transcript. `pauseAutomationForPerson` leaves a task that is already paused alone,
 except that it replaces a stop with a saved cause by the person's pause, with any settings and before
@@ -1228,7 +1256,9 @@ before the hand-off (to the launcher that started the Bridge, otherwise to `rest
 (`resume_marks_unsaved`, retried at the next `onChatIdle`). The script's own wait reads
 `/health.restartBlocking`. `restart-runtime` is explicit (stamped `cargo build --release --target-dir
 target-staging --locked`, then the swap script) because it closes every tile. `bridgeStale` compares
-the running build stamp with `apps/bridge/dist/build-info.json`.
+the running build stamp with `apps/bridge/dist/build-info.json`. A build
+that fails leaves `dist` and that stamp as they were (`scripts/staged-build.mjs`), and `lastError` carries
+the compiler's first error line with machine paths removed (`buildFailureLine`).
 
 ## 12. Invariants (check these when changing the code)
 

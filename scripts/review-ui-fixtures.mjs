@@ -115,6 +115,8 @@ const TASK_OUTSIDE_MERGE = "task-stock-badges";
 const TASK_CONFLICT_CHECK = "task-stock-alerts";
 const TASK_REVIEW_MOVED_ON = "task-return-labels";
 const TASK_REVIEW_LOOSE = "task-order-notes";
+const TASK_RUNNING_TESTS = "task-search-speed";
+const TASK_WAITING_TESTS = "task-order-export";
 // One task per state the automation line can be in. A task with nothing set reads "Automation off".
 const TASK_AUTO_REVIEWING = "task-gift-notes";
 const TASK_AUTO_CHECKS = "task-loyalty-tiers";
@@ -127,6 +129,8 @@ const TASK_STEP_UNREVIEWED = "task-search-suggestions";
 const TASK_STEP_FINDINGS = "task-promo-banner";
 const TASK_STEP_APPROVED = "task-order-tracking";
 const TASK_STEP_CONFLICT = "task-tax-by-region";
+// Approved, and a check of the pull request failed on that commit: the step is to send the failure to the task.
+const TASK_STEP_CHECKS = "task-free-shipping-bar";
 const TASK_STEP_WAITING = "task-shipping-estimates";
 const TASK_STEP_REVIEWING = "task-barcode-scanner";
 // Findings were sent and the turn that carried them failed: nothing was worked on, and the step is to send again.
@@ -367,13 +371,15 @@ const stepSummary = (run) => ({
   stale: false, finishedAt: run.finishedAt,
 });
 const STEP_CONFLICT_RUN = { ...STEP_APPROVED_RUN, id: "review-tax-1", summary: "Tax is worked out per region and shown on its own line." };
+const STEP_CHECKS_RUN = { ...STEP_APPROVED_RUN, id: "review-shipping-bar-1", summary: "The bar counts down to free shipping and hides once the basket qualifies." };
 const STEP_REVIEWING_RUN = { ...STEP_APPROVED_RUN, id: "review-barcode-1", status: "running", verdict: null, summary: "", finishedAt: null };
 const STEP_RUNS = {
   [TASK_STEP_FINDINGS]: STEP_FINDINGS_RUN, [TASK_STEP_APPROVED]: STEP_APPROVED_RUN,
   [TASK_STEP_CONFLICT]: STEP_CONFLICT_RUN, [TASK_STEP_REVIEWING]: STEP_REVIEWING_RUN,
+  [TASK_STEP_CHECKS]: STEP_CHECKS_RUN,
   [TASK_STEP_UNWORKED]: STEP_UNWORKED_RUN,
 };
-const STEP_TASKS = [TASK_STEP_UNREVIEWED, TASK_STEP_FINDINGS, TASK_STEP_APPROVED, TASK_STEP_CONFLICT, TASK_STEP_WAITING, TASK_STEP_REVIEWING, TASK_STEP_UNWORKED];
+const STEP_TASKS = [TASK_STEP_UNREVIEWED, TASK_STEP_FINDINGS, TASK_STEP_APPROVED, TASK_STEP_CONFLICT, TASK_STEP_CHECKS, TASK_STEP_WAITING, TASK_STEP_REVIEWING, TASK_STEP_UNWORKED];
 
 const REVIEW_SUMMARY = {
   id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
@@ -443,6 +449,11 @@ const SESSIONS = [
   }),
   // A message was sent while the review ran, and the task is still working on it.
   session(TASK_REVIEW_MOVED_ON, "Printable return labels", { running: true, commits: 2, lastCommitModel: MODELS[0].id, latestReview: MOVED_ON_SUMMARY, lastTurnAt: ago(1) }),
+  // The shared test slots: one task holds one (and has a second command in line), one only waits.
+  session(TASK_RUNNING_TESTS, "Faster product search", { running: true, commits: 1, lastCommitModel: MODELS[0].id, lastTurnAt: ago(1), runningTests: true }),
+  session(TASK_WAITING_TESTS, "Order export to CSV", {
+    running: true, commits: 1, lastCommitModel: MODELS[0].id, lastTurnAt: ago(1), waitingForTests: true, testSlots: { inUse: 3, limit: 3 },
+  }),
   session(TASK_REVIEW_LOOSE, "Notes on an order", { commits: 2, lastCommitModel: MODELS[0].id, latestReview: LOOSE_SUMMARY, lastTurnAt: ago(15) }),
   session(TASK_CONFLICT_CHECK, "Back-in-stock alerts", { commits: 3, lastCommitModel: MODELS[0].id, latestReview: CONFLICT_CHECK_SUMMARY, lastTurnAt: ago(18) }),
   session(TASK_AUTO_REVIEWING, "Gift notes at checkout", {
@@ -482,6 +493,12 @@ const SESSIONS = [
   session(TASK_STEP_CONFLICT, "Tax by region", {
     commits: 3, lastCommitModel: MODELS[0].id, latestReview: stepSummary(STEP_CONFLICT_RUN), lastTurnAt: ago(13),
     pr: { number: 240, url: "https://example.com/orchard/pull/240", state: "open", base: "main", conflicted: true },
+  }),
+  session(TASK_STEP_CHECKS, "Free shipping bar", {
+    commits: 2, lastCommitModel: MODELS[0].id, latestReview: stepSummary(STEP_CHECKS_RUN), lastTurnAt: ago(9),
+    // "static analysis" failed on the reviewed commit, which a task can fix; nothing was sent to it yet.
+    pr: { number: 241, url: "https://example.com/orchard/pull/241", state: "open", base: "main", mergeableHead: REVIEW_RUN.commitSha,
+      checks: { state: "failed", headSha: REVIEW_RUN.commitSha, failed: ["static analysis"], fixable: ["static analysis"] } },
   }),
   // The task's last reply ended by asking the person something.
   // It has commits too: answering is still the next step, in the bar and on its row.
@@ -555,6 +572,7 @@ const TRANSCRIPTS = {
   ],
   [TASK_STEP_APPROVED]: [...stepTalk("ot", "Add a tracking link to the order page.", "The order page links to the carrier's tracking page. An order that has not shipped says so in place of the link."), { id: "ot-3", role: "notice", text: "Committed 2 files." }],
   [TASK_STEP_CONFLICT]: [...stepTalk("tr", "Work out tax by the shopper's region.", "Tax is looked up by region and shown on its own line in the order summary."), { id: "tr-3", role: "notice", text: "Committed 5 files." }],
+  [TASK_STEP_CHECKS]: [...stepTalk("fs", "Show how far the basket is from free shipping.", "A bar above the basket counts down to free shipping and hides once the basket qualifies."), { id: "fs-3", role: "notice", text: "Committed 4 files." }],
   [TASK_STEP_WAITING]: stepTalk("se", "Show a shipping estimate on the product page.", "I can show an estimate from the parcel's weight and the shopper's postcode, but the shop has two carriers set up and their rates differ.\n\nWhich carrier's rates should the estimate use?"),
   [TASK_STEP_REVIEWING]: [...stepTalk("bs", "Let staff scan a barcode to find a product.", "Staff can scan with the device's camera from the stock page; an unknown code offers to create the product."), { id: "bs-3", role: "notice", text: "Committed 6 files." }],
   [TASK_REVIEW_MOVED_ON]: [
@@ -683,6 +701,7 @@ function taskStatus(id) {
 
 /** Unreviewed tasks whose review read agrees with their status read about the commit they are on. */
 const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TASK_CONFLICT_CHECK, TASK_REVIEW_MOVED_ON, TASK_REVIEW_LOOSE,
+  TASK_RUNNING_TESTS, TASK_WAITING_TESTS,
   TASK_AUTO_REVIEWING, TASK_AUTO_CHECKS, TASK_AUTO_PAUSED, TASK_AUTO_STOPPED, TASK_AUTO_HELD, ...STEP_TASKS];
 
 /** The task list as the Bridge sends it: each task with its resolved automation and its pause. */
@@ -1967,6 +1986,47 @@ export const SHOTS = [
     },
   },
   {
+    file: "44-test-slots.png",
+    async prepare(page) {
+      await openTask(page, "Order export to CSV");
+      await page.waitFor(".project-chat-status");
+      const line = await page.evaluate(`document.querySelector(".project-chat-status")?.textContent?.trim() ?? ""`);
+      const told = "Waiting for a test slot: 3 of 3 in use by other test runs. Tests start automatically when one opens.";
+      if (line !== told) throw new Error(`The line above the message box reads "${line}".`);
+      const rows = await page.evaluate(`JSON.stringify(["Faster product search", "Order export to CSV"].map((title) => {
+        const row = [...document.querySelectorAll(".project-chat-session")]
+          .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === title);
+        const stand = row?.querySelector(".project-chat-task-stand");
+        return [stand?.textContent?.trim() ?? "", stand?.getAttribute("title") ?? ""];
+      }))`);
+      const expected = JSON.stringify([["Running tests", "Running tests"], ["Waiting for a test slot (3 of 3 in use)", told]]);
+      if (rows !== expected) throw new Error(`The two rows read ${rows}.`);
+    },
+  },
+  {
+    file: "45-phone-test-slots.png",
+    ...PHONE,
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await openTask(page, "Order export to CSV");
+      await page.waitFor(".project-chat-status");
+      const line = await page.evaluate(`document.querySelector(".project-chat-status")?.textContent?.trim() ?? ""`);
+      const told = "Waiting for a test slot: 3 of 3 in use by other test runs. Tests start automatically when one opens.";
+      if (line !== told) throw new Error(`The line above the message box reads "${line}".`);
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      const rows = await page.evaluate(`JSON.stringify(["Faster product search", "Order export to CSV"].map((title) => {
+        const row = [...document.querySelectorAll(".project-chat-session")]
+          .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === title);
+        const stand = row?.querySelector(".project-chat-task-stand");
+        return [stand?.textContent?.trim() ?? "", stand?.getAttribute("title") ?? ""];
+      }))`);
+      const expected = JSON.stringify([["Running tests", "Running tests"], ["Waiting for a test slot (3 of 3 in use)", told]]);
+      if (rows !== expected) throw new Error(`The two rows read ${rows}.`);
+      await onePhonePane(page, ".project-chat-sessions");
+    },
+  },
+  {
     file: "05a-phone-tasks.png",
     ...PHONE,
     async prepare(page) {
@@ -2492,6 +2552,55 @@ export const SHOTS = [
       await expectArrival(page, "[data-testid='pr-resolve-btn']", "pr");
       await tapPhoneTab(page, "Chat");
       await expectStepBar(page, { kind: "action", words: "PR #240 · conflict", label: "Resolve conflicts", tone: "failed" });
+    },
+  },
+  {
+    // A check failed on the approved commit: one tap sends it to the task, and the pull request's own
+    // failed checks stay one tap away in Details.
+    file: "54b-phone-step-failed-checks.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Free shipping bar");
+      await expectArrival(page, "[data-testid='pr-send-checks-btn']", "pr");
+      const link = await page.evaluate(`document.querySelector("[data-testid='pr-checks-link']")?.getAttribute("href") ?? ""`);
+      if (link !== "https://example.com/orchard/pull/241/checks") throw new Error(`View failed checks leads to "${link}".`);
+      await tapPhoneTab(page, "Chat");
+      await expectStepBar(page, { kind: "action", words: "PR #241 · checks failed", label: "Send failed checks to task", tone: "failed", details: true });
+      await page.tap("[data-testid='phone-next-step-action']");
+      await page.settle();
+      if (postedTo("/project-chat/pr/checks/send", TASK_STEP_CHECKS) !== 1) throw new Error("A tap on Send failed checks to task in the bar did not send them once.");
+      if (postedTo("/project-chat/pr")) throw new Error("Sending the failed checks also asked for a pull request or a merge.");
+    },
+  },
+  {
+    // The same step in a wide window: Send failed checks to task is the highlighted control of the Pull
+    // Request section, View failed checks stays beside it, and the merge is not offered as the next step.
+    file: "54c-send-failed-checks.png",
+    async prepare(page) {
+      resetStepScene();
+      await openTask(page, "Free shipping bar");
+      await page.waitFor("[data-testid='pr-send-checks-btn']");
+      const step = await page.evaluate(`(() => {
+        const marked = [...document.querySelectorAll("[data-recommended='true']")].map((el) => el.textContent.trim() + " -> " + (el.getAttribute("href") ?? "button"));
+        const link = document.querySelector("[data-testid='pr-checks-link']");
+        return {
+          line: document.querySelector("[data-testid='next-action-recommendation']")?.textContent ?? "",
+          marked: marked.join(" | "),
+          link: link ? link.textContent.trim() + " -> " + link.getAttribute("href") : "missing",
+          merge: document.querySelector("[data-testid='pr-merge-btn']")?.className ?? "missing",
+        };
+      })()`);
+      const line = "Recommended: Send failed checks to task. Checks failed on pull request #241: static analysis. Send them to the task: it fixes the cause, the checks run again on the new commit, and the fix is reviewed before it merges.";
+      if (step.line !== line) throw new Error(`The recommendation reads "${step.line}".`);
+      if (step.marked !== "Send failed checks to task -> button") throw new Error(`The highlighted control is "${step.marked}".`);
+      if (step.link !== "View failed checks -> https://example.com/orchard/pull/241/checks") throw new Error(`The checks link is "${step.link}".`);
+      if (step.merge !== "project-chat-pill-btn") throw new Error(`The merge button is "${step.merge}".`);
+      await page.click("[data-testid='pr-send-checks-btn']");
+      await page.settle();
+      if (postedTo("/project-chat/pr/checks/send", TASK_STEP_CHECKS) !== 1) throw new Error("Send failed checks to task did not send them once.");
     },
   },
   {

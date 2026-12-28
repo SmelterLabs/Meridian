@@ -88,6 +88,26 @@ class LauncherFindsNodeTest(unittest.TestCase):
         self.assertIn("node.exe) was not found on PATH", self.wait_for(self.log))
         self.assertFalse(os.path.exists(self.marker))
 
+    def test_a_build_stopped_while_being_put_in_place_is_put_back_before_the_start(self):
+        # scripts/staged-build.mjs renames dist to dist.previous, then the new build to dist. Stopped
+        # between the two there is no dist, and the launcher starts the build that was there.
+        bridge = os.path.join(self.root, "apps", "bridge")
+        os.rename(os.path.join(bridge, "dist"), os.path.join(bridge, "dist.previous"))
+        self.launch(os.pathsep.join([os.path.dirname(NODE), SYSTEM32]))
+        self.assertTrue(same_file(self.wait_for(self.marker), NODE))
+        self.assertTrue(os.path.isfile(os.path.join(bridge, "dist", "index.js")))
+        self.assertFalse(os.path.exists(os.path.join(bridge, "dist.previous")))
+        self.assertIn("the build before it was put back", self.wait_for(self.log))
+
+    def test_a_previous_build_is_never_put_over_a_dist_that_exists(self):
+        bridge = os.path.join(self.root, "apps", "bridge")
+        os.makedirs(os.path.join(bridge, "dist.previous"))
+        with open(os.path.join(bridge, "dist.previous", "index.js"), "w", encoding="utf-8") as handle:
+            handle.write("throw new Error('the replaced build ran');\n")
+        self.launch(os.pathsep.join([os.path.dirname(NODE), SYSTEM32]))
+        self.assertTrue(same_file(self.wait_for(self.marker), NODE))
+        self.assertTrue(os.path.isfile(os.path.join(bridge, "dist.previous", "index.js")))
+
     @unittest.skipUnless(POWERSHELL, "needs pwsh or powershell")
     def test_a_direct_start_runs_the_bridge_and_is_found_and_stopped_again(self):
         """The no-scheduled-task path for real: start the launcher, find it by command line, stop it."""

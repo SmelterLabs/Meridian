@@ -9,6 +9,7 @@ import { createReviewFeature } from "./features/review.js";
 import { ProjectChat } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
 import type { GitRunner } from "./sessions/worktree.js";
+import { FAILED_CHECKS_SEND_PREFIX } from "./project-chat/failed-checks.js";
 import { TASK_WAITING_MARKER } from "./project-chat/plan-run.js";
 import { TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
 
@@ -28,7 +29,9 @@ afterEach(() => {
 
 /** The task's CLI: `[[write:NAME]]` writes a file, `[[ask]]` ends the reply with the waiting line,
  *  `[[hold]]` keeps the reply back until the test releases it (`releaseTask`), and a
- *  message that hands back review findings is answered with a fix (a new file). */
+ *  message that hands back review findings is answered with a fix (a new file). A message that hands back a
+ *  pull request's failed checks is answered as the file FAKE_CHECKS_MODE holds says: `fix` (a new file, the
+ *  default), `idle` (a reply and no change) or `ask` (the waiting line). */
 function taskCli(dir: string): string {
   const path = join(dir, "fake-task-cli.mjs");
   writeFileSync(path, `
@@ -65,6 +68,17 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (text.includes("Please address the findings from the automated PR review")) {
     writeFileSync(join(process.cwd(), "fix-" + Date.now() + "-" + (n++) + ".txt"), "a fix\\n");
     reply = "Fixed what the review found.";
+  }
+  if (text.includes(${JSON.stringify(FAILED_CHECKS_SEND_PREFIX)})) {
+    const mode = existsSync(process.env.FAKE_CHECKS_MODE) ? readFileSync(process.env.FAKE_CHECKS_MODE, "utf8").trim() : "fix";
+    if (mode === "fix") {
+      writeFileSync(join(process.cwd(), "checks-fix-" + Date.now() + "-" + (n++) + ".txt"), "a fix\\n");
+      reply = "Fixed what the check found.";
+    } else if (mode === "ask") {
+      reply = "I cannot fix this one.\\n\\n${TASK_WAITING_MARKER} The scanner needs a token I do not have.\\n";
+    } else {
+      reply = "I ran the failed job again.";
+    }
   }
   if (text.includes("[[ask]]")) reply = "I need to know one thing first.\\n\\n${TASK_WAITING_MARKER} Which currency should totals use?\\n";
   // [[hold]] keeps the task working until the test lets it go.
@@ -179,7 +193,7 @@ function start(world: World, automation: Partial<AutomationSettings>) {
   if (!existsSync(verdicts)) writeFileSync(verdicts, JSON.stringify({ pending: [], done: 0 }));
   if (!existsSync(prompts)) writeFileSync(prompts, "");
   const spawnTask: ChatSpawnFn = (req) => spawn(process.execPath, [join(scripts, "fake-task-cli.mjs")], {
-    stdio: "pipe", cwd: req.cwd, env: { ...req.env, FAKE_TASK_PROMPTS: prompts },
+    stdio: "pipe", cwd: req.cwd, env: { ...req.env, FAKE_TASK_PROMPTS: prompts, FAKE_CHECKS_MODE: join(scripts, "checks-mode.txt") },
   });
   const spawnReviewer: ChatSpawnFn = (req) => spawn(process.execPath, [join(scripts, "fake-reviewer-cli.mjs")], {
     stdio: "pipe", cwd: req.cwd, env: { ...req.env, FAKE_VERDICTS: verdicts },
@@ -573,6 +587,212 @@ describe("automation, end to end", () => {
       await second.stop();
     }
   }, 120_000);
+});
+
+describe("a pull request's failed checks, end to end", () => {
+  const SENT = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on" } as const;
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  const semgrep = (conclusion: string | null) => ({
+    __typename: "CheckRun", name: "Semgrep", workflowName: "security", status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion,
+    detailsUrl: "https://example.test/o/r/actions/runs/5001/job/61",
+  });
+  /** The pull request's head on the remote: what GitHub's checks are about. */
+  const remoteHead = (world: World) => git(world.origin!, "for-each-ref", "--format=%(objectname)", "refs/heads/task/").split(/\r?\n/).filter(Boolean)[0] ?? "";
+  const handovers = (s: ReturnType<typeof start>) => s.taskPrompts().filter((text) => text.includes(FAILED_CHECKS_SEND_PREFIX));
+  const paused = (s: ReturnType<typeof start>, id: string) => s.saved(id).automationPaused as { reason: string; by?: string } | undefined;
+  /** Waits until `done` holds with the task at rest. */
+  const until = async (s: ReturnType<typeof start>, id: string, done: () => boolean | Promise<boolean>, what: string) => {
+    for (let i = 0; i < 1600; i++) {
+      await s.feature.automation.idle();
+      if (!(await s.row(id)).running && s.feature.activeRuns === 0 && await done()) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`${what}: ${JSON.stringify(s.notices(id))}`);
+  };
+
+  it("approved, then a check fails on GitHub: the task is told, fixes it, the fix is reviewed, and it merges once the new commit passes", async () => {
+    const world = newWorld({ remote: true });
+    const s = start(world, SENT);
+    try {
+      await s.configure();
+      // The local review approves; GitHub's Semgrep fails that very commit, and passes any later one.
+      let failedAt = "";
+      s.github.control.rollup = () => {
+        const head = remoteHead(world);
+        failedAt ||= head;
+        return [semgrep(head === failedAt ? "FAILURE" : "SUCCESS"), { __typename: "CheckRun", name: "tests", status: "COMPLETED", conclusion: "SUCCESS" }];
+      };
+      const id = await s.begin("Change line two. [[two:two from the task]]");
+      const landed = await s.merged(id);
+      expect(landed.pr).toMatchObject({ state: "merged", number: 101 });
+      expect(s.github.seen.merges).toHaveLength(1);
+
+      // Told once, with the pull request, the commit that failed, the check and its run.
+      const [message] = handovers(s);
+      expect(handovers(s)).toHaveLength(1);
+      expect(message).toContain(`${FAILED_CHECKS_SEND_PREFIX} #101 (https://example.test/o/r/pull/101) at commit ${failedAt}, which is the commit your copy is on.`);
+      expect(message).toContain('- "Semgrep" (workflow "security"), run 5001, job 61: https://example.test/o/r/actions/runs/5001/job/61');
+      // What merged is the fix, not the commit whose check failed, and it was reviewed on the way.
+      expect(remoteHead(world) || failedAt).toBeTruthy();
+      expect(s.github.mainFile("shared.txt")).toBe("one\ntwo from the task\nthree");
+      expect(s.reviewsRun()).toBe(2);
+      expect(s.notices(id).filter((text) => text.startsWith("Automation"))).toEqual([
+        expect.stringMatching(/^Automation: started a review of /),
+        expect.stringMatching(/^Automation: opening a pull request for /),
+        expect.stringMatching(new RegExp(`^Automation: sent the failed checks of pull request #101 at ${failedAt.slice(0, 7)} back to the task \\(Semgrep; “Send findings automatically: blockers” is on; commit 1 of 3\\)\\.$`)),
+        expect.stringMatching(/^Automation: started a review of /),
+        expect.stringMatching(/^Automation: merging pull request #101 at [0-9a-f]{7}\. The review approved it and its checks passed /),
+      ]);
+      // Never paused on the way: nobody had to relay anything.
+      expect(s.notices(id).some((text) => text.startsWith("Automation paused"))).toBe(false);
+    } finally {
+      await s.stop();
+    }
+  }, 240_000);
+
+  it("is a person's when sending back is off, is not sent over a pause, and goes when they resume", async () => {
+    // Opted out: the failure is reported and the task waits, exactly as before.
+    const off = start(newWorld({ remote: true }), { autoReview: "on", autoMerge: "on" });
+    try {
+      await off.configure();
+      off.github.control.rollup = () => [semgrep("FAILURE")];
+      const id = await off.begin("Change line two. [[two:two from the task]]");
+      await until(off, id, () => Boolean(paused(off, id)), "automation did not stop for the failed check");
+      expect(paused(off, id)).toMatchObject({ by: "automation", reason: "Checks failed on pull request #101: Semgrep." });
+      expect(handovers(off)).toEqual([]);
+      expect(off.github.seen.merges).toEqual([]);
+    } finally {
+      await off.stop();
+    }
+
+    // Sending back is on, and the person pauses the task while its checks are still running.
+    const world = newWorld({ remote: true });
+    const s = start(world, SENT);
+    try {
+      await s.configure();
+      let conclusion: string | null = null;
+      s.github.control.rollup = () => [semgrep(conclusion)];
+      const id = await s.begin("Change line two. [[two:two from the task]]");
+      await until(s, id, async () => (await s.row(id)).pr?.state === "open", "no pull request was opened");
+      await s.chat.setTaskAutomationPaused("alpha", id, { reason: "Paused by you." });
+      conclusion = "FAILURE";
+      // Told about the task from every side, several re-reads later: nothing is sent over the pause.
+      s.feature.automation.notifyAll();
+      await s.chat.projectStatus(s.project, id);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await s.settle(id);
+      expect(handovers(s)).toEqual([]);
+      expect(paused(s, id)).toMatchObject({ reason: "Paused by you." });
+      // They resume it: now it is sent, and the passing fix merges.
+      conclusion = null;
+      const failedAt = remoteHead(world);
+      s.github.control.rollup = () => [semgrep(remoteHead(world) === failedAt ? "FAILURE" : "SUCCESS")];
+      await s.chat.setTaskAutomationPaused("alpha", id, null);
+      await s.merged(id);
+      expect(handovers(s)).toHaveLength(1);
+    } finally {
+      await s.stop();
+    }
+  }, 300_000);
+
+  it("sends back three failing commits in a row, then stops with the reason, and sends nothing more after a restart", async () => {
+    const world = newWorld({ remote: true });
+    const first = start(world, SENT);
+    let id = "";
+    const heads: string[] = [];
+    try {
+      await first.configure();
+      // Every commit fails the check.
+      first.github.control.rollup = () => {
+        const head = remoteHead(world);
+        if (head && !heads.includes(head)) heads.push(head);
+        return [semgrep("FAILURE")];
+      };
+      id = await first.begin("Change line two. [[two:two from the task]]");
+      await until(first, id, () => Boolean(paused(first, id)), "automation did not stop after its attempts");
+      expect(handovers(first)).toHaveLength(3);
+      // Three different commits were sent, each once.
+      const sentFor = handovers(first).map((text) => /at commit ([0-9a-f]{40})/.exec(text)?.[1]);
+      expect(new Set(sentFor).size).toBe(3);
+      expect(paused(first, id)).toMatchObject({
+        by: "automation",
+        reason: "Checks failed on pull request #101: Semgrep. They were sent to the task for 3 commits in a row and still fail: look at the pull request.",
+      });
+      // Each fix was reviewed before its checks were read: the first review and one per fix.
+      expect(first.reviewsRun()).toBe(4);
+      expect(first.github.seen.merges).toEqual([]);
+    } finally {
+      await first.stop();
+    }
+
+    // A Bridge started again, and a person who resumes without changing anything: nothing is sent again.
+    const second = start(world, SENT);
+    try {
+      await second.configure();
+      // GitHub is the same GitHub: it still has the pull request, and the check still fails.
+      second.github.prs.push(...first.github.prs);
+      second.github.control.rollup = () => [semgrep("FAILURE")];
+      await second.chat.resumeInterruptedTasks();
+      second.feature.automation.notifyAll();
+      await second.settle(id);
+      await second.chat.setTaskAutomationPaused("alpha", id, null);
+      await second.settle(id);
+      second.feature.automation.notify("alpha", id);
+      await second.settle(id);
+      expect(handovers(second)).toHaveLength(3);
+      expect(second.github.seen.merges).toEqual([]);
+      expect(second.reviewsRun()).toBe(4);
+    } finally {
+      await second.stop();
+    }
+  }, 300_000);
+
+  it("stops with the task's own reason when it needs a person, and with the plain fact when it made no commit", async () => {
+    for (const [mode, reason] of [
+      ["ask", "Checks failed on pull request #101: Semgrep. They were sent to the task, which is waiting for you: The scanner needs a token I do not have."],
+      ["idle", "Checks failed on pull request #101: Semgrep. They were sent to the task for this commit and it made no new commit."],
+    ] as const) {
+      const world = newWorld({ remote: true });
+      writeFileSync(join(world.scripts, "checks-mode.txt"), mode);
+      const s = start(world, SENT);
+      try {
+        await s.configure();
+        s.github.control.rollup = () => [semgrep("FAILURE")];
+        const id = await s.begin("Change line two. [[two:two from the task]]");
+        await until(s, id, () => Boolean(paused(s, id)), `automation did not stop (${mode})`);
+        expect(handovers(s)).toHaveLength(1);
+        expect(paused(s, id)).toMatchObject({ by: "automation", reason });
+        expect(s.github.seen.merges).toEqual([]);
+      } finally {
+        await s.stop();
+      }
+    }
+  }, 300_000);
+
+  it("sends them for an approved task whose merge is left to a person, when its pull request is seen to have failed", async () => {
+    const world = newWorld({ remote: true });
+    const s = start(world, { autoReview: "on", autoSendFindings: "blockers" });
+    try {
+      await s.configure();
+      const id = await s.task("Change line two. [[two:two from the task]]");
+      expect(s.transcript(id).filter((message) => message.role === "notice").at(-1)?.text).toBe("Ready to merge. Automatic merge is off.");
+      // The person opens the pull request; its check fails on that commit and passes the fix.
+      let failedAt = "";
+      s.github.control.rollup = () => {
+        const head = remoteHead(world);
+        failedAt ||= head;
+        return [semgrep(head === failedAt ? "FAILURE" : "SUCCESS")];
+      };
+      await s.chat.openPr({ ...s.project, folder: (await s.row(id)).folder!, session: id }, { merge: false });
+      await until(s, id, () => handovers(s).length === 1 && s.reviewsRun() === 2, "the failed check was not sent and its fix reviewed");
+      // The fix is reviewed and left ready: the merge is still the person's.
+      expect(s.github.seen.merges).toEqual([]);
+      expect((await s.row(id)).pr?.state).toBe("open");
+      expect(paused(s, id)).toBeUndefined();
+    } finally {
+      await s.stop();
+    }
+  }, 240_000);
 });
 
 describe("automatic merge, end to end", () => {

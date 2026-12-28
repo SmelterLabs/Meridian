@@ -228,8 +228,9 @@ describe("chooseAutomaticAction: automatic send-back", () => {
 
   it("sends warnings alone only under blockers and warnings, including on an approved review", () => {
     for (const round of [1, 2]) {
+      // Nothing is sent or merged: the approval stands, and only its pull request's checks are looked at.
       expect(choose({ settings: blockersOnly, history: [approvedWithWarnings(round)] }))
-        .toEqual({ recommendation: "ship_merge", choice: null });
+        .toEqual({ recommendation: "ship_merge", choice: { kind: "approved" } });
       expect(choose({ settings: both, history: [approvedWithWarnings(round)] }))
         .toEqual({ recommendation: "ship_merge", choice: { kind: "send", key: `send:r${round}`, reviewId: `r${round}` } });
     }
@@ -238,17 +239,17 @@ describe("chooseAutomaticAction: automatic send-back", () => {
     expect(choose({ settings: blockersOnly, history: [comment] })).toEqual({ recommendation: "send_findings", choice: null });
     expect(choose({ settings: both, history: [comment] }).choice).toMatchObject({ kind: "send" });
     // Nits never send anything.
-    expect(choose({ settings: both, history: [run({ findings: [nit] })] }).choice).toBeNull();
+    expect(choose({ settings: both, history: [run({ findings: [nit] })] }).choice).toEqual({ kind: "approved" });
   });
 
   it("stops sending warnings at the third review: approved with warnings stands", () => {
-    expect(choose({ settings: both, history: [approvedWithWarnings(3)] })).toEqual({ recommendation: "ship_merge", choice: null });
-    expect(choose({ settings: both, history: [approvedWithWarnings(4)] }).choice).toBeNull();
+    expect(choose({ settings: both, history: [approvedWithWarnings(3)] })).toEqual({ recommendation: "ship_merge", choice: { kind: "approved" } });
+    expect(choose({ settings: both, history: [approvedWithWarnings(4)] }).choice).toEqual({ kind: "approved" });
   });
 
   it("does not send the same warnings twice", () => {
     const sent = { ...approvedWithWarnings(1), sentBackAt: "2026-12-01T10:03:00.000Z" };
-    expect(choose({ settings: both, history: [sent] })).toEqual({ recommendation: "ship_merge", choice: null });
+    expect(choose({ settings: both, history: [sent] })).toEqual({ recommendation: "ship_merge", choice: { kind: "approved" } });
   });
 
   it("stops at the round cap, and on a repeat at the cap, a dispute, with the decision card", () => {
@@ -336,6 +337,8 @@ function world(settings: AutomationSettings) {
     /** Runs while GitHub is being asked: something a person does while the answer is on its way. */
     duringEvidence: undefined as (() => void) | undefined,
     pauses: 0,
+    /** What Send failed checks to task answers with instead of sending: a refusal with its code, or a fault. */
+    checksSendFails: undefined as Error | undefined,
   };
   const resolved = (): ResolvedAutomation => ({
     values: task.settings,
@@ -407,6 +410,17 @@ function world(settings: AutomationSettings) {
     projectStatus: async (...asked: unknown[]) => { statusReads.push(asked); return { project: {} as never, task: task.detail }; },
     sessionFolder: async () => "/copies/cart",
     sendReviewFindings: async (_project: unknown, text: string, _files: unknown, reviewId: string) => { messageFirst(); calls.push(`send ${reviewId}: ${text.split("\n")[0]}`); },
+    // What the button's own call does once GitHub confirmed the failure: records the hand-over and starts a turn.
+    sendFailedChecks: async (_project: unknown, opts: { by?: string; expectedHead?: string } = {}) => {
+      if (task.checksSendFails) throw task.checksSendFails;
+      const head = opts.expectedHead ?? "";
+      const failed = task.checks.state === "failed" ? task.checks.failed : [];
+      calls.push(`send checks ${head.slice(0, 7)} by ${opts.by}`);
+      const sent = [...(task.detail.pr?.checksSent ?? []), { headSha: head, at: "2026-12-01T12:00:00.000Z", failed, by: "automation" as const, delivered: true as const }];
+      task.detail = { ...task.detail, pr: { ...task.detail.pr!, checksSent: sent } };
+      task.running = true;
+      return { pr: 7, head, failed, sends: sent.length };
+    },
     openPr: async (_project: unknown, opts: { merge?: boolean; resolveConflicts?: boolean; expectedHead?: string; beforeMerge?: (seen: { headMoved: boolean }) => Promise<void> }) => {
       messageFirst();
       if (opts.resolveConflicts) { calls.push(`resolve ${JSON.stringify(opts)}`); return; }
@@ -752,7 +766,9 @@ describe("chooseAutomaticAction: automatic merge", () => {
       .toEqual({ kind: "ready", key: `ready:${HEAD}:off`, text: "Ready to merge. Automatic merge is off." });
     // Not for an approval that could not have merged anyway.
     expect(choose({ settings: on({ autoReview: "on" }), history: [run({ commitSha: OLD })] }).choice).toMatchObject({ kind: "review" });
-    expect(choose({ settings: on({ autoSendFindings: "blockers" }), history: [run()] }).choice).toBeNull();
+    // With only sending back on there is nothing to say; the approval is still one whose checks are looked at.
+    expect(choose({ settings: on({ autoSendFindings: "blockers" }), history: [run()] }).choice).toEqual({ kind: "approved" });
+    expect(choose({ settings: on({ autoResolveConflicts: "on" }), history: [run()] }).choice).toBeNull();
   });
 });
 
@@ -1365,5 +1381,276 @@ describe("TaskAutomation: a stop whose cause is over", () => {
     await many.settle();
     expect(many.paused()?.by).toBe("automation");
     expect(many.paused()?.cause).toBeUndefined();
+  });
+});
+
+describe("TaskAutomation: failed checks go back to the task", () => {
+  const NEXT = "ccccccc3333333333333333333333333333333333";
+  const settings = on({ autoMerge: "on", autoSendFindings: "blockers" });
+  const PR = { number: 7, url: "https://example.test/pull/7", state: "open" as const, base: "main" };
+  /** Approved at its head, with an open pull request whose checks failed there. */
+  const failing = (w: ReturnType<typeof world>, failed = ["Semgrep"]) => {
+    w.task.history = [run()];
+    w.task.detail = detailOf({ pr: PR });
+    w.task.checks = { state: "failed", headSha: HEAD, total: 3, failed };
+  };
+  const sends = (w: ReturnType<typeof world>) => w.calls.filter((call) => call.startsWith("send checks"));
+  const sentFor = (...heads: string[]) => heads.map((headSha) => ({ headSha, at: "2026-12-01T11:00:00.000Z", failed: ["Semgrep"], by: "automation" as const, delivered: true as const }));
+  const refusal = (code: string, message: string) => Object.assign(new Error(message), { detail: { checksSend: code } });
+
+  it("sends them once, says so, does not pause, and merges only after the fix was reviewed and its checks passed", async () => {
+    const w = world(settings);
+    failing(w);
+    w.automation.notify("proj", "task-1");
+    w.automation.notify("proj", "task-1");
+    w.automation.notifyAll();
+    await w.automation.idle();
+    expect(w.calls).toEqual(["send checks aaaaaaa by automation"]);
+    expect(w.paused()).toBeUndefined();
+    expect(w.task.said).toEqual(["sending"]);
+    expect(w.notices).toEqual([
+      "Automation: sent the failed checks of pull request #7 at aaaaaaa back to the task (Semgrep; “Send findings automatically: blockers” is on for this project; commit 1 of 3).",
+    ]);
+    // While the task works on them nothing else is done, however often automation is told.
+    await w.settle();
+    expect(w.calls).toHaveLength(1);
+
+    // The task committed a fix. It is not merged on the strength of the old approval: it is reviewed.
+    w.task.running = false;
+    w.task.detail = { ...w.task.detail, headSha: NEXT };
+    w.task.checks = { state: "pending", headSha: NEXT, total: 3, failed: [] };
+    await w.settle();
+    expect(w.calls).toEqual(["send checks aaaaaaa by automation"]);
+    // Review is not automated in these settings, so the new commit waits for one. Once it is approved and
+    // its checks pass, it merges.
+    w.task.history = [run({ id: "r2", round: 2, commitSha: NEXT })];
+    await w.settle();
+    expect(w.task.activity).toEqual({ state: "waiting_checks", detail: "its checks are still running" });
+    w.task.checks = { state: "passed", headSha: NEXT, total: 3, failed: [] };
+    await w.settle();
+    expect(w.calls).toEqual(["send checks aaaaaaa by automation", "merge ccccccc"]);
+    expect(w.paused()).toBeUndefined();
+  });
+
+  it("is switched off with sending findings back: the failure is reported and the task waits, as before", async () => {
+    const w = world(on({ autoMerge: "on" }));
+    failing(w);
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.paused()).toMatchObject({ by: "automation", reason: "Checks failed on pull request #7: Semgrep." });
+  });
+
+  it("sends nothing over a pause, whoever made it, or while the task is busy", async () => {
+    const held = world(settings);
+    failing(held);
+    held.task.paused = { reason: "You stopped the task.", at: "2026-12-01T11:00:00.000Z" };
+    await held.settle();
+    expect(held.calls).toEqual([]);
+    expect(held.notices).toEqual([]);
+    // Resumed by the person, it goes.
+    held.task.paused = undefined;
+    await held.settle();
+    expect(sends(held)).toHaveLength(1);
+
+    const stopped = world(settings);
+    failing(stopped);
+    stopped.task.paused = { reason: "The review failed twice.", at: "2026-12-01T11:00:00.000Z", by: "automation" };
+    await stopped.settle();
+    expect(stopped.calls).toEqual([]);
+
+    const busy = world(settings);
+    failing(busy);
+    busy.task.running = true;
+    await busy.settle();
+    expect(busy.calls).toEqual([]);
+    expect(busy.paused()).toBeUndefined();
+  });
+
+  it("leaves a task whose last turn was stopped, failed or ended with a question to the person", async () => {
+    for (const lastTurn of [
+      { outcome: "stopped", at: "2026-12-01T10:00:00.000Z" },
+      { outcome: "failed", at: "2026-12-01T10:00:00.000Z" },
+      { outcome: "finished", at: "2026-12-01T10:00:00.000Z", waiting: "Which currency?" },
+    ] as TaskLastTurn[]) {
+      const w = world(settings);
+      failing(w);
+      w.task.lastTurn = lastTurn;
+      await w.settle();
+      expect(w.calls).toEqual([]);
+      expect(w.paused()?.reason).toBe("Checks failed on pull request #7: Semgrep.");
+    }
+  });
+
+  it("stops, with the reason, when the commit it sent still fails and the task made no new commit", async () => {
+    const w = world(settings);
+    failing(w);
+    await w.settle();
+    expect(sends(w)).toHaveLength(1);
+    // The reply ended without a commit and the checks still fail on the same commit.
+    w.task.running = false;
+    await w.settle();
+    await w.settle();
+    expect(sends(w)).toHaveLength(1);
+    expect(w.paused()).toMatchObject({ by: "automation", reason: "Checks failed on pull request #7: Semgrep. They were sent to the task for this commit and it made no new commit." });
+    // The stop keeps what it was for, so it is lifted by itself once GitHub shows that check passed.
+    expect(w.paused()?.cause).toEqual({ kind: "checks_failed", pr: 7, head: HEAD, failed: ["Semgrep"] });
+    // Resumed with nothing changed, it is neither sent again nor paused again.
+    w.task.paused = undefined;
+    await w.settle();
+    expect(sends(w)).toHaveLength(1);
+    expect(w.paused()).toBeUndefined();
+
+    // The task said what it needs: that is the reason given.
+    const asked = world(settings);
+    failing(asked);
+    await asked.settle();
+    asked.task.running = false;
+    asked.task.lastTurn = { outcome: "finished", at: "2026-12-01T12:05:00.000Z", waiting: "The scanner needs a token I do not have." };
+    await asked.settle();
+    expect(sends(asked)).toHaveLength(1);
+    expect(asked.paused()?.reason).toBe("Checks failed on pull request #7: Semgrep. They were sent to the task, which is waiting for you: The scanner needs a token I do not have.");
+
+    // The turn that carried them was stopped or failed.
+    const cut = world(settings);
+    failing(cut);
+    cut.task.detail = { ...cut.task.detail, pr: { ...PR, checksSent: sentFor(HEAD) } };
+    cut.task.lastTurn = { outcome: "failed", at: "2026-12-01T12:05:00.000Z" };
+    await cut.settle();
+    expect(cut.calls).toEqual([]);
+    expect(cut.paused()?.reason).toBe("Checks failed on pull request #7: Semgrep. They were sent to the task, and its reply failed before it fixed them.");
+  });
+
+  it("sends back at most three failing commits in a row, then stops and says so", async () => {
+    const w = world(settings);
+    failing(w);
+    w.task.detail = { ...w.task.detail, pr: { ...PR, checksSent: sentFor("d1", "d2") } };
+    await w.settle();
+    // The third commit is sent...
+    expect(w.calls).toEqual(["send checks aaaaaaa by automation"]);
+    expect(w.notices.at(-1)).toContain("commit 3 of 3");
+    // ...and a fourth that fails is a person's.
+    w.task.running = false;
+    w.task.detail = { ...w.task.detail, headSha: NEXT };
+    w.task.history = [run({ id: "r4", round: 4, commitSha: NEXT })];
+    w.task.checks = { state: "failed", headSha: NEXT, total: 3, failed: ["Semgrep", "unit tests"] };
+    await w.settle();
+    await w.settle();
+    expect(sends(w)).toHaveLength(1);
+    expect(w.paused()).toMatchObject({
+      by: "automation",
+      reason: "Checks failed on pull request #7: Semgrep, unit tests. They were sent to the task for 3 commits in a row and still fail: look at the pull request.",
+    });
+  });
+
+  it("stops with what GitHub said when nothing that failed is a failure of the work", async () => {
+    const w = world(settings);
+    failing(w, ["build"]);
+    w.task.checksSendFails = refusal("not_fixable", "Checks failed on pull request #7: build. None of them is a failure of the task's work: build (cancelled). Run them again on GitHub or look at the pull request.");
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.notices.filter((text) => text.includes("sent the failed checks"))).toEqual([]);
+    expect(w.paused()?.reason).toContain("None of them is a failure of the task's work: build (cancelled).");
+  });
+
+  it.each(["not_failed", "head_mismatch", "unreadable", "not_open", "busy", "changed"])(
+    "neither sends nor stops when the second look at GitHub or the task says %s", async (code) => {
+      const w = world(settings);
+      failing(w);
+      w.task.checksSendFails = refusal(code, "Nothing was sent.");
+      await w.settle();
+      expect(w.calls).toEqual([]);
+      expect(w.notices).toEqual([]);
+      expect(w.paused()).toBeUndefined();
+      expect(w.task.activity).toBeNull();
+    });
+
+  it("pauses and says the message did not go when it could not be delivered, and never says it was sent", async () => {
+    const w = world(settings);
+    failing(w);
+    w.task.checksSendFails = new Error("The failed checks did not reach the task: its session could not be started.");
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.notices.some((text) => text.startsWith("Automation: sent"))).toBe(false);
+    expect(w.paused()).toMatchObject({
+      by: "automation",
+      reason: "Could not send the failed checks of pull request #7 to the task: The failed checks did not reach the task: its session could not be started.",
+    });
+  });
+
+  it.each(["cancelled", "timed_out", "stale"])("leaves a manual merge alone when the only check is %s", async conclusion => {
+    const w = world(on({ autoReview: "on", autoSendFindings: "blockers" }));
+    failing(w, ["build"]);
+    w.task.checks = { state: "failed", headSha: HEAD, total: 1, failed: ["build"],
+      details: [{ name: "build", conclusion, codeFailure: false }] };
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.notices).toEqual(["Ready to merge. Automatic merge is off."]);
+    expect(w.paused()).toBeUndefined();
+  });
+
+  it("preserves a merge hold or quiet approval when the second read finds nothing fixable", async () => {
+    for (const held of [true, false]) {
+      const w = world(held ? settings : on({ autoSendFindings: "blockers" }));
+      failing(w);
+      w.task.uiFilesTouched = held;
+      w.task.checksSendFails = refusal("not_fixable", "The check was cancelled.");
+      await w.settle();
+      expect(w.calls).toEqual([]);
+      expect(w.paused()).toBeUndefined();
+      expect(w.task.activity).toEqual(held ? { state: "held", detail: "UI files changed" } : null);
+      expect(w.notices).toEqual(held ? ["Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)."] : []);
+    }
+  });
+
+  it("sends them for an approved task that automation does not merge, and says nothing when the checks are fine", async () => {
+    // The review is automatic and the merge is not: the failure is still the task's to fix.
+    const ready = world(on({ autoReview: "on", autoSendFindings: "blockers_and_warnings" }));
+    failing(ready);
+    await ready.settle();
+    expect(ready.calls).toEqual(["send checks aaaaaaa by automation"]);
+    expect(ready.notices.some((text) => text.startsWith("Ready to merge"))).toBe(false);
+
+    // Only sending back is on.
+    const only = world(on({ autoSendFindings: "blockers" }));
+    failing(only);
+    await only.settle();
+    expect(only.calls).toEqual(["send checks aaaaaaa by automation"]);
+
+    // Passing, running and unread checks, and checks of another commit, send nothing.
+    for (const checks of [
+      { state: "passed", headSha: HEAD, total: 3, failed: [] },
+      { state: "pending", headSha: HEAD, total: 3, failed: [] },
+      { state: "unreadable" },
+      { state: "failed", headSha: OLD, total: 3, failed: ["Semgrep"] },
+    ] as PullRequestChecks[]) {
+      const fine = world(on({ autoReview: "on", autoSendFindings: "blockers" }));
+      failing(fine);
+      fine.task.checks = checks;
+      await fine.settle();
+      expect(fine.calls).toEqual([]);
+      expect(fine.notices).toEqual(["Ready to merge. Automatic merge is off."]);
+      expect(fine.paused()).toBeUndefined();
+    }
+
+    // A hold on the merge does not hold the fix back.
+    const heldUi = world(on({ autoMerge: "on", autoSendFindings: "blockers" }));
+    failing(heldUi);
+    heldUi.task.uiFilesTouched = true;
+    await heldUi.settle();
+    expect(heldUi.calls).toEqual(["send checks aaaaaaa by automation"]);
+  });
+
+  it("never sends for a pull request GitHub refused to merge, or a task with a plan unfinished", async () => {
+    const refused = world(settings);
+    failing(refused);
+    refused.task.detail = { ...refused.task.detail, pr: { ...PR, mergeError: "The base branch requires a review approval." } };
+    await refused.settle();
+    expect(refused.calls).toEqual([]);
+
+    const plan = world(settings);
+    failing(plan);
+    plan.task.planUnfinished = true;
+    await plan.settle();
+    expect(plan.calls).toEqual([]);
   });
 });

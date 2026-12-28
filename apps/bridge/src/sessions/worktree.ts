@@ -451,7 +451,15 @@ export interface TaskPullRequest {
   mergeError?: string;
   /** What GitHub's checks said of the open pull request's head at the last status read that could read
    *  them. Cleared by a push, which makes a new head. Absent is unknown, never "passed". */
-  checks?: { state: "none" | "passed" | "pending" | "failed"; headSha: string; failed: string[]; succeeded?: string[] };
+  checks?: {
+    state: "none" | "passed" | "pending" | "failed"; headSha: string; failed: string[]; succeeded?: string[];
+    /** Those of `failed` that ran to their end and failed the commit: what a task can be asked to fix. */
+    fixable?: string[];
+  };
+  /** The failed checks of this pull request that were sent to the task, oldest first: one entry per commit
+   *  they failed on. It is what keeps a failure from being sent twice and bounds how many commits in a row
+   *  are sent back unasked. Checks that pass on the pull request's head clear it. */
+  checksSent?: TaskChecksSent[];
   /** When the pull request merged: GitHub's own merge time when it gave one, else when the merge was first
    *  seen. Written once, when the row first records the merge, and never changed after. */
   mergedAt?: string;
@@ -464,6 +472,21 @@ export interface TaskPullRequest {
   /** URL of the merged revert PR, once Undo ship completes. */
   revertPrUrl?: string;
 }
+
+/** One hand-over of a pull request's failed checks to its task. */
+export interface TaskChecksSent {
+  /** The commit the checks failed on: the pull request's head and the commit the task's copy was on. */
+  headSha: string;
+  at: string;
+  /** The checks that were named in the message. */
+  failed: string[];
+  by: "person" | "automation";
+  /** The message reached the task's conversation. Recorded before that, the entry is only a claim: one
+   *  left without it by a Bridge that stopped in between is not a hand-over and is dropped. */
+  delivered?: true;
+}
+/** Most hand-overs kept on a pull request. */
+export const MAX_CHECKS_SENT_KEPT = 10;
 
 /** What GitHub says now of a pull request (by URL or branch name); null when none exists or gh could not answer.
  *  `mergeable` is GitHub's MERGEABLE / CONFLICTING / UNKNOWN, when it said. */
@@ -521,10 +544,27 @@ export type PullRequestChecks =
     /** Names of the checks that ran and succeeded. A skipped or neutral check is in neither list: it does
      *  not fail the whole, and it is not evidence that anything passed. */
     succeeded?: string[];
+    /** The checks of `failed`, one for one, with what GitHub concluded of each and where it ran. */
+    details?: FailedCheck[];
   };
 
 /** GitHub's answer about one pull request, as `pullRequestState` reads it. */
 export type PullRequestSeen = NonNullable<Awaited<ReturnType<typeof pullRequestState>>>;
+
+/** One check that finished and did not succeed, as GitHub reported it. Every text here is GitHub's and is
+ *  data: a name and a link are shown and passed on, never acted on. */
+export interface FailedCheck {
+  name: string;
+  /** GitHub's conclusion, lower case: `failure`, `cancelled`, `timed_out`, `stale`, ... */
+  conclusion: string;
+  /** The check ran to its end and said the commit fails it. A check that was cancelled, timed out, went
+   *  stale, could not start, errored or waits for someone says nothing about the code, so it is not one. */
+  codeFailure: boolean;
+  /** The workflow a check run belongs to, when GitHub named it. */
+  workflow?: string;
+  /** Where GitHub says the check ran, exactly as it said it. Untrusted until `trustedRunLink` accepts it. */
+  link?: string;
+}
 
 const CHECK_PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 const CHECK_FAILED = new Set(["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "STARTUP_FAILURE", "ERROR"]);
@@ -550,9 +590,13 @@ function readChecks(head: unknown, rollup: unknown): PullRequestChecks {
   let pending = 0;
   const failed: string[] = [];
   const succeeded: string[] = [];
+  const details: FailedCheck[] = [];
   for (const raw of rollup) {
     if (!raw || typeof raw !== "object") return { state: "unreadable" };
-    const item = raw as { __typename?: unknown; name?: unknown; context?: unknown; status?: unknown; conclusion?: unknown; state?: unknown };
+    const item = raw as {
+      __typename?: unknown; name?: unknown; context?: unknown; status?: unknown; conclusion?: unknown; state?: unknown;
+      detailsUrl?: unknown; targetUrl?: unknown; workflowName?: unknown;
+    };
     const name = String(item.name ?? item.context ?? "a check").slice(0, 120);
     if (item.__typename === "CheckRun") {
       if (item.status !== "COMPLETED") { pending += 1; continue; }
@@ -560,18 +604,30 @@ function readChecks(head: unknown, rollup: unknown): PullRequestChecks {
       if (CHECK_PASSED.has(conclusion)) { if (conclusion === "SUCCESS") succeeded.push(name); continue; }
       if (!CHECK_FAILED.has(conclusion)) return { state: "unreadable" };
       failed.push(name);
+      details.push(failedCheck(name, conclusion, item.detailsUrl, item.workflowName));
     } else if (item.__typename === "StatusContext") {
       const state = typeof item.state === "string" ? item.state.toUpperCase() : "";
       if (state === "SUCCESS") { succeeded.push(name); continue; }
       if (state === "PENDING" || state === "EXPECTED") { pending += 1; continue; }
       if (!CHECK_FAILED.has(state)) return { state: "unreadable" };
       failed.push(name);
+      details.push(failedCheck(name, state, item.targetUrl, undefined));
     } else {
       return { state: "unreadable" };
     }
   }
   const total = rollup.length;
-  return { state: total === 0 ? "none" : pending > 0 ? "pending" : failed.length > 0 ? "failed" : "passed", headSha, total, failed, succeeded };
+  return { state: total === 0 ? "none" : pending > 0 ? "pending" : failed.length > 0 ? "failed" : "passed", headSha, total, failed, succeeded, ...(details.length ? { details } : {}) };
+}
+
+/** Only `FAILURE` is the check's own verdict on the commit. Everything else in `CHECK_FAILED` stops a merge
+ *  and is somebody's to look at, but it is not a failure of the code. */
+function failedCheck(name: string, conclusion: string, link: unknown, workflow: unknown): FailedCheck {
+  return {
+    name, conclusion: conclusion.toLowerCase(), codeFailure: conclusion === "FAILURE",
+    ...(typeof workflow === "string" && workflow.trim() ? { workflow: workflow.trim().slice(0, 120) } : {}),
+    ...(typeof link === "string" && link.trim() && link.length <= 2048 ? { link: link.trim() } : {}),
+  };
 }
 
 /** One pull request GitHub lists for a head branch name. */

@@ -929,6 +929,17 @@ export function taskStatusTone({ kind, review, cleanupFailed, severity }: TaskSt
   return "attention";
 }
 
+/** "3 of 3 in use": how full the shared test slots are, so a waiting task is seen to wait on other runs. */
+function testSlotUsage(slots: ChatSessionSummary["testSlots"]): string {
+  return slots && slots.limit > 0 ? `${slots.inUse} of ${slots.limit} in use` : "";
+}
+
+/** The waiting row's tooltip and the line above the task's message box. */
+export function waitingForTestsText(slots: ChatSessionSummary["testSlots"]): string {
+  const usage = testSlotUsage(slots);
+  return `Waiting for a test slot${usage ? `: ${usage} by other test runs` : ""}. Tests start automatically when one opens.`;
+}
+
 type StatusRow = Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> & Partial<ChatSessionSummary>;
 
 export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskStatus {
@@ -937,7 +948,12 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   const open = pr?.state === "open" ? pr : null;
   if (merging) return { kind: "merging", label: pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…" };
   if (needsAttention) return { kind: "waiting", label: "Needs approval" };
-  if (row.waitingForTests) return { kind: "working", label: "Waiting for a test slot" };
+  // A copy that holds a test slot is testing, even while a second command of its own is in line.
+  if (row.runningTests) return { kind: "working", label: "Running tests" };
+  if (row.waitingForTests) {
+    const usage = testSlotUsage(row.testSlots);
+    return { kind: "working", label: `Waiting for a test slot${usage ? ` (${usage})` : ""}`, detail: waitingForTestsText(row.testSlots) };
+  }
   if (running || (!draft && plan?.state === "running")) return { kind: "working", label: plan?.state === "running" ? "Running plan" : "Working" };
   if (isTaskReviewing(row)) return { kind: "reviewing", label: "Reviewing…" };
   if (draft) return { kind: "draft", label: "Draft" };
@@ -1000,7 +1016,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
     };
     if (open) {
       // The work is ready and its checks are not: the row says so in place of "approved".
-      if (action === "inspect_checks") return { kind: "pr", label: `PR #${open.number} · checks failed`, detail: recommendation?.reason };
+      if (action === "inspect_checks" || action === "send_failed_checks") return { kind: "pr", label: `PR #${open.number} · checks failed`, detail: recommendation?.reason };
       const head = latestReview?.headSha ?? latestReview?.commitSha;
       if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
         return { kind: "pr", label: `PR #${open.number} · approved · check PR`, review: "check" };
@@ -1295,6 +1311,12 @@ export async function openChatPullRequest(project: string, session: string): Pro
 /** Checks the task's own branch out again in its copy. The Bridge refuses while that would lose work. */
 export async function returnChatTaskBranch(project: string, session: string): Promise<void> {
   await postSession("branch/return", { project, session }, "Couldn’t return the copy to the task branch.");
+}
+
+/** Hands the failed checks of the task's open pull request to the task. The Bridge asks GitHub again and
+ *  refuses, with the reason, anything short of checks that failed the commit the task is on. */
+export async function sendChatFailedChecks(project: string, session: string): Promise<void> {
+  await postSession("pr/checks/send", { project, session }, "Couldn’t send the failed checks to the task.");
 }
 
 /** Allows the commit checks a task changed, exactly as `stamp` has them, and commits what waited for it. */

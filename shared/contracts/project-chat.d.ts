@@ -144,6 +144,20 @@ export interface ProjectChatPullRequestChecks {
   headSha: string;
   /** Names of the checks that did not succeed. */
   failed: string[];
+  /** Those of `failed` that ran to their end and failed the commit. A check that was cancelled, timed out,
+   *  went stale, could not start or waits for someone is in `failed` and not here: it stops a merge, and it
+   *  is not something a task can be asked to fix. */
+  fixable?: string[];
+}
+/** One hand-over of a pull request's failed checks to its task (POST /project-chat/pr/checks/send). */
+export interface ProjectChatChecksSent {
+  /** The commit the checks failed on. */
+  headSha: string;
+  at: string;
+  failed: string[];
+  by: "person" | "automation";
+  /** The message reached the task's conversation. Absent while it is on its way. */
+  delivered?: true;
 }
 /** A task's pull request. `conflicted` is set when GitHub reports it cannot merge into its base (a refused
  *  merge, or `mergeable: CONFLICTING`); a push to it or a clean merge clears it. `mergeError` is the last refusal. */
@@ -157,6 +171,8 @@ export interface ProjectChatPullRequest {
   conflicted?: boolean;
   mergeError?: string;
   checks?: ProjectChatPullRequestChecks;
+  /** The failed checks of this pull request already sent to the task, oldest first, one per commit. */
+  checksSent?: ProjectChatChecksSent[];
   /** When it merged: GitHub's merge time, or when the merge was first seen. Absent on tasks merged before
    *  the field existed. */
   mergedAt?: string;
@@ -294,8 +310,12 @@ export interface ProjectChatSessionSummary {
   provider: string;
   /** `"project-chat"` for `id === "main"` or any tab created with `projectChat: true`; `"task"` for worktree tasks. */
   kind?: ProjectChatSessionKind;
-  /** Live only: a test command in this task’s copy is waiting for capacity. */
+  /** Live only: a test command in this task’s copy holds a test slot. Never set together with `waitingForTests`. */
+  runningTests?: boolean;
+  /** Live only: a test command in this task’s copy is waiting for capacity, and none of its commands holds a slot. */
   waitingForTests?: boolean;
+  /** Live only, with `waitingForTests`: how many slots are held, by any folder, out of the limit. */
+  testSlots?: { inUse: number; limit: number };
   branch: string | null;
   folder: string | null;
   running: boolean;

@@ -10,7 +10,7 @@ import * as reviewTransport from "../transport/review";
 import * as visualProofTransport from "../transport/visualProof";
 import * as chatClient from "./chatClient";
 import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer } from "./DetailsRail";
-import { phoneNextStep } from "./phoneNextStep";
+import { phoneNextStep, type DetailsStepFacts } from "./phoneNextStep";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
 import { compareRoundFindings, summaryFromSnapshot } from "./TaskReviewPanel";
 import { findAll, findOne, installTestDom, type TestNode } from "./testDom";
@@ -152,6 +152,8 @@ async function mountRail(opts: {
   onInsertComposerText?: (text: string, reviewId?: string) => void;
   onPlanUpdated?: (updated: chatClient.ChatSessionSummary) => void;
   onShip?: () => Promise<void>;
+  onSendChecks?: () => Promise<void>;
+  onNextStep?: (facts: DetailsStepFacts) => void;
   onRevertCompleted?: (result: ProjectChatPrRevertResponse) => void;
   runRecommendedRef?: { current: (() => boolean) | null };
 }) {
@@ -174,6 +176,7 @@ async function mountRail(opts: {
   const pressed: string[] = [];
   const record = (name: string) => async () => { pressed.push(name); throw new Error(`${name} must not run by itself`); };
   vi.spyOn(chatClient, "shipChatPullRequest").mockImplementation(opts.onShip ?? record("ship"));
+  vi.spyOn(chatClient, "sendChatFailedChecks").mockImplementation(opts.onSendChecks ?? record("send-checks"));
   vi.spyOn(chatClient, "openChatPullRequest").mockImplementation(record("open"));
   vi.spyOn(chatClient, "resolveChatPullRequestConflicts").mockImplementation(record("resolve"));
   vi.spyOn(reviewTransport, "startTaskReview").mockImplementation(record("review"));
@@ -191,6 +194,7 @@ async function mountRail(opts: {
       onInsertComposerText={opts.onInsertComposerText ?? (() => {})}
       onRevertCompleted={opts.onRevertCompleted}
       runRecommendedRef={opts.runRecommendedRef}
+      onNextStep={opts.onNextStep}
       onClose={() => {}}
     />
   );
@@ -1543,5 +1547,136 @@ describe("an approved task whose pull request checks failed", () => {
     expect(recommendedButtonLabel("inspect_checks", { commits: 1 })).toBe("View failed checks");
     expect(recommendForTask({ commits: 2, pr: failed, headSha: HEAD, review: summaryOf() })?.action).toBe("inspect_checks");
     expect(recommendForTask({ commits: 2, pr: failed, headSha: "1111111bbbbbbbbb", review: summaryOf() })?.action).toBe("ship_merge");
+  });
+});
+
+describe("Send failed checks to task", () => {
+  const url = "https://example.test/o/r/pull/18";
+  const open: ProjectChatPullRequest = { number: 18, url, state: "open", base: "main", mergeableHead: HEAD };
+  /** Semgrep ran to its end and failed this commit; the preview deploy was cancelled. */
+  const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["Semgrep", "deploy preview"], fixable: ["Semgrep"] } };
+  const SAID = "Checks failed on pull request #18: Semgrep, deploy preview.";
+  const SEND_LINE = `Recommended: Send failed checks to task. ${SAID} Send them to the task: it fixes the cause, the checks run again on the new commit, and the fix is reviewed before it merges.`;
+  const approved = () => makeSnapshot(makeRun());
+  const task = (pr: ProjectChatPullRequest, extra: Partial<chatClient.ChatSessionSummary> = {}) => makeTask({ pr, latestReview: summaryOf({ headSha: HEAD }), ...extra });
+  const highlighted = () => findAll(container, (n) => n.getAttribute("data-recommended") === "true").map((n) => [n.tagName, n.getAttribute("data-testid"), n.textContent]);
+  const optional = (id: string) => findAll(container, (n) => n.getAttribute("data-testid") === id)[0];
+  const alerts = () => findAll(container, (n) => n.getAttribute("role") === "alert").map((n) => n.textContent);
+  const press = async (node: TestNode) => {
+    await act(async () => click(node));
+    await flush();
+  };
+
+  it("is the one recommended button for checks that failed the commit the task is on, with the checks still a press away", async () => {
+    let sent = 0;
+    await mountRail({ task: task(failed), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved(), onSendChecks: async () => { sent += 1; } });
+    expect(lines().map((n) => n.textContent)).toEqual([SEND_LINE]);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+    expect(highlighted()).toEqual([["BUTTON", "pr-send-checks-btn", "Send failed checks to task"]]);
+    // View failed checks stays, as the second choice, and still opens them where they ran.
+    const link = byTestId(container, "pr-checks-link");
+    expect([link.textContent, link.getAttribute("href"), link.getAttribute("class"), link.getAttribute("data-recommended")])
+      .toEqual(["View failed checks", `${url}/checks`, "project-chat-pill-btn", null]);
+    // The merge is not the highlighted button, and is still the person's to press.
+    const merge = byTestId(container, "pr-merge-btn");
+    expect([merge.disabled, merge.getAttribute("class"), merge.getAttribute("data-recommended")]).toEqual([false, "project-chat-pill-btn", null]);
+    await press(byTestId(container, "pr-send-checks-btn"));
+    expect(sent).toBe(1);
+    expect(alerts()).toEqual([]);
+  });
+
+  it("is what the phone's bar shows and presses in one tap", async () => {
+    const runRecommendedRef: { current: (() => boolean) | null } = { current: null };
+    let sent = 0;
+    const seen: DetailsStepFacts[] = [];
+    await mountRail({
+      task: task(failed), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved(), runRecommendedRef,
+      onSendChecks: async () => { sent += 1; }, onNextStep: (next) => { seen.push(next); },
+    });
+    const facts = seen.at(-1)!;
+    expect(facts).toMatchObject({ recommendation: { action: "send_failed_checks", label: "Send failed checks to task", blocked: false }, section: "pr", button: { present: true, disabled: false } });
+    expect(phoneNextStep({ row: task(failed), details: facts }))
+      .toMatchObject({ kind: "action", label: "Send failed checks to task", words: "PR #18 · checks failed", section: "pr", disabled: false });
+    // Before Details has read the task, the bar leads to the Pull Request section.
+    expect(phoneNextStep({ row: task(failed) })).toMatchObject({ kind: "details", label: "Open Details", section: "pr" });
+    await act(async () => { expect(runRecommendedRef.current?.()).toBe(true); });
+    await flush();
+    expect(sent).toBe(1);
+  });
+
+  it("shows the Bridge's refusal as it was given, and claims nothing was sent", async () => {
+    const REFUSED = "The checks of pull request #18 are running again. Nothing was sent.";
+    await mountRail({ task: task(failed), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved(), onSendChecks: async () => { throw new Error(REFUSED); } });
+    await press(byTestId(container, "pr-send-checks-btn"));
+    expect(alerts()).toEqual([REFUSED]);
+    // Still there to press again.
+    expect(byTestId(container, "pr-send-checks-btn").disabled).toBe(false);
+  });
+
+  it("cannot be pressed while the task is working, and is not offered then", async () => {
+    await mountRail({ task: task(failed, { running: true }), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved() });
+    expect(lines()).toHaveLength(0);
+    expect(optional("pr-send-checks-btn")).toBeUndefined();
+  });
+
+  it("is offered once per commit: sent and not fixed, the step is to look at the checks", async () => {
+    const sent: ProjectChatPullRequest = { ...failed, checksSent: [{ headSha: HEAD, at: "2026-12-08T10:20:00Z", failed: ["Semgrep"], by: "person", delivered: true }] };
+    await mountRail({ task: task(sent), status: makeStatus({ headSha: HEAD, pr: sent }), snapshot: approved() });
+    expect(lines().map((n) => n.textContent)).toEqual([
+      `Recommended: View failed checks. ${SAID} They were sent to the task for this commit and it made no new commit. Open the pull request to see why, then tell the task what to do, or run them again on GitHub.`,
+    ]);
+    expect(highlighted()).toEqual([["A", "pr-checks-link", "View failed checks"]]);
+    expect(optional("pr-send-checks-btn")).toBeUndefined();
+    // A hand-over for an earlier commit, or one still on its way, does not count for this one.
+    for (const checksSent of [
+      [{ headSha: "0000000aaaaaaaaa", at: "2026-12-08T10:20:00Z", failed: ["Semgrep"], by: "automation" as const, delivered: true as const }],
+      [{ headSha: HEAD, at: "2026-12-08T10:20:00Z", failed: ["Semgrep"], by: "automation" as const }],
+    ]) {
+      expect(recommendForTask({ commits: 2, pr: { ...failed, checksSent }, headSha: HEAD, review: summaryOf() })?.action).toBe("send_failed_checks");
+    }
+  });
+
+  it("is not offered for a failure that is not the task's to fix, or not known to be of this commit", async () => {
+    const actionOf = (pr: ProjectChatPullRequest, headSha: string | null = HEAD) => recommendForTask({ commits: 2, pr, headSha, review: summaryOf() })?.action;
+    // Cancelled, timed out, stale: they stop the merge, and looking is the step.
+    expect(actionOf({ ...open, checks: { state: "failed", headSha: HEAD, failed: ["build", "e2e"] } })).toBe("inspect_checks");
+    expect(actionOf({ ...open, checks: { state: "failed", headSha: HEAD, failed: ["build"], fixable: [] } })).toBe("inspect_checks");
+    // A name in `fixable` that is not among the failed ones is not believed.
+    expect(actionOf({ ...open, checks: { state: "failed", headSha: HEAD, failed: ["build"], fixable: ["Semgrep"] } })).toBe("inspect_checks");
+    // Running, passed, none, unread: nothing is known to have failed.
+    for (const state of ["pending", "passed", "none"] as const) {
+      expect(actionOf({ ...open, checks: { state, headSha: HEAD, failed: [], fixable: ["Semgrep"] } })).toBe("ship_merge");
+    }
+    expect(actionOf(open)).toBe("ship_merge");
+    // Checks of another commit say nothing about this one, and an unknown commit is never sent for.
+    expect(actionOf(failed, "1111111bbbbbbbbb")).toBe("ship_merge");
+    expect(actionOf(failed, null)).toBe("inspect_checks");
+    // The row in the list has no commit to compare: it says the checks failed and leads to Details.
+    expect(chatClient.taskStatus(task(failed))).toMatchObject({ kind: "pr", label: "PR #18 · checks failed" });
+    // Work that is not approved is reviewed first, whatever its checks say.
+    expect(recommendForTask({ commits: 2, pr: failed, headSha: HEAD, review: null })?.action).toBe("run_review");
+    expect(recommendedButtonLabel("send_failed_checks", { commits: 1 })).toBe("Send failed checks to task");
+  });
+
+  it("gives way to a conflict, and goes when the checks pass", async () => {
+    const both: ProjectChatPullRequest = { ...failed, conflicted: true, mergeError: "The pull request has merge conflicts with main." };
+    delete both.mergeableHead;
+    const rail = await mountRail({ task: task(both), status: makeStatus({ headSha: HEAD, pr: both, conflictingFiles: ["src/cart.ts"] }), snapshot: approved() });
+    expect(highlighted()).toEqual([["BUTTON", "pr-resolve-btn", "Resolve conflicts"]]);
+    expect(optional("pr-send-checks-btn")).toBeUndefined();
+    // Passed on the same commit: the advice about the failure is gone and the merge is the step again.
+    const passed: ProjectChatPullRequest = { ...open, checks: { state: "passed", headSha: HEAD, failed: [] } };
+    await rail.show({ task: task(passed), status: makeStatus({ headSha: HEAD, pr: passed }) });
+    expect(lines()[0]!.textContent).toContain("Recommended: Merge PR.");
+    expect(highlighted()).toEqual([["BUTTON", "pr-merge-btn", "Merge PR"]]);
+    expect(optional("pr-send-checks-btn")).toBeUndefined();
+    expect(optional("pr-checks-link")).toBeUndefined();
+  });
+
+  it("is still the step over a merge GitHub refused, with the refusal shown", async () => {
+    const refused: ProjectChatPullRequest = { ...failed, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." };
+    await mountRail({ task: task(refused), status: makeStatus({ headSha: HEAD, pr: refused }), snapshot: approved() });
+    expect(alerts()).toEqual(["Merge failed · Pull request #18 is not mergeable: the base branch policy prohibits the merge."]);
+    expect(lines().map((n) => n.textContent)).toEqual([SEND_LINE]);
   });
 });

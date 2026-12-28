@@ -35,6 +35,7 @@ import { recordTokenUsage } from "./usage/tokens.js";
 import { KnownContextWindows, type ContextReading } from "./usage/context-usage.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
+import { countedChecksSent, failedChecksMessage, judgeFailedChecksSend, sentCheckNames } from "./project-chat/failed-checks.js";
 import { taskPreview } from "../../../shared/task-preview.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
 import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, resolveAutomation } from "../../../shared/automation-settings.js";
@@ -85,7 +86,7 @@ import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, countCommitsInRange, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, isFolderInUse, NO_HOOKS, originHasBranchTip, isMergeConflict, mergePlanStepBranch, mergePullRequest,
-  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, type PullRequestSeen, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
+  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, type PullRequestSeen, MAX_CHECKS_SENT_KEPT, type TaskChecksSent, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree, copyBranch, findBranchPullRequests,
   type BranchPullRequest, type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type ProcessSnapshot, type PruneBuildCachesResult,
@@ -285,7 +286,9 @@ export const SUMMARY_FIELD_EPOCH_SOURCES = {
   merging: "live-merging",
   needsAttention: "live-permission",
   waitingFor: "live-turn",
+  runningTests: "capacity-ledger",
   waitingForTests: "capacity-ledger",
+  testSlots: "capacity-ledger",
   commits: "worktree-git",
   pr: "store",
   landed: "store",
@@ -3500,6 +3503,14 @@ export class ProjectChat {
       planned?: { accountId: AccountId | undefined; model: string } | undefined;
       planStepIndex?: number;
       handoff?: { reviewId: string; resolve: () => void; reject: (error: unknown) => void };
+      /** A message Meridian sends for the person that is not review findings (a pull request's failed checks).
+       *  Like `handoff`, it is acknowledged when the message is in the conversation and refused when the turn
+       *  ended before that, and it is never a mid-turn message. */
+      delivery?: {
+        resolve: () => void; reject: (error: unknown) => void;
+        /** The turn that carried the message is over. `finished`: its reply ended by itself. */
+        ended?: (finished: boolean) => void;
+      };
     } = {},
   ): void {
     this.assertNotMerged(project);
@@ -3511,7 +3522,7 @@ export class ProjectChat {
     if (state.turn) {
       const running = state.turn;
       const conversation = state.conversation;
-      if (!running.driver || !conversation || running.interrupting) throw new ProjectChatError(409, "Project chat is busy.");
+      if (!running.driver || !conversation || running.interrupting || opts.delivery) throw new ProjectChatError(409, "Project chat is busy.");
       if (attachments.length || !text.trim()) throw new ProjectChatError(409, "Files can be sent when this turn ends.");
       const message: ProjectChatMessage = { id: randomUUID(), role: "user", text };
       conversation.messages.push(message);
@@ -3541,7 +3552,7 @@ export class ProjectChat {
       ...(opts.resolvingConflicts ? { resolvingConflicts: true, resolveStep: opts.resolveStep ?? "Resolving conflicts…" } : {}),
       ...(opts.planStepIndex !== undefined ? { planStepIndex: opts.planStepIndex } : {}),
       // Findings sent back are accepted by their own rules, so they are not shown before they are.
-      ...(opts.handoff ? {} : { waiting: { id: "", role: opts.notice ? "notice" as const : "user" as const, text } }),
+      ...(opts.handoff || opts.delivery ? {} : { waiting: { id: "", role: opts.notice ? "notice" as const : "user" as const, text } }),
     };
     if (turn.waiting) turn.waiting.id = turn.id;
     state.turn = turn;
@@ -3549,7 +3560,7 @@ export class ProjectChat {
     this.listChanged(turnKey);
     this.beginCopyWork(turnKey);
     // Only a message the person typed: findings sent back, plan steps and Meridian's own turns are not one.
-    const fromPerson = !opts.notice && !opts.handoff && !opts.pr && !opts.instruction && opts.planStepIndex === undefined;
+    const fromPerson = !opts.notice && !opts.handoff && !opts.delivery && !opts.pr && !opts.instruction && opts.planStepIndex === undefined;
     // Saved with the stamp below, so a Bridge that is killed mid-turn finds the mark when it starts again.
     if (resumableTurn(turn)) this.markRestartResume(turnKey, turn.planStepIndex === undefined ? "task" : "plan");
     this.stampTurn(turnKey, turn.startedAt);
@@ -3573,7 +3584,7 @@ export class ProjectChat {
     let stepBlocked: string | undefined;
     let taskWaiting: string | undefined;
     let turnRecorded = false;
-    let pendingHandoff = opts.handoff;
+    let pendingHandoff: { resolve: () => void; reject: (error: unknown) => void } | undefined = opts.handoff ?? opts.delivery;
     let handoffError: unknown;
     let mergedPr: TaskPullRequest | undefined;
     const operation = (async () => {
@@ -3676,7 +3687,7 @@ export class ProjectChat {
       publish(state, trimHistory(conversation) || reviewing ? snapshot(state) : { type: "message", message, mode: "replace" });
       this.persistConversation(storeKey(project.key, project.session), conversation);
       commitHandoff?.(message.id);
-      handoff?.resolve();
+      pendingHandoff?.resolve();
       pendingHandoff = undefined;
       // Both task sessions and Project Chat get their opening briefing once per CLI session. A session that
       // was not resumed (a new CLI, a reset, a resume the CLI refused) has another id and is briefed again.
@@ -3849,9 +3860,11 @@ export class ProjectChat {
         conversation?.tools.clear();
         if (pendingHandoff) {
           // No user message was appended. In particular, do not commit pre-existing changes.
-          pendingHandoff.reject(handoffError ?? new ProjectChatError(409, "The task stopped before receiving the findings."));
+          pendingHandoff.reject(handoffError ?? new ProjectChatError(409, opts.handoff
+            ? "The task stopped before receiving the findings." : "The task stopped before receiving the message."));
           return;
         }
+        opts.delivery?.ended?.(terminal === "finished" && !cutShort && !turn.interrupting);
         // No account was left for the turn: said once, here in the chat or (for a plan step) by its plan.
         if (terminal === "failed" && conversation && turn.accountsOut && turn.planStepIndex === undefined) {
           const notice: ProjectChatMessage = { id: randomUUID(), role: "notice", status: "failed", text: turn.accountsOut };
@@ -4170,7 +4183,9 @@ export class ProjectChat {
               this.prObserved.delete(key);
             }
             if (row && opened) {
-              row.pr = opened.state === "merged" ? withMergeTime(opened, row.pr) : opened;
+              // The same pull request seen again keeps what was already handed to its task.
+              const sentBefore = opened.state === "open" && row.pr?.number === opened.number ? row.pr.checksSent : undefined;
+              row.pr = opened.state === "merged" ? withMergeTime(opened, row.pr) : { ...opened, ...(sentBefore ? { checksSent: sentBefore } : {}) };
               if (mergedPr) mergedPr = row.pr;
               changed = true;
             }
@@ -4695,14 +4710,22 @@ export class ProjectChat {
     const passed = seen.checks?.state === "passed" ? seen.checks.succeeded : undefined;
     const succeeded = cause?.kind === "checks_failed" && cause.pr === row.pr.number && passed
       ? cause.failed.filter((name) => passed.includes(name)) : undefined;
+    const fixable = seen.checks && seen.checks.state !== "unreadable"
+      ? (seen.checks.details ?? []).filter((check) => check.codeFailure).map((check) => check.name).slice(0, 100) : [];
     const read = seen.checks && seen.checks.state !== "unreadable"
-      ? { state: seen.checks.state, headSha: seen.checks.headSha, failed: seen.checks.failed.slice(0, 100), ...(succeeded ? { succeeded } : {}) }
+      ? { state: seen.checks.state, headSha: seen.checks.headSha, failed: seen.checks.failed.slice(0, 100), ...(fixable.length ? { fixable } : {}), ...(succeeded ? { succeeded } : {}) }
       : row.pr.checks;
     const checks = read && (!head || head === read.headSha) ? read : undefined;
+    // Checks that pass on the pull request's head end whatever was said about failed ones: the record of
+    // what was handed to the task goes with them, so the advice and the count start again from nothing.
+    const passedNow = checks?.state === "passed" && Boolean(row.pr.checksSent);
     if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head &&
-        JSON.stringify(row.pr.checks ?? null) === JSON.stringify(checks ?? null)) return false;
+        JSON.stringify(row.pr.checks ?? null) === JSON.stringify(checks ?? null) && !passedNow) return false;
     const becameConflicted = seen.conflicted && !row.pr.conflicted;
+    // Newly known to have failed, for this head: automation hears of it, as it does of a new conflict.
+    const checksFailedNow = checks?.state === "failed" && (row.pr.checks?.state !== "failed" || row.pr.checks.headSha !== checks.headSha);
     row.pr = { ...row.pr, conflicted: seen.conflicted, ...(head ? { headSha: head } : {}) };
+    if (passedNow) delete row.pr.checksSent;
     if (mergeableHead) row.pr.mergeableHead = mergeableHead;
     else delete row.pr.mergeableHead;
     if (checks) row.pr.checks = checks;
@@ -4710,9 +4733,10 @@ export class ProjectChat {
     if (error) row.pr.mergeError = error;
     else delete row.pr.mergeError;
     this.trySave();
-    // What is known of the pull request changed. A new conflict is automation's to hear of, and so is any
+    // What is known of the pull request changed. A new conflict is automation's to hear of, so are checks
+    // newly known to have failed, and so is any
     // change for a task whose automation stopped for a cause this may have ended; it reads for itself.
-    if ((becameConflicted || (row.automationPaused && liftsItself(row.automationPaused))) && row.project && row.session) {
+    if ((becameConflicted || checksFailedNow || (row.automationPaused && liftsItself(row.automationPaused))) && row.project && row.session) {
       this.emitTaskSettled(row.project, row.session);
     }
     return true;
@@ -5847,20 +5871,124 @@ export class ProjectChat {
     if (row.pr?.url === url && !seen && row.pr.mergeableHead) {
       this.markPullRequest(key, { conflicted: Boolean(row.pr.conflicted), mergeError: row.pr.mergeError });
     }
-    if (row.pr?.url === url && seen?.state === "open" && seen.number === row.pr.number) {
-      const unknown = seen.mergeable !== "CONFLICTING" && seen.mergeable !== "MERGEABLE";
-      this.markPullRequest(key, {
-        conflicted: unknown ? Boolean(row.pr.conflicted) : seen.mergeable === "CONFLICTING",
-        mergeableHead: seen.mergeable === "MERGEABLE" ? seen.headSha : undefined,
-        headSha: seen.headSha || undefined,
-        mergeError: unknown || !row.pr.conflicted ? row.pr.mergeError : undefined,
-        checks: seen.checks,
-      });
-    }
+    this.recordPullRequestSeen(key, row, url, seen);
     // An unanswered GitHub leaves what was last seen as it is.
     if (observed) this.prObserved.set(key, observed);
     else if (seen) this.prObserved.delete(key);
     return observed;
+  }
+
+  /** Keeps what GitHub just said of a task's open pull request (mergeability, head, checks) on its row. */
+  private recordPullRequestSeen(key: string, row: PersistedProject, url: string, seen: Awaited<ReturnType<typeof pullRequestState>>): void {
+    if (row.pr?.url !== url || seen?.state !== "open" || seen.number !== row.pr.number) return;
+    const unknown = seen.mergeable !== "CONFLICTING" && seen.mergeable !== "MERGEABLE";
+    this.markPullRequest(key, {
+      conflicted: unknown ? Boolean(row.pr.conflicted) : seen.mergeable === "CONFLICTING",
+      mergeableHead: seen.mergeable === "MERGEABLE" ? seen.headSha : undefined,
+      headSha: seen.headSha || undefined,
+      mergeError: unknown || !row.pr.conflicted ? row.pr.mergeError : undefined,
+      checks: seen.checks,
+    });
+  }
+
+  /**
+   * Hands the failed checks of a task's open pull request to the task, as one message that starts a turn.
+   * It is the Send failed checks to task button and, with sending back switched on, what automation calls.
+   *
+   * Nothing Meridian remembered decides it: GitHub is asked now, the task's copy is read now, and the
+   * message goes only for checks that ran to their end and failed the very commit the copy is on
+   * (`judgeFailedChecksSend`). Checks that are running, missing, unreadable, of another commit, or that
+   * were cancelled or timed out are refused with the reason, and so is a pull request that is not open.
+   *
+   * Once per commit: the hand-over is recorded on the pull request before the turn is started, so a second
+   * press, a second window and a Bridge restart find it there. A message that never reached the
+   * conversation takes its record back and the call fails; nothing is reported as sent that was not.
+   * A turn that took the message and then failed or was stopped takes the record back as well.
+   * Never while the task is busy, merging or closing.
+   */
+  async sendFailedChecks(project: Project, opts: { by?: "person" | "automation"; expectedHead?: string } = {}): Promise<{ pr: number; head: string; failed: string[]; sends: number }> {
+    if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
+      throw new ProjectChatError(400, "Only a task has a pull request.");
+    }
+    this.assertNotMerged(project);
+    const { session } = project;
+    if (this.draftRow(project.key, session)) throw new ProjectChatError(409, "Start this draft task first.");
+    const key = storeKey(project.key, session);
+    const state = this.state(project);
+    const refuse = (code: string, reason: string) => new ProjectChatError(409, reason, { checksSend: code });
+    const busy = () => {
+      if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+      if (state.turn || state.editing || this.hasParallelPlanWorkers(key)) throw refuse("busy", "Wait for the current task reply before sending the failed checks.");
+      if (this.merging.has(key)) throw refuse("busy", "This task is merging.");
+      if (this.closing.has(key)) throw refuse("busy", "This task is closing.");
+    };
+    busy();
+    const task = this.taskRow(project.key, session);
+    if (task.pr?.state !== "open") throw refuse("not_open", "This task has no open pull request.");
+    const pr = { number: task.pr.number, url: task.pr.url };
+    const turnAt = task.lastTurnAt;
+    const [stand, seen] = await Promise.all([
+      taskStand(task.folder, this.deps.git ?? runGit),
+      pullRequestState(task.root, pr.url, this.deps.gh, { checks: true }).catch(() => null),
+    ]);
+    // After the slow part: the person, automation or a turn may have moved the task meanwhile.
+    busy();
+    this.assertNotMerged(project);
+    const row = this.taskRow(project.key, session);
+    if (row.pr?.state !== "open" || row.pr.number !== pr.number || row.lastTurnAt !== turnAt) {
+      throw refuse("changed", "The task changed while its checks were being read. Nothing was sent.");
+    }
+    // What was just read is what the task's screen shows next, whatever the answer below.
+    this.recordPullRequestSeen(key, row, pr.url, seen);
+    const kept = countedChecksSent(row.pr.checksSent, false);
+    const verdict = judgeFailedChecksSend({
+      pr, seen, head: stand.head, onBranch: stand.ref === `refs/heads/${row.branch}`, expectedHead: opts.expectedHead, sent: kept,
+    });
+    if (!verdict.ok) throw refuse(verdict.code, verdict.reason);
+    const entry: TaskChecksSent = {
+      headSha: verdict.head, at: new Date().toISOString(), failed: sentCheckNames(verdict.fixable), by: opts.by === "automation" ? "automation" : "person",
+    };
+    const same = (item: TaskChecksSent) => item.headSha === entry.headSha && item.at === entry.at;
+    const setSent = (sent: TaskChecksSent[]): boolean => {
+      const now = this.loadStore().get(key);
+      if (!now?.pr || now.pr.state !== "open" || now.pr.number !== pr.number) return false;
+      const { checksSent: _old, ...rest } = now.pr;
+      now.pr = { ...rest, ...(sent.length ? { checksSent: sent.slice(-MAX_CHECKS_SENT_KEPT) } : {}) };
+      return this.trySave(key);
+    };
+    // Recorded before anything is sent. A record that cannot be saved means nothing is sent.
+    if (!setSent([...kept, entry])) {
+      setSent(kept);
+      throw new ProjectChatError(503, "The hand-over could not be recorded, so nothing was sent.");
+    }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        this.send(project, failedChecksMessage(verdict), [], {
+          delivery: {
+            resolve: () => {
+              // In the conversation: from here it is a hand-over, whatever becomes of the turn.
+              const sent = this.loadStore().get(key)?.pr?.checksSent ?? [];
+              setSent(sent.map((item) => same(item) ? { ...item, delivered: true as const } : item));
+              resolve();
+            },
+            reject,
+            // A turn that failed or was stopped did not work on them: the record goes, so they can be sent
+            // again, by a person. Nothing stands as handed over that the task did not get to act on.
+            ended: (finished) => {
+              if (!finished) setSent((this.loadStore().get(key)?.pr?.checksSent ?? []).filter((item) => !same(item)));
+            },
+          },
+        });
+      });
+    } catch (error) {
+      // The task never saw it: the record goes, so it can be sent again, and the caller is told.
+      setSent((this.loadStore().get(key)?.pr?.checksSent ?? []).filter((item) => !same(item)));
+      this.listChanged(key);
+      if (error instanceof ProjectChatError) throw error;
+      throw new ProjectChatError(502, `The failed checks did not reach the task: ${failureReason(error) || "its session could not be started"}.`);
+    }
+    this.listChanged(key);
+    return { pr: pr.number, head: verdict.head, failed: entry.failed, sends: kept.length + 1 };
   }
 
   /** Runs `fn` inside a per-project FIFO chain so same-project PR merges and post-merge cleanup

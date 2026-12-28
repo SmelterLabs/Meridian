@@ -8,9 +8,10 @@ import { expect, it } from "vitest";
 it("stamps the compiled Bridge artifact at build time without runtime git", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "meridian-rg1-build-"));
   try {
-    // The compiler step of the build script itself, so the stamp is tested on what `pnpm build` compiles with.
+    // The two steps of the build script (`scripts/staged-build.mjs bridge`), so the stamp is tested on what
+    // `pnpm build` compiles with. staged-build.test.ts runs the script itself.
     const pkg = JSON.parse(await readFile("package.json", "utf8"));
-    expect(pkg.scripts.build).toBe("node ../../scripts/tsc.mjs -p tsconfig.build.json && node scripts/stamp-build.mjs");
+    expect(pkg.scripts.build).toBe("node ../../scripts/staged-build.mjs bridge");
     execFileSync(process.execPath, [resolve("../../scripts/tsc.mjs"), "-p", "tsconfig.build.json", "--outDir", scratch], { windowsHide: true });
     execFileSync(process.execPath, [resolve("scripts/stamp-build.mjs"), join(scratch, "config.js")], { windowsHide: true });
     const identity = (await import(pathToFileURL(join(scratch, "config.js")).href)).BUILD_IDENTITY;
