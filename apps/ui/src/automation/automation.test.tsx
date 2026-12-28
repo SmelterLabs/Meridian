@@ -5,7 +5,7 @@ import { AUTOMATION_DEFAULTS } from "../../../../shared/automation-settings.js";
 import type { AutomationSettings, ResolvedAutomation, TaskAutomationResponse } from "../../../../shared/contracts/automation";
 import type { ReviewSettings } from "../../../../shared/contracts/review";
 import * as chatClient from "../chat/chatClient";
-import { taskStatus, taskStatusTone } from "../chat/chatClient";
+import { taskStatus, taskStatusText, taskStatusTone } from "../chat/chatClient";
 import { sidebarState } from "../chat/needsYou";
 import { TaskAutomation } from "../chat/TaskAutomation";
 import { TestDocument, TestNode, findAll, findOne, findOptional, installTestDom } from "../chat/testDom";
@@ -89,8 +89,8 @@ describe("what a task's automation says in one line", () => {
   });
 
   it("tells a pause the person made from a stop automation made, and keeps the reason", () => {
-    expect(automationLine({ automation: ALL, automationPaused: { reason: "You sent the task a message.", at: "t" } }))
-      .toEqual({ tone: "paused", text: "Paused: you sent the task a message", reason: "You sent the task a message." });
+    expect(automationLine({ automation: ALL, automationPaused: { reason: "You stopped the task.", at: "t" } }))
+      .toEqual({ tone: "paused", text: "Paused: you stopped the task", reason: "You stopped the task." });
     expect(automationLine({ automation: ALL, automationPaused: { reason: "Checks failed on pull request #7: unit tests.", at: "t", by: "automation" } }))
       .toEqual({ tone: "stopped", text: "Stopped: Checks failed on pull request #7: unit tests.", reason: "Checks failed on pull request #7: unit tests." });
     // A pause outlasts whatever automation was doing when it was made.
@@ -127,9 +127,37 @@ describe("the sidebar row", () => {
     expect(sidebarState(stopped as never)).toBe("Needs you");
   });
 
-  it("leaves a paused task, and one automation is working for, with the words they had", () => {
-    const paused = { ...row, automation: ALL, automationPaused: { reason: "You sent the task a message.", at: "t" } };
-    expect(taskStatus(paused).label).toBe(taskStatus(row).label);
+  it("says on the row that a person paused the task, and why, and keeps the task's own state in the tooltip", () => {
+    const pause = { reason: "You stopped the task.", at: "t" };
+    const paused = { ...row, automation: ALL, automationPaused: pause };
+    const status = taskStatus(paused);
+    expect(status).toMatchObject({ automation: "paused", label: "Paused: you stopped the task" });
+    expect(status.detail).toBe("Automation is paused for this task. You stopped the task. Resume it in Details when you want it to carry on. The task: Not reviewed · 2 commits.");
+    // The row's words are the pause alone: no commit count is added to them.
+    expect(taskStatusText(status, 2)).toBe("Paused: you stopped the task");
+    // The group and the colour are the task's own: the pause moved its words, not its state.
+    expect(status.kind).toBe(taskStatus(row).kind);
+    expect(taskStatusTone(status)).toBe(taskStatusTone(taskStatus(row)));
+    expect(sidebarState(paused as never)).toBe("Needs you");
+    // The Pause button's own reason is already the whole sentence.
+    expect(taskStatus({ ...row, automation: ALL, automationPaused: { reason: "Paused by you.", at: "t" } }).label).toBe("Paused by you");
+
+    // An open pull request nobody reviewed used to read only "PR #12 · not reviewed" on a paused task.
+    const open = { ...paused, pr: { number: 12, url: "https://example.test/pull/12", state: "open" as const, base: "main" } };
+    const withPr = taskStatus(open);
+    expect(withPr).toMatchObject({ kind: "pr", automation: "paused", label: "Paused: you stopped the task" });
+    expect(withPr.detail).toContain("The task: PR #12 · not reviewed.");
+    // A paused task with no work of its own stays where it was, and still says it is paused.
+    const idle = taskStatus({ ...paused, commits: 0 });
+    expect(idle).toMatchObject({ kind: "idle", label: "Paused: you stopped the task" });
+    expect(sidebarState({ ...paused, commits: 0 } as never)).toBe("Idle");
+    // With every setting off there is nothing for a pause to hold, and the row says nothing of it.
+    expect(taskStatus({ ...row, automation: resolved(), automationPaused: pause }).label).toBe(taskStatus(row).label);
+    expect(taskStatus({ ...row, automationPaused: pause }).label).toBe(taskStatus(row).label);
+    // On a phone the row keeps the pause, or the stop, in place of "Waiting for your answer".
+    expect(taskStatus({ ...paused, waitingFor: "Which currency?" }).automation).toBe("paused");
+    expect(taskStatus({ ...row, waitingFor: "Which currency?" }).automation).toBeUndefined();
+    expect(taskStatus({ ...row, automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" } }).automation).toBe("stopped");
     // Work in flight, and trouble that is named more exactly, come first.
     expect(taskStatus({ ...row, running: true, automationPaused: { reason: "x", at: "t", by: "automation" } }).label).toBe("Working");
     expect(taskStatus({ ...row, commitFailure: {} as never, automationPaused: { reason: "x", at: "t", by: "automation" } }).label).toBe("Commit blocked");

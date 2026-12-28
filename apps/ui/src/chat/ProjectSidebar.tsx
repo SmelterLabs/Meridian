@@ -809,8 +809,9 @@ export function ProjectSidebar({
                 ? [status.label, projectChatTabCount > 1 ? `${projectChatTabCount} tabs` : ""].filter(Boolean).join(" · ")
                 : taskStatusText(status, row.commits);
               // A phone's bar above the message box says a task is waiting for an answer; its row there says
-              // the same. Wider screens keep the row's words as they are.
-              const phoneStand = !isMain && waitingForAnswer(row, status) ? WAITING_FOR_ANSWER : null;
+              // the same. Wider screens keep the row's words as they are. A task whose automation is paused
+              // or stopped keeps those words on a phone too: answering would not start it again.
+              const phoneStand = !isMain && !status.automation && waitingForAnswer(row, status) ? WAITING_FOR_ANSWER : null;
               const entry = seriesIndex.get(row);
               const displayTitle = entry ? `${entry.step.name}: ${entry.step.description}` : opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);

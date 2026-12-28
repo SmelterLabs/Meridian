@@ -41,7 +41,7 @@ import {
 } from "../../../../shared/review-recommendation.js";
 import type { AccountId } from "../account-types.js";
 import { accountFailureOfError, classifyAccountReply, isAccountFailureText, type AccountFailure } from "./account-failure.js";
-import { isTaskMerged, ProjectChatError } from "../project-chat.js";
+import { isTaskMerged, ProjectChatError, TASK_BUSY } from "../project-chat.js";
 import {
   DEFAULT_UI_VERIFY_MODE,
   pickNextFallbackReviewerModel,
@@ -3736,7 +3736,7 @@ export class TaskReviewRunner {
           : "Cannot review a task whose pull request has already merged.",
       );
     }
-    if (task.running) throw new ProjectChatError(409, "Cannot start a review while the task is actively running.");
+    if (task.running) throw new ProjectChatError(409, "Cannot start a review while the task is actively running.", TASK_BUSY);
     const key = taskKey(projectKey, sessionId);
     if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.");
     for (const postKey of this.postingPr) {
@@ -3779,7 +3779,7 @@ export class TaskReviewRunner {
       // Re-check after the final git await so a concurrent handoff cannot race the snapshot.
       const latestTask = this.deps.getTask(projectKey, sessionId);
       if (!latestTask || isTaskMerged(latestTask)) throw new ProjectChatError(409, "Task is no longer available for review.");
-      if (latestTask.running) throw new ProjectChatError(409, "Cannot start a review while the task is actively running.");
+      if (latestTask.running) throw new ProjectChatError(409, "Cannot start a review while the task is actively running.", TASK_BUSY);
       if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.");
 
       const settings = this.settingsStore.load();

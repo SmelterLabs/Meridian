@@ -307,6 +307,8 @@ function world(settings: AutomationSettings) {
     settings, history: [] as TaskReviewRun[], detail: detailOf(), lastTurn: finished as TaskLastTurn | undefined, acted: [] as string[],
     resolves: 0, paused: undefined as TaskAutomationPause | undefined, running: false, activeRuns: 0, startFails: "" as string,
     planUnfinished: false,
+    /** A person's message reaches the task after automation looked at it and before its next call. */
+    messageFirst: false,
     checks: { state: "passed", headSha: HEAD, total: 2, failed: [] } as PullRequestChecks,
     wait: undefined as { head: string; since: string } | undefined,
     clock: Date.parse("2026-12-01T12:00:00.000Z"),
@@ -343,6 +345,13 @@ function world(settings: AutomationSettings) {
     sources: { autoReview: "global", autoSendFindings: "project", autoResolveConflicts: "task", autoMerge: "global", holdUiChanges: "global", holdDeepLane: "global" },
   });
   const statusReads: unknown[][] = [];
+  /** What each service call does when the task has started working: it refuses, as busy, and does nothing. */
+  const messageFirst = () => {
+    if (!task.messageFirst) return;
+    task.messageFirst = false;
+    task.running = true;
+    throw Object.assign(new Error("Project chat is busy."), { detail: { busy: true } });
+  };
   const chat = {
     automationTask: () => task.merged ? null : ({
       root: { key: "proj", folder: "/work/proj" },
@@ -357,7 +366,10 @@ function world(settings: AutomationSettings) {
       if (extra.resolve) task.resolves += 1;
       return true;
     },
-    releaseAutomationAction: (_p: string, _s: string, key: string) => { task.acted = task.acted.filter((item) => item !== key); },
+    releaseAutomationAction: (_p: string, _s: string, key: string, extra: { resolve?: boolean } = {}) => {
+      if (extra.resolve && task.acted.includes(key)) task.resolves -= 1;
+      task.acted = task.acted.filter((item) => item !== key);
+    },
     automationWaitSince: (_p: string, _s: string, head: string, now: Date) => {
       if (task.wait?.head !== head) task.wait = { head, since: now.toISOString() };
       return task.wait.since;
@@ -397,7 +409,7 @@ function world(settings: AutomationSettings) {
     },
     projectStatus: async (...asked: unknown[]) => { statusReads.push(asked); return { project: {} as never, task: task.detail }; },
     sessionFolder: async () => "/copies/cart",
-    sendReviewFindings: async (_project: unknown, text: string, _files: unknown, reviewId: string) => { calls.push(`send ${reviewId}: ${text.split("\n")[0]}`); },
+    sendReviewFindings: async (_project: unknown, text: string, _files: unknown, reviewId: string) => { messageFirst(); calls.push(`send ${reviewId}: ${text.split("\n")[0]}`); },
     // What the button's own call does once GitHub confirmed the failure: records the hand-over and starts a turn.
     sendFailedChecks: async (_project: unknown, opts: { by?: string; expectedHead?: string } = {}) => {
       if (task.checksSendFails) throw task.checksSendFails;
@@ -410,6 +422,7 @@ function world(settings: AutomationSettings) {
       return { pr: 7, head, failed, sends: sent.length };
     },
     openPr: async (_project: unknown, opts: { merge?: boolean; resolveConflicts?: boolean; expectedHead?: string; beforeMerge?: (seen: { headMoved: boolean }) => Promise<void> }) => {
+      messageFirst();
       if (opts.resolveConflicts) { calls.push(`resolve ${JSON.stringify(opts)}`); return; }
       if (!opts.merge) {
         calls.push("open pull request");
@@ -446,6 +459,7 @@ function world(settings: AutomationSettings) {
       ...(task.synced.includes(task.detail.headSha ?? "") ? { stale: false, syncedWithBase: true } : {}),
     }),
     start: async (_p: string, _s: string, opts: { model?: string } = {}) => {
+      messageFirst();
       if (task.startFails) throw new Error(task.startFails);
       calls.push(`review ${task.detail.headSha?.slice(0, 7)}${opts.model ? ` on ${opts.model}` : ""}`);
       return { ok: true as const, reviewId: "x", model: opts.model ?? "claude:reviewer" };
@@ -534,7 +548,7 @@ describe("TaskAutomation: acting once per state", () => {
 
   it("does nothing while paused, while the task is working, or when a review could not be started", async () => {
     const w = world(on({ autoReview: "on" }));
-    w.task.paused = { reason: "You sent the task a message.", at: "now" };
+    w.task.paused = { reason: "You stopped the task.", at: "now" };
     await w.settle();
     w.task.paused = undefined;
     w.task.running = true;
@@ -545,6 +559,58 @@ describe("TaskAutomation: acting once per state", () => {
     await w.settle();
     expect(w.calls).toEqual([]);
     expect(w.paused()?.reason).toBe("Could not start the review: No reviewer model is available.");
+  });
+
+  it("steps aside, with nothing counted as tried, when a message reaches the task between the look and the action", async () => {
+    const next = "ccccccc3333333333333333333333333333333333";
+    const aside = (what: string) => `Automation: did not ${what}: the task started working on a message first. It is looked at again when that reply ends.`;
+    // A review: the reply ends with a new commit, and that is the commit reviewed.
+    const review = world(on({ autoReview: "on" }));
+    review.task.messageFirst = true;
+    await review.settle();
+    expect(review.calls).toEqual([]);
+    expect(review.paused()).toBeUndefined();
+    expect(review.task.acted).toEqual([]);
+    expect(review.task.activity).toBeNull();
+    expect(review.notices.at(-1)).toBe(aside("start the review"));
+    review.task.running = false;
+    review.task.detail = detailOf({ headSha: next });
+    await review.settle();
+    expect(review.calls).toEqual(["review ccccccc"]);
+
+    // Findings: not sent, and not counted as sent. The reply ended without a commit, so they go then.
+    const send = world(on({ autoReview: "on", autoSendFindings: "blockers" }));
+    send.task.history = [run({ verdict: "changes_requested", findings: [blocker] })];
+    send.task.messageFirst = true;
+    await send.settle();
+    expect(send.calls).toEqual([]);
+    expect(send.task.acted).toEqual([]);
+    expect(send.paused()).toBeUndefined();
+    expect(send.notices.at(-1)).toBe(aside("send the findings to the task"));
+    send.task.running = false;
+    await send.settle();
+    expect(send.calls).toEqual(["send r1: Please address the findings from the automated PR review (Changes requested, commit aaaaaaa):"]);
+
+    // A conflict resolution: the attempt is not used up.
+    const resolve = world(on({ autoResolveConflicts: "on" }));
+    resolve.task.history = [run()];
+    resolve.task.detail = detailOf({ pr: { number: 7, url: "https://example.test/pull/7", state: "open", base: "main", conflicted: true } });
+    resolve.task.messageFirst = true;
+    await resolve.settle();
+    expect(resolve.calls).toEqual([]);
+    expect(resolve.task.resolves).toBe(0);
+    expect(resolve.task.acted).toEqual([]);
+    expect(resolve.paused()).toBeUndefined();
+    resolve.task.running = false;
+    await resolve.settle();
+    expect(resolve.calls).toHaveLength(1);
+    expect(resolve.task.resolves).toBe(1);
+
+    // The same refusal with the task at rest is not a message: it is a fault, and a person looks.
+    const fault = world(on({ autoReview: "on" }));
+    fault.task.startFails = "Project chat is busy.";
+    await fault.settle();
+    expect(fault.paused()?.reason).toBe("Could not start the review: Project chat is busy.");
   });
 
   it("leaves a plan with a failed or blocked step, and a merge that was refused, to a person", async () => {
@@ -868,9 +934,41 @@ describe("TaskAutomation: merging", () => {
   it("checks everything again inside the merge lock, and does not merge what changed while it waited its turn", async () => {
     const paused = world(settings);
     approved(paused);
-    paused.task.inLock = () => { paused.task.paused = { reason: "You sent the task a message.", at: "now" }; };
+    paused.task.inLock = () => { paused.task.paused = { reason: "You stopped the task.", at: "now" }; };
     await paused.settle();
     expect(merges(paused)).toEqual([]);
+
+    // A message reached the task while the merge waited its turn: nothing merges under a working task, the
+    // merge is not counted as tried, and nobody is asked to look. The reply ends and the merge is made.
+    for (const when of ["in the lock", "in the lock, after a sync that moved the head", "before the call"] as const) {
+      const message = world(settings);
+      approved(message);
+      if (when !== "before the call") {
+        message.task.inLock = () => { message.task.running = true; message.task.inLock = undefined; };
+        // The branch was behind: the merge's own sync adds a commit before the guard is reached.
+        if (when !== "in the lock") message.task.syncTo = "fffffff6666666666666666666666666666666666";
+      } else {
+        // The pull request is open, so the next call automation makes is the merge itself.
+        message.task.messageFirst = true;
+      }
+      await message.settle();
+      expect(merges(message), when).toEqual([]);
+      expect(message.paused(), when).toBeUndefined();
+      expect(message.task.acted, when).not.toContain(`merge:${HEAD}`);
+      expect(message.task.acted, when).not.toContain(`merge-held:${HEAD}`);
+      expect(message.notices.at(-1), when).toBe("Automation: did not merge pull request #7: the task started working on a message first. It is looked at again when that reply ends.");
+      expect(message.task.activity, when).toBeNull();
+      expect(message.task.said, when).not.toContain("waiting_checks");
+      message.task.running = false;
+      await message.settle();
+      if (when === "in the lock, after a sync that moved the head") {
+        // The new head's checks decide, as after any sync.
+        expect(merges(message), when).toEqual([]);
+        message.task.checks = { state: "passed", headSha: "fffffff6666666666666666666666666666666666", total: 2, failed: [] };
+        await message.settle();
+        expect(merges(message), when).toEqual(["merge fffffff"]);
+      } else expect(merges(message), when).toEqual(["merge aaaaaaa"]);
+    }
 
     const checks = world(settings);
     approved(checks);
@@ -1174,7 +1272,7 @@ describe("TaskAutomation: a stop whose cause is over", () => {
 
   it("leaves every other pause alone: a person's, another failure, and a stop saved without its cause", async () => {
     const others: TaskAutomationPause[] = [
-      { reason: "You sent the task a message.", at: "t" },
+      { reason: "You stopped the task.", at: "t" },
       { reason: "Paused by you.", at: "t", by: "person" },
       { reason: "The review failed twice.", at: "t", by: "automation" },
       // The same words as a stop for failed checks, saved before causes were: nothing is read into them.
@@ -1210,12 +1308,12 @@ describe("TaskAutomation: a stop whose cause is over", () => {
   });
 
   it("gives way to a person who steps in while GitHub is being asked", async () => {
-    // They paused it, or sent a message: the pause is theirs now, and it is not the one that was read.
+    // They paused it, or pressed Stop: the pause is theirs now, and it is not the one that was read.
     const paused = await stoppedOnChecks();
     paused.task.checks = passed();
-    paused.task.duringEvidence = () => { paused.task.paused = { reason: "You sent the task a message.", at: "later" }; };
+    paused.task.duringEvidence = () => { paused.task.paused = { reason: "You stopped the task.", at: "later" }; };
     await paused.settle();
-    expect(paused.paused()).toEqual({ reason: "You sent the task a message.", at: "later" });
+    expect(paused.paused()).toEqual({ reason: "You stopped the task.", at: "later" });
     expect(merges(paused)).toEqual([]);
     expect(paused.notices).not.toContain(RESUMED_CHECKS);
 
@@ -1227,7 +1325,8 @@ describe("TaskAutomation: a stop whose cause is over", () => {
     expect(again.paused()?.at).toBe("later");
     expect(merges(again)).toEqual([]);
 
-    // The task started working, which only a person or one of the task's own buttons can have caused.
+    // The task started working on a message: the stop is not lifted under a working task. It is read again
+    // when the reply ends, and lifted then if GitHub still shows the cause gone at the task's commit.
     const working = await stoppedOnChecks();
     working.task.checks = passed();
     working.task.duringEvidence = () => { working.task.running = true; };
@@ -1344,7 +1443,7 @@ describe("TaskAutomation: failed checks go back to the task", () => {
   it("sends nothing over a pause, whoever made it, or while the task is busy", async () => {
     const held = world(settings);
     failing(held);
-    held.task.paused = { reason: "You sent the task a message.", at: "2026-12-01T11:00:00.000Z" };
+    held.task.paused = { reason: "You stopped the task.", at: "2026-12-01T11:00:00.000Z" };
     await held.settle();
     expect(held.calls).toEqual([]);
     expect(held.notices).toEqual([]);
