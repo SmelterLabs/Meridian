@@ -204,7 +204,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - [Preview a task's web app](TECHNICAL-GUIDE.md#architecture) before shipping: one click runs the project's preview command (or a detected `dev`, `start` or `preview` script) in the task copy on its own free port, with a status pill, a clickable address and the startup output on failure. Verify: [runner tests](apps/bridge/src/project-chat/preview.test.ts), [route tests](apps/bridge/src/features/preview.test.ts), [rail control](apps/ui/src/chat/TaskPreview.test.tsx).
 - Stop a preview by hand; closing or merging the task and stopping the Bridge also end it with its whole process tree. Verify: after each, `tasklist` shows none of the preview's process ids.
 - Push and open a PR without merging, then view it on GitHub.
-- Ship and squash-merge directly or merge an existing PR.
+- [Ship and squash-merge, or merge an existing PR, once the pull request's checks have passed](TECHNICAL-GUIDE.md#a-merge-a-person-asked-for-waits-for-the-checks): the row and the Pull Request section read **Waiting for checks**, with **Cancel**; over running checks Merge PR offers **Merge when checks pass** or **Merge anyway**. No automation setting is needed. Verify: [pressed-merge tests](apps/bridge/src/project-chat-pr-checks.test.ts).
 - Undo a shipped PR in one click (with confirmation) via a clean revert PR, or open a conflict-resolution task on a `revert/*` branch when newer commits conflict.
 - Queue overlapping merges and warn when a review is still running.
 - Synchronize with the base and identify conflicts and remaining files.

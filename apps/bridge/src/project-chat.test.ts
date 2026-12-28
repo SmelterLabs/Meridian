@@ -20,6 +20,7 @@ import { ProfilesStore } from "./profiles.js";
 import { ProjectChat as BaseProjectChat, projectChatBriefing, type ProjectChatDeps } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
 import { sameFolder } from "./post-merge-deploy.js";
+import { TaskAutomation } from "./project-chat/automation.js";
 import { PreviewRunner, type PreviewChild } from "./project-chat/preview.js";
 import { TaskReviewRunner } from "./project-chat/review.js";
 import { ReviewSettingsStore } from "./review-settings.js";
@@ -37,6 +38,20 @@ class ProjectChat extends BaseProjectChat {
   constructor(dataDir: string, deps: ProjectChatDeps = {}) {
     super(dataDir, { findProcessesInFolder: noProcesses, closeRetryDelayMs: 0, ...deps });
   }
+}
+
+/** Makes a merge a person asked for once the pull request's checks allow it, as the running Bridge does:
+ *  Ship & Merge opens the pull request in its turn and the merge follows, with no turn of its own. Told of
+ *  a task when something happens to it; it reads no review for such a merge. */
+function mergesWhenChecksPass(chat: BaseProjectChat): TaskAutomation {
+  const noReviews = {
+    activeRuns: 0,
+    snapshot: async () => { throw new Error("a merge a person asked for reads no review"); },
+    start: async () => { throw new Error("a merge a person asked for starts no review"); },
+  };
+  const automation = new TaskAutomation(chat, noReviews as never, { recheckMs: 20, settleMs: 0 });
+  chat.addTaskSettledListener((projectKey, session) => automation.notify(projectKey, session));
+  return automation;
 }
 
 let root: string;
@@ -2687,7 +2702,7 @@ describe("a push to an open pull request, after a tool that asks first changed a
     const inTask = { key: "alpha", folder: task.folder!, session: task.id };
     const chunks: string[] = [];
     await chat.stream(inTask, mockStreamRes(chunks) as never);
-    const turn = async (start: () => void | Promise<void>, does: (cwd: string) => Promise<unknown> = async () => {}) => {
+    const turn = async (start: () => unknown, does: (cwd: string) => Promise<unknown> = async () => {}) => {
       work = does;
       const from = chunks.length;
       await start();
@@ -3216,7 +3231,7 @@ it("opens a task's pull request with what its model wrote, and keeps the pull re
     return chunks;
   };
   /** One turn, started by `start` and waited to its end: what the stream carried from then on. */
-  const turn = async (project: Target, start: () => void | Promise<void>) => {
+  const turn = async (project: Target, start: () => unknown) => {
     const chunks = await watch(project);
     const from = chunks.length;
     await start();
@@ -3489,13 +3504,16 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
       const entry = prs.get(args[2]!);
       if (!entry) return { code: 1, stdout: "", stderr: "not found" };
       const mergeable = entry.state !== "OPEN" ? "UNKNOWN" : entry.conflicting ? "CONFLICTING" : "MERGEABLE";
-      return { code: 0, stdout: JSON.stringify({ number: entry.number, url: entry.url, state: entry.state, baseRefName: "main", mergeable }), stderr: "" };
+      // A repository that runs no checks: GitHub names the head and reports none for it.
+      const headRefOid = (await runGit(["ls-remote", origin, `refs/heads/${entry.branch}`], root)).stdout.split(/\s/)[0] ?? "";
+      return { code: 0, stdout: JSON.stringify({ number: entry.number, url: entry.url, state: entry.state, baseRefName: "main", mergeable, headRefOid, statusCheckRollup: [] }), stderr: "" };
     }
     return { code: 1, stdout: "", stderr: "" };
   };
   type Target = { key: string; folder: string; session?: string };
   const landings: Array<{ folder: string; beforeSha: string; afterSha: string }> = [];
   const chat = new ProjectChat(data, { spawnCli, gh, onLanded: (event) => landings.push(event) });
+  const merger = mergesWhenChecksPass(chat);
   const streams = new Map<string, string[]>();
   const watch = async (project: Target) => {
     let chunks = streams.get(project.session!);
@@ -3506,7 +3524,7 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
     }
     return chunks;
   };
-  const turn = async (project: Target, start: () => void | Promise<void>) => {
+  const turn = async (project: Target, start: () => unknown) => {
     const chunks = await watch(project);
     const from = chunks.length;
     await start();
@@ -3536,7 +3554,8 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
   };
 
   try {
-    // 1. One-click Ship & Merge: opens PR, merges it, deletes copy & branches, fast-forwards main, marks read-only.
+    // 1. One-click Ship & Merge: opens PR, merges it once its checks allow (none are configured here), deletes
+    // copy & branches, fast-forwards main, marks read-only.
     const beforeOne = await tip("HEAD");
     const one = await chat.createSession({ key: "alpha", folder: alpha }, { title: "one", model: "grok:grok-4.7" });
     const inOne = { key: "alpha", folder: one.folder!, session: one.id };
@@ -3663,6 +3682,7 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
     expect((await row(six.id))!.pr).toMatchObject({ state: "open", conflicted: false });
     expect((await chat.projectStatus({ key: "alpha", folder: alpha }, six.id)).task?.pr).toMatchObject({ conflicted: false });
   } finally {
+    await merger.stop();
     await chat.dispose();
   }
 }, 120_000);
@@ -3858,12 +3878,16 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
       return { code: 0, stdout: "", stderr: "" };
     }
     if (args[1] === "view") {
-      return { code: 0, stdout: JSON.stringify({ number: 42, url: "https://example.test/o/r/pull/42", state: prState, baseRefName: "main" }), stderr: "" };
+      // No pull request until one is created; then one whose head has no checks.
+      if (!prBranch) return { code: 1, stdout: "", stderr: "no pull requests found" };
+      const headRefOid = (await runGit(["ls-remote", origin, `refs/heads/${prBranch}`], root)).stdout.split(/\s/)[0] ?? "";
+      return { code: 0, stdout: JSON.stringify({ number: 42, url: "https://example.test/o/r/pull/42", state: prState, baseRefName: "main", headRefOid, statusCheckRollup: [] }), stderr: "" };
     }
     return { code: 1, stdout: "", stderr: "" };
   };
 
   const chat = new ProjectChat(data, { spawnCli, gh });
+  const merger = mergesWhenChecksPass(chat);
   // A live preview of the task: the merge must end its process tree.
   const previewChild = Object.assign(new EventEmitter(), { pid: 9_100, stdout: new EventEmitter(), stderr: new EventEmitter() });
   const previewKills: number[] = [];
@@ -3892,12 +3916,14 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
     // Before merging, `merging` is absent.
     expect((await findRow(task.id))?.merging).toBeUndefined();
 
-    // Start Ship & Merge; while gh pr merge is paused, listSessions reports merging: true and the new PR number.
-    await chat.openPr(inTask, { merge: true });
+    // Start Ship & Merge: its turn opens the pull request and merges nothing; the merge follows once the
+    // checks allow it. While gh pr merge is paused, listSessions reports merging: true and the new PR number.
+    expect(await chat.openPr(inTask, { merge: true })).toMatchObject({ waitingForChecks: true });
     await mergeEntered;
     const whileMerging = await findRow(task.id);
     expect(whileMerging?.merging).toBe(true);
-    expect(whileMerging?.running).toBe(true);
+    // The merge is made after the turn that opened the pull request, with no turn of its own.
+    expect(whileMerging?.running).toBe(false);
     expect(whileMerging?.pr).toMatchObject({ number: 42, url: "https://example.test/o/r/pull/42", state: "open" });
     // Until GitHub has merged it, the preview keeps running.
     expect(previewKills).toEqual([]);
@@ -3915,6 +3941,7 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
     expect(previewKills).toEqual([9_100]);
     expect(previews.activePids()).toEqual([]);
   } finally {
+    await merger.stop();
     await chat.dispose();
   }
 }, 60_000);
@@ -4189,7 +4216,7 @@ it("auto-titles only unnamed tasks, preserving supplied names, draft titles and 
   });
   const chat = new ProjectChat(data, { spawnCli });
   type Target = { key: string; folder: string; session?: string };
-  const turn = async (project: Target, run: (out: string[]) => void | Promise<void>) => {
+  const turn = async (project: Target, run: (out: string[]) => unknown) => {
     const out: string[] = [];
     await chat.stream(project, mockStreamRes(out) as never);
     const start = out.length;
@@ -4413,7 +4440,7 @@ it("always pulls main and invokes onLanded when a PR merges, and auto-cleans dis
     }
     return chunks;
   };
-  const turn = async (project: Target, start: () => void | Promise<void>) => {
+  const turn = async (project: Target, start: () => unknown) => {
     const chunks = await watch(project);
     const from = chunks.length;
     await start();
@@ -4960,6 +4987,7 @@ it("compacts oversized tool-call outputs when a task lands while keeping user/as
   });
 
   let prBranch = "";
+  let merged = false;
   const prUrl = "https://example.test/o/r/pull/99";
   const gh: GitRunner = async (args) => {
     if (args[1] === "create") {
@@ -4976,15 +5004,21 @@ it("compacts oversized tool-call outputs when a task lands while keeping user/as
       await runGit(["commit", "-q", "-m", "merged compact"], clone);
       await runGit(["push", "-q", "origin", "main"], clone);
       await runGit(["push", "-q", "origin", "--delete", prBranch], clone);
+      merged = true;
       return { code: 0, stdout: "", stderr: "" };
     }
     if (args[1] === "view") {
-      return { code: 0, stdout: JSON.stringify({ number: 99, url: prUrl, state: "MERGED", baseRefName: "main" }), stderr: "" };
+      if (!prBranch) return { code: 1, stdout: "", stderr: "no pull requests found" };
+      if (merged) return { code: 0, stdout: JSON.stringify({ number: 99, url: prUrl, state: "MERGED", baseRefName: "main" }), stderr: "" };
+      // A repository that runs no checks: GitHub names the head and reports none for it.
+      const headRefOid = (await runGit(["ls-remote", origin, `refs/heads/${prBranch}`], root)).stdout.split(/\s/)[0] ?? "";
+      return { code: 0, stdout: JSON.stringify({ number: 99, url: prUrl, state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE", headRefOid, statusCheckRollup: [] }), stderr: "" };
     }
     return { code: 1, stdout: "", stderr: "unexpected gh" };
   };
 
   const chat = new ProjectChat(data, { spawnCli, gh });
+  const merger = mergesWhenChecksPass(chat);
   const chunks: string[] = [];
   const waitForEvent = async (pred: (ev: ProjectChatEvent) => boolean) => {
     const deadline = Date.now() + 15_000;
@@ -5024,6 +5058,7 @@ it("compacts oversized tool-call outputs when a task lands while keeping user/as
     expect(afterLanding.find((m) => m.role === "user")?.text).toBe("Run the tests and write work.txt");
     expect(afterLanding.find((m) => m.role === "assistant")?.text).toBe("All tests passed cleanly.");
   } finally {
+    await merger.stop();
     await chat.dispose();
   }
 }, 60_000);
@@ -5200,7 +5235,7 @@ it("reverts a merged PR cleanly via a revert PR and opens a conflict-resolution 
     }
     return chunks;
   };
-  const turn = async (project: Target, start: () => void | Promise<void>) => {
+  const turn = async (project: Target, start: () => unknown) => {
     const chunks = await watch(project);
     const from = chunks.length;
     await start();
@@ -5361,7 +5396,7 @@ it("includes a structured Handoff Brief with commits, changed files, and open re
 
   type Target = { key: string; folder: string; session?: string };
   const streams = new Map<string, string[]>();
-  const turn = async (project: Target, start: () => void | Promise<void>) => {
+  const turn = async (project: Target, start: () => unknown) => {
     let chunks = streams.get(project.session!);
     if (!chunks) {
       chunks = [];

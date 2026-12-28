@@ -320,6 +320,13 @@ function checksFailedCause(pr: number, head: string, failed: readonly string[] |
   return { kind: "checks_failed", pr, head, failed: [...failed] };
 }
 
+/** Which setting, at which level, acts: for the transcript line. */
+function settingSource(resolved: { values: AutomationSettings; sources: Record<string, unknown> }, setting: keyof typeof AUTOMATION_SETTING_NAMES): string {
+  const from = resolved.sources[setting];
+  const value = setting === "autoSendFindings" ? `: ${resolved.values.autoSendFindings === "blockers" ? "blockers" : "blockers and warnings"}` : "";
+  return `“${AUTOMATION_SETTING_NAMES[setting]}${value}” is on${from === "task" ? " for this task" : from === "project" ? " for this project" : ""}`;
+}
+
 /** A task as automation just read it, for `sendFailedChecks`. */
 interface FailedChecksContext {
   merging: boolean;
@@ -341,7 +348,7 @@ class MergeHold extends Error {
 type Chat = Pick<ProjectChat,
   "automationTask" | "automationTasks" | "automationFor" | "claimAutomationAction" | "releaseAutomationAction" |
   "automationNotice" | "automationWaitSince" | "taskPullRequestChecks" | "setTaskAutomationPaused" | "setAutomationActivity" |
-  "taskPullRequestEvidence" | "liftAutomaticStop" |
+  "taskPullRequestEvidence" | "liftAutomaticStop" | "cancelMergeWhenChecksPass" | "settleMergeWhenChecksPassHead" |
   "projectStatus" |
   "sessionFolder" | "sendReviewFindings" | "sendFailedChecks" | "openPr">;
 type Reviews = Pick<TaskReviewRunner, "snapshot" | "start" | "activeRuns">;
@@ -497,8 +504,10 @@ export class TaskAutomation {
     if (!before || !pause || !cause || this.stopped) return;
     const busy = (task: typeof before) => task.summary.running || Boolean(task.summary.merging);
     if (busy(before)) return;
-    // Every setting off: nothing is read, as everywhere else. The pause waits for a person.
-    if (!anyAutomationOn((await this.chat.automationFor(projectKey, session)).values)) return;
+    // Every setting off: nothing is read, as everywhere else. The pause waits for a person. A merge the
+    // person asked for and that waits for these checks is the exception: it was stopped for them, whatever
+    // the settings are, and goes on when they pass.
+    if (!before.ship && !anyAutomationOn((await this.chat.automationFor(projectKey, session)).values)) return;
     const detail = (await this.chat.projectStatus(before.root, session)).task;
     const head = detail?.headSha;
     if (!detail || !head || detail.pr?.state !== "open" || detail.pr.number !== cause.pr) return;
@@ -519,23 +528,24 @@ export class TaskAutomation {
 
   private async evaluate(projectKey: string, session: string): Promise<void> {
     await this.recover(projectKey, session);
+    // A merge a person asked for comes first, and is theirs: while it waits, nothing else is started for the
+    // task unasked except the resolution of a conflict that stands in its way.
+    const shipped = await this.ship(projectKey, session);
+    if (shipped === "handled") return;
     const seen = await this.read(projectKey, session);
     // A task that was read at rest is doing nothing until something below says otherwise. One that is
     // busy (a turn, a review, a merge) keeps what was said when that work was started.
     const say = (status: Parameters<Chat["setAutomationActivity"]>[2]) => this.chat.setAutomationActivity(projectKey, session, status);
     if (seen && seen.snapshot.latest?.status !== "running") say(seen.choice?.kind === "ready" && seen.choice.held ? { state: "held", detail: seen.choice.held } : null);
     if (!seen?.choice) return;
+    if (shipped === "conflict" && seen.choice.kind !== "resolve" && !(seen.choice.kind === "stop" && seen.choice.conflict)) return;
     const { task, resolved, settings, detail, snapshot, choice } = seen;
     if (choice.kind === "stop") {
       await this.stopOnce(projectKey, session, detail.headSha, choice.reason,
         choice.conflict && detail.pr ? { kind: "conflict", pr: detail.pr.number, head: detail.headSha } : undefined);
       return;
     }
-    const sourceOf = (setting: keyof typeof AUTOMATION_SETTING_NAMES) => {
-      const from = resolved.sources[setting];
-      const value = setting === "autoSendFindings" ? `: ${settings.autoSendFindings === "blockers" ? "blockers" : "blockers and warnings"}` : "";
-      return `“${AUTOMATION_SETTING_NAMES[setting]}${value}” is on${from === "task" ? " for this task" : from === "project" ? " for this project" : ""}`;
-    };
+    const sourceOf = (setting: keyof typeof AUTOMATION_SETTING_NAMES) => settingSource(resolved, setting);
     const short = detail.headSha.slice(0, 7);
     /** What sending failed checks back needs to know of the task as it was just read. */
     const checksFor = (pr: number) => ({ root: task.root, head: detail.headSha, pr, merging: choice.kind === "merge", settings, source: sourceOf("autoSendFindings"), lastTurn: task.lastTurn });
@@ -610,6 +620,54 @@ export class TaskAutomation {
   }
 
   /**
+   * A merge a person asked for (Ship & Merge, or Merge PR with "merge when checks pass"), which is
+   * remembered on the task's row. It is made by the path an automatic merge takes (`merge`): the checks of
+   * exactly the commit the press was for, the wait with its re-read, and the guard inside the project's merge
+   * lock. What differs is the authority. The press is the person's own, so it needs no automation setting
+   * and no approving review, and it switches nothing on.
+   *
+   * - `none`: nothing is waiting for this task.
+   * - `handled`: there is, and nothing else is done for the task now.
+   * - `conflict`: the pull request conflicts with its base. The merge stays remembered and the ordinary look
+   *   may start the resolution, when that setting is on; otherwise Resolve conflicts is the person's.
+   *
+   * It is for what the person saw: a copy that is on another commit than the one the press was for ends
+   * it, with one line. A stop for failed checks keeps it, so it goes on once they pass (`recover`).
+   */
+  private async ship(projectKey: string, session: string): Promise<"none" | "handled" | "conflict"> {
+    const before = this.chat.automationTask(projectKey, session);
+    if (!before?.ship) return "none";
+    // Working, merging or stopped: the end of the reply, the merge, or the lift of the stop brings it back.
+    const resting = (task: typeof before) => !task.summary.running && !task.summary.merging && !task.paused && !this.stopped;
+    if (!resting(before)) return "handled";
+    const [status, resolved] = await Promise.all([this.chat.projectStatus(before.root, session), this.chat.automationFor(projectKey, session)]);
+    // Read again after the slow part: the person may have cancelled, paused or sent a message meanwhile.
+    const task = this.chat.automationTask(projectKey, session);
+    if (!task?.ship) return task ? "none" : "handled";
+    if (!resting(task)) return "handled";
+    const detail = status.task;
+    const head = detail?.headSha;
+    if (!detail || !head) return "handled";
+    const end = (why: string) => { this.chat.cancelMergeWhenChecksPass(projectKey, session, why, "failed"); return "handled" as const; };
+    if (detail.pr?.state !== "open") return end("this task has no open pull request.");
+    if (task.ship.head && task.ship.head !== head) {
+      return end(`the task is now on ${head.slice(0, 7)}, not the commit you asked to merge (${task.ship.head.slice(0, 7)}). Press Merge PR when you want it merged.`);
+    }
+    if (!task.ship.head && !this.chat.settleMergeWhenChecksPassHead(projectKey, session, head)) return "handled";
+    if (detail.pr.conflicted || (detail.conflictingFiles ?? []).length > 0) {
+      this.chat.setAutomationActivity(projectKey, session, null);
+      return "conflict";
+    }
+    // A merge GitHub refused for this commit is final for it, and already said in full.
+    if (detail.pr.mergeError) return "handled";
+    await this.merge(projectKey, session, {
+      root: task.root, head, pr: detail.pr, key: `ship:${head}`, source: "", ship: true,
+      checksFor: (pr) => ({ root: task.root, head, pr, merging: true, settings: resolved.values, source: settingSource(resolved, "autoSendFindings"), lastTurn: task.lastTurn }),
+    });
+    return "handled";
+  }
+
+  /**
    * The merge, through the Open PR and Merge PR buttons' own call. With no pull request yet, one is opened
    * first, so that its checks can run before anything merges; Ship & Merge in one step would merge the
    * moment the pull request exists. An open pull request is merged once its checks, read for exactly the
@@ -621,10 +679,20 @@ export class TaskAutomation {
     seen: {
       root: { key: string; folder: string }; head: string; pr: { number: number; state: string } | null; key: string; source: string;
       checksFor: (pr: number) => FailedChecksContext;
+      /** The merge is one a person asked for (`ship`): no review is asked of it, it says so in its own
+       *  words, and what cannot go on ends it with a line instead of pausing automation. */
+      ship?: boolean;
     },
   ): Promise<void> {
     const { head, key, source } = seen;
+    const ship = Boolean(seen.ship);
     const short = head.slice(0, 7);
+    /** Stops for something a person has to look at. A stop with a cause GitHub can show to be over (failed
+     *  checks) is a stop either way; anything else ends a person's merge, which they can ask for again. */
+    const stop = async (reason: string, cause?: TaskAutomationPauseCause) => {
+      if (ship && !cause) this.chat.cancelMergeWhenChecksPass(projectKey, session, `${oneLine(reason)} Press Merge PR when you have looked.`, "failed");
+      else await this.stopOnce(projectKey, session, head, reason, cause);
+    };
     const project = async () => ({ key: projectKey, folder: await this.chat.sessionFolder(seen.root, session), session });
     if (seen.pr?.state !== "open") {
       if (!this.chat.claimAutomationAction(projectKey, session, `open-pr:${head}`)) return;
@@ -649,7 +717,10 @@ export class TaskAutomation {
     if (!verdict.go) {
       if (verdict.wait) {
         this.chat.setAutomationActivity(projectKey, session, { state: "waiting_checks", detail: verdict.why });
-        this.recheckLater(projectKey, session);
+        // A commit with no checks reported is only being given time to show some: it is read again when
+        // that time is up, not a whole interval later.
+        const settles = checks.state === "none" ? Math.max(0, this.settleMs - waited()) + 1 : this.recheckMs;
+        this.recheckLater(projectKey, session, Math.min(this.recheckMs, settles));
         return;
       }
       // Checks that failed the task's work go back to the task when sending back is on. `moved`: GitHub
@@ -659,14 +730,15 @@ export class TaskAutomation {
       if (sent === "moved") this.recheckLater(projectKey, session);
       if (sent !== "no") return;
       // Anything else that failed is reported, here and in the pause.
-      await this.stopOnce(projectKey, session, head, verdict.reason, checksFailedCause(pr, head, verdict.failed));
+      await stop(verdict.reason, checksFailedCause(pr, head, verdict.failed));
       return;
     }
     // A merge is tried once for a commit. Refused, it is final for that commit.
     if (!this.chat.claimAutomationAction(projectKey, session, key)) return;
-    this.chat.automationNotice(projectKey, session, verdict.none
-      ? `Automation: merging pull request #${pr} at ${short}. The review approved it and no checks are configured for it (${source}).`
-      : `Automation: merging pull request #${pr} at ${short}. The review approved it and its checks passed (${source}).`);
+    const because = verdict.none ? "no checks are configured for it" : "its checks passed";
+    this.chat.automationNotice(projectKey, session, ship
+      ? `Merging pull request #${pr} at ${short}, as you asked: ${because}.`
+      : `Automation: merging pull request #${pr} at ${short}. The review approved it and ${because} (${source}).`);
     this.chat.setAutomationActivity(projectKey, session, { state: "merging" });
     try {
       // The same call as the Merge PR button. It pushes, syncs with the base and merges under the
@@ -677,8 +749,14 @@ export class TaskAutomation {
         beforeMerge: async ({ headMoved }) => {
           // The sync brought the base in: what would merge now is a new commit, whose checks have not run.
           if (headMoved) throw new MergeHold("synced");
-          const fresh = await this.read(projectKey, session, true);
-          if (fresh?.choice?.kind !== "merge" || fresh.choice.key !== key) throw new MergeHold("changed");
+          if (ship) {
+            // Still asked for, for this very commit, and not stopped or cancelled while the lock was waited for.
+            const now = this.chat.automationTask(projectKey, session);
+            if (!now?.ship || now.ship.head !== head || now.paused) throw new MergeHold("changed");
+          } else {
+            const fresh = await this.read(projectKey, session, true);
+            if (fresh?.choice?.kind !== "merge" || fresh.choice.key !== key) throw new MergeHold("changed");
+          }
           const again = judgeChecks(await this.chat.taskPullRequestChecks(projectKey, session), head, waited(), pr, this.settleMs);
           if (!again.go) throw new MergeHold("changed");
         },
@@ -689,19 +767,22 @@ export class TaskAutomation {
       // That holds for a hold of either kind: a sync that moved the head is not "waiting for checks"
       // while the task is answering.
       if ((error instanceof MergeHold || refusedAsBusy(error)) &&
-          this.stepAside(projectKey, session, `merge pull request #${pr}`, { key })) return;
+          this.stepAside(projectKey, session, `merge pull request #${pr}`, { key }, ship ? "Merge when checks pass" : "Automation")) return;
       if (error instanceof MergeHold) {
         // Held back for a change a second time on the same commit: the outside look and the look inside the
         // lock keep disagreeing, and going round again would not settle it.
         if (error.why === "changed" && !this.chat.claimAutomationAction(projectKey, session, `merge-held:${head}`)) {
-          await this.stopOnce(projectKey, session, head, `Pull request #${pr} was not merged: the task kept changing while the merge waited its turn.`);
+          await stop(`Pull request #${pr} was not merged: the task kept changing while the merge waited its turn.`);
           return;
         }
         // Nothing was attempted for this commit: the next look decides afresh.
         this.chat.releaseAutomationAction(projectKey, session, key);
+        // A merge that was cancelled while it waited its turn has said so already.
+        if (ship && !this.chat.automationTask(projectKey, session)?.ship) return;
+        const lead = ship ? "Merge when checks pass" : "Automation";
         this.chat.automationNotice(projectKey, session, error.why === "synced"
-          ? `Automation: brought the base into the task's branch before merging. Pull request #${pr} is merged once the checks of the new commit have passed.`
-          : `Automation: did not merge pull request #${pr}: something changed while the merge was waiting its turn.`);
+          ? `${lead}: brought the base into the task's branch before merging. Pull request #${pr} is merged once the checks of the new commit have passed.`
+          : `${lead}: did not merge pull request #${pr}: something changed while the merge was waiting its turn.`);
         this.chat.setAutomationActivity(projectKey, session,
           error.why === "synced" ? { state: "waiting_checks", detail: "the checks of the new commit" } : null);
         this.recheckLater(projectKey, session, error.why === "synced" ? this.recheckMs : 0);
@@ -710,19 +791,23 @@ export class TaskAutomation {
       // A conflict with the base is not a refusal to merge: it goes through resolution and a conflict
       // check like any other, when those are on, and is the person's when they are not.
       if (this.chat.automationTask(projectKey, session)?.summary.pr?.conflicted) {
-        this.chat.automationNotice(projectKey, session, `Automation: pull request #${pr} now conflicts with its base and was not merged.`);
+        // The resolution makes a new commit, and the merge asked for is tried again for that one.
+        if (ship) this.chat.releaseAutomationAction(projectKey, session, key);
+        this.chat.automationNotice(projectKey, session, ship
+          ? `Merge when checks pass: pull request #${pr} now conflicts with its base and was not merged. It is merged once the conflicts are resolved and its checks have passed.`
+          : `Automation: pull request #${pr} now conflicts with its base and was not merged.`);
         this.notify(projectKey, session);
         return;
       }
       // The push waits for the person's OK: the task's own screen asks, and nothing failed.
-      if ((error as { detail?: { needsOk?: unknown } } | null)?.detail?.needsOk === true) {
+      if (!ship && (error as { detail?: { needsOk?: unknown } } | null)?.detail?.needsOk === true) {
         this.notify(projectKey, session);
         return;
       }
       // A merge GitHub refused is already said in full, with what to do next.
       const said = oneLine(error instanceof Error ? error.message : String(error));
       const refused = typeof (error as { detail?: { mergeRefusal?: unknown } } | null)?.detail?.mergeRefusal === "string";
-      await this.stopOnce(projectKey, session, head, refused ? said : `Could not merge pull request #${pr}: ${said}`);
+      await stop(refused ? said : `Could not merge pull request #${pr}: ${said}`);
       return;
     }
     // The base moved: every other task of the project is looked at again, so one that now conflicts
@@ -737,12 +822,12 @@ export class TaskAutomation {
    * brings the task back to be read from the start. False when the task is not working: then the refusal
    * is something else, and the caller treats it as one.
    */
-  private stepAside(projectKey: string, session: string, what: string, claim: { key: string; resolve?: boolean }): boolean {
+  private stepAside(projectKey: string, session: string, what: string, claim: { key: string; resolve?: boolean }, lead = "Automation"): boolean {
     if (!this.chat.automationTask(projectKey, session)?.summary.running) return false;
     this.chat.releaseAutomationAction(projectKey, session, claim.key, claim.resolve ? { resolve: true } : {});
     this.chat.setAutomationActivity(projectKey, session, null);
     this.chat.automationNotice(projectKey, session,
-      `Automation: did not ${what}: the task started working on a message first. It is looked at again when that reply ends.`);
+      `${lead}: did not ${what}: the task started working on a message first. It is looked at again when that reply ends.`);
     return true;
   }
 

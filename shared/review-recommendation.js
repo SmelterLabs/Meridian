@@ -175,6 +175,11 @@ export function checksRunningReason(headSha) {
   return `Checks are still running on commit ${String(headSha).trim().slice(0, 7)}.`;
 }
 
+/** What a task whose merge was asked for is waiting on, when the checks have not reported yet. */
+export const MERGE_WAITING_REASON = "Waiting for the checks of this pull request.";
+/** What happens next for such a task: said after what the checks are doing. */
+export const MERGE_WAITING_NEXT = "Meridian merges it when they pass; nothing is needed from you.";
+
 /** Whether a stop's reason is the one written for failed checks. @param {unknown} reason */
 export function isChecksFailedReason(reason) {
   return typeof reason === "string" && reason.startsWith(CHECKS_FAILED_PREFIX);
@@ -241,9 +246,14 @@ function rec(action, reason, source = "rule", blocked = false) {
  */
 export function recommendNextAction(state) {
   const found = nextAction(state);
+  // The person already asked for the merge and Meridian is waiting for the checks to make it: that is the
+  // state of the task, whatever the rule would otherwise advise next (a review, findings to send). What
+  // stands in the way of that merge keeps its own answer: a conflict, or work that cannot be judged.
+  const waits = Boolean(found && state.pr?.state === "open" && state.pr.mergeWaiting &&
+    found.action !== "resolve_conflicts" && found.action !== "check_work");
   // A merge is never the advice while the pull request's checks are known to have failed. The step is to
   // look at them where they ran; the merge button stays where it is, for a person who decides otherwise.
-  const failed = found?.action === "ship_merge" && state.pr?.state === "open" ? state.pr.failedChecks : undefined;
+  const failed = (found?.action === "ship_merge" || waits) && state.pr?.state === "open" ? state.pr.failedChecks : undefined;
   if (failed) {
     const said = checksFailedReason(state.pr?.number ?? 0, failed).replace(" #0", "");
     // Checks that ran to their end and failed this very commit are the task's to fix: they are handed to
@@ -259,7 +269,8 @@ export function recommendNextAction(state) {
   }
   // Nor while they are still running: what would merge has not been checked yet. Nothing is pressed for
   // this one; the merge button stays, unhighlighted, and asks before it merges over them.
-  const running = found?.action === "ship_merge" && !found.blocked && state.pr?.state === "open" ? state.pr.runningChecks : undefined;
+  const running = (waits || (found?.action === "ship_merge" && !found.blocked)) && state.pr?.state === "open" ? state.pr.runningChecks : undefined;
+  if (waits) return rec("wait_for_checks", `${running ?? MERGE_WAITING_REASON} ${MERGE_WAITING_NEXT}`);
   if (running) return rec("wait_for_checks", `${running} Merge when they have passed.`);
   return found;
 }
@@ -597,6 +608,7 @@ export function recommendationStateForTask(input) {
           ...(fixableChecks ? { fixableChecks } : {}),
           ...(fixableChecks && failedChecksSentFor(input.pr, input.headSha) ? { checksSentHere: true } : {}),
           ...(running ? { runningChecks: running } : {}),
+          ...(input.mergeWaiting && input.pr.state === "open" ? { mergeWaiting: true } : {}),
         };
       })()
       : null,

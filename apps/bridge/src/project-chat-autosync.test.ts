@@ -4,11 +4,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ProjectChat } from "./project-chat.js";
+import { TaskAutomation } from "./project-chat/automation.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
 import type { GitRunner } from "./sessions/worktree.js";
 
 const tempDirs: string[] = [];
 const noProcesses = async () => ({ status: "ok" as const, processes: [] });
+
+/** What makes the merge a person asked for once the pull request's checks allow it: no setting is on,
+ *  no review is read, and a repository with no checks does not wait out the settle time. */
+function mergesWhenChecksPass(chat: ProjectChat): TaskAutomation {
+  const noReviews = {
+    activeRuns: 0,
+    snapshot: async () => { throw new Error("a merge a person asked for reads no review"); },
+    start: async () => { throw new Error("a merge a person asked for starts no review"); },
+  };
+  const automation = new TaskAutomation(chat, noReviews as never, { recheckMs: 20, settleMs: 0 });
+  chat.addTaskSettledListener((projectKey, session) => automation.notify(projectKey, session));
+  return automation;
+}
+
+/** The head GitHub would name for a task's pull request: the task branch as origin has it. */
+function taskHeadOnOrigin(origin: string): string {
+  return runGitSync(["for-each-ref", "--format=%(objectname)", "refs/heads/task/"], origin).split(/\r?\n/)[0] ?? "";
+}
 
 function makeTempDir(prefix = "meridian-autosync-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -277,6 +296,9 @@ describe("ProjectChat auto-sync with origin/main on Ship & Merge", () => {
             state: prState,
             baseRefName: "main",
             mergeable: prState === "OPEN" ? "MERGEABLE" : "UNKNOWN",
+            // A repository that runs no checks: GitHub names the head and reports none for it.
+            headRefOid: taskHeadOnOrigin(origin),
+            statusCheckRollup: [],
           }),
           stderr: "",
         };
@@ -305,6 +327,7 @@ describe("ProjectChat auto-sync with origin/main on Ship & Merge", () => {
     };
 
     const chat = new ProjectChat(dataDir, { spawnCli, gh, findProcessesInFolder: noProcesses, closeRetryDelayMs: 0 });
+    const merger = mergesWhenChecksPass(chat);
     try {
       const task = await chat.createSession({ key: "proj", folder: repo }, { title: "Non-base root checkout" });
       writeFileSync(join(task.folder!, "feature.txt"), "feature\n");
@@ -339,6 +362,7 @@ describe("ProjectChat auto-sync with origin/main on Ship & Merge", () => {
       expect(landed?.landed).toBe(true);
       expect(landed?.pr).toMatchObject({ number: 12, state: "merged", base: "main" });
     } finally {
+      await merger.stop();
       await chat.dispose();
     }
   }, 60_000);
@@ -494,7 +518,8 @@ describe("the branch and the commit a merge is for", () => {
       if (args[1] === "create") return opened === "opened here" ? ok("https://github.com/o/r/pull/11\n") : { code: 1, stdout: "", stderr: "already exists" };
       if (args[1] === "view" && args.includes("--jq")) return ok("OPEN 11 https://github.com/o/r/pull/11");
       if (args[1] === "view") {
-        return ok(JSON.stringify({ number: 11, url: "https://github.com/o/r/pull/11", state: pr.state, baseRefName: pr.base, mergeable: "MERGEABLE" }));
+        return ok(JSON.stringify({ number: 11, url: "https://github.com/o/r/pull/11", state: pr.state, baseRefName: pr.base, mergeable: "MERGEABLE",
+          headRefOid: taskHeadOnOrigin(origin), statusCheckRollup: [] }));
       }
       if (args[1] === "merge") { merges.push(args); pr.state = "MERGED"; return ok(""); }
       return { code: 1, stdout: "", stderr: `unexpected gh ${args.join(" ")}` };
@@ -502,6 +527,7 @@ describe("the branch and the commit a merge is for", () => {
     const chat = new ProjectChat(dataDir, {
       spawnCli, gh, findProcessesInFolder: noProcesses, closeRetryDelayMs: 0, projectSettings: async () => settings,
     } as never);
+    const merger = mergesWhenChecksPass(chat);
     try {
       const task = await chat.createSession({ key: "proj", folder: repo }, { title: "Retargeted" });
       writeFileSync(join(task.folder!, "feature.txt"), "feature\n");
@@ -521,8 +547,13 @@ describe("the branch and the commit a merge is for", () => {
           status: 409, message: expect.stringContaining("now goes into staging, not main, so it was not merged"),
         });
       } else {
-        const said = chat.getTaskForReview("proj", task.id)!.reviewMessages.map((message) => message.text).join("\n");
-        expect(said).toContain("was not merged: it goes into staging, not main");
+        // The merge that was asked for is tried once the pull request's checks allow it, refused for where
+        // the pull request goes, and no longer waited for: the next press is the person's.
+        const said = () => chat.getTaskForReview("proj", task.id)!.reviewMessages.map((message) => message.text).join("\n");
+        for (let i = 0; i < 200 && !said().includes("not main"); i++) await new Promise((r) => setTimeout(r, 50));
+        expect(said()).toContain("goes into staging, not main, so it was not merged");
+        expect((await row())?.mergeWhenChecksPass).toBeUndefined();
+        await merger.idle();
       }
       expect(merges).toEqual([]);
       // Nothing of the other branch was brought into the task, here or on origin.
@@ -532,6 +563,7 @@ describe("the branch and the commit a merge is for", () => {
       await chat.openPr(target, { merge: true, expectedHead: head });
       expect(merges).toEqual([["pr", "merge", "https://github.com/o/r/pull/11", "--squash", "--match-head-commit", head]]);
     } finally {
+      await merger.stop();
       await chat.dispose();
     }
   }, 60_000);

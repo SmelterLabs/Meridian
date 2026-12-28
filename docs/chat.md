@@ -534,7 +534,7 @@ searched by Quick Task's project knowledge, cannot be resumed, and go when the c
 
 `openPr` refuses a non-task, merged task, draft or busy chat; requires `origin` and at least one commit
 on the task branch; re-checks busy and existing PR after the git awaits; then starts a turn with
-`pr: true` (and `merge` for Ship & Merge). At turn end, only a finished, not-stopped, not-cut-short
+`pr: true` (and `merge` for Ship & Merge, after `mergeWhenChecksPass` is written on the row: §7.2a). At turn end, only a finished, not-stopped, not-cut-short
 reply is used: its last reply text is split into title (first line, ≤200) and body (≤20 000), the
 branch is pushed (`pushTaskBranch`; a push that "failed" but left the remote at the same commit counts
 as success), and `gh pr create --repo <push remote> --head <branch>` runs in the project's
@@ -543,7 +543,7 @@ refused but the branch already has an open PR, that one is adopted.
 
 Before any of that, `openPr` asks GitHub whether the branch already has a pull request made outside
 Meridian (§7.5): merged with the branch as it is, the task is landed and nothing is opened; open, it is
-adopted, so Open PR is finished and Ship & Merge goes on to merge it (§7.2). It then refuses a copy that
+adopted, so Open PR is finished and Ship & Merge goes on to merge it (§7.2), or to wait for its checks (§7.2a). It then refuses a copy that
 is not on the task's branch (§7.6), on the merge path inside the project's merge lock so the order
 merges queue in is the order they were asked for.
 
@@ -563,11 +563,13 @@ Inside `withProjectMergeLock` (a per-project FIFO promise chain; different proje
    unsynced. A clean sync commit is pushed with `--no-verify`.
 5. When this press pushed (a sync commit, or commits GitHub did not have), ask GitHub for the PR until
    its head is the pushed commit, at most `MERGE_HEAD_READS` times `mergeRetryDelayMs` apart; if it never
-   is, answer 409 (`mergeHeld: "unseen"`) and merge nothing.
+   is, merge nothing (`mergeHeld: "unseen"`): the merge is remembered (§7.2a), or answered 409 when
+   the press may not wait (`overChecks`, `beforeMerge`).
 6. A merge a person pressed (no `beforeMerge`, no `overChecks`) is held for the checks of the commit
    that would merge (`mergeChecksHold`): failed, running, or starting again after the push in a
-   repository that had checks. A hold answers 409 with `mergeHeld` (`failed`, `pending`, `restarted`),
-   records the checks just read on the row and sets no `mergeError`. `POST /project-chat/pr` takes
+   repository that had checks. A failed check answers 409 with `mergeHeld: "failed"`, records the
+   checks just read on the row and sets no `mergeError`. Running, restarted and (step 5) unseen merge
+   nothing either, but are remembered and answered as waiting (§7.2a). `POST /project-chat/pr` takes
    `overChecks: true` when the person was asked and chose to merge; automation passes `beforeMerge` and
    gates its own merges.
 7. `gh pr merge <url> --squash` (no `--delete-branch`), with `--match-head-commit <sha>` after a push
@@ -609,6 +611,22 @@ level with `origin/<base>`, and holds base commits the first HEAD lacked. A bran
 that finishes a leftover merge is confirmed when the merge is committed. A clean merge is confirmed the same
 way, with no file ever listed. When the turn ends the report is gone, and an attempt that left the pull
 request conflicted shows the conflict notice again.
+
+### 7.2a A merge that waits for checks (`mergeWhenChecksPass`)
+
+The row field `mergeWhenChecksPass: { since, head? }` is a person's request to merge once the pull
+request's checks pass. It is saved with the row and listed in the summary and the status.
+
+| What | Where |
+|---|---|
+| Written | `openPr({ merge: true })` from a person (no `beforeMerge`, no `overChecks`): before the Ship & Merge turn (no `head` yet), and when the merge path finds the checks running, restarted or the pushed head unseen. `openPr` then resolves `{ waitingForChecks: true, message }` (`mergeWaitsForChecks`). |
+| Head set or moved | The Ship & Merge turn that opened the pull request; Meridian's sync commit; the end of a failed-checks repair turn (`Turn.repair`) or a conflict-resolution turn (`settleMergeWhenChecksPassHead`). |
+| Removed with a line | Any other turn that ends on a new commit; a head that is no longer the remembered one; a person's pause, Stop, `POST /project-chat/pr/merge/cancel` (`cancelMergeByPerson`); a stop with no saved cause (timeout, refusal, a push that needs an OK). The line begins `MERGE_WAIT_CANCELLED`. |
+| Removed silently | The task landed; the Ship & Merge turn ended with no pull request. |
+| Acted on | `TaskAutomation.ship` (§9.9). |
+
+`POST /project-chat/pr` answers `{ ok: true, waitingForChecks: true, message }` when the merge was
+remembered. `POST /project-chat/pr/merge/cancel` (`{ project }`) answers `{ ok: true, cancelled }`.
 
 ### 7.3 Landing (`landMergedTask`)
 
@@ -1116,6 +1134,15 @@ pull request must be open, the cause's number, with no refused merge and no conf
 line)`, which clears the pause only if it is still the one read (same `at`, same `cause`, still
 automation's) and adds the line; then release the stop's `stop:<head>:<reason>` key. Nothing else is done
 there: the evaluation below runs as for any task. Any other pause ends the evaluation as before.
+
+**A merge a person asked for** (`ship`, first in `evaluate`, with any settings). For a row with
+`mergeWhenChecksPass`, at rest and not paused: read `projectStatus`; a conflicted pull request is left to
+the ordinary look below (which, while a merge waits, acts only for `resolve_conflicts`); a head that is
+not the remembered one cancels the request; otherwise `merge(..., ship)` reads the checks with
+`judgeChecks` for that head, waits with `recheckLater`, and merges through
+`openPr({ merge: true, beforeMerge })`, whose callback reads the row's request, the head and the pause
+again inside the merge lock. A stop with a saved cause (`checks_failed`) keeps the request and `recover`
+lifts it as for any task; a stop without one cancels the request.
 
 **One evaluation** (`evaluate`), one at a time per task: read the row (`automationTask`); stop if every
 setting is off, the task is paused, running or merging; read `projectStatus` and the review `snapshot`;

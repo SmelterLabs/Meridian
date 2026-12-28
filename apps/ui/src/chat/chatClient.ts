@@ -19,7 +19,7 @@ import { STATUS_READ_TIMEOUT_MS, requestBridge } from "../transport/http";
 import { openLiveStream } from "../transport/liveStreamSocket";
 import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
 import { HttpTransportError } from "../transport/types";
-import { explainMergeRefusal, pullRequestChecksSaid } from "../../../../shared/merge-refusal.js";
+import { explainMergeRefusal, pullRequestChecksSaid, WAITING_FOR_CHECKS_LABEL } from "../../../../shared/merge-refusal.js";
 
 /** The pre-sessions chat of each project, in the project folder itself. */
 export const MAIN_SESSION = "main";
@@ -1011,6 +1011,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
     const recommendation = recommendForTask({
       commits, pr: open, review: latestReview, lane, workUnknown: Boolean(row.workUnknown),
       hasUncommitted: row.hasUncommitted, repliedAfterSendBack: latestReview?.repliedAfterSendBack,
+      mergeWaiting: Boolean(row.mergeWhenChecksPass),
     });
     const action = recommendation?.action;
     // An open pull request over a branch with no commits of its own: the step is to look at the pull request.
@@ -1028,6 +1029,10 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
       // The work is ready and its checks are not: the row says so in place of "approved".
       if (action === "inspect_checks" || action === "send_failed_checks") return { kind: "pr", label: `PR #${open.number} · checks failed`, detail: recommendation?.reason };
       // Ready but for checks that have not finished: nothing to press, and not yet "approved".
+      // A merge the person asked for is remembered: the row says what the task is doing about it.
+      if (action === "wait_for_checks" && row.mergeWhenChecksPass) {
+        return { kind: "pr", label: `PR #${open.number} · ${WAITING_FOR_CHECKS_LABEL.toLowerCase()}`, review: "check", detail: recommendation?.reason };
+      }
       if (action === "wait_for_checks") return { kind: "pr", label: `PR #${open.number} · checks running`, review: "check", detail: recommendation?.reason };
       const head = latestReview?.headSha ?? latestReview?.commitSha;
       if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
@@ -1309,10 +1314,16 @@ export async function fetchChatStatus(project: string, session?: string, signal?
   return body as unknown as ProjectChatStatus;
 }
 
-/** Ships a task: opens a pull request if needed, merges it, and cleans up its copy and branches. An already
- *  open pull request is merged directly, with no chat turn. */
+/** Ships a task. With no pull request yet, one is opened and Meridian merges it once its checks have passed.
+ *  An open pull request is merged directly, with no chat turn, unless its checks are still running: then that
+ *  merge too is remembered and made when they pass. `overChecks` merges now whatever the checks say. */
 export async function shipChatPullRequest(project: string, session: string, overChecks = false): Promise<void> {
   await postSession("pr", { project, session, merge: true, ...(overChecks ? { overChecks: true } : {}) }, "Couldn’t ship and merge the task.");
+}
+
+/** Forgets a merge that is waiting for the pull request's checks. */
+export async function cancelChatMergeWhenChecksPass(project: string, session: string): Promise<void> {
+  await postSession("pr/merge/cancel", { project, session }, "Couldn’t cancel the waiting merge.");
 }
 
 /** Opens the task's pull request through a turn, without merging it. */

@@ -442,9 +442,16 @@ export function createProjectChatFeature(
         }
         case "/project-chat/pr":
           // `overChecks`: the person was asked about failed or unfinished checks and chose to merge.
-          await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true, overChecks: body.overChecks === true });
+        {
+          const answer = await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true, overChecks: body.overChecks === true });
           void chat.resumeAutomationForAction(key, session);
-          break;
+          // `waitingForChecks`: nothing merged in this request. The merge is made when the checks pass.
+          sendJson(res, 200, { ok: true, ...answer });
+          return true;
+        }
+        case "/project-chat/pr/merge/cancel":
+          sendJson(res, 200, { ok: true, cancelled: chat.cancelMergeByPerson(project) });
+          return true;
         case "/project-chat/pr/checks/send": {
           // Verified against GitHub by the call itself; the body names only the task.
           const sent = await chat.sendFailedChecks(project);

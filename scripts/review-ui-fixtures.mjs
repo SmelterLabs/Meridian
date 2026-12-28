@@ -715,6 +715,7 @@ function taskStatus(id) {
       uncommitted: id === TASK_REVIEW_LOOSE ? [" M CHANGELOG.md"] : [], behindCount: 0, conflictingFiles: [], resolvingConflicts: null, cleanupError: null,
       ...(row.offBranch ? { offBranch: row.offBranch } : {}),
       ...(row.outsideMerge ? { outsideMerge: row.outsideMerge } : {}),
+      ...(row.mergeWhenChecksPass ? { mergeWhenChecksPass: row.mergeWhenChecksPass } : {}),
     },
   };
 }
@@ -730,7 +731,10 @@ function listedSessions() {
     const row = listed.id === TASK_STEP_REVIEWING && stepScene.reviewFinished ? { ...listed, latestReview: stepSummary(finishedStepReview) }
       : listed.id === TASK_STEP_APPROVED && stepScene.conflicted
         ? { ...listed, pr: { number: 244, url: "https://example.com/orchard/pull/244", state: "open", base: "main", conflicted: true } }
-        : listed;
+        // The person asked for this pull request to be merged when its checks pass.
+        : listed.id === TASK_STEP_CHECKS_RUNNING && stepScene.mergeWaiting
+          ? { ...listed, mergeWhenChecksPass: { since: ago(2), head: REVIEW_RUN.commitSha } }
+          : listed;
     if (row.kind !== "task" || row.draft || row.landed) return row;
     const paused = row.id in automationState.paused ? automationState.paused[row.id] : autoPaused;
     return { ...row, automation: resolvedAutomation(row.id, autoBase), ...(paused ? { automationPaused: paused } : {}) };
@@ -1053,7 +1057,7 @@ const ndjson = (events) => ({ body: events.map((event) => JSON.stringify(event))
 /** Every write the page asked for since the last reset, as `path` and the body sent: what a tap really did. */
 const posted = [];
 /** The review of the "Barcode scanner" task: running until a state says it has finished. */
-const stepScene = { reviewFinished: false, conflicted: false };
+const stepScene = { reviewFinished: false, conflicted: false, mergeWaiting: false };
 /**
  * What `GET /usage` answers. Nothing, unless a state is about the quota strip: then the reading of
  * that state, as the Bridge would send it (the last reading at once, dated when it was taken).
@@ -1091,6 +1095,7 @@ export function resetStepScene() {
   usageScene.roster = null;
   stepScene.reviewFinished = false;
   stepScene.conflicted = false;
+  stepScene.mergeWaiting = false;
 }
 const finishedStepReview = { ...STEP_REVIEWING_RUN, status: "completed", verdict: "approve", summary: "A scan finds the product, and an unknown code offers to create it.", finishedAt: ago(0) };
 
@@ -1143,6 +1148,16 @@ export function answerRequest(method, url, postData) {
     if (path === "/cli-updates/run" && ids.includes("claude")) cliUpdatesScene.claude = "running";
     if (path === "/cli-updates/cancel") cliUpdatesScene.codex = "in-use";
     return { body: cliUpdates() };
+  }
+  // A merge asked for while the checks run is remembered, as the Bridge remembers it, and can be cancelled.
+  if (method === "POST" && path === "/project-chat/pr" && (postData ?? "").includes(TASK_STEP_CHECKS_RUNNING)
+    && (postData ?? "").includes("\"merge\":true") && !(postData ?? "").includes("\"overChecks\":true")) {
+    stepScene.mergeWaiting = true;
+    return { body: { ok: true, waitingForChecks: true, message: "Waiting for checks: they are still running on pull request #242. Meridian merges it when they pass; nothing is needed from you." } };
+  }
+  if (method === "POST" && path === "/project-chat/pr/merge/cancel") {
+    stepScene.mergeWaiting = false;
+    return { body: { ok: true, cancelled: true } };
   }
   if (method === "POST") {
     // Nothing else is changed by a capture run: every other write is accepted and forgotten.
@@ -2674,6 +2689,79 @@ export const SHOTS = [
       if (seen.marked !== 0) throw new Error("A button is highlighted while the checks are still running.");
       if (seen.merge !== "project-chat-pill-btn") throw new Error(`The merge button is "${seen.merge}".`);
       if (!seen.row.includes("PR #242 · checks running")) throw new Error(`The task's row reads "${seen.row}".`);
+    },
+  },
+  {
+    // Merge PR while the checks run asks with three answers: merging when they pass is the one offered
+    // first, merging over them stays possible, and going back does nothing.
+    file: "54h-merge-when-checks-pass.png",
+    async prepare(page) {
+      resetStepScene();
+      await openTask(page, "Store pickup");
+      await page.waitFor("[data-testid='pr-checks-line']");
+      await page.click("[data-testid='pr-merge-btn']");
+      await page.waitFor("[role='alertdialog']");
+      const asked = await page.evaluate(`(() => {
+        const dialog = document.querySelector("[role='alertdialog']");
+        return { buttons: [...dialog.querySelectorAll("button")].map((el) => el.textContent.trim()), focused: document.activeElement?.textContent?.trim() ?? "" };
+      })()`);
+      for (const want of ["Merge when checks pass", "Merge anyway", "Go back"]) {
+        if (!asked.buttons.includes(want)) throw new Error(`The question offers ${JSON.stringify(asked.buttons)}, without "${want}".`);
+      }
+      if (asked.focused !== "Merge when checks pass") throw new Error(`The focused answer is "${asked.focused}".`);
+      if (postedTo("/project-chat/pr")) throw new Error("Merge PR merged over running checks without asking.");
+    },
+  },
+  {
+    // The merge was asked for and waits: the section and the row say "Waiting for checks", nothing is
+    // highlighted to press, the approval is not a plain green, and Cancel is beside the line.
+    file: "54i-merge-waiting-for-checks.png",
+    async prepare(page) {
+      resetStepScene();
+      await openTask(page, "Store pickup");
+      await page.waitFor("[data-testid='pr-checks-line']");
+      await page.click("[data-testid='pr-merge-btn']");
+      await page.waitFor("[role='alertdialog']");
+      await page.evaluate(`[...document.querySelectorAll("[role='alertdialog'] button")].find((el) => el.textContent.trim() === "Merge when checks pass").click()`);
+      await page.waitFor("[data-testid='pr-merge-waiting']");
+      await page.settle();
+      if (postedTo("/project-chat/pr", "\"merge\":true") !== 1 || postedTo("/project-chat/pr", "overChecks")) throw new Error("Merge when checks pass did not ask for one merge that waits.");
+      const seen = await page.evaluate(`(() => ({
+        line: document.querySelector("[data-testid='pr-merge-waiting'] span")?.textContent ?? "",
+        cancel: document.querySelector("[data-testid='pr-merge-waiting-cancel']")?.textContent?.trim() ?? "",
+        badges: document.querySelector(".project-chat-pr-review-row")?.textContent ?? "",
+        outranked: document.querySelector("[data-testid='pr-review-pill']")?.getAttribute("data-outranked") ?? "",
+        marked: document.querySelectorAll(".project-chat-details [data-recommended='true']").length,
+        row: [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Store pickup")?.textContent ?? "",
+      }))()`);
+      if (seen.line !== "Waiting for checks. Meridian merges pull request #242 when they pass; nothing is needed from you.") throw new Error(`The waiting line reads "${seen.line}".`);
+      if (seen.cancel !== "Cancel") throw new Error(`The cancel button reads "${seen.cancel}".`);
+      if (!seen.badges.includes("Waiting for checks")) throw new Error(`The badges read "${seen.badges}".`);
+      if (seen.outranked !== "true") throw new Error("The approval badge reads as ready while the merge waits for checks.");
+      if (seen.marked !== 0) throw new Error("A button is highlighted while the merge waits for checks.");
+      if (!seen.row.includes("PR #242 · waiting for checks")) throw new Error(`The task's row reads "${seen.row}".`);
+    },
+  },
+  {
+    // The same wait on a phone: Details says it, with Cancel, and the page does not scroll sideways.
+    file: "54j-phone-merge-waiting.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      stepScene.mergeWaiting = true;
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Store pickup");
+      await tapPhoneTab(page, "Details");
+      await page.waitFor("[data-testid='pr-merge-waiting']");
+      const seen = await page.evaluate(`(() => ({
+        said: document.querySelector("[data-testid='pr-merge-waiting']")?.textContent ?? "",
+        badges: document.querySelector(".project-chat-pr-review-row")?.textContent ?? "",
+        wide: document.documentElement.scrollWidth > innerWidth,
+      }))()`);
+      if (!seen.said.includes("Waiting for checks") || !seen.said.includes("Cancel")) throw new Error(`The waiting line reads "${seen.said}".`);
+      if (!seen.badges.includes("Waiting for checks")) throw new Error(`The badges read "${seen.badges}".`);
+      if (seen.wide) throw new Error("The waiting line makes the page scroll sideways.");
     },
   },
   {

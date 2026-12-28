@@ -52,6 +52,8 @@ export declare function failedChecksSentFor(
 export declare const SEND_FAILED_CHECKS_LABEL: string;
 /** "Checks are still running on commit 1a2b3c4." */
 export declare function checksRunningReason(headSha: string): string;
+export declare const MERGE_WAITING_REASON: string;
+export declare const MERGE_WAITING_NEXT: string;
 export declare const MAX_AUTOMATIC_CHECK_SENDS: number;
 /** Why the task stopped before it worked on the findings, as one sentence. */
 export declare function sendBackStoppedReason(standing: { how?: "failed" | "stopped" | undefined; cause?: string | undefined } | null | undefined): string;
@@ -140,6 +142,8 @@ export interface RecommendationState {
     checksSentHere?: boolean;
     /** Set while the checks of the commit that would merge are still running: the sentence that says so. */
     runningChecks?: string;
+    /** The person asked for the merge and it is remembered: Meridian makes it when the checks pass. */
+    mergeWaiting?: boolean;
   } | null;
   /** The task copy has local unresolved merge conflicts (e.g. `status.task.conflictingFiles.length > 0`). */
   hasLocalConflicts?: boolean;
@@ -203,6 +207,8 @@ export interface TaskRecommendationInput {
   } | null | undefined;
   /** The commit the task's copy is on, when known: checks of another commit say nothing about this one. */
   readonly headSha?: string | null | undefined;
+  /** A merge the person asked for is waiting for the pull request's checks (`mergeWhenChecksPass` on the row). */
+  readonly mergeWaiting?: boolean | undefined;
   readonly hasLocalConflicts?: boolean | undefined;
   readonly reviewerAvailable?: boolean | undefined;
   readonly resolvingConflicts?: boolean | undefined;

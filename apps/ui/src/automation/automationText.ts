@@ -63,6 +63,8 @@ interface AutomationFacts {
   automation?: unknown;
   automationPaused?: TaskAutomationPause | null | undefined;
   automationStatus?: TaskAutomationStatus | undefined;
+  /** A merge the person asked for is waiting for the pull request's checks. */
+  mergeWhenChecksPass?: { since: string; head?: string | undefined } | null | undefined;
 }
 
 const STATUS_WORDS: Record<TaskAutomationStatus["state"], string> = {
@@ -92,7 +94,9 @@ export function automationLine(task: AutomationFacts): AutomationLine {
   const values = resolved?.values ?? AUTOMATION_DEFAULTS;
   const paused = task.automationPaused;
   if (paused && paused.by === "automation") return { tone: "stopped", text: `Stopped: ${paused.reason}`, reason: paused.reason };
-  if (!anyAutomationOn(values)) return { tone: "off", text: "Automation off" };
+  // A merge the person asked for waits whatever the settings are: it is theirs, not a setting's.
+  const waitsToMerge = Boolean(task.mergeWhenChecksPass) && !paused;
+  if (!anyAutomationOn(values) && !waitsToMerge) return { tone: "off", text: "Automation off" };
   if (paused) return { tone: "paused", text: `Paused: ${afterColon(paused.reason)}`, reason: paused.reason };
   const status = task.automationStatus;
   if (status && STATUS_WORDS[status.state]) {
@@ -104,6 +108,7 @@ export function automationLine(task: AutomationFacts): AutomationLine {
     }
     return { tone: "busy", text: STATUS_WORDS[status.state] };
   }
+  if (waitsToMerge) return { tone: "waiting", text: STATUS_WORDS.waiting_checks, reason: "its checks are still running" };
   const on = AUTOMATION_ACTIONS.filter((key) => values[key] !== "off").map((key) => SHORT_NAMES[key]);
   return { tone: "on", text: `Automatic: ${on.join(", ")}` };
 }
@@ -121,6 +126,8 @@ export function automationRecoveryText(task: AutomationFacts, openPr: number | u
   if (pause?.by !== "automation" || !cause || cause.pr !== openPr) return null;
   const resolved = readResolvedAutomation(task.automation);
   if (!resolved) return null;
+  // The merge the person asked for goes on when the checks pass, whatever the settings are.
+  if (cause.kind === "checks_failed" && task.mergeWhenChecksPass) return "The merge you asked for goes on once Meridian confirms that each failed check has passed.";
   if (!anyAutomationOn(resolved.values)) return "Automation is off. Turn on an automatic action to check again.";
   if (cause.kind === "conflict") return "Automation resumes once GitHub confirms this pull request has no conflicts.";
   if (cause.kind === "checks_failed") return "Automation resumes once Meridian confirms that each failed check has passed.";

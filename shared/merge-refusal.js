@@ -16,6 +16,11 @@ export const MERGE_REFUSAL_KINDS = Object.freeze([
   "protected", "push", "other",
 ]);
 
+/** The choice that remembers a merge and makes it once the pull request's checks have passed. */
+export const MERGE_WHEN_CHECKS_PASS_LABEL = "Merge when checks pass";
+/** What the task's row and its Pull Request section say while such a merge waits. */
+export const WAITING_FOR_CHECKS_LABEL = "Waiting for checks";
+
 /** How often a merge is asked for, at most, when GitHub answers with a refusal that passes by itself. */
 export const MERGE_ATTEMPTS = 3;
 
@@ -206,7 +211,9 @@ export function pullRequestChecksSaid(pr, headSha) {
  * The question asked before a merge that would go over checks that failed or have not finished, or `null`
  * when there is nothing to ask. Merging stays the person's choice; it is never made by one unasked press.
  * @param {import("./merge-refusal.js").ChecksSaid | null | undefined} said
- * @returns {{ title: string, detail: string, confirmLabel: string, cancelLabel: string } | null}
+ * Checks that are still running have a better answer than either: `waitLabel` names it. Meridian merges
+ * when they pass, and that is the choice offered first.
+ * @returns {{ title: string, detail: string, confirmLabel: string, cancelLabel: string, waitLabel?: string } | null}
  */
 export function mergeOverChecksQuestion(said) {
   if (!said || said.state === "passed") return null;
@@ -220,9 +227,10 @@ export function mergeOverChecksQuestion(said) {
   }
   return {
     title: "Checks are still running",
-    detail: `${said.text} Merging now does not wait for them, so a failure would be found after the work is in. The safer step is to merge when they finish.`,
+    detail: `${said.text} Meridian can merge this by itself when they pass. Merging now does not wait for them, so a failure would be found after the work is in.`,
     confirmLabel: "Merge anyway",
-    cancelLabel: "Wait for checks",
+    cancelLabel: "Go back",
+    waitLabel: MERGE_WHEN_CHECKS_PASS_LABEL,
   };
 }
 
@@ -250,4 +258,24 @@ export function mergeHeldForChecks(why, about) {
     return `Pull request #${about.pr} was not merged: ${pushed}, and GitHub has not taken that push in yet. Press Merge PR again in a moment.`;
   }
   return `Pull request #${about.pr} was not merged: ${pushed}, so GitHub's checks start again on that commit. Press Merge PR again when they finish.`;
+}
+
+/**
+ * What is said when a merge a person asked for was not made yet and is remembered instead: Meridian makes
+ * it when the pull request's checks have passed. `opening`: there is no pull request yet and one is being
+ * opened.
+ * @param {"pending" | "restarted" | "unseen" | "opening"} why
+ * @param {{ pr?: number | undefined, head?: string | undefined, base?: string | undefined, synced?: boolean | undefined }} about
+ */
+export function mergeWaitsForChecks(why, about) {
+  const then = "Meridian merges it when they pass; nothing is needed from you.";
+  if (why === "opening") return `Waiting for checks: a pull request is being opened, and its checks start when it is. ${then}`;
+  const commit = shortSha(about.head);
+  const base = (about.base && about.base.trim()) || "its base";
+  const pr = `pull request #${about.pr}`;
+  if (why === "pending") return `Waiting for checks: the checks of ${pr} are still running${commit ? ` on commit ${commit}` : ""}. ${then}`;
+  const pushed = about.synced
+    ? `Meridian brought ${base} into the task's branch and pushed it${commit ? ` as commit ${commit}` : ""}`
+    : `Meridian pushed the task's latest commit${commit ? ` (${commit})` : ""}`;
+  return `Waiting for checks: ${pushed}, so the checks of ${pr} start again on that commit. ${then}`;
 }

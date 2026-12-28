@@ -118,6 +118,10 @@ export interface PersistedSessionMeta {
   automationResolves?: number;
   /** The commit whose pull request checks an automatic merge is waiting for, and since when. */
   automationWait?: { head: string; since: string };
+  /** A person pressed Ship & Merge, or chose to merge when the checks pass: the task's pull request is merged
+   *  once the checks of `head` have passed, with nobody at the screen. `head` is the commit the press was
+   *  for; it is absent only while the turn that opens the pull request is still running. */
+  mergeWhenChecksPass?: { since: string; head?: string };
   /** How the task's last turn of its own ended. Absent on a row from before it was recorded. */
   lastTurn?: TaskLastTurn;
   /** Last error from a failed worktree cleanup (e.g. dirty copy, running process, or Windows file lock). */
@@ -551,6 +555,12 @@ export class ProjectChatStore {
               const wait = fields(obj.automationWait);
               if (wait && limitedString(wait.head, 64) && limitedString(wait.since, 64) && !Number.isNaN(Date.parse(wait.since))) {
                 row.automationWait = { head: wait.head, since: wait.since };
+              }
+              // A damaged record is dropped, never guessed at: nothing merges on what cannot be read.
+              const ship = fields(obj.mergeWhenChecksPass);
+              if (ship && limitedString(ship.since, 64) && !Number.isNaN(Date.parse(ship.since)) &&
+                  (ship.head === undefined || (limitedString(ship.head, 64) && /^[0-9a-f]{7,64}$/.test(ship.head)))) {
+                row.mergeWhenChecksPass = { since: ship.since, ...(ship.head ? { head: ship.head } : {}) };
               }
               const lastTurn = fields(obj.lastTurn);
               if (lastTurn && limitedString(lastTurn.at, 64) &&

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  explainMergeRefusal, githubWords, MERGE_ATTEMPTS, MERGE_REFUSAL_KINDS, mergeHeldForChecks, mergeOverChecksQuestion,
+  explainMergeRefusal, githubWords, MERGE_ATTEMPTS, MERGE_REFUSAL_KINDS, mergeHeldForChecks, mergeOverChecksQuestion, mergeWaitsForChecks,
   mergeRefusalLine, mergeRefusalMayBeConflict, mergeRefusalPasses, pullRequestChecksSaid,
 } from "../../../shared/merge-refusal.js";
 import { recommendationStateForTask, recommendNextAction } from "../../../shared/review-recommendation.js";
@@ -125,8 +125,12 @@ describe("what a pull request's checks say", () => {
     expect(failed?.detail).toContain("send the failed checks to the task");
     expect(mergeOverChecksQuestion(pullRequestChecksSaid(pr("failed", ["a", "b"]), head))?.title).toBe("2 checks failed");
     const running = mergeOverChecksQuestion(pullRequestChecksSaid(pr("pending"), head));
-    expect(running).toMatchObject({ title: "Checks are still running", confirmLabel: "Merge anyway", cancelLabel: "Wait for checks" });
+    // Running checks have a third answer, offered first: Meridian merges when they pass.
+    expect(running).toMatchObject({ title: "Checks are still running", confirmLabel: "Merge anyway", cancelLabel: "Go back", waitLabel: "Merge when checks pass" });
     expect(running?.detail).toContain("commit 1a2b3c4");
+    expect(running?.detail).toContain("Meridian can merge this by itself when they pass.");
+    // A failed check is never waited on.
+    expect(failed).not.toHaveProperty("waitLabel");
     expect(mergeOverChecksQuestion(pullRequestChecksSaid(pr("passed"), head))).toBeNull();
     expect(mergeOverChecksQuestion(null)).toBeNull();
   });
@@ -139,6 +143,22 @@ describe("what a pull request's checks say", () => {
       .toBe("Pull request #7 was not merged: Meridian brought main into the task's branch and pushed it as commit 1a2b3c4, so GitHub's checks start again on that commit. Press Merge PR again when they finish.");
     expect(mergeHeldForChecks("restarted", { pr: 7, head })).toMatch(/Meridian pushed the task's latest commit \(1a2b3c4\), so GitHub's checks start again/);
     expect(mergeHeldForChecks("unseen", { pr: 7, head, base: "main", synced: true })).toMatch(/GitHub has not taken that push in yet\. Press Merge PR again in a moment\./);
+  });
+});
+
+describe("what is said when a merge is remembered instead of made", () => {
+  const head = "1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d";
+
+  it("says the merge is waiting for checks, never that it merged, and that nothing is needed", () => {
+    const then = "Meridian merges it when they pass; nothing is needed from you.";
+    expect(mergeWaitsForChecks("opening", {})).toBe(`Waiting for checks: a pull request is being opened, and its checks start when it is. ${then}`);
+    expect(mergeWaitsForChecks("pending", { pr: 7, head })).toBe(`Waiting for checks: the checks of pull request #7 are still running on commit 1a2b3c4. ${then}`);
+    expect(mergeWaitsForChecks("restarted", { pr: 7, head, base: "main", synced: true }))
+      .toBe(`Waiting for checks: Meridian brought main into the task's branch and pushed it as commit 1a2b3c4, so the checks of pull request #7 start again on that commit. ${then}`);
+    expect(mergeWaitsForChecks("unseen", { pr: 7, head })).toMatch(/^Waiting for checks: Meridian pushed the task's latest commit \(1a2b3c4\)/);
+    for (const why of ["opening", "pending", "restarted", "unseen"] as const) {
+      expect(mergeWaitsForChecks(why, { pr: 7, head })).not.toMatch(/was merged|Press Merge PR/);
+    }
   });
 });
 
