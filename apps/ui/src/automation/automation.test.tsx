@@ -12,7 +12,7 @@ import { TestDocument, TestNode, findAll, findOne, findOptional, installTestDom 
 import { AutomationSection } from "../settings/AutomationSettings";
 import * as reviewTransport from "../transport/review";
 import { AutomationControls } from "./AutomationControls";
-import { automationActive, automationChoices, automationLine, readResolvedAutomation } from "./automationText";
+import { automationActive, automationChoices, automationLine, automationRecoveryText, readResolvedAutomation } from "./automationText";
 
 /** The automation settings as a person meets them: in Settings, in a task's Details and on a task's row. */
 
@@ -98,6 +98,23 @@ describe("what a task's automation says in one line", () => {
     expect(automationActive({ automation: ALL })).toBe(true);
     expect(automationActive({ automation: ALL, automationPaused: { reason: "x", at: "t" } })).toBe(false);
     expect(automationActive({ automation: resolved() })).toBe(false);
+  });
+
+  it("says a merge the person asked for is waiting for checks, with every setting off, and what lifts a stop for it", () => {
+    const waiting = { since: "2026-12-08T10:00:00Z", head: "a".repeat(40) };
+    // Nothing is on: the wait is the person's own press, and the line says so instead of "Automation off".
+    expect(automationLine({ automation: resolved(), mergeWhenChecksPass: waiting }))
+      .toEqual({ tone: "waiting", text: "Waiting for checks", reason: "its checks are still running" });
+    // What the running Bridge says it is waiting for wins over the general words.
+    expect(automationLine({ automation: resolved(), mergeWhenChecksPass: waiting, automationStatus: { state: "waiting_checks", detail: "its checks have not been reported yet" } }))
+      .toMatchObject({ tone: "waiting", reason: "its checks have not been reported yet" });
+    // A stop for a failed check is still a stop, and says the merge goes on when the check passes.
+    const stop = { reason: "Checks failed on pull request #7: unit tests.", at: "t", by: "automation" as const, cause: { kind: "checks_failed" as const, pr: 7, head: "a".repeat(40), failed: ["unit tests"] } };
+    expect(automationLine({ automation: resolved(), mergeWhenChecksPass: waiting, automationPaused: stop }).tone).toBe("stopped");
+    expect(automationRecoveryText({ automation: resolved(), mergeWhenChecksPass: waiting, automationPaused: stop }, 7))
+      .toBe("The merge you asked for goes on once Meridian confirms that each failed check has passed.");
+    // Without the wait, the same stop with everything off still says automation is off.
+    expect(automationRecoveryText({ automation: resolved(), automationPaused: stop }, 7)).toBe("Automation is off. Turn on an automatic action to check again.");
   });
 
   it("shows nothing for a row whose settings are missing or cannot be read", () => {

@@ -173,6 +173,8 @@ export interface ProjectChatPullRequest {
   checks?: ProjectChatPullRequestChecks;
   /** The failed checks of this pull request already sent to the task, oldest first, one per commit. */
   checksSent?: ProjectChatChecksSent[];
+  /** The failed checks of the head that Meridian found failing on the base branch as well. */
+  checksOnBase?: ProjectChatChecksOnBase;
   /** When it merged: GitHub's merge time, or when the merge was first seen. Absent on tasks merged before
    *  the field existed. */
   mergedAt?: string;
@@ -184,6 +186,15 @@ export interface ProjectChatPullRequest {
   revertPrNumber?: number;
   /** URL of the merged revert pull request, once Undo ship completes. */
   revertPrUrl?: string;
+}
+/** Failed checks of a pull request's head that fail on its base branch too: they were failing before the
+ *  task's work, so they are not the task's to fix. Means something only for `headSha`. */
+export interface ProjectChatChecksOnBase {
+  /** The pull request's head the checks failed on. */
+  headSha: string;
+  /** The base branch they also fail on. */
+  base: string;
+  failed: string[];
 }
 /** The task's copy has something other than the task's own branch checked out. */
 export interface TaskOffBranch {
@@ -363,6 +374,9 @@ export interface ProjectChatSessionSummary {
   automationPaused?: TaskAutomationPause;
   /** What automation is doing or waiting for, when it is. */
   automationStatus?: TaskAutomationStatus;
+  /** A person asked for this task to be merged when its pull request's checks pass, and it has not merged
+   *  yet. Saved with the task, so it is there after a Bridge restart. */
+  mergeWhenChecksPass?: TaskMergeWhenChecksPass;
   /** Current copy checks used by the task list. */
   workUnknown?: boolean;
   hasUncommitted?: boolean;
@@ -436,17 +450,29 @@ export interface ProjectChatContextBrief {
   bytes: number;
   maxBytes: number;
 }
-/** POST /project-chat/pr: `{ merge: false }` opens a PR through a turn; `{ merge: true }` (default) ships and
- *  merges, or merges an already-open PR directly without a chat turn; `{ resolveConflicts: true }` starts a
- *  turn in which the task's CLI merges its base and resolves the conflicts. */
+/** A merge a person asked for that waits for the pull request's checks. `head` is the commit it is for:
+ *  absent while the turn that opens the pull request is still running. */
+export interface TaskMergeWhenChecksPass { since: string; head?: string }
+/** POST /project-chat/pr: `{ merge: false }` opens a PR through a turn; `{ merge: true }` (default) asks for
+ *  the task to be merged: with no pull request yet, a turn opens one and the merge is made by itself once its
+ *  checks have passed; an open pull request whose checks have passed (or that has none) is merged at once,
+ *  without a chat turn, and one whose checks are running is merged when they pass. `{ resolveConflicts: true }`
+ *  starts a turn in which the task's CLI merges its base and resolves the conflicts. */
 export interface ProjectChatPrAction {
   project: string; session: string; merge?: boolean; resolveConflicts?: boolean;
   /** The person was asked about checks that failed or have not finished on the pull request's head and chose
-   *  to merge. Without it such a merge is held back: 409 with `mergeHeld` (`failed`, `pending`, `restarted`,
-   *  or `unseen` when GitHub has not shown Meridian's own push yet). A merge GitHub refuses answers 409 with
-   *  `mergeRefusal`, the kind `explainMergeRefusal` read it as. */
+   *  to merge now. Without it a merge over checks that are running is remembered and made when they pass
+   *  (`waitingForChecks` in the answer), and one over checks that failed is held back: 409 with `mergeHeld:
+   *  "failed"`. A merge GitHub refuses answers 409 with `mergeRefusal`, the kind `explainMergeRefusal` read
+   *  it as. */
   overChecks?: boolean;
 }
+/** The answer to POST /project-chat/pr. `waitingForChecks`: nothing merged in this request; the merge is
+ *  remembered on the task and made when the pull request's checks pass. `message` says so in words. */
+export interface ProjectChatPrResponse { ok: true; waitingForChecks?: true; message?: string }
+/** POST /project-chat/pr/merge/cancel: forgets a merge that is waiting for checks. `cancelled` is false
+ *  when none was waiting. */
+export interface ProjectChatPrMergeCancel { project: string; session: string }
 /** POST /project-chat/branch/return: checks the task's own branch out again in its copy. Refused (409) while
  *  the copy has uncommitted changes, or a detached HEAD holds commits no branch has. Never done unasked. */
 export interface ProjectChatBranchReturn { project: string; session: string }
@@ -518,6 +544,8 @@ export interface ProjectChatStatus {
     automationPaused?: TaskAutomationPause | null;
     /** What automation is doing or waiting for, when it is. */
     automationStatus?: TaskAutomationStatus;
+    /** The merge a person asked for is waiting for the pull request's checks. */
+    mergeWhenChecksPass?: TaskMergeWhenChecksPass;
   } | null;
 }
 /** What stopped the commit Meridian makes when a task's reply ends. `pre-commit` and `commit-msg` are the

@@ -20,3 +20,9 @@ it("does not give Runtime or unregistered paths a native feature owner", () => {
     expect(features.filter((feature) => claimsNativePath(feature, path)), path).toEqual([]);
   }
 });
+
+it("gives every pull request action of a task to the chat feature, so its button reaches the Bridge", () => {
+  for (const path of ["/project-chat/pr", "/project-chat/pr/revert", "/project-chat/pr/checks/send", "/project-chat/pr/merge/cancel"]) {
+    expect(claimsNativePath("projectChat", path), path).toBe(true);
+  }
+});

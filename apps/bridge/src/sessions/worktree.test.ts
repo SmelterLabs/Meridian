@@ -2,12 +2,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isTermhostProxyPath } from "../routes-table.js";
 import {
   branchBehindCount, checkSessionClose, clearRemnants, commandRunner, commitTaskWork, createFolderInUseChecker, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isDisposableCachePath, isMergeConflict, matchProcessesInFolder,
-  openPullRequest, originRepo, parseUnmergedPaths, prepareRevertWorktree, pullRequestChecks, pullRequestState, pushTaskBranch, recordSeeded, relinkShared,
+  openPullRequest, originRepo, parseUnmergedPaths, prepareRevertWorktree, pullRequestChecks, pullRequestState, baseBranchChecks, rerunFailedJobs, pullRequestRepo, pushTaskBranch, recordSeeded, relinkShared,
   removeSessionWorktree, runGit, runtimeFirstProcessSnapshot, syncBranchWithBase, taskStand, type GitRunner, type ProcessCheckResult,
 } from "./worktree.js";
 
@@ -1365,4 +1365,68 @@ it("takes the process list from the Runtime, and from the system whenever the Ru
   expect(await bothDown()).toEqual(unknown);
   expect(await findProcessesInFolder(copyFolder, 5_000, bothDown)).toEqual(unknown);
   expect(await (await createFolderInUseChecker(bothDown))(copyFolder)).toBe(true);
+});
+
+describe("what the checks say of a base branch", () => {
+  const url = "https://github.com/example-owner/shop/pull/7";
+  const check = (name: string, conclusion: string | null) => ({ __typename: "CheckRun", name, status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion });
+  const answer = (commits: { oid: string; checks: unknown }[]) => JSON.stringify({ data: { repository: { ref: { target: { history: {
+    nodes: commits.map((commit) => ({ oid: commit.oid, statusCheckRollup: commit.checks === null ? null : { contexts: { nodes: commit.checks } } })),
+  } } } } } });
+  const read = (stdout: string, asked: string[][] = [], base = "main") => baseBranchChecks("/work/project", url, base, async (args) => {
+    asked.push(args);
+    return { code: 0, stdout, stderr: "" };
+  });
+
+  it("reads the latest commit whose checks have finished, and names only the checks that failed the code there", async () => {
+    const asked: string[][] = [];
+    const found = await read(answer([
+      // Still running, and one no check reported on: neither is an answer, so the one before is read.
+      { oid: "a".repeat(40), checks: [check("unit tests", null), check("lint", "SUCCESS")] },
+      { oid: "b".repeat(40), checks: null },
+      { oid: "c".repeat(40), checks: [check("unit tests", "FAILURE"), check("lint", "SUCCESS"), check("deploy", "CANCELLED"), { __typename: "StatusContext", context: "license", state: "FAILURE" }] },
+      { oid: "d".repeat(40), checks: [check("unit tests", "SUCCESS")] },
+    ]), asked);
+    expect(found).toEqual({ headSha: "c".repeat(40), failed: ["unit tests", "license"], succeeded: ["lint"] });
+    // One question, to the pull request's own host and repository, with every value passed as plain text.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.slice(0, 4)).toEqual(["api", "graphql", "--hostname", "github.com"]);
+    expect(asked[0]).toEqual(expect.arrayContaining(["owner=example-owner", "name=shop", "ref=refs/heads/main"]));
+    expect(asked[0]).not.toContain("-F");
+  });
+
+  it("is unknown, never failing, when it cannot be read or nothing has finished", async () => {
+    expect(await read(answer([{ oid: "a".repeat(40), checks: [check("unit tests", null)] }]))).toBeNull();
+    expect(await read(answer([]))).toBeNull();
+    expect(await read("not json")).toBeNull();
+    expect(await read(JSON.stringify({ data: { repository: { ref: null } } }))).toBeNull();
+    // A conclusion this does not know makes that commit unreadable; an older finished one still answers.
+    expect(await read(answer([
+      { oid: "a".repeat(40), checks: [check("unit tests", "SOMETHING_NEW")] },
+      { oid: "b".repeat(40), checks: [check("unit tests", "SUCCESS")] },
+    ]))).toEqual({ headSha: "b".repeat(40), failed: [], succeeded: ["unit tests"] });
+    expect(await baseBranchChecks("/work/project", url, "main", async () => ({ code: 1, stdout: "", stderr: "gh: not signed in" }))).toBeNull();
+    expect(await baseBranchChecks("/work/project", url, "main", async () => { throw new Error("spawn failed"); })).toBeNull();
+    // Nothing is asked for a pull request address or a branch name that is not plainly one.
+    const asked: string[][] = [];
+    expect(await baseBranchChecks("/work/project", "http://github.com/example-owner/shop/pull/7", "main", async (args) => { asked.push(args); return { code: 0, stdout: "", stderr: "" }; })).toBeNull();
+    expect(await read(answer([]), asked, "main branch")).toBeNull();
+    expect(await read(answer([]), asked, "")).toBeNull();
+    expect(asked).toEqual([]);
+  });
+
+  it("asks GitHub to run the failed jobs of one run again, in the pull request's repository, and reports a refusal", async () => {
+    const asked: string[][] = [];
+    const gh = (code: number) => async (args: string[]) => { asked.push(args); return { code, stdout: "", stderr: code ? "cannot be rerun" : "" }; };
+    expect(await rerunFailedJobs("/work/project", url, "555", gh(0))).toBe(true);
+    expect(asked).toEqual([["run", "rerun", "555", "--failed", "--repo", "github.com/example-owner/shop"]]);
+    expect(await rerunFailedJobs("/work/project", url, "555", gh(1))).toBe(false);
+    expect(await rerunFailedJobs("/work/project", url, "555", async () => { throw new Error("spawn failed"); })).toBe(false);
+    // A run id that is not a number, and an address that is not a pull request's, ask nothing.
+    asked.length = 0;
+    expect(await rerunFailedJobs("/work/project", url, "555 --debug", gh(0))).toBe(false);
+    expect(await rerunFailedJobs("/work/project", "https://github.com/example-owner/shop/issues/7", "555", gh(0))).toBe(false);
+    expect(asked).toEqual([]);
+    expect(pullRequestRepo("https://user:secret@github.com/example-owner/shop/pull/7")).toBeNull();
+  });
 });

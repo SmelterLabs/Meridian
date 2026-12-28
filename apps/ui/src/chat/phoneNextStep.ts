@@ -77,6 +77,7 @@ export function rowStepSection(row: ChatSessionSummary): DetailsSection | null {
     commits: row.commits, pr: open, review: row.latestReview, lane: row.reviewLaneOverride ?? row.suggestedLane,
     workUnknown: Boolean(row.workUnknown), hasUncommitted: row.hasUncommitted,
     repliedAfterSendBack: row.latestReview?.repliedAfterSendBack,
+    mergeWaiting: Boolean(row.mergeWhenChecksPass),
   });
   return recommendation ? recommendationSection(recommendation.action) : null;
 }

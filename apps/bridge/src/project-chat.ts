@@ -35,9 +35,9 @@ import { recordTokenUsage } from "./usage/tokens.js";
 import { KnownContextWindows, type ContextReading } from "./usage/context-usage.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
-import { countedChecksSent, failedChecksMessage, judgeFailedChecksSend, sentCheckNames } from "./project-chat/failed-checks.js";
+import { countedChecksSent, failedChecksMessage, judgeFailedChecksSend, plainCheckText, rerunnableRuns, sentCheckNames, trustedRunLink } from "./project-chat/failed-checks.js";
 import { MERGE_HEAD_READS, mergeChecksHold } from "./project-chat/merge-gate.js";
-import { explainMergeRefusal, MERGE_ATTEMPTS, mergeHeldForChecks, mergeRefusalPasses } from "../../../shared/merge-refusal.js";
+import { explainMergeRefusal, MERGE_ATTEMPTS, mergeHeldForChecks, mergeRefusalPasses, mergeWaitsForChecks } from "../../../shared/merge-refusal.js";
 import { taskPreview } from "../../../shared/task-preview.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
 import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, resolveAutomation } from "../../../shared/automation-settings.js";
@@ -88,7 +88,7 @@ import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, countCommitsInRange, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, isFolderInUse, NO_HOOKS, originHasBranchTip, isMergeConflict, mergePlanStepBranch, mergePullRequest,
-  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, type PullRequestSeen, MAX_CHECKS_SENT_KEPT, type TaskChecksSent, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
+  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, baseBranchChecks, rerunFailedJobs, pushTaskBranch, type PullRequestChecks, type PullRequestSeen, MAX_CHECKS_SENT_KEPT, type TaskChecksSent, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree, copyBranch, findBranchPullRequests,
   type BranchPullRequest, type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type ProcessSnapshot, type PruneBuildCachesResult,
@@ -126,8 +126,11 @@ type Turn = {
   waiting?: ProjectChatMessage | undefined;
   /** The turn in which the task's model writes its pull request, which is opened when the turn ends. */
   pr: boolean;
-  /** Whether to also merge the pull request right after opening it (Ship & Merge). */
+  /** Ship & Merge: the pull request this turn opens is merged afterwards, once its checks have passed. The
+   *  turn itself never merges. */
   merge: boolean;
+  /** The turn carries a pull request's failed checks to the task: what it commits is the repair. */
+  repair?: boolean;
   /** True when a tool call in this turn invoked `gh` (so we check once at turn end if the agent merged a PR). */
   sawGh?: boolean;
   /** The pull request is being opened or merged: from here the turn cannot be stopped. */
@@ -249,7 +252,7 @@ export interface ChatSessionSummary extends ProjectChatSessionSummary {
  *  - `"store"`: persisted in `project-chat.json` (`saveStore()` calls `this.listChanged(...)`).
  *  - `"settings"`: derived from project/review settings or model catalog (`onSettingsChanged` and `PUT /review/settings` call `listChanged`).
  *  - `"live-turn"`: derived from `ProjectState.turn` or `parallelPlanWorkers` (`send`, turn teardown, and wave start/end call `this.listChanged(key)`).
- *  - `"live-merging"`: derived from `this.merging` or `turn.merge` (`CountedKeys` on `merging` and `state.turn` call `this.listChanged(key)`).
+ *  - `"live-merging"`: derived from `this.merging` (`CountedKeys` on `merging` and `state.turn` call `this.listChanged(key)`).
  *  - `"live-permission"`: derived from `turn.permission` (`handlePermission`, `clearPermission`, and tool auto-clear call `this.listChanged(key)`).
  *  - `"live-messages"`: derived from `live.conversation.messages` (`handleMessageDelta`, `flushPendingAutoTitle` and `handleToolCall` invalidate reads directly while `persistConversation` saves the store).
  *  - `"live-automation"`: derived from `this.automationActivity` (`setAutomationActivity` and `saveAutomationRow` call `this.listChanged(key)`).
@@ -310,6 +313,7 @@ export const SUMMARY_FIELD_EPOCH_SOURCES = {
   automation: "settings",
   automationPaused: "store",
   automationStatus: "live-automation",
+  mergeWhenChecksPass: "store",
   workUnknown: "worktree-git",
   hasUncommitted: "worktree-git",
   hasLocalConflicts: "worktree-git",
@@ -919,6 +923,8 @@ async function resolveSyncBaseBranch(root: string, explicitBase?: string, git: G
 /** The reason an earlier version recorded when it paused a task's automation for a message sent to it.
  *  Nothing records it now; it is kept to recognise those pauses and end them (`releaseMessagePauses`). */
 export const LEGACY_MESSAGE_PAUSE_REASON = "You sent the task a message.";
+/** How the one line that ends a merge waiting for checks begins; what follows says why. */
+export const MERGE_WAIT_CANCELLED = "Merge when checks pass was cancelled:";
 
 /** The `detail` of a refusal made only because the task is working: nothing is wrong, and the same call
  *  is good again when its turn ends. Automation reads it to tell that from a refusal a person must see. */
@@ -1473,6 +1479,7 @@ export class ProjectChat {
    *  cannot be read, the install's values are the defaults: everything off. */
   private taskAutomation(row: PersistedProject | undefined, settings: ProjectSettings | null): {
     automation: ResolvedAutomation; automationPaused?: TaskAutomationPause; automationStatus?: TaskAutomationStatus;
+    mergeWhenChecksPass?: { since: string; head?: string };
   } {
     const status = row?.project && row.session && !row.automationPaused && !row.landed
       ? this.automationActivity.get(storeKey(row.project, row.session)) : undefined;
@@ -1484,6 +1491,7 @@ export class ProjectChat {
       automation: resolveAutomation({ global: settings ? global : undefined, project: settings?.automation, task: row?.automation }),
       ...(row?.automationPaused ? { automationPaused: { ...row.automationPaused } } : {}),
       ...(status ? { automationStatus: { ...status } } : {}),
+      ...(row?.mergeWhenChecksPass && !row.landed && !isTaskMerged(row) ? { mergeWhenChecksPass: { ...row.mergeWhenChecksPass } } : {}),
     };
   }
 
@@ -1539,6 +1547,8 @@ export class ProjectChat {
     projectKey: string, session: string, pause: { reason?: unknown; by?: "person" | "automation"; cause?: unknown } | null,
   ): Promise<TaskAutomationResponse> {
     const row = this.automationRow(projectKey, session);
+    // A pause a person makes ends the merge they had asked for: it was theirs to give and is theirs to take back.
+    if (pause && pause.by !== "automation") this.cancelMergeWhenChecksPass(projectKey, session, "you paused the task.");
     const before = { automationPaused: row.automationPaused, updatedAt: row.updatedAt };
     if (pause && (!row.automationPaused || (pause.by !== "automation" && liftsItself(row.automationPaused)))) {
       const cause = pause.by === "automation" ? readAutomationPauseCause(pause.cause) : undefined;
@@ -1572,6 +1582,8 @@ export class ProjectChat {
       const key = storeKey(projectKey, session);
       const row = this.loadStore().get(key);
       if (this.disposed || !this.isTask(key, row, projectKey) || isTaskMerged(row)) return;
+      // Stop also ends a merge that was waiting for checks, whatever the automation settings are.
+      this.cancelMergeWhenChecksPass(projectKey, session, "you stopped the task.");
       if (row.automationPaused && !liftsItself(row.automationPaused)) return;
       if (!row.automationPaused) {
         const settings = this.taskAutomation(row, await this.projectSettings(projectKey).catch(() => null)).automation.values;
@@ -1648,7 +1660,50 @@ export class ProjectChat {
    *  automation stopped for a cause that may be over is looked at again. Nothing is decided here. */
   pullRequestReadAgain(projectKey: string, session: string): void {
     const row = this.loadStore().get(storeKey(projectKey, session));
-    if (row?.automationPaused && liftsItself(row.automationPaused)) this.emitTaskSettled(projectKey, session);
+    if ((row?.automationPaused && liftsItself(row.automationPaused)) || row?.mergeWhenChecksPass) this.emitTaskSettled(projectKey, session);
+  }
+
+  /** Remembers, on the task's row, that a person asked for the task to be merged when its pull request's
+   *  checks pass. `head` is the commit the press was for; none yet while the turn that opens the pull request
+   *  runs. False when it could not be saved: then nothing is remembered and nothing merges later. */
+  private rememberMergeWhenChecksPass(key: string, head?: string): boolean {
+    const row = this.loadStore().get(key);
+    if (!row || this.disposed) return false;
+    const before = row.mergeWhenChecksPass;
+    row.mergeWhenChecksPass = { since: before?.since ?? new Date().toISOString(), ...(head ? { head } : {}) };
+    if (this.trySave()) return true;
+    if (before) row.mergeWhenChecksPass = before; else delete row.mergeWhenChecksPass;
+    return false;
+  }
+
+  /** Forgets a merge that was waiting for checks and says so in the task's transcript, in one line. `why`
+   *  is a whole clause ("you stopped the task."). False when none was waiting. The record goes from memory
+   *  even when the save fails: a merge that was cancelled is never made by this Bridge. */
+  cancelMergeWhenChecksPass(projectKey: string, session: string, why: string, status?: "failed"): boolean {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    if (this.disposed || !row?.mergeWhenChecksPass) return false;
+    delete row.mergeWhenChecksPass;
+    if (!this.trySave()) this.deps.log?.("[project-chat] a cancelled merge could not be saved as cancelled");
+    this.automationActivity.delete(key);
+    this.automationNotice(projectKey, session, `${MERGE_WAIT_CANCELLED} ${why}`, status);
+    this.listChanged(projectKey);
+    return true;
+  }
+
+  /** The Cancel button beside "Waiting for checks", and `POST /project-chat/pr/merge/cancel`. */
+  cancelMergeByPerson(project: Project): boolean {
+    if (!project.session || project.session === MAIN_SESSION) throw new ProjectChatError(400, "Only a task has a pull request.");
+    return this.cancelMergeWhenChecksPass(project.key, project.session, "you cancelled it. Press Merge PR when you want it merged.");
+  }
+
+  /** Records the commit a waiting merge is for, when it was not known yet (a pull request that was already
+   *  there when the merge was asked for). */
+  settleMergeWhenChecksPassHead(projectKey: string, session: string, head: string): boolean {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (!row?.mergeWhenChecksPass || row.mergeWhenChecksPass.head || !head) return false;
+    row.mergeWhenChecksPass = { ...row.mergeWhenChecksPass, head };
+    return this.trySave();
   }
 
   /** What the automation executor needs to know about a task before it reads anything slow. Null when the
@@ -1662,6 +1717,10 @@ export class ProjectChat {
     acted: readonly string[];
     resolves: number;
     planUnfinished: boolean;
+    /** The merge a person asked for, waiting for the pull request's checks. */
+    ship: { since: string; head?: string } | undefined;
+    /** The commit whose checks a merge is waiting for, with the rerun asked for its failed checks, if any. */
+    wait: { head: string; since: string; rerun?: { at: string; runs: number } } | undefined;
   } | null {
     if (this.disposed) return null;
     const key = storeKey(projectKey, session);
@@ -1677,6 +1736,8 @@ export class ProjectChat {
       resolves: row.automationResolves ?? 0,
       // Read from the steps, like the cockpit's warning: a plan is finished when none is left to run or fix.
       planUnfinished: Boolean(row.plan && row.plan.steps.some((step) => step.status !== "done" && step.status !== "skipped")),
+      ship: row.mergeWhenChecksPass ? { ...row.mergeWhenChecksPass } : undefined,
+      wait: row.automationWait ? { ...row.automationWait } : undefined,
     };
   }
 
@@ -1738,6 +1799,84 @@ export class ProjectChat {
     if (this.trySave()) return row.automationWait.since;
     if (before) row.automationWait = before; else delete row.automationWait;
     return null;
+  }
+
+  /**
+   * Asks GitHub to run the failed checks of `head` once more, before anyone is troubled with them: a check
+   * that fails for no reason of the code's (a network fault, a flaky test) passes the second time and costs
+   * no turn. Only GitHub Actions runs of the pull request's own repository can be run again, and only those
+   * behind a check that failed the code.
+   *
+   * Once per commit: the rerun is written on the row (`automationWait.rerun`) before GitHub is asked, so a
+   * second look and a Bridge restart find it there, and it starts the wait for that commit's checks again.
+   *
+   * - `rerun`: GitHub accepted at least one run. The checks are running again.
+   * - `none`: nothing that failed is a run that can be run again. `refused`: GitHub refused every one.
+   * - `done`: already asked for this commit. `moved`: GitHub no longer shows failed checks on `head`.
+   */
+  async rerunFailedChecks(projectKey: string, session: string, head: string, now = new Date()): Promise<
+    { outcome: "rerun"; checks: string[]; runs: number } | { outcome: "none" | "refused" | "done" | "moved" }
+  > {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    if (this.disposed || !row?.root || row.pr?.state !== "open" || !head) return { outcome: "moved" };
+    if (row.automationWait?.head === head && row.automationWait.rerun) return { outcome: "done" };
+    const { root } = row;
+    const { url, number } = row.pr;
+    const seen = await pullRequestState(root, url, this.deps.gh, { checks: true }).catch(() => null);
+    const checks = seen?.checks;
+    if (!seen || seen.state !== "open" || seen.number !== number || seen.headSha !== head ||
+        !checks || checks.state !== "failed" || checks.headSha !== head) return { outcome: "moved" };
+    const runs = rerunnableRuns(url, checks.details);
+    const at = now.toISOString();
+    /** Writes the record. A rerun that GitHub took starts the wait again; one that was not made leaves it. */
+    const record = (count: number): boolean => {
+      const current = this.loadStore().get(key);
+      if (!current || current.pr?.state !== "open" || current.pr.number !== number) return false;
+      const since = count > 0 || current.automationWait?.head !== head ? at : current.automationWait.since;
+      current.automationWait = { head, since, rerun: { at, runs: count } };
+      return this.trySave();
+    };
+    // Recorded before GitHub is asked. A record that cannot be saved means nothing is asked.
+    if (!record(runs.length)) return { outcome: "moved" };
+    if (!runs.length) return { outcome: "none" };
+    let accepted = 0;
+    for (const runId of runs) {
+      if (await rerunFailedJobs(root, url, runId, this.deps.gh)) accepted += 1;
+    }
+    record(accepted);
+    if (!accepted) return { outcome: "refused" };
+    const named = (checks.details ?? []).filter((check) => check.codeFailure && trustedRunLink(url, check.link))
+      .map((check) => plainCheckText(check.name) || "a check");
+    return { outcome: "rerun", checks: named, runs: accepted };
+  }
+
+  /**
+   * What the checks say of the branch a task's pull request goes into: the names of those that ran to their
+   * end and failed its latest commit with finished checks. Asked of GitHub for this call. Null when it
+   * cannot be read, which is never taken to mean "fails there too".
+   */
+  async taskBaseChecks(projectKey: string, session: string): Promise<{ base: string; headSha: string; failed: string[] } | null> {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (this.disposed || !row?.root || row.pr?.state !== "open") return null;
+    const { root } = row;
+    const { url } = row.pr;
+    const base = row.pr.base || (await pullRequestState(root, url, this.deps.gh).catch(() => null))?.base;
+    if (!base) return null;
+    const found = await baseBranchChecks(root, url, base, this.deps.gh);
+    return found ? { base, headSha: found.headSha, failed: found.failed } : null;
+  }
+
+  /** Records that these failed checks of `head` fail on the base branch too, so the task's screen says so
+   *  and does not advise sending them to the task. */
+  recordChecksOnBase(projectKey: string, session: string, head: string, base: string, failed: readonly string[]): void {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    if (!row?.pr || row.pr.state !== "open" || !failed.length) return;
+    const next = { headSha: head, base, failed: failed.slice(0, 100) };
+    if (JSON.stringify(row.pr.checksOnBase ?? null) === JSON.stringify(next)) return;
+    row.pr = { ...row.pr, checksOnBase: next };
+    if (this.trySave()) this.listChanged(key);
   }
 
   /** The checks of a task's open pull request, as GitHub has them now. */
@@ -3553,6 +3692,7 @@ export class ProjectChat {
       pr: Boolean(opts.pr), merge: Boolean(opts.merge),
       ...(opts.resolvingConflicts ? { resolvingConflicts: true, resolveStep: opts.resolveStep ?? "Resolving conflicts…" } : {}),
       ...(opts.planStepIndex !== undefined ? { planStepIndex: opts.planStepIndex } : {}),
+      ...(opts.delivery ? { repair: true } : {}),
       // Findings sent back are accepted by their own rules, so they are not shown before they are.
       ...(opts.handoff || opts.delivery ? {} : { waiting: { id: "", role: opts.notice ? "notice" as const : "user" as const, text } }),
     };
@@ -3977,6 +4117,8 @@ export class ProjectChat {
             let pushedOpen = false;
             /** GitHub said at the end of this turn that the open pull request conflicts with its base. */
             let conflicting = false;
+            /** Ship & Merge opened its pull request in this turn: the commit the remembered merge is for. */
+            let shipHead = "";
             /** Pushes the task's branch to its open pull request when the turn moved it, and says so after `first`. */
             const follow = async (first: string, failed: boolean) => {
               if (!open) return first ? say(first, failed ? "failed" : undefined) : 0;
@@ -4024,81 +4166,15 @@ export class ProjectChat {
                     task.baseBranch ? { base: task.baseBranch } : undefined);
                 if ("failed" in made) {
                   if (made.failed) say(`The pull request could not be opened: ${made.failed}`, "failed");
-                } else if (turn.merge) {
-                  // Record the newly opened PR immediately so session polls surface its number while merging.
-                  const currentRow = this.loadStore().get(key);
-                  if (currentRow) {
-                    currentRow.pr = made;
-                    this.trySave();
-                  }
-                  await this.withProjectMergeLock(project.key, async () => {
-                    const prInfo = await pullRequestState(task.root, made.url, this.deps.gh);
-                    const expected = await resolveSyncBaseBranch(task.root, made.base || task.baseBranch, git);
-                    if (prInfo?.base && expected && prInfo.base !== expected) {
-                      // The branch already had a pull request, made elsewhere, that goes somewhere else.
-                      opened = { ...made, base: prInfo.base };
-                      say(`Pull request #${made.number} is open (${made.url}), but was not merged: it goes into ${prInfo.base}, not ${expected}. Press Merge PR to merge it there.`, "failed");
-                      return;
-                    }
-                    const baseBranch = prInfo?.base || expected;
-                    let syncedCleanly = false;
-                    if (baseBranch) {
-                      const synced = await syncBranchWithBase(task.folder, baseBranch, this.deps.git, task.branch);
-                      if (synced.conflicted) {
-                        const conflictMsg = `The pull request has merge conflicts with ${baseBranch}.`;
-                        opened = { ...made, base: baseBranch, conflicted: true, mergeError: conflictMsg };
-                        say(`Pull request #${made.number} is open (${made.url}), but could not be merged: ${conflictMsg}`, "failed");
-                        return;
-                      }
-                      if (synced.error) {
-                        this.deps.log?.(`[project-chat] skipped auto-sync for PR #${made.number}: ${synced.error}`);
-                      }
-                      if (synced.synced) {
-                        syncedCleanly = true;
-                        if (synced.headSha) {
-                          commitShaAfter = synced.headSha;
-                          const syncedRow = this.loadStore().get(key);
-                          if (syncedRow && syncedRow.lastCommitSha !== synced.headSha) {
-                            syncedRow.lastCommitSha = synced.headSha;
-                            this.trySave();
-                          }
-                        }
-                        // Feature commits were already pushed and gated by openPullRequest; push the clean
-                        // origin/<base> merge with --no-verify so pre-push does not re-run the full gate under the lock.
-                        const pushErr = await pushTaskBranch(task, this.deps.git, { noVerify: true });
-                        if (pushErr) {
-                          opened = { ...made, base: baseBranch, mergeError: `The synced branch could not be pushed: ${pushErr}` };
-                          say(`Pull request #${made.number} is open (${made.url}), but the synced branch could not be pushed: ${pushErr}`, "failed");
-                          return;
-                        }
-                      }
-                    }
-                    const mergeResult = await this.mergePullRequestWithSyncRetry(task.root, made.url, syncedCleanly);
-                    if (mergeResult.refused) {
-                      const knownBase = prInfo?.base || made.base;
-                      const conflicted = mergeResult.conflicted;
-                      opened = conflicted
-                        ? { ...made, ...(knownBase ? { base: knownBase } : {}), conflicted: true, mergeError: mergeResult.refused }
-                        : { ...made, ...(knownBase ? { base: knownBase } : {}), mergeError: mergeResult.refused };
-                      say(`Pull request #${made.number} is open (${made.url}). ${explainMergeRefusal(mergeResult.refused, { pr: made.number, base: knownBase, conflicted }).text}`, "failed");
-                    } else {
-                      const info = await pullRequestState(task.root, made.url, this.deps.gh);
-                      const finalBase = info?.base || prInfo?.base || made.base;
-                      const finalHeadSha = info?.headSha || prInfo?.headSha || made.headSha;
-                      opened = {
-                        ...made,
-                        state: "merged",
-                        ...(finalBase ? { base: finalBase } : {}),
-                        ...(finalHeadSha ? { headSha: finalHeadSha } : {}),
-                        ...(info?.mergedAt ? { mergedAt: info.mergedAt } : {}),
-                        ...(info?.mergeCommitSha ? { mergeCommitSha: info.mergeCommitSha } : {}),
-                      };
-                      mergedPr = opened;
-                    }
-                  });
                 } else {
                   opened = made;
-                  say(`Pull request #${made.number} is open: ${made.url}`);
+                  // Ship & Merge: the pull request is open and nothing merges here. Its checks have only
+                  // just started, so the merge the person asked for is made once they have passed
+                  // (`TaskAutomation`), for the commit the copy is on now.
+                  if (turn.merge && this.loadStore().get(key)?.mergeWhenChecksPass) shipHead = (await taskStand(task.folder, git)).head;
+                  say(shipHead
+                    ? `Pull request #${made.number} is open: ${made.url} It is merged by itself once its checks have passed.`
+                    : `Pull request #${made.number} is open: ${made.url}`);
                 }
               }
             } else {
@@ -4179,6 +4255,25 @@ export class ProjectChat {
               };
               changed = true;
             }
+            // A merge that is waiting for checks is for what the person saw. The turn that opens its pull
+            // request settles which commit that is; a repair of its failed checks and a resolution of its
+            // conflicts move it along; any other reply that commits is new work, and ends it.
+            const ship = row?.mergeWhenChecksPass;
+            if (row && ship) {
+              if (turn.pr && turn.merge) {
+                if (shipHead) row.mergeWhenChecksPass = { ...ship, head: shipHead };
+                else delete row.mergeWhenChecksPass;
+                changed = true;
+              } else if (ship.head && commitShaAfter && commitShaAfter !== ship.head) {
+                if (turn.resolvingConflicts || turn.repair) row.mergeWhenChecksPass = { ...ship, head: commitShaAfter };
+                else {
+                  delete row.mergeWhenChecksPass;
+                  this.automationActivity.delete(key);
+                  say(`${MERGE_WAIT_CANCELLED} this reply committed new work (${commitShaAfter.slice(0, 7)}). Press Merge PR when you want it merged.`);
+                }
+                changed = true;
+              }
+            }
             if (opened || pushedOpen) {
               // A reply still on its way describes the previous pull request or the head before the push.
               this.prStateReads.delete(key);
@@ -4230,6 +4325,8 @@ export class ProjectChat {
             ...(!turn.interrupting && turn.failure ? { failure: turn.failure.replace(/\s+/g, " ").trim().slice(0, 300) } : {}),
           };
         }
+        // A Ship & Merge turn that never opened its pull request leaves nothing to merge later.
+        if (turn.merge && endRow?.mergeWhenChecksPass && !endRow.mergeWhenChecksPass.head) delete endRow.mergeWhenChecksPass;
         // The turn is over, however it ended: the row settles once, here.
         this.clearRestartResume(key);
         this.stampTurn(key, new Date().toISOString());
@@ -4283,9 +4380,12 @@ export class ProjectChat {
     this.operations.add(operation);
   }
 
-  /** Opens a task's pull request and, when `merge` is true (default), merges it and cleans up in one step.
-   *  If a pull request is already open and `merge` is true, pushes any new commits, merges it, and cleans up
-   *  without needing another model turn: nothing is added to the chat and its CLI is not woken.
+  /** Opens a task's pull request. With `merge` (default) and no pull request yet, the press is remembered on
+   *  the task's row and the merge is made later, once the checks of the new pull request have passed
+   *  (`TaskAutomation`): the turn that opens it never merges. If a pull request is already open and `merge`
+   *  is true, pushes any new commits and merges it and cleans up without another model turn, unless its
+   *  checks are running or start again: then that merge is remembered the same way. `waitingForChecks` in
+   *  the answer says nothing merged in this call.
    *  `resolveConflicts` starts a turn in which the task's CLI merges the base into its branch and resolves the
    *  conflicts; the end-of-turn commit and push then update the open pull request. */
   async openPr(project: Project, opts: {
@@ -4299,7 +4399,7 @@ export class ProjectChat {
     /** The person was shown that the pull request's checks failed or have not finished, and chose to merge
      *  over them. Without it a merge a person pressed is held back for such checks (`mergeChecksHold`). */
     overChecks?: boolean;
-  } = {}): Promise<void> {
+  } = {}): Promise<{ waitingForChecks?: true; message?: string }> {
     const merge = opts.merge ?? true;
     if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
       throw new ProjectChatError(400, "Only a task has a pull request.");
@@ -4321,10 +4421,10 @@ export class ProjectChat {
     // open, it is the task's from here, so Open PR is done and Ship & Merge goes on to merge it.
     if (!opts.resolveConflicts && task.pr?.state !== "open") {
       const outside = await this.adoptOutsidePullRequest(project.key, session, { fresh: true });
-      if (outside.found === "merged") return;
+      if (outside.found === "merged") return {};
       busy();
       this.assertNotMerged(project);
-      if (outside.found === "open" && !merge) return;
+      if (outside.found === "open" && !merge) return {};
       task = this.taskRow(project.key, session);
     }
     // Everything below pushes, merges or runs a turn in the copy, which must be on the task's branch
@@ -4341,8 +4441,12 @@ export class ProjectChat {
         // Nothing has been merged yet: the step names a merge only once the session runs one.
         resolveStep: "Starting the task’s session…",
       });
-      return;
+      return {};
     }
+    // A press by a person, who has not chosen to merge over the checks: the only merge that may be remembered.
+    const mayWait = merge && !opts.beforeMerge && !opts.overChecks;
+    /** Set when nothing merged here and the merge now waits for the pull request's checks. */
+    let waiting: string | null = null;
     const ownedMerge = merge && !this.merging.has(key);
     if (ownedMerge) this.merging.add(key);
     try {
@@ -4402,8 +4506,11 @@ export class ProjectChat {
           if (synced.synced) {
             if (synced.headSha) {
               const syncedRow = this.loadStore().get(key);
-              if (syncedRow && syncedRow.lastCommitSha !== synced.headSha) {
+              // Meridian's own merge of the base is part of the merge that was asked for, not new work.
+              const waitsHere = syncedRow?.mergeWhenChecksPass?.head && syncedRow.mergeWhenChecksPass.head !== synced.headSha;
+              if (syncedRow && (syncedRow.lastCommitSha !== synced.headSha || waitsHere)) {
                 syncedRow.lastCommitSha = synced.headSha;
+                if (waitsHere) syncedRow.mergeWhenChecksPass = { ...syncedRow.mergeWhenChecksPass!, head: synced.headSha };
                 this.trySave();
               }
             }
@@ -4429,6 +4536,10 @@ export class ProjectChat {
             // GitHub takes a push in a moment after git reports it done. A merge asked for in between is
             // refused ("Base branch was modified"), so it is asked for only once GitHub shows the commit.
             seenNow = await this.waitForPushedHead(task.root, pr.url, mergeHead);
+            if (!seenNow && mayWait && this.rememberMergeWhenChecksPass(key, mergeHead)) {
+              waiting = mergeWaitsForChecks("unseen", { pr: pr.number, head: mergeHead, base: baseBranch ?? undefined, synced: Boolean(synced.synced) });
+              return;
+            }
             if (!seenNow) {
               throw new ProjectChatError(409, mergeHeldForChecks("unseen", { pr: pr.number, head: mergeHead, base: baseBranch ?? undefined, synced: Boolean(synced.synced) }), { mergeHeld: "unseen" });
             }
@@ -4447,6 +4558,12 @@ export class ProjectChat {
                 ? { ...seenNow, checks: { state: "pending", headSha: mergeHead, total: 0, failed: [] } } : seenNow);
             }
             this.listChanged(key);
+            // Checks that are running, or start again on Meridian's own push, are waited for: the press is
+            // remembered and the merge is made when they pass. Checks that failed are not waited for.
+            if (held.why !== "failed" && mayWait && mergeHead && this.rememberMergeWhenChecksPass(key, mergeHead)) {
+              waiting = mergeWaitsForChecks(held.why, { pr: pr.number, head: mergeHead, base: baseBranch ?? undefined, synced: Boolean(synced.synced) });
+              return;
+            }
             throw new ProjectChatError(409, mergeHeldForChecks(held.why, {
               pr: pr.number, head: mergeHead, base: baseBranch ?? undefined, failed: held.failed, synced: Boolean(synced.synced),
             }), { mergeHeld: held.why });
@@ -4477,7 +4594,9 @@ export class ProjectChat {
           delete mergedPr.mergeError;
           await this.landMergedTask(project.key, key, mergedPr);
         });
-        return;
+        if (!waiting) return {};
+        this.automationNotice(project.key, session, waiting);
+        return { waitingForChecks: true, message: waiting };
       }
       const git = this.deps.git ?? runGit;
       if ((await git(["remote", "get-url", "origin"], task.root)).code !== 0) {
@@ -4495,9 +4614,26 @@ export class ProjectChat {
       if (again.pr?.state === "open") {
         throw new ProjectChatError(409, `Pull request #${again.pr.number} is already open for this task.`);
       }
-      this.send(project, merge ? "Ship and merge this task." : "Open a pull request.", [], { pr: true, merge });
+      // Ship & Merge: remembered before the turn starts, so a Bridge that stops in between knows of it. A
+      // press that cannot be recorded starts nothing.
+      const ships = merge && !opts.beforeMerge;
+      if (ships && !this.rememberMergeWhenChecksPass(key)) {
+        throw new ProjectChatError(503, "The merge could not be recorded, so nothing was started.");
+      }
+      try {
+        this.send(project, merge ? "Ship and merge this task." : "Open a pull request.", [], { pr: true, merge: ships });
+      } catch (error) {
+        if (ships) {
+          const unsent = this.loadStore().get(key);
+          if (unsent?.mergeWhenChecksPass) { delete unsent.mergeWhenChecksPass; this.trySave(); }
+        }
+        throw error;
+      }
+      return ships ? { waitingForChecks: true, message: mergeWaitsForChecks("opening", {}) } : {};
     } finally {
       if (ownedMerge) this.merging.delete(key);
+      // The merge is no longer in hand here: whoever makes it later is told now.
+      if (waiting) this.emitTaskSettled(project.key, session);
     }
   }
 
@@ -4791,14 +4927,14 @@ export class ProjectChat {
     const checks = read && (!head || head === read.headSha) ? read : undefined;
     // Checks that pass on the pull request's head end whatever was said about failed ones: the record of
     // what was handed to the task goes with them, so the advice and the count start again from nothing.
-    const passedNow = checks?.state === "passed" && Boolean(row.pr.checksSent);
+    const passedNow = checks?.state === "passed" && Boolean(row.pr.checksSent || row.pr.checksOnBase);
     if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head &&
         JSON.stringify(row.pr.checks ?? null) === JSON.stringify(checks ?? null) && !passedNow) return false;
     const becameConflicted = seen.conflicted && !row.pr.conflicted;
     // Newly known to have failed, for this head: automation hears of it, as it does of a new conflict.
     const checksFailedNow = checks?.state === "failed" && (row.pr.checks?.state !== "failed" || row.pr.checks.headSha !== checks.headSha);
     row.pr = { ...row.pr, conflicted: seen.conflicted, ...(head ? { headSha: head } : {}) };
-    if (passedNow) delete row.pr.checksSent;
+    if (passedNow) { delete row.pr.checksSent; delete row.pr.checksOnBase; }
     if (mergeableHead) row.pr.mergeableHead = mergeableHead;
     else delete row.pr.mergeableHead;
     if (checks) row.pr.checks = checks;
@@ -4807,9 +4943,9 @@ export class ProjectChat {
     else delete row.pr.mergeError;
     this.trySave();
     // What is known of the pull request changed. A new conflict is automation's to hear of, so are checks
-    // newly known to have failed, and so is any
-    // change for a task whose automation stopped for a cause this may have ended; it reads for itself.
-    if ((becameConflicted || checksFailedNow || (row.automationPaused && liftsItself(row.automationPaused))) && row.project && row.session) {
+    // newly known to have failed, and so is any change for a task whose automation stopped for a cause this
+    // may have ended, or whose merge is waiting for these checks; it reads for itself.
+    if ((becameConflicted || checksFailedNow || (row.automationPaused && liftsItself(row.automationPaused)) || row.mergeWhenChecksPass) && row.project && row.session) {
       this.emitTaskSettled(row.project, row.session);
     }
     return true;
@@ -5210,7 +5346,7 @@ export class ProjectChat {
   /* ---------------------------------------------------------------- */
 
   private isMerging(key: string): boolean {
-    return this.merging.has(key) || Boolean(this.projects.get(key)?.turn?.merge);
+    return this.merging.has(key);
   }
 
   private summary(key: string, row: PersistedProject | undefined, session: string, fallbackModel: string): ChatSessionSummary {
@@ -5983,7 +6119,11 @@ export class ProjectChat {
    * A turn that took the message and then failed or was stopped takes the record back as well.
    * Never while the task is busy, merging or closing.
    */
-  async sendFailedChecks(project: Project, opts: { by?: "person" | "automation"; expectedHead?: string } = {}): Promise<{ pr: number; head: string; failed: string[]; sends: number }> {
+  async sendFailedChecks(
+    project: Project,
+    /** `onBase`: failed checks the caller found failing on the base branch too. They are not asked of the task. */
+    opts: { by?: "person" | "automation"; expectedHead?: string; onBase?: { base: string; failed: readonly string[] } } = {},
+  ): Promise<{ pr: number; head: string; failed: string[]; sends: number }> {
     if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
       throw new ProjectChatError(400, "Only a task has a pull request.");
     }
@@ -6020,6 +6160,7 @@ export class ProjectChat {
     const kept = countedChecksSent(row.pr.checksSent, false);
     const verdict = judgeFailedChecksSend({
       pr, seen, head: stand.head, onBranch: stand.ref === `refs/heads/${row.branch}`, expectedHead: opts.expectedHead, sent: kept,
+      onBase: opts.onBase,
     });
     if (!verdict.ok) throw refuse(verdict.code, verdict.reason);
     const entry: TaskChecksSent = {
@@ -6841,6 +6982,7 @@ export class ProjectChat {
     delete row.cleanupError;
     delete row.seeded;
     delete row.linked;
+    delete row.mergeWhenChecksPass;
     row.landed = true;
     row.done ??= false;
     this.compactLandedTranscript(key);

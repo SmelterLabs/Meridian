@@ -41,9 +41,17 @@ export declare function knownFailedChecks(
 /** The failed checks a task can be asked to fix, or `null`: the task's commit must be known and be the one
  *  they ran on, and at least one must have run to its end and failed. */
 export declare function fixableFailedChecks(
-  pr: { state?: string | undefined; checks?: import("./contracts/project-chat.js").ProjectChatPullRequestChecks | null | undefined } | null | undefined,
+  pr: {
+    state?: string | undefined; checks?: import("./contracts/project-chat.js").ProjectChatPullRequestChecks | null | undefined;
+    checksOnBase?: import("./contracts/project-chat.js").ProjectChatChecksOnBase | null | undefined;
+  } | null | undefined,
   headSha?: string | null | undefined,
 ): string[] | null;
+/** The failed checks of `headSha` that also fail on the base branch, with that branch, or `null`. */
+export declare function failedChecksOnBase(
+  pr: { state?: string | undefined; checksOnBase?: import("./contracts/project-chat.js").ProjectChatChecksOnBase | null | undefined } | null | undefined,
+  headSha?: string | null | undefined,
+): { base: string; failed: string[] } | null;
 /** Whether the failed checks of `headSha` were already handed to the task. */
 export declare function failedChecksSentFor(
   pr: { checksSent?: readonly { headSha?: unknown; delivered?: unknown }[] | null | undefined } | null | undefined,
@@ -52,6 +60,8 @@ export declare function failedChecksSentFor(
 export declare const SEND_FAILED_CHECKS_LABEL: string;
 /** "Checks are still running on commit 1a2b3c4." */
 export declare function checksRunningReason(headSha: string): string;
+export declare const MERGE_WAITING_REASON: string;
+export declare const MERGE_WAITING_NEXT: string;
 export declare const MAX_AUTOMATIC_CHECK_SENDS: number;
 /** Why the task stopped before it worked on the findings, as one sentence. */
 export declare function sendBackStoppedReason(standing: { how?: "failed" | "stopped" | undefined; cause?: string | undefined } | null | undefined): string;
@@ -138,8 +148,12 @@ export interface RecommendationState {
     fixableChecks?: readonly string[];
     /** The failed checks of this commit were already handed to the task. */
     checksSentHere?: boolean;
+    /** The base branch, when what failed here fails there too and nothing else is the task's to fix. */
+    checksOnBase?: string;
     /** Set while the checks of the commit that would merge are still running: the sentence that says so. */
     runningChecks?: string;
+    /** The person asked for the merge and it is remembered: Meridian makes it when the checks pass. */
+    mergeWaiting?: boolean;
   } | null;
   /** The task copy has local unresolved merge conflicts (e.g. `status.task.conflictingFiles.length > 0`). */
   hasLocalConflicts?: boolean;
@@ -200,9 +214,12 @@ export interface TaskRecommendationInput {
     state: "open" | "merged" | "closed"; conflicted?: boolean | undefined; base?: string | undefined; number?: number | undefined;
     checks?: import("./contracts/project-chat.js").ProjectChatPullRequestChecks | undefined;
     checksSent?: readonly import("./contracts/project-chat.js").ProjectChatChecksSent[] | undefined;
+    checksOnBase?: import("./contracts/project-chat.js").ProjectChatChecksOnBase | undefined;
   } | null | undefined;
   /** The commit the task's copy is on, when known: checks of another commit say nothing about this one. */
   readonly headSha?: string | null | undefined;
+  /** A merge the person asked for is waiting for the pull request's checks (`mergeWhenChecksPass` on the row). */
+  readonly mergeWaiting?: boolean | undefined;
   readonly hasLocalConflicts?: boolean | undefined;
   readonly reviewerAvailable?: boolean | undefined;
   readonly resolvingConflicts?: boolean | undefined;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FailedCheck, PullRequestChecks, TaskChecksSent } from "../sessions/worktree.js";
 import {
-  countedChecksSent, FAILED_CHECKS_SEND_PREFIX, failedChecksMessage, judgeFailedChecksSend, MAX_SENT_CHECKS, plainCheckText, trustedRunLink,
+  checksInWords, countedChecksSent, FAILED_CHECKS_SEND_PREFIX, failedChecksMessage, judgeFailedChecksSend, MAX_SENT_CHECKS, plainCheckText, rerunnableRuns, trustedRunLink,
 } from "./failed-checks.js";
 
 /** What may be handed to a task about its pull request's failed checks, and what the message holds. Every
@@ -174,5 +174,50 @@ describe("failedChecksMessage", () => {
     const many = failedChecksMessage({ ...found, other: [], fixable: Array.from({ length: MAX_SENT_CHECKS + 4 }, (_, i) => failure(`job ${i}`)) });
     expect(many.split("\n").filter((item) => item.startsWith('- "'))).toHaveLength(MAX_SENT_CHECKS);
     expect(many).toContain("- and 4 more, listed on the pull request's Checks tab");
+  });
+});
+
+describe("a failed check that fails on the base branch too", () => {
+  it("is not asked of the task: it rides along as not the task's own, and alone it sends nothing", () => {
+    const both = judge({ seen: seen(checks([failure("Semgrep"), failure("unit tests")])), onBase: { base: "main", failed: ["Semgrep"] } });
+    expect(both).toMatchObject({ ok: true, fixable: [{ name: "unit tests" }], other: [{ name: "Semgrep" }] });
+    if (!both.ok) throw new Error("expected a hand-over");
+    const message = failedChecksMessage(both);
+    expect(message).toContain('- "unit tests"');
+    expect(message).not.toContain('- "Semgrep"');
+    expect(message).toContain('Also not successful, and not a verdict on your work: "Semgrep" (already fails on the base branch).');
+
+    expect(judge({ onBase: { base: "main", failed: ["Semgrep"] } })).toEqual({
+      ok: false, code: "on_base",
+      reason: "Checks failed on pull request #169: Semgrep. The same failure is on main, so it is not this task's to fix. Nothing was sent.",
+    });
+    // A name that did not fail here, or a check that was cancelled here, changes nothing.
+    expect(judge({ onBase: { base: "main", failed: ["something else"] } })).toMatchObject({ ok: true, fixable: [{ name: "Semgrep" }] });
+    expect(judge({ seen: seen(checks([stopped("build", "cancelled")])), onBase: { base: "main", failed: ["build"] } })).toMatchObject({ ok: false, code: "not_fixable" });
+  });
+});
+
+describe("what can be run again, and how checks are named to a person", () => {
+  it("is each GitHub Actions run of this repository behind a check that failed the code, once", () => {
+    const run = (id: number, job: number) => `https://github.com/example-owner/shop/actions/runs/${id}/job/${job}`;
+    expect(rerunnableRuns(URL, [
+      failure("unit tests", { link: run(555, 1) }),
+      failure("lint", { link: run(555, 2) }),
+      failure("e2e", { link: run(777, 1) }),
+      // Ran somewhere else, in another repository, or did not fail the code: nothing to run again.
+      failure("Semgrep", { link: "https://scanner.example/run/9" }),
+      failure("other repo", { link: "https://github.com/example-owner/other/actions/runs/888/job/1" }),
+      failure("no link"),
+      { ...stopped("deploy", "cancelled"), link: run(999, 1) },
+    ])).toEqual(["555", "777"]);
+    expect(rerunnableRuns(URL, undefined)).toEqual([]);
+  });
+
+  it("names one, two or many checks in plain words", () => {
+    expect(checksInWords(["unit tests"])).toEqual({ what: "The check “unit tests”", many: false });
+    expect(checksInWords(["build", "lint"])).toEqual({ what: "The checks “build” and “lint”", many: true });
+    expect(checksInWords(["build", "lint", "e2e", "docs"])).toEqual({ what: "4 checks (“build”, “lint” and 2 more)", many: true });
+    // A name is data: markup and links are dropped, and a long one is cut.
+    expect(checksInWords(["<b>x</b> https://evil.example/a " + "y".repeat(80)]).what.length).toBeLessThan(60);
   });
 });

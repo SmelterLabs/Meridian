@@ -153,6 +153,7 @@ async function mountRail(opts: {
   onPlanUpdated?: (updated: chatClient.ChatSessionSummary) => void;
   onShip?: () => Promise<void>;
   onSendChecks?: () => Promise<void>;
+  onCancelMerge?: () => Promise<void>;
   onNextStep?: (facts: DetailsStepFacts) => void;
   onRevertCompleted?: (result: ProjectChatPrRevertResponse) => void;
   runRecommendedRef?: { current: (() => boolean) | null };
@@ -177,6 +178,7 @@ async function mountRail(opts: {
   const record = (name: string) => async () => { pressed.push(name); throw new Error(`${name} must not run by itself`); };
   vi.spyOn(chatClient, "shipChatPullRequest").mockImplementation(opts.onShip ?? record("ship"));
   vi.spyOn(chatClient, "sendChatFailedChecks").mockImplementation(opts.onSendChecks ?? record("send-checks"));
+  vi.spyOn(chatClient, "cancelChatMergeWhenChecksPass").mockImplementation(opts.onCancelMerge ?? record("cancel-merge"));
   vi.spyOn(chatClient, "openChatPullRequest").mockImplementation(record("open"));
   vi.spyOn(chatClient, "resolveChatPullRequestConflicts").mockImplementation(record("resolve"));
   vi.spyOn(reviewTransport, "startTaskReview").mockImplementation(record("review"));
@@ -1622,6 +1624,22 @@ describe("Send failed checks to task", () => {
     expect(optional("pr-send-checks-btn")).toBeUndefined();
   });
 
+  it("is not offered for a check that fails on the base branch too: the section says where it fails and the step is to look", async () => {
+    const onBase: ProjectChatPullRequest = { ...failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["Semgrep"] } };
+    await mountRail({ task: task(onBase), status: makeStatus({ headSha: HEAD, pr: onBase }), snapshot: approved() });
+    expect(lines().map((n) => n.textContent)).toEqual([
+      `Recommended: View failed checks. ${SAID} The same failure is on main, so it is not this task's to fix and was not sent to it. Merge anyway, or merge once main is fixed and the checks pass here.`,
+    ]);
+    expect(highlighted()).toEqual([["A", "pr-checks-link", "View failed checks"]]);
+    expect(optional("pr-send-checks-btn")).toBeUndefined();
+    expect(byTestId(container, "pr-checks-on-base").textContent).toBe(" Already failing on main: Semgrep.");
+    // Merge PR stays, for the person who decides to merge anyway.
+    expect(optional("pr-merge-btn")).toBeDefined();
+    // Found for another commit, it says nothing about this one.
+    const stale: ProjectChatPullRequest = { ...failed, checksOnBase: { headSha: "0000000aaaaaaaaa", base: "main", failed: ["Semgrep"] } };
+    expect(recommendForTask({ commits: 2, pr: stale, headSha: HEAD, review: summaryOf() })?.action).toBe("send_failed_checks");
+  });
+
   it("is offered once per commit: sent and not fixed, the step is to look at the checks", async () => {
     const sent: ProjectChatPullRequest = { ...failed, checksSent: [{ headSha: HEAD, at: "2026-12-08T10:20:00Z", failed: ["Semgrep"], by: "person", delivered: true }] };
     await mountRail({ task: task(sent), status: makeStatus({ headSha: HEAD, pr: sent }), snapshot: approved() });
@@ -1791,18 +1809,102 @@ describe("the Pull Request section and the pull request's checks", () => {
     expect(vi.mocked(chatClient.shipChatPullRequest).mock.calls.at(-1)).toEqual(["proj", task(failed).id, true]);
   });
 
-  it("asks before merging while checks are still running", async () => {
+  it("while checks are still running, offers to merge when they pass first, and keeps Merge anyway", async () => {
     let merges = 0;
     await show(running, async () => { merges += 1; });
     await press(byTestId(container, "pr-merge-btn"));
     expect(dialog()!.textContent).toContain("Checks are still running");
     expect(dialog()!.textContent).toContain(`commit ${SHORT}`);
-    await answer("Wait for checks");
+    // Three answers, in this order; the recommended one is the dialog's own confirm button, and is focused.
+    expect(findAll(dialog()!, (n) => n.tagName === "BUTTON").map((n) => n.textContent)).toEqual(["Go back", "Merge anyway", "Merge when checks pass"]);
+    expect(findOne(dialog()!, (n) => n.tagName === "BUTTON" && n.textContent === "Merge when checks pass").getAttribute("class")).toBe("meridian-confirm-ok");
+    await answer("Go back");
     expect(merges).toBe(0);
+    // Merge when checks pass: one request, without the choice to merge over them. The Bridge remembers it.
+    await press(byTestId(container, "pr-merge-btn"));
+    await answer("Merge when checks pass");
+    expect(merges).toBe(1);
+    expect(vi.mocked(chatClient.shipChatPullRequest).mock.calls.at(-1)).toEqual(["proj", task(running).id]);
     await press(byTestId(container, "pr-merge-btn"));
     await answer("Merge anyway");
-    expect(merges).toBe(1);
+    expect(merges).toBe(2);
     expect(vi.mocked(chatClient.shipChatPullRequest).mock.calls.at(-1)).toEqual(["proj", task(running).id, true]);
+  });
+
+  describe("while a merge the person asked for waits for the checks", () => {
+    const waitingTask = (pr: ProjectChatPullRequest) => ({ ...task(pr), mergeWhenChecksPass: { since: "2026-12-08T10:00:00Z", head: HEAD } });
+    const showWaiting = (pr: ProjectChatPullRequest, extra: Partial<Parameters<typeof mountRail>[0]> = {}) =>
+      mountRail({ task: waitingTask(pr), status: makeStatus({ headSha: HEAD, pr }), snapshot: approved(), ...extra });
+
+    it("says Waiting for checks in the section and on the row, with the approval outranked and nothing to press", async () => {
+      const seen: DetailsStepFacts[] = [];
+      await showWaiting(running, { onNextStep: (next) => { seen.push(next); } });
+      expect(byTestId(container, "pr-checks-pill").textContent).toBe("Waiting for checks");
+      expect(byTestId(container, "pr-review-pill").getAttribute("data-outranked")).toBe("true");
+      expect(byTestId(container, "pr-merge-waiting").textContent).toContain("Waiting for checks. Meridian merges pull request #18 when they pass; nothing is needed from you.");
+      expect(lines().map((n) => n.textContent)).toEqual([
+        `Recommended: Wait for the checks. Checks are still running on commit ${SHORT}. Meridian merges it when they pass; nothing is needed from you.`,
+      ]);
+      expect(highlighted()).toEqual([]);
+      const status = chatClient.taskStatus(waitingTask(running));
+      expect(status).toMatchObject({ kind: "pr", label: "PR #18 · waiting for checks" });
+      expect(chatClient.taskStatusTone(status)).toBe("attention");
+      // The phone's bar says the same and has nothing to press: it opens Details at the Pull Request section.
+      expect(phoneNextStep({ row: waitingTask(running), details: seen.at(-1)! }))
+        .toMatchObject({ kind: "details", label: "Open Details", words: "PR #18 · waiting for checks", section: "pr" });
+      expect(phoneNextStep({ row: waitingTask(running) })).toMatchObject({ kind: "details", words: "PR #18 · waiting for checks", section: "pr" });
+    });
+
+    it("never shows a plain approval before any check has reported", async () => {
+      // Approved, and GitHub has said nothing of the checks yet: without the wait this is a green "Approved".
+      await showWaiting(open);
+      expect(byTestId(container, "pr-checks-pill").textContent).toBe("Waiting for checks");
+      expect(byTestId(container, "pr-review-pill").getAttribute("data-outranked")).toBe("true");
+      expect(highlighted()).toEqual([]);
+      expect(mergeLook()).toEqual([false, "project-chat-pill-btn", null]);
+      expect(chatClient.taskStatus(waitingTask(open))).toMatchObject({ kind: "pr", label: "PR #18 · waiting for checks", review: "check" });
+      // The same pull request with nothing waiting is the approved one it was.
+      expect(chatClient.taskStatus(task(open))).toMatchObject({ label: "PR #18 · approved" });
+    });
+
+    it("says waiting even when no review was run or its findings are open: the merge was the person's choice", () => {
+      const unreviewed = { ...makeTask({ pr: running, latestReview: null }), mergeWhenChecksPass: { since: "2026-12-08T10:00:00Z", head: HEAD } };
+      expect(chatClient.taskStatus(unreviewed)).toMatchObject({ kind: "pr", label: "PR #18 · waiting for checks" });
+      expect(recommendForTask({ commits: 2, pr: running, headSha: HEAD, review: null, mergeWaiting: true })?.action).toBe("wait_for_checks");
+      // A conflict stands in the way of the merge and keeps its own answer.
+      expect(recommendForTask({ commits: 2, pr: { ...running, conflicted: true }, headSha: HEAD, review: summaryOf(), mergeWaiting: true })?.action).toBe("resolve_conflicts");
+    });
+
+    it("says a failed check, not waiting, and still offers to send it to the task", async () => {
+      await showWaiting(failed);
+      expect(byTestId(container, "pr-checks-pill").textContent).toBe("Check failed");
+      expect(byTestId(container, "pr-merge-waiting").textContent).toContain("You asked for pull request #18 to be merged. It is merged once the failed checks pass.");
+      expect(highlighted()).toEqual([["BUTTON", "pr-send-checks-btn", "Send failed checks to task"]]);
+      expect(chatClient.taskStatus(waitingTask(failed))).toMatchObject({ label: "PR #18 · checks failed" });
+    });
+
+    it("is cancelled with one press, in the section", async () => {
+      let cancelled = 0;
+      await showWaiting(running, { onCancelMerge: async () => { cancelled += 1; } });
+      const cancel = byTestId(container, "pr-merge-waiting-cancel");
+      expect(cancel.textContent).toBe("Cancel");
+      await press(cancel);
+      expect(dialog()).toBeUndefined();
+      expect(cancelled).toBe(1);
+      expect(vi.mocked(chatClient.cancelChatMergeWhenChecksPass).mock.calls.at(-1)).toEqual(["proj", waitingTask(running).id]);
+    });
+
+    it("asks only about merging over the checks when Merge PR is pressed during the wait", async () => {
+      let merges = 0;
+      await showWaiting(running, { onShip: async () => { merges += 1; } });
+      await press(byTestId(container, "pr-merge-btn"));
+      expect(findAll(dialog()!, (n) => n.tagName === "BUTTON").map((n) => n.textContent)).toEqual(["Keep waiting", "Merge anyway"]);
+      await answer("Keep waiting");
+      expect(merges).toBe(0);
+      await press(byTestId(container, "pr-merge-btn"));
+      await answer("Merge anyway");
+      expect(vi.mocked(chatClient.shipChatPullRequest).mock.calls.at(-1)).toEqual(["proj", waitingTask(running).id, true]);
+    });
   });
 
   it("merges without a question when the checks passed", async () => {

@@ -72,11 +72,18 @@ export declare function pullRequestChecksSaid(
 /** The question asked before a merge over failed or unfinished checks; `null` when there is none to ask. */
 export declare function mergeOverChecksQuestion(
   said: ChecksSaid | null | undefined,
-): { title: string; detail: string; confirmLabel: string; cancelLabel: string } | null;
+): { title: string; detail: string; confirmLabel: string; cancelLabel: string; waitLabel?: string } | null;
+export declare const MERGE_WHEN_CHECKS_PASS_LABEL: string;
+export declare const WAITING_FOR_CHECKS_LABEL: string;
 
 /** Why Meridian held a merge back for the pull request's checks.
  *  `restarted`: its own push made a new head, whose checks start again. `unseen`: GitHub has not shown that push yet. */
 export declare function mergeHeldForChecks(
   why: "failed" | "pending" | "restarted" | "unseen",
   about: { pr: number; head?: string | undefined; base?: string | undefined; failed?: readonly string[] | undefined; synced?: boolean | undefined },
+): string;
+/** What is said when a merge a person asked for is remembered and made once the checks have passed. */
+export declare function mergeWaitsForChecks(
+  why: "pending" | "restarted" | "unseen" | "opening",
+  about: { pr?: number | undefined; head?: string | undefined; base?: string | undefined; synced?: boolean | undefined },
 ): string;

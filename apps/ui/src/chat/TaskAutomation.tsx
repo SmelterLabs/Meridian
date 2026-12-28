@@ -18,6 +18,8 @@ export interface TaskAutomationProps {
   readonly checksRerunning?: boolean;
   readonly since?: string | null | undefined;
   readonly automationStatus?: TaskAutomationStatus | undefined;
+  /** A merge the person asked for is waiting for the pull request's checks. */
+  readonly mergeWhenChecksPass?: { since: string; head?: string | undefined } | null | undefined;
   /** Told after a change the Bridge accepted, so whoever holds the task list can read it again. */
   readonly onChanged?: (() => void) | undefined;
 }
@@ -46,7 +48,7 @@ function knownDefaults(resolved: ResolvedAutomation): Partial<AutomationSettings
  * the settings for this task only. A change is sent when it is made and the line then shows what the
  * Bridge answered; a refused change leaves the line as it was and says why.
  */
-export function TaskAutomation({ project, session, automation, automationPaused, automationStatus, openPr, checksRerunning, since, onChanged }: TaskAutomationProps) {
+export function TaskAutomation({ project, session, automation, automationPaused, automationStatus, mergeWhenChecksPass, openPr, checksRerunning, since, onChanged }: TaskAutomationProps) {
   const [answer, setAnswer] = useState<TaskAutomationResponse | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -61,9 +63,9 @@ export function TaskAutomation({ project, session, automation, automationPaused,
   const resolved = readResolvedAutomation(answer ? answer.automation : automation);
   if (!resolved) return null;
   const paused = answer ? answer.automationPaused : automationPaused ?? null;
-  const line = automationLine({ automation: resolved, automationPaused: paused, automationStatus });
+  const line = automationLine({ automation: resolved, automationPaused: paused, automationStatus, mergeWhenChecksPass });
   const anyOn = line.tone !== "off";
-  const recovery = automationRecoveryText({ automation: resolved, automationPaused: paused }, openPr);
+  const recovery = automationRecoveryText({ automation: resolved, automationPaused: paused, mergeWhenChecksPass }, openPr);
   const detail = paused?.cause ? recovery : since;
 
   async function send(call: () => Promise<TaskAutomationResponse>, fallback: string) {

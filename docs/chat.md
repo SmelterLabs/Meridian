@@ -534,7 +534,7 @@ searched by Quick Task's project knowledge, cannot be resumed, and go when the c
 
 `openPr` refuses a non-task, merged task, draft or busy chat; requires `origin` and at least one commit
 on the task branch; re-checks busy and existing PR after the git awaits; then starts a turn with
-`pr: true` (and `merge` for Ship & Merge). At turn end, only a finished, not-stopped, not-cut-short
+`pr: true` (and `merge` for Ship & Merge, after `mergeWhenChecksPass` is written on the row: §7.2a). At turn end, only a finished, not-stopped, not-cut-short
 reply is used: its last reply text is split into title (first line, ≤200) and body (≤20 000), the
 branch is pushed (`pushTaskBranch`; a push that "failed" but left the remote at the same commit counts
 as success), and `gh pr create --repo <push remote> --head <branch>` runs in the project's
@@ -543,7 +543,7 @@ refused but the branch already has an open PR, that one is adopted.
 
 Before any of that, `openPr` asks GitHub whether the branch already has a pull request made outside
 Meridian (§7.5): merged with the branch as it is, the task is landed and nothing is opened; open, it is
-adopted, so Open PR is finished and Ship & Merge goes on to merge it (§7.2). It then refuses a copy that
+adopted, so Open PR is finished and Ship & Merge goes on to merge it (§7.2), or to wait for its checks (§7.2a). It then refuses a copy that
 is not on the task's branch (§7.6), on the merge path inside the project's merge lock so the order
 merges queue in is the order they were asked for.
 
@@ -563,11 +563,13 @@ Inside `withProjectMergeLock` (a per-project FIFO promise chain; different proje
    unsynced. A clean sync commit is pushed with `--no-verify`.
 5. When this press pushed (a sync commit, or commits GitHub did not have), ask GitHub for the PR until
    its head is the pushed commit, at most `MERGE_HEAD_READS` times `mergeRetryDelayMs` apart; if it never
-   is, answer 409 (`mergeHeld: "unseen"`) and merge nothing.
+   is, merge nothing (`mergeHeld: "unseen"`): the merge is remembered (§7.2a), or answered 409 when
+   the press may not wait (`overChecks`, `beforeMerge`).
 6. A merge a person pressed (no `beforeMerge`, no `overChecks`) is held for the checks of the commit
    that would merge (`mergeChecksHold`): failed, running, or starting again after the push in a
-   repository that had checks. A hold answers 409 with `mergeHeld` (`failed`, `pending`, `restarted`),
-   records the checks just read on the row and sets no `mergeError`. `POST /project-chat/pr` takes
+   repository that had checks. A failed check answers 409 with `mergeHeld: "failed"`, records the
+   checks just read on the row and sets no `mergeError`. Running, restarted and (step 5) unseen merge
+   nothing either, but are remembered and answered as waiting (§7.2a). `POST /project-chat/pr` takes
    `overChecks: true` when the person was asked and chose to merge; automation passes `beforeMerge` and
    gates its own merges.
 7. `gh pr merge <url> --squash` (no `--delete-branch`), with `--match-head-commit <sha>` after a push
@@ -610,6 +612,22 @@ that finishes a leftover merge is confirmed when the merge is committed. A clean
 way, with no file ever listed. When the turn ends the report is gone, and an attempt that left the pull
 request conflicted shows the conflict notice again.
 
+### 7.2a A merge that waits for checks (`mergeWhenChecksPass`)
+
+The row field `mergeWhenChecksPass: { since, head? }` is a person's request to merge once the pull
+request's checks pass. It is saved with the row and listed in the summary and the status.
+
+| What | Where |
+|---|---|
+| Written | `openPr({ merge: true })` from a person (no `beforeMerge`, no `overChecks`): before the Ship & Merge turn (no `head` yet), and when the merge path finds the checks running, restarted or the pushed head unseen. `openPr` then resolves `{ waitingForChecks: true, message }` (`mergeWaitsForChecks`). |
+| Head set or moved | The Ship & Merge turn that opened the pull request; Meridian's sync commit; the end of a failed-checks repair turn (`Turn.repair`) or a conflict-resolution turn (`settleMergeWhenChecksPassHead`). |
+| Removed with a line | Any other turn that ends on a new commit; a head that is no longer the remembered one; a person's pause, Stop, `POST /project-chat/pr/merge/cancel` (`cancelMergeByPerson`); a stop with no saved cause (timeout, refusal, a push that needs an OK). The line begins `MERGE_WAIT_CANCELLED`. |
+| Removed silently | The task landed; the Ship & Merge turn ended with no pull request. |
+| Acted on | `TaskAutomation.ship` (§9.9). |
+
+`POST /project-chat/pr` answers `{ ok: true, waitingForChecks: true, message }` when the merge was
+remembered. `POST /project-chat/pr/merge/cancel` (`{ project }`) answers `{ ok: true, cancelled }`.
+
 ### 7.3 Landing (`landMergedTask`)
 
 Called with the merged PR record (from Ship & Merge, a chat-driven merge seen at turn end, Merge PR, or
@@ -642,13 +660,15 @@ Body `{ project, session }`. The service refuses a task with a turn running or a
 `checksSend: "busy"`), then reads the pull request and its checks on GitHub and the head of the copy, and
 gives them to `judgeFailedChecksSend` ([failed-checks.ts](../apps/bridge/src/project-chat/failed-checks.ts)).
 A refusal is a 409 with `checksSend` set to `unreadable`, `not_open`, `head_mismatch`, `not_failed`,
-`not_fixable` or `already_sent`, or `changed` when the row moved while GitHub was read. Otherwise it
+`not_fixable`, `on_base` or `already_sent`, or `changed` when the row moved while GitHub was read. `on_base`
+is answered only to automation, which passes the checks it found failing on the base branch (`onBase`):
+those are left out of what the task is asked to fix and named as not its work. Otherwise it
 records `{ headSha, at, failed, by }` in `pr.checksSent` (the last `MAX_CHECKS_SENT_KEPT`), saves, and
 sends `failedChecksMessage` as a turn of the task; the record gets `delivered: true` when the CLI accepts
 the message and is removed when it does not, or when that turn fails or is stopped. The answer is
 `{ ok, pr, head, failed, sends }`, `sends` being the consecutive commits sent so far. `markPullRequest`
 keeps `checks.fixable` (the names whose conclusion was `FAILURE`) with each reading and deletes
-`checksSent` when the checks passed. The route calls `resumeAutomationForAction`, as the other Pull
+`checksSent` and `checksOnBase` when the checks passed. The route calls `resumeAutomationForAction`, as the other Pull
 Request buttons do.
 
 ### 7.5 A pull request made outside Meridian (`adoptOutsidePullRequest`)
@@ -867,17 +887,25 @@ the existing row. Standard task creation and conversation handoff use their exis
 but listed), the task's requests in the person's words (first ≤4 000 chars, the six latest later ones
 ≤800 each; findings send-backs excluded), the coder's latest reply (≤2 500 chars head+tail), severity
 definitions and the verdict rule, at most `MAX_REVIEW_NITS` (3) nits, the deterministic tamper
-warnings, deep-mode directive when `effort: "deep"`, the global instructions and
-`.meridian/review-rules.md` of the base (≤16 KiB), and the live UI check only when enabled and UI files changed
-(`review:ui` package script if present, else at most three improvised Playwright attempts).
+warnings, deep-mode directive when `effort: "deep"`, the global instructions, the repository's rules, and the live UI
+check only when enabled and UI files changed (`review:ui` package script if present, else at most three
+improvised Playwright attempts). Where the request has "done when" lines the reviewer compares the change
+with each; a test removed, skipped or weakened so that a check passes is a blocker, scan warning or not.
+
+The repository's rules are `readRepoReviewGuidance`: `REVIEW.md` of the root, then
+`.meridian/review-rules.md`, both by `git cat-file blob <base>:<path>` and never from the task's copy.
+Missing, empty or unreadable is not an error. One file is given as it is; two are given under `####`
+headings with their names, the Meridian file last, with a line saying it wins where they disagree. They
+share `MAX_REPO_REVIEW_RULES_BYTES` (16 KiB): each is sure of half and takes what the other leaves. A file
+that does not fit is cut on a character boundary, followed by a line naming the file and the limit.
 
 `assessReviewLane` classifies a task's diff into `fast`, `standard`, or `deep` (with optional path globs
-under `## Review Lanes` in `.meridian/review-rules.md` and per-task override via
+under `## Review Lanes` in `.meridian/review-rules.md`, never from `REVIEW.md`, and per-task override via
 `POST /project-chat/review/lane`): `deep` when any changed path matches a repo deep rule or built-in
 high-risk path (auth, billing, security, migrations, CI/hooks/gates) or changed source lines exceed 800;
 `fast` for non-empty diffs of docs/tests, styles/copy, repo fast rules, or small UI tweaks (≤150 source
-lines, ≤6 files, excluding transport/state/config plumbing); `standard` otherwise, and whenever the review rules,
-`.gitattributes` or a non-media file Git shows no lines for changed. `assessSuggestedEffort`
+lines, ≤6 files, excluding transport/state/config plumbing); `standard` otherwise, and whenever `REVIEW.md`,
+`.meridian/review-rules.md`, `.gitattributes` or a non-media file Git shows no lines for changed. `assessSuggestedEffort`
 still drives the deep-review prompt directive.
 
 On Round 2+, `buildReviewPrompt` emits a scope-locked re-review prompt (`### Re-review scope (locked)`)
@@ -1117,6 +1145,15 @@ line)`, which clears the pause only if it is still the one read (same `at`, same
 automation's) and adds the line; then release the stop's `stop:<head>:<reason>` key. Nothing else is done
 there: the evaluation below runs as for any task. Any other pause ends the evaluation as before.
 
+**A merge a person asked for** (`ship`, first in `evaluate`, with any settings). For a row with
+`mergeWhenChecksPass`, at rest and not paused: read `projectStatus`; a conflicted pull request is left to
+the ordinary look below (which, while a merge waits, acts only for `resolve_conflicts`); a head that is
+not the remembered one cancels the request; otherwise `merge(..., ship)` reads the checks with
+`judgeChecks` for that head, waits with `recheckLater`, and merges through
+`openPr({ merge: true, beforeMerge })`, whose callback reads the row's request, the head and the pause
+again inside the merge lock. A stop with a saved cause (`checks_failed`) keeps the request and `recover`
+lifts it as for any task; a stop without one cancels the request.
+
 **One evaluation** (`evaluate`), one at a time per task: read the row (`automationTask`); stop if every
 setting is off, the task is paused, running or merging; read `projectStatus` and the review `snapshot`;
 read the row again; build the rule's input (`automationRecommendationInput` →
@@ -1161,8 +1198,21 @@ with one line that is added to the transcript once (`ready:<head>:<why>`). For `
    stays, so that commit is not tried again.
 5. On success, `notifyAll(project)`.
 
-**Failed checks.** With `autoSendFindings` not `off`, a failed verdict at the gate, or failed checks on
-an approved task whose merge is left to a person (`ready`, or `approved` when `autoMerge` is off), calls
+**Failed checks.** A failed verdict at the gate (an automatic merge or `ship`), and failed checks on an
+approved task whose merge is left to a person (`ready`, or `approved` when `autoMerge` is off, with
+`autoSendFindings` not `off`), are first judged by `judgeFailedChecks`:
+
+1. No `automationWait.rerun` for this head: `ProjectChat.rerunFailedChecks(project, session, head)`. It reads
+   the pull request again, writes `automationWait = { head, since, rerun: { at, runs } }` and runs
+   `gh run rerun <id> --failed --repo <host/owner/repo>` for each run of `rerunnableRuns`. `rerun` says one
+   line, sets `waiting_checks` and ends the look with a recheck; `none` and `refused` go on; `moved` reads
+   the task again.
+2. A rerun with `runs > 0` asked less than `settleMs` ago: wait.
+3. `ProjectChat.taskBaseChecks` (`baseBranchChecks`: `gh api graphql`, values passed with `-f`). Names that
+   failed the code on both sides are saved with `recordChecksOnBase` (`pr.checksOnBase`). All of them: a
+   stop with the `checks_failed` cause. Some: they are passed to the send as `onBase`. Unreadable: none.
+
+What is left is the task's own. With `autoSendFindings` not `off` it calls
 `sendFailedChecks` (§7.4a) with `by: "automation"` and the head it judged. The service's record is
 the once-per-commit guard. Before the call it stops, with the reason, when `pr.checksSent` already has
 this head (the task answered without a commit or ended waiting) or has `MAX_AUTOMATIC_CHECK_SENDS`

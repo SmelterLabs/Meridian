@@ -175,6 +175,11 @@ export function checksRunningReason(headSha) {
   return `Checks are still running on commit ${String(headSha).trim().slice(0, 7)}.`;
 }
 
+/** What a task whose merge was asked for is waiting on, when the checks have not reported yet. */
+export const MERGE_WAITING_REASON = "Waiting for the checks of this pull request.";
+/** What happens next for such a task: said after what the checks are doing. */
+export const MERGE_WAITING_NEXT = "Meridian merges it when they pass; nothing is needed from you.";
+
 /** Whether a stop's reason is the one written for failed checks. @param {unknown} reason */
 export function isChecksFailedReason(reason) {
   return typeof reason === "string" && reason.startsWith(CHECKS_FAILED_PREFIX);
@@ -209,8 +214,24 @@ export function fixableFailedChecks(pr, headSha) {
   const failed = knownFailedChecks(pr, headSha);
   const checks = pr?.checks;
   if (!failed || !checks || !headSha || checks.headSha !== headSha || !Array.isArray(checks.fixable)) return null;
-  const fixable = checks.fixable.filter((name) => typeof name === "string" && failed.includes(name));
+  // A check that fails on the base branch as well is not the task's to fix, so it is not one of these.
+  const onBase = failedChecksOnBase(pr, headSha)?.failed ?? [];
+  const fixable = checks.fixable.filter((name) => typeof name === "string" && failed.includes(name) && !onBase.includes(name));
   return fixable.length ? fixable : null;
+}
+
+/**
+ * The failed checks of `headSha` that Meridian found failing on the base branch too, with that branch, or
+ * `null`. They were failing before this task's work, so they are not sent to it.
+ * @param {{ state?: string, checksOnBase?: { headSha?: unknown, base?: unknown, failed?: unknown } | null } | null | undefined} pr
+ * @param {string | null | undefined} headSha
+ * @returns {{ base: string, failed: string[] } | null}
+ */
+export function failedChecksOnBase(pr, headSha) {
+  const found = pr?.state === "open" ? pr.checksOnBase : null;
+  if (!found || !headSha || found.headSha !== headSha || typeof found.base !== "string" || !Array.isArray(found.failed)) return null;
+  const failed = found.failed.filter((name) => typeof name === "string");
+  return failed.length ? { base: found.base, failed } : null;
 }
 
 /**
@@ -227,7 +248,7 @@ export const SEND_FAILED_CHECKS_LABEL = "Send failed checks to task";
 
 /** How many commits in a row automation sends failed checks back for, on one pull request. One more
  *  failing commit after these is a person's to look at. A person's own press is never counted out. */
-export const MAX_AUTOMATIC_CHECK_SENDS = 3;
+export const MAX_AUTOMATIC_CHECK_SENDS = 2;
 
 /** @param {string} action @param {string} reason @param {"reviewer" | "rule"} [source] @param {boolean} [blocked] */
 function rec(action, reason, source = "rule", blocked = false) {
@@ -241,9 +262,14 @@ function rec(action, reason, source = "rule", blocked = false) {
  */
 export function recommendNextAction(state) {
   const found = nextAction(state);
+  // The person already asked for the merge and Meridian is waiting for the checks to make it: that is the
+  // state of the task, whatever the rule would otherwise advise next (a review, findings to send). What
+  // stands in the way of that merge keeps its own answer: a conflict, or work that cannot be judged.
+  const waits = Boolean(found && state.pr?.state === "open" && state.pr.mergeWaiting &&
+    found.action !== "resolve_conflicts" && found.action !== "check_work");
   // A merge is never the advice while the pull request's checks are known to have failed. The step is to
   // look at them where they ran; the merge button stays where it is, for a person who decides otherwise.
-  const failed = found?.action === "ship_merge" && state.pr?.state === "open" ? state.pr.failedChecks : undefined;
+  const failed = (found?.action === "ship_merge" || waits) && state.pr?.state === "open" ? state.pr.failedChecks : undefined;
   if (failed) {
     const said = checksFailedReason(state.pr?.number ?? 0, failed).replace(" #0", "");
     // Checks that ran to their end and failed this very commit are the task's to fix: they are handed to
@@ -255,11 +281,16 @@ export function recommendNextAction(state) {
       }
       return rec("inspect_checks", `${said} They were sent to the task for this commit and it made no new commit. Open the pull request to see why, then tell the task what to do, or run them again on GitHub.`);
     }
+    // Failing on the base branch too, and nothing else that the task could fix: it was not this task's work.
+    if (state.pr?.checksOnBase) {
+      return rec("inspect_checks", `${said} The same failure is on ${state.pr.checksOnBase}, so it is not this task's to fix and was not sent to it. Merge anyway, or merge once ${state.pr.checksOnBase} is fixed and the checks pass here.`);
+    }
     return rec("inspect_checks", `${said} Open the pull request to see why. Merge once they pass: ask the task for a fix, or run them again on GitHub.`);
   }
   // Nor while they are still running: what would merge has not been checked yet. Nothing is pressed for
   // this one; the merge button stays, unhighlighted, and asks before it merges over them.
-  const running = found?.action === "ship_merge" && !found.blocked && state.pr?.state === "open" ? state.pr.runningChecks : undefined;
+  const running = (waits || (found?.action === "ship_merge" && !found.blocked)) && state.pr?.state === "open" ? state.pr.runningChecks : undefined;
+  if (waits) return rec("wait_for_checks", `${running ?? MERGE_WAITING_REASON} ${MERGE_WAITING_NEXT}`);
   if (running) return rec("wait_for_checks", `${running} Merge when they have passed.`);
   return found;
 }
@@ -586,6 +617,7 @@ export function recommendationStateForTask(input) {
       ? (() => {
         const failedChecks = knownFailedChecks(input.pr, input.headSha);
         const fixableChecks = failedChecks ? fixableFailedChecks(input.pr, input.headSha) : null;
+        const onBase = failedChecks && !fixableChecks ? failedChecksOnBase(input.pr, input.headSha) : null;
         const checks = input.pr.state === "open" ? input.pr.checks : null;
         // Running on the commit that would merge; checks of another commit say nothing about this one.
         const running = !failedChecks && checks?.state === "pending" && typeof checks.headSha === "string" && checks.headSha &&
@@ -596,7 +628,9 @@ export function recommendationStateForTask(input) {
           ...(failedChecks ? { failedChecks } : {}),
           ...(fixableChecks ? { fixableChecks } : {}),
           ...(fixableChecks && failedChecksSentFor(input.pr, input.headSha) ? { checksSentHere: true } : {}),
+          ...(onBase ? { checksOnBase: onBase.base } : {}),
           ...(running ? { runningChecks: running } : {}),
+          ...(input.mergeWaiting && input.pr.state === "open" ? { mergeWaiting: true } : {}),
         };
       })()
       : null,

@@ -539,7 +539,29 @@ describe("failed checks a task can be asked to fix", () => {
     expect(REVIEW_NEXT_ACTIONS).toContain("send_failed_checks");
     expect(REVIEW_NEXT_ACTIONS).toContain("wait_for_checks");
     expect(SEND_FAILED_CHECKS_LABEL).toBe("Send failed checks to task");
-    expect(MAX_AUTOMATIC_CHECK_SENDS).toBe(3);
+    expect(MAX_AUTOMATIC_CHECK_SENDS).toBe(2);
+  });
+
+  it("are not the task's when they fail on the base branch too: the advice is to look, and says where they fail", () => {
+    const head = "aaa1111";
+    const open = { state: "open" as const, number: 7, checks: { state: "failed" as const, headSha: head, failed: ["semgrep", "build"], fixable: ["semgrep", "build"] } };
+    const input = { commits: 1, headSha: head, behindCount: 0, review: { id: "r", commitSha: head, model: "m", status: "completed", verdict: "approve", findingCount: 0, stale: false } as NonNullable<TaskRecommendationInput["review"]> };
+    // Both fail on main: nothing is left for the task.
+    const all = recommendationStateForTask({ ...input, pr: { ...open, checksOnBase: { headSha: head, base: "main", failed: ["semgrep", "build"] } } });
+    expect(all.pr).toMatchObject({ failedChecks: ["semgrep", "build"], checksOnBase: "main" });
+    expect(all.pr?.fixableChecks).toBeUndefined();
+    expect(recommendNextAction(all)).toEqual({
+      action: "inspect_checks", source: "rule",
+      reason: `${SAID} The same failure is on main, so it is not this task's to fix and was not sent to it. Merge anyway, or merge once main is fixed and the checks pass here.`,
+    });
+    // One of them is the task's own: that one is still sent.
+    const some = recommendationStateForTask({ ...input, pr: { ...open, checksOnBase: { headSha: head, base: "main", failed: ["build"] } } });
+    expect(some.pr?.fixableChecks).toEqual(["semgrep"]);
+    expect(some.pr?.checksOnBase).toBeUndefined();
+    expect(recommendNextAction(some)?.action).toBe("send_failed_checks");
+    // What was found for another commit says nothing about this one.
+    const old = recommendationStateForTask({ ...input, pr: { ...open, checksOnBase: { headSha: "bbb2222", base: "main", failed: ["semgrep", "build"] } } });
+    expect(recommendNextAction(old)?.action).toBe("send_failed_checks");
   });
 
   it("need the task's commit known and the same as the one the checks ran on", () => {

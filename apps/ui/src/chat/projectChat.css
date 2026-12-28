@@ -4919,6 +4919,17 @@ a.project-chat-review-pill { text-decoration: none; }
 
 .project-chat-pr-checks[data-state="passed"] { color: var(--ok-text); }
 
+/* A merge the person asked for that waits for the checks: what it waits for, and Cancel beside it. */
+.project-chat-pr-merge-waiting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+
+.project-chat-pr-merge-waiting > span { flex: 1 1 auto; min-width: 0; }
+.project-chat-pr-merge-waiting > button { flex: none; }
+
 .project-chat-review-pill[data-state="running"] {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--panel-border));
   background: var(--accent-soft);

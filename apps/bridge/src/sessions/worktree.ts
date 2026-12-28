@@ -461,6 +461,10 @@ export interface TaskPullRequest {
    *  they failed on. It is what keeps a failure from being sent twice and bounds how many commits in a row
    *  are sent back unasked. Checks that pass on the pull request's head clear it. */
   checksSent?: TaskChecksSent[];
+  /** The failed checks of `headSha` that were found failing on the base branch as well: they were failing
+   *  before the task's work, so they are not sent to it. It means something only for that commit, and
+   *  checks that pass on the pull request's head clear it. */
+  checksOnBase?: { headSha: string; base: string; failed: string[] };
   /** When the pull request merged: GitHub's own merge time when it gave one, else when the merge was first
    *  seen. Written once, when the row first records the merge, and never changed after. */
   mergedAt?: string;
@@ -619,6 +623,68 @@ function readChecks(head: unknown, rollup: unknown): PullRequestChecks {
   }
   const total = rollup.length;
   return { state: total === 0 ? "none" : pending > 0 ? "pending" : failed.length > 0 ? "failed" : "passed", headSha, total, failed, succeeded, ...(details.length ? { details } : {}) };
+}
+
+/** The repository a pull request belongs to, read from its own address; null for anything else. */
+export function pullRequestRepo(prUrl: string): { host: string; owner: string; name: string } | null {
+  let url: URL;
+  try { url = new URL(prUrl); } catch { return null; }
+  if (url.protocol !== "https:" || url.username || url.password) return null;
+  const found = /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+\/?$/.exec(url.pathname);
+  return found ? { host: url.host, owner: found[1]!, name: found[2]! } : null;
+}
+
+/** How many of a base branch's latest commits are looked at for one whose checks have finished. */
+export const BASE_CHECKS_COMMITS = 10;
+
+const BASE_CHECKS_QUERY = `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{... on Commit{history(first:${BASE_CHECKS_COMMITS}){nodes{oid statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}}}`;
+
+/**
+ * What the checks say of a base branch: those of its latest commit whose checks have all finished, read
+ * the way a pull request's are (`readChecks`). `failed` names the checks that ran to their end and failed
+ * that commit; a check that was cancelled or timed out there is not one. Null when GitHub did not answer,
+ * the answer cannot be read, or none of the branch's latest commits has finished checks: unknown is never
+ * "fails on the base".
+ */
+export async function baseBranchChecks(
+  root: string, prUrl: string, base: string, gh: GitRunner = runGh,
+): Promise<{ headSha: string; failed: string[]; succeeded: string[] } | null> {
+  const repo = pullRequestRepo(prUrl);
+  // The branch name is GitHub's and goes in as a value (`-f`, never `-F`, which would read a file or a type from it).
+  if (!repo || !base || base.length > 250 || /[\s\\^~:?*[\x00-\x1f]/.test(base)) return null;
+  const seen = await gh([
+    "api", "graphql", "--hostname", repo.host,
+    "-f", `query=${BASE_CHECKS_QUERY}`, "-f", `owner=${repo.owner}`, "-f", `name=${repo.name}`, "-f", `ref=refs/heads/${base}`,
+  ], root, 60_000).catch(() => null);
+  if (!seen || seen.code !== 0) return null;
+  try {
+    const data = JSON.parse(seen.stdout) as { data?: { repository?: { ref?: { target?: { history?: { nodes?: unknown } } } } } };
+    const commits = data.data?.repository?.ref?.target?.history?.nodes;
+    if (!Array.isArray(commits)) return null;
+    for (const raw of commits) {
+      const commit = raw as { oid?: unknown; statusCheckRollup?: { contexts?: { nodes?: unknown } } | null } | null;
+      const checks = readChecks(commit?.oid, commit?.statusCheckRollup?.contexts?.nodes ?? []);
+      // Still running, or none reported: an older commit may have the finished answer.
+      if (checks.state !== "passed" && checks.state !== "failed") continue;
+      return {
+        headSha: checks.headSha,
+        failed: (checks.details ?? []).filter((check) => check.codeFailure).map((check) => check.name),
+        succeeded: checks.succeeded ?? [],
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Asks GitHub to run the failed jobs of one Actions run once more (`gh run rerun <id> --failed`). False
+ *  when GitHub refused, for any reason: the caller goes on as if no rerun were possible. */
+export async function rerunFailedJobs(root: string, prUrl: string, runId: string, gh: GitRunner = runGh): Promise<boolean> {
+  const repo = pullRequestRepo(prUrl);
+  if (!repo || !/^\d{1,20}$/.test(runId)) return false;
+  const done = await gh(["run", "rerun", runId, "--failed", "--repo", `${repo.host}/${repo.owner}/${repo.name}`], root, 60_000).catch(() => null);
+  return Boolean(done && done.code === 0);
 }
 
 /** Only `FAILURE` is the check's own verdict on the commit. Everything else in `CHECK_FAILED` stops a merge

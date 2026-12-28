@@ -11,8 +11,13 @@ export interface ConfirmOptions {
   path?: string;
   confirmLabel: string;
   cancelLabel?: string;
+  /** A second way to go on, drawn between Cancel and the confirm button and never focused first. */
+  alternativeLabel?: string;
   tone?: "danger" | "default";
 }
+
+/** How a question with a second way to go on was answered. */
+export type ConfirmChoice = "confirm" | "alternative" | "cancel";
 
 /**
  * The cockpit's yes/no question, in place of the browser's `window.confirm`.
@@ -26,10 +31,12 @@ export function ConfirmDialog({
   path,
   confirmLabel,
   cancelLabel = "Cancel",
+  alternativeLabel,
   tone = "default",
   onConfirm,
   onCancel,
-}: ConfirmOptions & { open: boolean; onConfirm: () => void; onCancel: () => void }) {
+  onAlternative,
+}: ConfirmOptions & { open: boolean; onConfirm: () => void; onCancel: () => void; onAlternative?: () => void }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useModalFocus<HTMLDivElement>({
@@ -68,6 +75,11 @@ export function ConfirmDialog({
           <button ref={cancelRef} type="button" className="meridian-confirm-cancel" onClick={onCancel}>
             {cancelLabel}
           </button>
+          {alternativeLabel && onAlternative ? (
+            <button type="button" className="meridian-confirm-cancel" data-testid="confirm-alternative" onClick={onAlternative}>
+              {alternativeLabel}
+            </button>
+          ) : null}
           <button ref={confirmRef} type="button" className="meridian-confirm-ok" onClick={onConfirm}>
             {confirmLabel}
           </button>
@@ -81,27 +93,30 @@ export function ConfirmDialog({
 /**
  * One confirm per component: `await confirm({...})` resolves true or false,
  * and `dialog` is rendered once anywhere in the component's tree. Asking again
- * while a question is open answers the earlier one no.
+ * while a question is open answers the earlier one no. `choose` asks a question
+ * that has a second way to go on (`alternativeLabel`) and says which was taken.
  */
 export function useConfirmDialog(): {
   confirm: (options: ConfirmOptions) => Promise<boolean>;
+  choose: (options: ConfirmOptions) => Promise<ConfirmChoice>;
   dialog: ReactNode;
 } {
   const [options, setOptions] = useState<ConfirmOptions | null>(null);
-  const pending = useRef<((answer: boolean) => void) | null>(null);
-  const confirm = useCallback((next: ConfirmOptions) => new Promise<boolean>((resolve) => {
-    pending.current?.(false);
+  const pending = useRef<((answer: ConfirmChoice) => void) | null>(null);
+  const choose = useCallback((next: ConfirmOptions) => new Promise<ConfirmChoice>((resolve) => {
+    pending.current?.("cancel");
     pending.current = resolve;
     setOptions(next);
   }), []);
-  const settle = (answer: boolean) => {
+  const confirm = useCallback(async (next: ConfirmOptions) => (await choose(next)) === "confirm", [choose]);
+  const settle = (answer: ConfirmChoice) => {
     const resolve = pending.current;
     pending.current = null;
     setOptions(null);
     resolve?.(answer);
   };
   const dialog = options ? (
-    <ConfirmDialog {...options} open onConfirm={() => settle(true)} onCancel={() => settle(false)} />
+    <ConfirmDialog {...options} open onConfirm={() => settle("confirm")} onCancel={() => settle("cancel")} onAlternative={() => settle("alternative")} />
   ) : null;
-  return { confirm, dialog };
+  return { confirm, choose, dialog };
 }

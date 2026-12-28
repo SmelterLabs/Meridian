@@ -259,8 +259,9 @@ describe("a task's copy that changes while its review runs", () => {
       const reviewed = s.head();
       await s.startReview();
       const before = s.chat.workInCopy("shop", s.task.id)!;
-      // Merge PR: Meridian brings the base into the branch itself, with no turn, and the merge is then refused.
-      await expect(s.chat.openPr(s.target, { merge: true })).rejects.toMatchObject({ status: 409 });
+      // Merge PR: Meridian brings the base into the branch itself, with no turn, and nothing merges: the
+      // checks start again on the new commit, and the merge waits for them.
+      expect(await s.chat.openPr(s.target, { merge: true })).toMatchObject({ waitingForChecks: true });
       const synced = s.head();
       expect(synced).not.toBe(reviewed);
       expect(s.working()).toBe(false);
