@@ -235,8 +235,11 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   // Each phase of a model being loaded, swapped or unloaded goes to the chat streams that asked for it.
   localModels.lifecycle.subscribe((progress) => projectChat.chat.broadcastLocalModel(progress));
   const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle, localModels.gate);
-  // A project's automation overrides changed: its tasks are looked at again.
-  projects.onSettingsChanged((projectKey) => review.automation.notifyAll(projectKey));
+  // A project's settings or automation overrides changed: its task list and tasks are looked at again.
+  projects.onSettingsChanged((projectKey) => {
+    projectChat.chat.listChanged(projectKey);
+    review.automation.notifyAll(projectKey);
+  });
   const preview = createPreviewFeature(context, projectChat.chat);
   const visualProof = createVisualProofFeature(context, projectChat.chat, review);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();
@@ -290,6 +293,8 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     if (typeof origin !== "string") return false;
     if (!DEFAULT_ALLOWED_ORIGINS.some((allowed) => allowed === origin)) return false;
     res.setHeader("Access-Control-Allow-Origin", origin);
+    // The task list's validator: a page on another loopback origin must be able to read it and send it back.
+    res.setHeader("Access-Control-Expose-Headers", "ETag");
     return true;
   }
 
@@ -324,7 +329,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
 
     if (method === "OPTIONS") {
       if (corsAllowed) {
-        res.setHeader("Access-Control-Allow-Headers", "authorization, content-type");
+        res.setHeader("Access-Control-Allow-Headers", "authorization, content-type, if-none-match");
         res.setHeader("Access-Control-Allow-Methods", allowedMethodsFor(path));
       }
       res.writeHead(204);

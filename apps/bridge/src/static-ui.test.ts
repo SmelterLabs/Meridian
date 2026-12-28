@@ -264,6 +264,8 @@ describe("static-ui: compressed copies", () => {
     expect(acceptedEncoding(["gzip", "br"])).toBe("br");
     expect(acceptedEncoding("br;q=0, gzip;q=0.5")).toBe("gzip");
     expect(acceptedEncoding("br;q=0.000")).toBeNull();
+    expect(acceptedEncoding("*;q=0.5, br;q=0")).toBe("gzip");
+    expect(acceptedEncoding("*;q=0")).toBeNull();
     expect(acceptedEncoding("identity")).toBeNull();
     expect(acceptedEncoding("")).toBeNull();
     expect(acceptedEncoding(undefined)).toBeNull();
@@ -568,6 +570,7 @@ describe("static-ui: validators", () => {
     };
     expect(await statusFor(etag)).toBe(304);
     expect(await statusFor(strong)).toBe(304);
+    expect(await statusFor("*")).toBe(304);
     expect(await statusFor(`"other", ${etag}`)).toBe(304);
     expect(await statusFor(['"other"', strong])).toBe(304);
     expect(await statusFor('"other"')).toBe(200);

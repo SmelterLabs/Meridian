@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliDecompress, gunzip } from "node:zlib";
 
+import { encodingForHeader as acceptedEncoding, matchesValidator } from "./http-util.js";
 import { isBridgeApiPath } from "./routes-table.js";
 
-export { isBridgeApiPath };
+export { acceptedEncoding, isBridgeApiPath };
 
 /** Env var overriding where the Meridian UI build is served from. */
 export const MERIDIAN_UI_DIR_ENV = "MERIDIAN_UI_DIR";
@@ -111,37 +112,6 @@ const gunzipAsync = promisify(gunzip);
 
 function sha256Hex(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
-}
-
-function headerText(value: string | string[] | undefined): string {
-  return Array.isArray(value) ? value.join(",") : value ?? "";
-}
-
-/** The best encoding the client accepts that a copy can exist for; `q=0` is a refusal. */
-export function acceptedEncoding(header: string | string[] | undefined): "br" | "gzip" | null {
-  const offered = new Map<string, number>();
-  for (const part of headerText(header).toLowerCase().split(",")) {
-    const [name, ...params] = part.split(";").map((piece) => piece.trim());
-    if (!name) continue;
-    let quality = 1;
-    for (const param of params) {
-      const match = /^q=([0-9.]+)$/.exec(param);
-      if (match) quality = Number(match[1]);
-    }
-    offered.set(name, quality);
-  }
-  for (const encoding of ["br", "gzip"] as const) {
-    if ((offered.get(encoding) ?? 0) > 0) return encoding;
-  }
-  return null;
-}
-
-/** True when `If-None-Match` names this validator. The comparison is the weak one, as that header requires. */
-function matchesValidator(header: string | string[] | undefined, etag: string): boolean {
-  const opaque = etag.replace(/^W\//, "");
-  return headerText(header)
-    .split(",")
-    .some((tag) => tag.trim().replace(/^W\//, "") === opaque);
 }
 
 function sendJson(

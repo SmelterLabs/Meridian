@@ -93,6 +93,8 @@ function isChatEvent(value: unknown): value is ProjectChatStreamEvent {
   switch (value.type) {
     case "context":
       return value.context === null || contextUsage(value.context);
+    case "list-changed":
+      return value.project === undefined || string(value.project);
     case "plan-step":
       return planStepLog(value.step, true);
     case "plan-step-settled":
@@ -178,11 +180,13 @@ async function readChat(
   apply: (events: ProjectChatStreamEvent[]) => void,
   recover = false,
   beat: (keepAlive: boolean) => void = () => {},
+  list = false,
 ): Promise<void> {
   // Only a task can hold a Grouped Plan Run: its stream also asks for each running step's own output.
   const query = new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session, planSteps: "1" });
-  // Context readings are asked for by name: a page from before them must not be sent an event it rejects.
+  // Context readings and task-list change hints are asked for by name: older pages must not receive unknown events.
   query.set("context", "1");
+  if (list) query.set("list", "1");
   // Images come by reference, each read once from its own address, where the stream sent every image again
   // on each open. A Bridge from before references ignores this and sends them whole, which still draws.
   query.set("images", "ref");
@@ -303,6 +307,7 @@ export class ChatSession {
     private readonly isSelected: () => boolean,
     private readonly session: string = MAIN_SESSION,
     private readonly env?: LiveStreamEnv,
+    private readonly onListChanged?: ((project?: string) => void) | undefined,
   ) {
     this.stream = new LiveStream({
       open: (signal, beat) => {
@@ -312,11 +317,15 @@ export class ChatSession {
           if (signal.aborted || !this.isSelected()) return;
           let state = this.state;
           for (const event of events) {
+            if (event.type === "list-changed") {
+              this.onListChanged?.(event.project);
+              continue;
+            }
             const patch = this.apply(event, state);
             if (patch) state = { ...state, ...patch };
           }
           if (state !== this.state) this.publish(state);
-        }, recover, beat);
+        }, recover, beat, Boolean(this.onListChanged));
       },
       onDrop: (failure) => this.dropped(failure),
       onAttempt: (kind) => this.reopening(kind),
@@ -1042,17 +1051,55 @@ async function postSession(route: string, body: Record<string, unknown>, fallbac
   }
 }
 
+/**
+ * `next` with every row that reads the same as before replaced by its old object, and the old list itself when
+ * nothing changed. A list that did not change keeps its identity, so a poll that found nothing new re-renders
+ * nothing.
+ */
+export function keepUnchangedRows(prev: ChatSessionSummary[] | undefined, next: ChatSessionSummary[]): ChatSessionSummary[] {
+  if (!prev || prev === next) return next;
+  const before = new Map(prev.map((row) => [row.id, row]));
+  let same = prev.length === next.length;
+  const kept = next.map((row, index) => {
+    const was = before.get(row.id);
+    const keep = was !== undefined && (was === row || JSON.stringify(was) === JSON.stringify(row)) ? was : row;
+    if (keep !== prev[index]) same = false;
+    return keep;
+  });
+  return same ? prev : kept;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  }
+  return value;
+}
+
+/** The last task list each project answered with, and the validator the Bridge gave it. Kept for the life of
+ *  the page: the list is asked for every few seconds and is the same nearly every time. */
+const heldSessionLists = new Map<string, { etag: string; rows: ChatSessionSummary[] }>();
+
+/** A project's rows. The same array comes back for as long as the Bridge says the list has not changed, and a
+ *  changed list keeps the row objects that read the same: frozen so no caller can mutate a held answer. */
 export async function listChatSessions(project: string, signal?: AbortSignal, options: { timeoutMs?: number } = {}): Promise<ChatSessionSummary[]> {
+  const held = heldSessionLists.get(project);
   const response = await requestBridge(
     `${meridianPath("/project-chat/sessions")}?${new URLSearchParams({ project })}`,
-    signal ? { signal } : {},
+    { ...(signal ? { signal } : {}), ...(held ? { headers: { "If-None-Match": held.etag } } : {}) },
     options,
   );
+  if (response.status === 304 && held) return held.rows;
   const body: unknown = await response.json();
   if (!object(body) || !Array.isArray(body.sessions) || !body.sessions.every(sessionSummary)) {
     throw new Error("Invalid session list");
   }
-  return body.sessions.map(normalizeSessionSummary);
+  const rows = deepFreeze(keepUnchangedRows(held?.rows, body.sessions.map(normalizeSessionSummary)));
+  const etag = response.headers?.get("ETag");
+  if (etag) heldSessionLists.set(project, { etag, rows });
+  else heldSessionLists.delete(project);
+  return rows;
 }
 
 export async function createChatSession(

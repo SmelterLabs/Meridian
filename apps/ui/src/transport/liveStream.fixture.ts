@@ -19,7 +19,7 @@ export function fakePage() {
     /** `pageshow`; `persisted` is a back/forward-cache restore. */
     pageshow(persisted = false, wasHidden = persisted) { visible = true; fire({ persisted, wasHidden }); },
     /** The browser's `online` event on a page that stayed in view. */
-    online() { fire({ persisted: false, wasHidden: false }); },
+    online() { fire({ persisted: false, wasHidden: false, online: true }); },
     listeners,
   };
 }
