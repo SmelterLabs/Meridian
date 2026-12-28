@@ -79,7 +79,7 @@ const SHORT_NAMES: Record<(typeof AUTOMATION_ACTIONS)[number], string> = {
   autoReview: "review", autoSendFindings: "send findings back", autoResolveConflicts: "resolve conflicts", autoMerge: "merge",
 };
 
-/** “You sent the task a message.” → “you sent the task a message”, to follow “Paused:”. */
+/** “You stopped the task.” → “you stopped the task”, to follow “Paused:”. */
 function afterColon(reason: string): string {
   const text = reason.trim().replace(/\.$/, "");
   return /^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
@@ -125,6 +125,20 @@ export function automationRecoveryText(task: AutomationFacts, openPr: number | u
   if (cause.kind === "conflict") return "Automation resumes once GitHub confirms this pull request has no conflicts.";
   if (cause.kind === "checks_failed") return "Automation resumes once Meridian confirms that each failed check has passed.";
   return null;
+}
+
+/** The words for a task's row when a person paused its automation (Stop, or Pause in Details): the reason,
+ *  short enough for the row, and the whole of it for the tooltip. Null when nothing is paused that way, or
+ *  when every setting is off and there is nothing for the pause to hold. */
+export function automationPauseWords(task: AutomationFacts): { label: string; detail: string } | null {
+  const line = automationLine(task);
+  if (line.tone !== "paused" || !line.reason) return null;
+  const words = afterColon(line.reason);
+  return {
+    // The words of the line in Details, which fit a row. “Paused by you.” is already the whole sentence.
+    label: /^paused\b/i.test(words) ? words.charAt(0).toUpperCase() + words.slice(1) : `Paused: ${words}`,
+    detail: `Automation is paused for this task. ${line.reason.trim().replace(/\.?$/, ".")} Resume it in Details when you want it to carry on.`,
+  };
 }
 
 /** The reason automation stopped itself for a task, when it did. A pause the person made is not a stop. */

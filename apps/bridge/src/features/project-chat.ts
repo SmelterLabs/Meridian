@@ -386,9 +386,9 @@ export function createProjectChatFeature(
             // Sending findings is one of the task's action buttons: the person is carrying it on.
             void chat.resumeAutomationForAction(key, session);
           } else {
+            // A message records no pause: automation leaves a working task alone, and the end of the reply
+            // brings the task back to it, to act on whatever the task's state is then.
             chat.send(project, body.text, attachments);
-            // A message from the person takes the task out of automation's hands until they hand it back.
-            if (session !== MAIN_SESSION) void chat.pauseAutomationForPerson(key, session, "You sent the task a message.");
           }
           break;
         }

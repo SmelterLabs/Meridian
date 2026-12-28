@@ -1,5 +1,5 @@
 import type { AutomationPatch, TaskAutomationResponse } from "../../../../shared/contracts/automation";
-import { automationRecoveryText, automationStopReason } from "../automation/automationText";
+import { automationPauseWords, automationRecoveryText, automationStopReason } from "../automation/automationText";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatEarlierSession, ProjectChatFileRef,
   ProjectChatInterrupt,
@@ -870,6 +870,8 @@ export type TaskStatus = {
   severity?: ReviewSeverity;
   /** The label with its reason, for the row's tooltip, where the row itself has no room for it. */
   detail?: string;
+  /** The label says automation is not going on for the task: it stopped itself, or a person paused it. */
+  automation?: "stopped" | "paused";
 };
 
 export function taskReviewState(
@@ -983,7 +985,16 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   const stopped = automationStopReason(row);
   if (stopped) {
     const reason = stopped.replace(/\.$/, "");
-    return { kind: "waiting", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
+    return { kind: "waiting", automation: "stopped", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
+  }
+  // A person paused automation for this task (Stop, or Pause in Details): the row says so, with the reason,
+  // because nothing else on it explains why a task automation was carrying is at rest. The task's own state
+  // keeps its group and colour, and its words move to the tooltip.
+  const paused = automationPauseWords(row);
+  if (paused) {
+    const { automationPaused: _pause, ...unpaused } = row;
+    const under = taskStatus(unpaused, opts);
+    return { ...under, automation: "paused", label: paused.label, detail: `${paused.detail} The task: ${taskStatusText(under, commits)}.` };
   }
   if (open || commits > 0) {
     const lane = row.reviewLaneOverride ?? row.suggestedLane;
@@ -1025,7 +1036,7 @@ function commitLabel(commits: number) {
 }
 
 export function taskStatusText(status: TaskStatus, commits: number): string {
-  return status.kind === "waiting" && status.review === "none" && commits > 0
+  return status.kind === "waiting" && status.review === "none" && commits > 0 && !status.automation
     ? `${status.label} · ${commitLabel(commits)}` : status.label;
 }
 

@@ -279,15 +279,10 @@ describe("a stop automation made for a cause that can be seen to be over", () =>
       const plain = await create("Stays");
       const first = await chat.setTaskAutomationPaused("alpha", plain.id, { reason: "Checks failed on pull request #7: unit tests.", by: "automation" });
       expect((await chat.setTaskAutomationPaused("alpha", plain.id, {})).automationPaused).toEqual(first.automationPaused);
-      await chat.pauseAutomationForPerson("alpha", plain.id, "You sent the task a message.");
+      await chat.pauseAutomationForPerson("alpha", plain.id, "You stopped the task.");
       expect((await row(plain.id)).automationPaused).toEqual(first.automationPaused);
 
-      // A message or Stop takes a stop that lifts itself over, whatever the settings are by then.
-      const message = await create("Message");
-      await chat.setTaskAutomationPaused("alpha", message.id, stop());
-      await chat.pauseAutomationForPerson("alpha", message.id, "You sent the task a message.");
-      expect((await row(message.id)).automationPaused).toMatchObject({ reason: "You sent the task a message." });
-      expect((await row(message.id)).automationPaused).not.toHaveProperty("cause");
+      // Stop takes a stop that lifts itself over, whatever the settings are by then.
       levels.global = { ...AUTOMATION_DEFAULTS, autoMerge: "on" };
       const stopped = await create("Stop");
       await chat.setTaskAutomationPaused("alpha", stopped.id, stop({ kind: "conflict", pr: 7, head: HEAD }));
@@ -311,9 +306,9 @@ describe("a stop automation made for a cause that can be seen to be over", () =>
       expect(chat.liftAutomaticStop("alpha", task.id, { ...read, cause: { ...checks, pr: 8 } }, "Lifted.")).toBe(false);
       expect((await row(task.id)).automationPaused).toEqual(read);
       // A person paused it while the answer was on its way: theirs stays.
-      await chat.setTaskAutomationPaused("alpha", task.id, { reason: "You sent the task a message." });
+      await chat.setTaskAutomationPaused("alpha", task.id, { reason: "You stopped the task." });
       expect(chat.liftAutomaticStop("alpha", task.id, read, "Lifted.")).toBe(false);
-      expect((await row(task.id)).automationPaused?.reason).toBe("You sent the task a message.");
+      expect((await row(task.id)).automationPaused?.reason).toBe("You stopped the task.");
       // They resumed it: there is nothing to lift, and a stop with no cause is never lifted.
       await chat.setTaskAutomationPaused("alpha", task.id, null);
       expect(chat.liftAutomaticStop("alpha", task.id, read, "Lifted.")).toBe(false);
