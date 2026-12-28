@@ -571,6 +571,16 @@ export class TaskAutomation {
       // that is the task's to fix whoever merges: GitHub is asked once, now, and nothing waits on a timer.
       if (settings.autoSendFindings !== "off" && detail.pr?.state === "open") {
         const checks = await this.chat.taskPullRequestChecks(projectKey, session);
+        // A rerun asked for here is followed to its end. Nothing else brings the task back: a rerun that
+        // fails again leaves the checks as failed on the same commit as before, which is no news to anyone.
+        // It is followed for as long as a merge would wait for it, and then the task is at rest again.
+        const rerun = task.wait?.head === detail.headSha ? task.wait.rerun : undefined;
+        if (rerun && rerun.runs > 0 && checks.state === "pending" && checks.headSha === detail.headSha &&
+            this.now() - Date.parse(task.wait!.since) <= CHECKS_TIMEOUT_MS) {
+          say({ state: "waiting_checks", detail: "its failed checks are running once more" });
+          this.recheckLater(projectKey, session);
+          return;
+        }
         // A cancellation cannot block an automatic merge when the merge is already a person's.
         if (checks.state === "failed" && checks.headSha === detail.headSha &&
             (!checks.details || checks.details.some(check => check.codeFailure))) {

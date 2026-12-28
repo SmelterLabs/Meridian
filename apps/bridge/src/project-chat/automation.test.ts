@@ -1904,6 +1904,43 @@ describe("TaskAutomation: a failed check is judged before it is sent back", () =
     expect(w.calls).toEqual(["rerun aaaaaaa"]);
     expect(w.notices.at(-1)).toBe("Ready to merge. Automatic merge is off.");
 
+    // A rerun that is still running at the next look is followed until it ends: a second failure of the
+    // same commit is otherwise news to nobody, and would never be judged or sent.
+    const slow = world(on({ autoReview: "on", autoSendFindings: "blockers" }));
+    const timers = (slow.automation as unknown as { rechecks: Map<string, ReturnType<typeof setTimeout>> }).rechecks;
+    const following = () => timers.size;
+    failing(slow);
+    slow.task.rerun = "accept";
+    await slow.settle();
+    expect(slow.calls).toEqual(["rerun aaaaaaa"]);
+    for (const later of [2, 10]) {
+      slow.task.clock += minutes(later);
+      slow.task.checks = { state: "pending", headSha: HEAD, total: 3, failed: [] };
+      // As when the timer set at the last look has fired.
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      expect(following()).toBe(0);
+      await slow.settle();
+      expect(slow.task.activity).toEqual({ state: "waiting_checks", detail: "its failed checks are running once more" });
+      expect(following()).toBe(1);
+      expect(slow.notices).not.toContain("Ready to merge. Automatic merge is off.");
+    }
+    slow.task.clock += minutes(1);
+    slow.task.checks = failedOn(HEAD, "unit tests");
+    await slow.settle();
+    expect(slow.calls).toEqual(["rerun aaaaaaa", "send checks aaaaaaa by automation"]);
+
+    // One that never ends is followed for as long as a merge would wait, and no longer.
+    const stuck = world(on({ autoReview: "on", autoSendFindings: "blockers" }));
+    failing(stuck);
+    stuck.task.rerun = "accept";
+    await stuck.settle();
+    stuck.task.clock += minutes(31);
+    stuck.task.checks = { state: "pending", headSha: HEAD, total: 3, failed: [] };
+    await stuck.settle();
+    expect(stuck.task.activity).toBeNull();
+    expect(stuck.notices.at(-1)).toBe("Ready to merge. Automatic merge is off.");
+
     const base = world(on({ autoReview: "on", autoSendFindings: "blockers" }));
     failing(base);
     base.task.base = { base: "main", headSha: "base1", failed: ["unit tests"] };
