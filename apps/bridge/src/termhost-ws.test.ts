@@ -81,10 +81,11 @@ function makeUpgradeRequest(
   port: number,
   token: string,
   pathname: string = TERMHOST_WS_PATH,
+  querySuffix = "",
 ): Buffer {
   const key = "dGhlIHNhbXBsZSBub25jZQ=="; // base64 of "the sample nonce"
   const lines = [
-    `GET ${pathname}?token=${encodeURIComponent(token)} HTTP/1.1`,
+    `GET ${pathname}?token=${encodeURIComponent(token)}${querySuffix} HTTP/1.1`,
     `Host: 127.0.0.1:${port}`,
     "Upgrade: websocket",
     "Connection: Upgrade",
@@ -270,7 +271,7 @@ describe("termhost-ws: passthrough", () => {
     },
   );
 
-  it("passes the daemon token to the upstream URL", async () => {
+  it.each(["", "&scoped=1"])("passes the daemon token and only the requested subscription hint upstream (%s)", async (hint) => {
     let receivedUrl = "";
     upstream.close();
     upstream = createServer();
@@ -306,7 +307,7 @@ describe("termhost-ws: passthrough", () => {
     const net = await import("node:net");
     const client = net.createConnection({ port: bridgePort, host: "127.0.0.1" });
     await once(client, "connect");
-    client.write(makeUpgradeRequest(bridgePort, DAEMON_TOKEN));
+    client.write(makeUpgradeRequest(bridgePort, DAEMON_TOKEN, TERMHOST_WS_PATH, hint + "&extra=ignored"));
 
     await new Promise<Buffer>((resolve) => {
       const chunks: Buffer[] = [];
@@ -325,6 +326,8 @@ describe("termhost-ws: passthrough", () => {
 
     expect(receivedUrl).toContain(`?token=${encodeURIComponent(DAEMON_TOKEN)}`);
 
+    expect(new URL(receivedUrl, "http://localhost").searchParams.get("scoped")).toBe(hint ? "1" : null);
+    expect(receivedUrl).not.toContain("extra");
     client.destroy();
   });
 
