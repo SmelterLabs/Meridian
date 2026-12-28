@@ -6,7 +6,7 @@
  * open, a stop between the two renames.
  */
 import { execFile, spawn } from "node:child_process";
-import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -256,6 +256,43 @@ describe("putting a build in place", () => {
         expect(leftovers(dir)).toEqual([]);
       }
     }
+  }, 30_000);
+
+  it("a lock another build has just created, with no process number in it yet, is not taken from it", async () => {
+    const { stagedBuild } = await load();
+    const dir = builtPackage();
+    const lock = join(dir, "dist.lock");
+    writeFileSync(lock, "");
+    let lockSeenByBuild = false;
+    const started = Date.now();
+    const code = await stagedBuild({ packageDir: dir, out: () => {}, build: (staging) => { lockSeenByBuild = existsSync(lock); return writeNew(staging); } });
+    // Not cleared as a leftover when the build started, and waited for before the renames. Nobody ever
+    // wrote a number into it, so after a second it is taken over.
+    expect(lockSeenByBuild).toBe(true);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(code).toBe(0);
+    expect(snapshot(join(dir, "dist"))).toEqual(NEW);
+    expect(leftovers(dir)).toEqual([]);
+  }, 30_000);
+
+  it("a failed build does not put the earlier build back while another build is between its renames", async () => {
+    const { stagedBuild } = await load();
+    const dir = builtPackage();
+    const before = snapshot(join(dir, "dist"));
+    // What another build's swap looks like halfway: its lock, and dist renamed to dist.previous.
+    const lock = join(dir, "dist.lock");
+    writeFileSync(lock, String(process.pid));
+    renameSync(join(dir, "dist"), join(dir, "dist.previous"));
+    let restoredEarly: boolean | null = null;
+    setTimeout(() => {
+      restoredEarly = existsSync(join(dir, "dist"));
+      // That build ends without finishing; only now may the earlier build be put back.
+      rmSync(lock);
+    }, 400);
+    expect(await stagedBuild({ packageDir: dir, build: () => 2, out: () => {} })).toBe(2);
+    expect(restoredEarly).toBe(false);
+    expect(snapshot(join(dir, "dist"))).toEqual(before);
+    expect(leftovers(dir)).toEqual([]);
   }, 30_000);
 
   it("never restores a previous build over a dist that exists", async () => {

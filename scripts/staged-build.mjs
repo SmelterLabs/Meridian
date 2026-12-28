@@ -84,6 +84,18 @@ export function restoreInterruptedSwap(packageDir) {
   }
 }
 
+/**
+ * True when the lock file is one no running build holds: its process is gone, or it is far older than any
+ * swap (a dead build's number that another process now has). A lock is created empty and then given its
+ * process number, so one that names no process yet is its owner's for the first second.
+ */
+function lockAbandoned(lock) {
+  const holder = Number(readFileSync(lock, 'utf8'));
+  const age = Date.now() - statSync(lock).mtimeMs;
+  if (!(Number.isInteger(holder) && holder > 0)) return age > 1000;
+  return !alive(holder) || age > 120_000;
+}
+
 /** One build at a time renames. The lock names its process, so one a killed build left is taken over. */
 async function lockSwap(packageDir) {
   const lock = path.join(packageDir, LOCK);
@@ -103,9 +115,7 @@ async function lockSwap(packageDir) {
     }
     let abandoned = false;
     try {
-      const holder = Number(readFileSync(lock, 'utf8'));
-      // A swap takes milliseconds. A lock held far longer is a dead build's whose number another process now has.
-      abandoned = !(holder > 0 && alive(holder)) || Date.now() - statSync(lock).mtimeMs > 120_000;
+      abandoned = lockAbandoned(lock);
     } catch {
       // Being written or just removed: look again.
     }
@@ -120,6 +130,26 @@ async function lockSwap(packageDir) {
     } else {
       await sleep(25);
     }
+  }
+}
+
+/**
+ * `restoreInterruptedSwap` for a build that is not swapping itself. It waits its turn, because between
+ * another build's two renames `dist` is missing too, and putting the earlier build back then would make
+ * that build fail.
+ */
+async function restoreWhenNoSwapRuns(packageDir) {
+  if (existsSync(path.join(packageDir, DIST)) || !existsSync(path.join(packageDir, PREVIOUS))) return;
+  let unlock;
+  try {
+    unlock = await lockSwap(packageDir);
+  } catch {
+    return;
+  }
+  try {
+    restoreInterruptedSwap(packageDir);
+  } finally {
+    unlock();
   }
 }
 
@@ -147,7 +177,7 @@ export async function stagedBuild({ packageDir, build, out = (text) => process.s
   }
   try {
     const lock = path.join(packageDir, LOCK);
-    if (!alive(Number(readFileSync(lock, 'utf8')))) unlinkSync(lock);
+    if (lockAbandoned(lock)) unlinkSync(lock);
   } catch {
     // No lock, or one being written.
   }
@@ -161,11 +191,11 @@ export async function stagedBuild({ packageDir, build, out = (text) => process.s
   }
   if (code !== 0) {
     // A failed build must still leave a `dist` to start from when an earlier swap was stopped halfway.
-    restoreInterruptedSwap(packageDir);
+    await restoreWhenNoSwapRuns(packageDir);
     return fail(typeof code === 'number' ? code : 1, 'failed; dist is unchanged');
   }
   if (!existsSync(staging) || readdirSync(staging).length === 0) {
-    restoreInterruptedSwap(packageDir);
+    await restoreWhenNoSwapRuns(packageDir);
     return fail(1, 'nothing was built; dist is unchanged');
   }
 
