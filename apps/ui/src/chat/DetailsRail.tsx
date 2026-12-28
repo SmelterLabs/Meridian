@@ -18,7 +18,7 @@ import {
   UNCOMMITTED_EXPANDED_KEY,
 } from "./DetailsDisclosureList";
 import {
-  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, fetchChecksDiff, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
+  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, sendChatFailedChecks, fetchChecksDiff, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
   revertChatPullRequest, setChatSessionModel, shipChatPullRequest, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
@@ -36,7 +36,7 @@ import { pullRequestChecksUrl, RecommendationLine, recommendationSection, recomm
 import { reviewFindingCounts } from "./reviewStatus";
 import { TaskAutomation } from "./TaskAutomation";
 import { automationStopReason } from "../automation/automationText";
-import { isChecksFailedReason } from "../../../../shared/review-recommendation.js";
+import { isChecksFailedReason, SEND_FAILED_CHECKS_LABEL } from "../../../../shared/review-recommendation.js";
 import type { TaskPullRequest } from "./chatClient";
 import {
   TaskReviewPanel,
@@ -56,7 +56,7 @@ import {
   type RegisteredProject,
 } from "./chatShared";
 
-type PrAction = "ship" | "open" | "merge" | "resolve" | "return" | "allow";
+type PrAction = "ship" | "open" | "merge" | "resolve" | "return" | "allow" | "sendChecks";
 
 const PR_ACTIONS: Record<PrAction, { run: (project: string, session: string, stamp: string) => Promise<void>; busy: string; failed: string }> = {
   ship: { run: (project, session) => shipChatPullRequest(project, session), busy: "Shipping…", failed: "Couldn’t ship and merge the task." },
@@ -65,6 +65,7 @@ const PR_ACTIONS: Record<PrAction, { run: (project: string, session: string, sta
   resolve: { run: (project, session) => resolveChatPullRequestConflicts(project, session), busy: "Starting…", failed: "Couldn’t start resolving the conflicts." },
   return: { run: (project, session) => returnChatTaskBranch(project, session), busy: "Returning…", failed: "Couldn’t return the copy to the task branch." },
   allow: { run: (project, session, stamp) => allowChatChecks(project, session, stamp), busy: "Allowing…", failed: "Couldn’t allow the changed checks." },
+  sendChecks: { run: (project, session) => sendChatFailedChecks(project, session), busy: "Sending…", failed: "Couldn’t send the failed checks to the task." },
 };
 
 type ActivePrAction = { action: PrAction; queued: boolean; seq: number };
@@ -483,8 +484,15 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     : null;
   // A refused merge is answered in the Pull Request section and nothing else is advised over it, except
   // looking at failed checks: they are the likeliest reason GitHub refused, and where to read why.
-  const recommendation = mergeRefused && ruleSays?.action !== "inspect_checks" ? null : ruleSays;
-  const inspectChecks = recommendation?.action === "inspect_checks" && pr?.state === "open" && pr.url ? pullRequestChecksUrl(pr.url) : null;
+  const aboutChecks = ruleSays?.action === "inspect_checks" || ruleSays?.action === "send_failed_checks";
+  const recommendation = mergeRefused && !aboutChecks ? null : ruleSays;
+  // Handing the failed checks to the task is the step; looking at them where they ran stays beside it.
+  const sendChecks = recommendation?.action === "send_failed_checks";
+  // The link to the failed checks is there whenever the checks are the step. It is the highlighted one
+  // only when looking is what is recommended; beside Send failed checks to task it is the second choice.
+  const failedChecksUrl = (sendChecks || recommendation?.action === "inspect_checks") && pr?.state === "open" && pr.url
+    ? pullRequestChecksUrl(pr.url) : null;
+  const inspectChecks = recommendation?.action === "inspect_checks" ? failedChecksUrl : null;
   const alternateModel = task
     ? pickAlternateModel(task.model, models, currentLive?.latestRun?.model)
     : null;
@@ -688,7 +696,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   /** `decided`: the person already chose to merge over the open findings (Ship anyway on the decision card). */
   async function act(action: PrAction, stamp = "", decided = false) {
     // Resolving conflicts neither opens nor merges a pull request, so it is not asked about.
-    if (planIncomplete && action !== "resolve" && action !== "return" && action !== "allow" && !(await confirmPr(planGapConfirm(planIncomplete, action)))) return;
+    if (planIncomplete && action !== "resolve" && action !== "return" && action !== "allow" && action !== "sendChecks" && !(await confirmPr(planGapConfirm(planIncomplete, action)))) return;
     if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" || effectiveReviewSummary?.followUpRunning ||
       ((task?.latestReview?.status === "running" || task?.latestReview?.followUpRunning) && (!effectiveReviewSummary || !olderReview(task.latestReview, effectiveReviewSummary))))) {
       const ok = await confirmPr({
@@ -1128,8 +1136,23 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                       {label("resolve", "Resolve conflicts")}
                     </button>
                   )}
+                  {sendChecks && (
+                    <button
+                      type="button"
+                      className="project-chat-pill-btn project-chat-pr-primary"
+                      data-testid="pr-send-checks-btn"
+                      data-recommended="true"
+                      disabled={!canShip}
+                      title={shipTitle}
+                      onClick={() => void act("sendChecks")}
+                    >
+                      {label("sendChecks", SEND_FAILED_CHECKS_LABEL)}
+                    </button>
+                  )}
                   {inspectChecks ? (
                     <a className="project-chat-pill-btn project-chat-pr-primary" data-testid="pr-checks-link" data-recommended="true" href={inspectChecks} target="_blank" rel="noreferrer">{VIEW_CHECKS_LABEL}</a>
+                  ) : failedChecksUrl ? (
+                    <a className="project-chat-pill-btn" data-testid="pr-checks-link" href={failedChecksUrl} target="_blank" rel="noreferrer">{VIEW_CHECKS_LABEL}</a>
                   ) : pr?.url && pr.state === "open" && (
                     <a className="project-chat-pill-btn" href={pr.url} target="_blank" rel="noreferrer">View PR</a>
                   )}

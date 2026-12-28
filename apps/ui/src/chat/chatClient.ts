@@ -989,7 +989,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
     };
     if (open) {
       // The work is ready and its checks are not: the row says so in place of "approved".
-      if (action === "inspect_checks") return { kind: "pr", label: `PR #${open.number} · checks failed`, detail: recommendation?.reason };
+      if (action === "inspect_checks" || action === "send_failed_checks") return { kind: "pr", label: `PR #${open.number} · checks failed`, detail: recommendation?.reason };
       const head = latestReview?.headSha ?? latestReview?.commitSha;
       if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
         return { kind: "pr", label: `PR #${open.number} · approved · check PR`, review: "check" };
@@ -1284,6 +1284,12 @@ export async function openChatPullRequest(project: string, session: string): Pro
 /** Checks the task's own branch out again in its copy. The Bridge refuses while that would lose work. */
 export async function returnChatTaskBranch(project: string, session: string): Promise<void> {
   await postSession("branch/return", { project, session }, "Couldn’t return the copy to the task branch.");
+}
+
+/** Hands the failed checks of the task's open pull request to the task. The Bridge asks GitHub again and
+ *  refuses, with the reason, anything short of checks that failed the commit the task is on. */
+export async function sendChatFailedChecks(project: string, session: string): Promise<void> {
+  await postSession("pr/checks/send", { project, session }, "Couldn’t send the failed checks to the task.");
 }
 
 /** Allows the commit checks a task changed, exactly as `stamp` has them, and commits what waited for it. */

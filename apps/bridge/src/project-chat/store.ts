@@ -16,7 +16,7 @@ import type { TaskReviewLane } from "../../../../shared/contracts/review.js";
 import type { AutomationOverrides, TaskAutomationPause } from "../../../../shared/contracts/automation.js";
 import { readAutomationPause, readStoredAutomation } from "../../../../shared/automation-settings.js";
 import { isAccountId, type AccountId } from "../account-types.js";
-import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
+import { MAX_CHECKS_SENT_KEPT, type SeededFile, type TaskChecksSent, type TaskPullRequest } from "../sessions/worktree.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
 import { persistedPlanWasRunning, readPersistedPlanRun } from "./plan-run.js";
 import { fields, limitedString } from "./acp.js";
@@ -580,10 +580,29 @@ export class ProjectChatStore {
                 if (checks && (checks.state === "none" || checks.state === "passed" || checks.state === "pending" || checks.state === "failed") &&
                     limitedString(checks.headSha, 128) && (!row.pr.headSha || row.pr.headSha === checks.headSha) &&
                     Array.isArray(checks.failed) && checks.failed.length <= 100 && checks.failed.every((name) => limitedString(name, 200))) {
-                  row.pr.checks = { state: checks.state, headSha: checks.headSha, failed: [...checks.failed] as string[] };
+                  const failed = [...checks.failed] as string[];
+                  const fixable = Array.isArray(checks.fixable)
+                    ? checks.fixable.filter((name): name is string => typeof name === "string" && failed.includes(name)) : [];
+                  row.pr.checks = { state: checks.state, headSha: checks.headSha, failed, ...(fixable.length ? { fixable } : {}) };
                   if (Array.isArray(checks.succeeded) && checks.succeeded.length <= 100 && checks.succeeded.every((name) => limitedString(name, 200))) {
                     row.pr.checks.succeeded = [...checks.succeeded] as string[];
                   }
+                }
+                // Failed checks already handed to the task. An entry that cannot be read is dropped, which
+                // can only mean one more hand-over, never one fewer check.
+                if (row.pr.state === "open" && Array.isArray(pr.checksSent)) {
+                  const sent: TaskChecksSent[] = [];
+                  for (const item of pr.checksSent.slice(-MAX_CHECKS_SENT_KEPT)) {
+                    const entry = fields(item);
+                    if (!entry || !limitedString(entry.headSha, 128) || !limitedString(entry.at, 64) || Number.isNaN(Date.parse(entry.at)) ||
+                        !Array.isArray(entry.failed) || entry.failed.length > 100 || !entry.failed.every((name) => limitedString(name, 200))) continue;
+                    sent.push({
+                      headSha: entry.headSha, at: entry.at, failed: [...entry.failed] as string[],
+                      by: entry.by === "automation" ? "automation" : "person",
+                      ...(entry.delivered === true ? { delivered: true as const } : {}),
+                    });
+                  }
+                  if (sent.length) row.pr.checksSent = sent;
                 }
                 if (limitedString(pr.mergedAt, 64)) row.pr.mergedAt = pr.mergedAt;
                 if (limitedString(pr.mergeCommitSha, 128)) row.pr.mergeCommitSha = pr.mergeCommitSha;
