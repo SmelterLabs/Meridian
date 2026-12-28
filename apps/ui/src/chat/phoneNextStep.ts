@@ -52,7 +52,7 @@ export type PhoneNextStep =
   | (StepWords & { readonly kind: "chat"; readonly label: string; readonly target: ChatTarget });
 
 /** The recommended actions whose button does the whole step. The others need a choice made in Details. */
-const ONE_TAP: ReadonlySet<ReviewNextAction> = new Set(["run_review", "re_review", "send_findings", "ship_merge", "resolve_conflicts", "inspect_checks"]);
+const ONE_TAP: ReadonlySet<ReviewNextAction> = new Set(["run_review", "re_review", "send_findings", "ship_merge", "resolve_conflicts", "inspect_checks", "send_failed_checks"]);
 
 /** What the bar and the task's row say when its last reply asked the person something. */
 export const WAITING_FOR_ANSWER = "Waiting for your answer";

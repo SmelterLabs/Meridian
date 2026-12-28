@@ -444,6 +444,14 @@ export function createProjectChatFeature(
           await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true });
           void chat.resumeAutomationForAction(key, session);
           break;
+        case "/project-chat/pr/checks/send": {
+          // Verified against GitHub by the call itself; the body names only the task.
+          const sent = await chat.sendFailedChecks(project);
+          // One of the task's own action buttons: the person is carrying it on.
+          void chat.resumeAutomationForAction(key, session);
+          sendJson(res, 200, { ok: true, ...sent });
+          return true;
+        }
         case "/project-chat/branch/return":
           await chat.returnToTaskBranch(project);
           break;

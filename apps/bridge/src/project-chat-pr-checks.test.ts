@@ -97,7 +97,8 @@ describe("an open pull request's checks, as the status read records them", () =>
     let restarted: ProjectChat | undefined;
     try {
       github.rollup = [run("semgrep", "FAILURE"), run("unit tests", "SUCCESS"), run("gitleaks", "CANCELLED")];
-      const failed = { state: "failed", headSha: head(), failed: ["semgrep", "gitleaks"] };
+      // `fixable`: the one that ran to its end and failed. A cancelled check stops the merge and is not one.
+      const failed = { state: "failed", headSha: head(), failed: ["semgrep", "gitleaks"], fixable: ["semgrep"] };
       expect((await status()).pr).toMatchObject({ state: "open", conflicted: false, mergeableHead: head(), checks: failed });
       // One question to GitHub carries both answers, and the list's row has what the status read found.
       expect(github.views.at(-1)).toBe("number,url,state,baseRefName,mergeable,headRefOid,mergedAt,mergeCommit,statusCheckRollup");

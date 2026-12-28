@@ -3,6 +3,7 @@ import type { TaskReviewKind, TaskReviewLane } from "../../../../shared/contract
 import {
   recommendNextAction,
   recommendationStateForTask,
+  SEND_FAILED_CHECKS_LABEL,
   reviewComparedElsewhere,
   type RecommendationReviewState,
   type ReviewNextAction,
@@ -67,14 +68,14 @@ export interface DecisionCardActions {
 export interface TaskRecommendationInput extends Omit<SharedRecommendationInput, "evidence" | "lane" | "pr"> {
   readonly evidence?: ReviewEvidence | undefined;
   readonly lane?: TaskReviewLane | null | undefined;
-  readonly pr?: (Pick<ProjectChatPullRequest, "state" | "conflicted" | "base" | "checks"> & { readonly number?: number | undefined }) | null | undefined;
+  readonly pr?: (Pick<ProjectChatPullRequest, "state" | "conflicted" | "base" | "checks" | "checksSent"> & { readonly number?: number | undefined }) | null | undefined;
 }
 
 /** Which right-rail section owns the button an action points at. */
 export function recommendationSection(action: ReviewNextAction, offBranch = false): "pr" | "review" {
   // The Return to task branch button is in the Pull Request section.
   if (offBranch && action === "check_work") return "pr";
-  return action === "ship_merge" || action === "resolve_conflicts" || action === "inspect_checks" ? "pr" : "review";
+  return action === "ship_merge" || action === "resolve_conflicts" || action === "inspect_checks" || action === "send_failed_checks" ? "pr" : "review";
 }
 
 /** The link that shows a pull request's failed checks, where they ran. */
@@ -123,6 +124,8 @@ export function recommendedButtonLabel(
       return "Resolve conflicts";
     case "inspect_checks":
       return VIEW_CHECKS_LABEL;
+    case "send_failed_checks":
+      return SEND_FAILED_CHECKS_LABEL;
   }
 }
 
