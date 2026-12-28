@@ -249,6 +249,17 @@ describe("a task's automation line in Details", () => {
     expect(changed).toBe(3);
   });
 
+  it("updates recovery advice immediately when the last automatic action is switched off", async () => {
+    const paused = { reason: "Conflicts remain.", at: "t", by: "automation" as const,
+      cause: { kind: "conflict" as const, pr: 7, head: "a".repeat(40) } };
+    vi.spyOn(chatClient, "setTaskAutomation").mockResolvedValue(answer(resolved(), paused));
+    await render({ openPr: 7, automation: resolved({ autoReview: "on" }), automationPaused: paused });
+    expect(byTestId("task-automation-since").textContent).toContain("Automation resumes");
+    await press("task-automation-menu");
+    await choose("automation-autoReview", "off");
+    expect(byTestId("task-automation-since").textContent).toContain("Automation is off.");
+  });
+
   it("shows a stop's reason beside the button that continues, and a refused change beside the line", async () => {
     vi.spyOn(chatClient, "setTaskAutomationPaused").mockRejectedValue(new Error("This task is closing."));
     await render({ automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" } });

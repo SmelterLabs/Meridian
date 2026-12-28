@@ -58,6 +58,7 @@ export type SweepProjectChat = Pick<
   | "canSweepRowlessWorktrees"
   | "getSweepSnapshot"
   | "landExternallyMergedTask"
+  | "pullRequestReadAgain"
   | "adoptOutsidePullRequest"
   | "retryMergedTaskCleanup"
   | "setTaskCleanupError"
@@ -589,6 +590,8 @@ export class TaskWorktreeSweeper {
         continue;
       }
       const seen = await pullRequestState(candidate.root, candidate.pr.url, guardedGh);
+      // Still open: a task whose automation stopped over this pull request is looked at again.
+      if (seen?.state === "open") this.deps.projectChat.pullRequestReadAgain(candidate.projectKey, candidate.session);
       if (seen?.state === "merged") {
         const mergedPr: TaskPullRequest = {
           ...candidate.pr,

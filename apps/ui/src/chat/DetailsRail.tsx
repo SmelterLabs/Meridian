@@ -550,8 +550,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const canShip = canAct && !offBranch;
   const shipTitle = offBranch ? OFF_BRANCH_DISABLED : undefined;
   const mergeBlocked = planIncomplete || planInProgress || commitFailure || offBranch || mergeRefused;
-  // What has become of the checks automation stopped for, when they are no longer failing: the stop keeps
-  // its reason and stays a stop until the person resumes it, and this says the reason is in the past.
+  // Only legacy stops rely on the reason text. TaskAutomation uses the latest settings for saved causes.
   const stoppedForChecks = isChecksFailedReason(task ? automationStopReason(task) : null) && statusCurrent && pr?.state === "open"
     && pr.checks && (!taskStatusData?.headSha || pr.checks.headSha === taskStatusData.headSha) ? pr.checks.state : null;
   const automationSince = stoppedForChecks === "passed" ? "Those checks have passed since. Resume automation to let it go on, or merge it yourself."
@@ -1513,6 +1512,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
             automation={task.automation}
             automationPaused={task.automationPaused}
             automationStatus={task.automationStatus}
+            openPr={pr?.state === "open" ? pr.number : undefined}
+            checksRerunning={stoppedForChecks === "pending"}
             since={automationSince}
             onChanged={onAutomationChanged}
           />

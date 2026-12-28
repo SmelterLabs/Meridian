@@ -129,7 +129,8 @@ export function createTermhostWsHandler(
     }
 
     // Build the upstream request using the shared HTTP proxy strip list plus WS hop-by-hop headers.
-    const upstreamUrl = new URL(`${TERMHOST_WS_PATH}?token=${encodeURIComponent(options.token)}`, daemonOrigin);
+    const hint = url.searchParams.get("scoped") === "1" ? "&scoped=1" : "";
+    const upstreamUrl = new URL(`${TERMHOST_WS_PATH}?token=${encodeURIComponent(options.token)}${hint}`, daemonOrigin);
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers)) {
       const lower = name.toLowerCase();

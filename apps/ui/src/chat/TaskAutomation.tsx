@@ -4,7 +4,7 @@ import type {
   AutomationOverrides, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse, TaskAutomationStatus,
 } from "../../../../shared/contracts/automation";
 import { AutomationControls } from "../automation/AutomationControls";
-import { automationLine, readResolvedAutomation } from "../automation/automationText";
+import { automationLine, automationRecoveryText, readResolvedAutomation } from "../automation/automationText";
 import { setTaskAutomation, setTaskAutomationPaused } from "./chatClient";
 
 export interface TaskAutomationProps {
@@ -14,6 +14,8 @@ export interface TaskAutomationProps {
   readonly automation?: unknown;
   readonly automationPaused?: TaskAutomationPause | null | undefined;
   /** What has changed since automation stopped, when its reason no longer describes the task as it is. */
+  readonly openPr?: number | undefined;
+  readonly checksRerunning?: boolean;
   readonly since?: string | null | undefined;
   readonly automationStatus?: TaskAutomationStatus | undefined;
   /** Told after a change the Bridge accepted, so whoever holds the task list can read it again. */
@@ -44,7 +46,7 @@ function knownDefaults(resolved: ResolvedAutomation): Partial<AutomationSettings
  * the settings for this task only. A change is sent when it is made and the line then shows what the
  * Bridge answered; a refused change leaves the line as it was and says why.
  */
-export function TaskAutomation({ project, session, automation, automationPaused, automationStatus, since, onChanged }: TaskAutomationProps) {
+export function TaskAutomation({ project, session, automation, automationPaused, automationStatus, openPr, checksRerunning, since, onChanged }: TaskAutomationProps) {
   const [answer, setAnswer] = useState<TaskAutomationResponse | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -61,6 +63,8 @@ export function TaskAutomation({ project, session, automation, automationPaused,
   const paused = answer ? answer.automationPaused : automationPaused ?? null;
   const line = automationLine({ automation: resolved, automationPaused: paused, automationStatus });
   const anyOn = line.tone !== "off";
+  const recovery = automationRecoveryText({ automation: resolved, automationPaused: paused }, openPr);
+  const detail = paused?.cause ? recovery : since;
 
   async function send(call: () => Promise<TaskAutomationResponse>, fallback: string) {
     if (busy) return;
@@ -100,7 +104,11 @@ export function TaskAutomation({ project, session, automation, automationPaused,
         </button>
       </div>
       {line.tone === "waiting" && line.reason && <p className="task-automation-detail">Merges once {line.reason === "its checks are still running" ? "its checks have passed" : `${line.reason} is settled`}.</p>}
-      {line.tone === "stopped" && since && <p className="task-automation-detail" data-testid="task-automation-since" role="status">{since}</p>}
+      {line.tone === "stopped" && detail && (
+        <p className="task-automation-detail" data-testid="task-automation-since" role="status">
+          {checksRerunning && paused?.cause?.kind === "checks_failed" && "Checks are running again. "}{detail}
+        </p>
+      )}
       {open && (
         <div className="task-automation-menu" id={menuId} role="group" aria-label="Automation for this task only">
           <AutomationControls compact values={resolved.values} overrides={ownChoices(resolved)} defaults={knownDefaults(resolved)} disabled={busy}

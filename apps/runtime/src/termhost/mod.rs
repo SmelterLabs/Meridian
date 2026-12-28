@@ -297,6 +297,7 @@ async fn serve_ws(
         let sup = sup.clone();
         let token = token.clone();
         tokio::spawn(async move {
+            let mut expects_sub = false;
             // The upgrade callback's error type is tungstenite's `ErrorResponse`
             // (an http::Response), fixed by its Callback contract.
             #[allow(clippy::result_large_err)]
@@ -305,6 +306,7 @@ async fn serve_ws(
                 |req: &tokio_tungstenite::tungstenite::http::Request<()>, response| {
                     let uri = req.uri();
                     let query = uri.query();
+                    expects_sub = query.is_some_and(|q| q.split('&').any(|pair| pair == "scoped=1"));
                     let origin = req
                         .headers()
                         .get("Origin")
@@ -362,7 +364,9 @@ async fn serve_ws(
 
             loop {
                 tokio::select! {
-                    _ = &mut grace, if grace_armed => {
+                    // A scoped client sends sub on open, but a round trip can exceed the
+                    // legacy grace. Keep the bounded pre-sub buffer until its selection arrives.
+                    _ = &mut grace, if grace_armed && !expects_sub => {
                         grace_armed = false;
                         if client_sub.is_legacy() {
                             sink.set_connection_legacy(conn_id);

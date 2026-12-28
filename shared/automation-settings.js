@@ -142,14 +142,39 @@ export function resolveAutomation(levels) {
 /**
  * A saved pause, or `undefined` when there is none or it cannot be read. The reason is one line.
  * @param {unknown} raw
- * @returns {{ reason: string, at: string } | undefined}
+ * @returns {import("./contracts/automation.js").TaskAutomationPause | undefined}
  */
 export function readAutomationPause(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const { reason, at } = /** @type {Record<string, unknown>} */ (raw);
   if (typeof at !== "string" || !at || at.length > 64 || Number.isNaN(Date.parse(at))) return undefined;
-  const by = /** @type {Record<string, unknown>} */ (raw).by;
-  return { reason: automationPauseReason(reason), at, ...(by === "automation" ? { by: /** @type {const} */ ("automation") } : {}) };
+  const { by, cause } = /** @type {Record<string, unknown>} */ (raw);
+  if (by !== "automation") return { reason: automationPauseReason(reason), at };
+  // A cause that cannot be read is dropped and the pause kept: without one it is a person's to lift.
+  const known = readAutomationPauseCause(cause);
+  return { reason: automationPauseReason(reason), at, by: /** @type {const} */ ("automation"), ...(known ? { cause: known } : {}) };
+}
+
+/** Most failed checks kept with a pause, and the longest name of one. */
+export const MAX_PAUSE_CAUSE_CHECKS = 50;
+const MAX_PAUSE_CAUSE_CHECK_NAME = 120;
+
+/**
+ * The saved cause of a stop automation made, or `undefined` when there is none or any part of it cannot
+ * be read. Strict on purpose: a cause is what lets a pause be lifted without a person, so one that is
+ * not exactly a known kind, a pull request number and a commit is no cause at all.
+ * @param {unknown} raw
+ * @returns {import("./contracts/automation.js").TaskAutomationPauseCause | undefined}
+ */
+export function readAutomationPauseCause(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const { kind, pr, head, failed } = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof pr !== "number" || !Number.isInteger(pr) || pr <= 0) return undefined;
+  if (typeof head !== "string" || !/^[0-9a-f]{7,64}$/i.test(head)) return undefined;
+  if (kind === "conflict") return { kind, pr, head };
+  if (kind !== "checks_failed" || !Array.isArray(failed) || failed.length === 0 || failed.length > MAX_PAUSE_CAUSE_CHECKS) return undefined;
+  if (!failed.every((name) => typeof name === "string" && name.length > 0 && name.length <= MAX_PAUSE_CAUSE_CHECK_NAME)) return undefined;
+  return { kind, pr, head, failed: [...failed] };
 }
 
 /** @param {unknown} raw */

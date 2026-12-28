@@ -215,3 +215,125 @@ describe("a task's automation settings", () => {
     }
   });
 });
+
+describe("a stop automation made for a cause that can be seen to be over", () => {
+  const HEAD = "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90";
+  const checks = { kind: "checks_failed" as const, pr: 7, head: HEAD, failed: ["unit tests"] };
+  const stop = (cause: unknown = checks) => ({ reason: "Checks failed on pull request #7: unit tests.", by: "automation" as const, cause });
+
+  it("keeps the cause with the pause across a restart, and keeps the pause without a cause it cannot read", async () => {
+    const first = setup();
+    const kept = await first.create("Kept");
+    const conflict = await first.create("Conflict");
+    const names = ["no pull request", "unknown kind", "bad commit", "no failed checks", "a person's"] as const;
+    const damaged = await Promise.all(names.map((name) => first.create(name)));
+    const paused = await first.chat.setTaskAutomationPaused("alpha", kept.id, stop());
+    expect(paused.automationPaused).toMatchObject({ by: "automation", cause: checks });
+    expect((await first.row(kept.id)).automationPaused).toEqual(paused.automationPaused);
+    expect(first.saved(kept.id).automationPaused).toEqual(paused.automationPaused);
+    await first.chat.setTaskAutomationPaused("alpha", conflict.id, stop({ kind: "conflict", pr: 9, head: HEAD, failed: ["ignored"] }));
+    // A cause is only ever saved with a stop automation made, and only one it can read whole.
+    expect((await first.chat.setTaskAutomationPaused("alpha", damaged[4]!.id, { reason: "Paused by you.", cause: checks })).automationPaused?.cause).toBeUndefined();
+    expect((await first.chat.setTaskAutomationPaused("alpha", damaged[0]!.id, stop({ ...checks, pr: 0 }))).automationPaused).toMatchObject({ by: "automation" });
+    expect(first.saved(damaged[0]!.id).automationPaused).not.toHaveProperty("cause");
+    await first.chat.dispose();
+
+    const path = join(first.dataDir, "project-chat.json");
+    const rows = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, unknown>>;
+    const at = new Date().toISOString();
+    const write = (id: string, pause: object) => { rows[`alpha\u0000${id}`]!.automationPaused = { reason: "Checks failed on pull request #7: unit tests.", at, ...pause }; };
+    write(damaged[0]!.id, { by: "automation", cause: { ...checks, pr: "7" } });
+    write(damaged[1]!.id, { by: "automation", cause: { ...checks, kind: "checks_timed_out" } });
+    write(damaged[2]!.id, { by: "automation", cause: { ...checks, head: "main" } });
+    write(damaged[3]!.id, { by: "automation", cause: { ...checks, failed: [] } });
+    write(damaged[4]!.id, { cause: checks });
+    writeFileSync(path, JSON.stringify(rows));
+
+    const second = setup(first.dataDir, first.repo);
+    try {
+      expect((await second.row(kept.id)).automationPaused).toEqual(paused.automationPaused);
+      expect((await second.row(conflict.id)).automationPaused?.cause).toEqual({ kind: "conflict", pr: 9, head: HEAD });
+      for (const [index, task] of damaged.entries()) {
+        const listed = (await second.row(task.id)).automationPaused;
+        expect(listed, names[index]).toMatchObject({ reason: "Checks failed on pull request #7: unit tests.", at });
+        expect(listed?.cause, names[index]).toBeUndefined();
+      }
+    } finally {
+      await second.chat.dispose();
+    }
+  });
+
+  it("gives way to a person's pause, which replaces it; any other pause keeps its first reason", async () => {
+    const { chat, create, row, levels } = setup();
+    try {
+      const lifts = await create("Lifts itself");
+      await chat.setTaskAutomationPaused("alpha", lifts.id, stop());
+      // Automation stopping a second time changes nothing.
+      expect((await chat.setTaskAutomationPaused("alpha", lifts.id, { reason: "The review failed twice.", by: "automation" })).automationPaused?.cause).toEqual(checks);
+      const theirs = await chat.setTaskAutomationPaused("alpha", lifts.id, {});
+      expect(theirs.automationPaused?.reason).toBe("Paused by you.");
+      expect(theirs.automationPaused).not.toHaveProperty("by");
+      expect(theirs.automationPaused).not.toHaveProperty("cause");
+
+      // A stop with no cause, as every stop was before causes were saved, is still the first reason kept.
+      const plain = await create("Stays");
+      const first = await chat.setTaskAutomationPaused("alpha", plain.id, { reason: "Checks failed on pull request #7: unit tests.", by: "automation" });
+      expect((await chat.setTaskAutomationPaused("alpha", plain.id, {})).automationPaused).toEqual(first.automationPaused);
+      await chat.pauseAutomationForPerson("alpha", plain.id, "You sent the task a message.");
+      expect((await row(plain.id)).automationPaused).toEqual(first.automationPaused);
+
+      // A message or Stop takes a stop that lifts itself over, whatever the settings are by then.
+      const message = await create("Message");
+      await chat.setTaskAutomationPaused("alpha", message.id, stop());
+      await chat.pauseAutomationForPerson("alpha", message.id, "You sent the task a message.");
+      expect((await row(message.id)).automationPaused).toMatchObject({ reason: "You sent the task a message." });
+      expect((await row(message.id)).automationPaused).not.toHaveProperty("cause");
+      levels.global = { ...AUTOMATION_DEFAULTS, autoMerge: "on" };
+      const stopped = await create("Stop");
+      await chat.setTaskAutomationPaused("alpha", stopped.id, stop({ kind: "conflict", pr: 7, head: HEAD }));
+      await chat.pauseAutomationForPerson("alpha", stopped.id, "You stopped the task.");
+      expect((await row(stopped.id)).automationPaused).toMatchObject({ reason: "You stopped the task." });
+      expect((await row(stopped.id)).automationPaused).not.toHaveProperty("by");
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it("is lifted only as the very pause that was read, and says so once", async () => {
+    const { chat, create, row, saved } = setup();
+    try {
+      const heard: string[] = [];
+      chat.addTaskSettledListener((_project, session) => heard.push(session));
+      const task = await create("Lifted");
+      const read = (await chat.setTaskAutomationPaused("alpha", task.id, stop())).automationPaused!;
+      // A stop made at another time, or for another cause, is not the one that was read.
+      expect(chat.liftAutomaticStop("alpha", task.id, { ...read, at: new Date(0).toISOString() }, "Lifted.")).toBe(false);
+      expect(chat.liftAutomaticStop("alpha", task.id, { ...read, cause: { ...checks, pr: 8 } }, "Lifted.")).toBe(false);
+      expect((await row(task.id)).automationPaused).toEqual(read);
+      // A person paused it while the answer was on its way: theirs stays.
+      await chat.setTaskAutomationPaused("alpha", task.id, { reason: "You sent the task a message." });
+      expect(chat.liftAutomaticStop("alpha", task.id, read, "Lifted.")).toBe(false);
+      expect((await row(task.id)).automationPaused?.reason).toBe("You sent the task a message.");
+      // They resumed it: there is nothing to lift, and a stop with no cause is never lifted.
+      await chat.setTaskAutomationPaused("alpha", task.id, null);
+      expect(chat.liftAutomaticStop("alpha", task.id, read, "Lifted.")).toBe(false);
+      const plain = (await chat.setTaskAutomationPaused("alpha", task.id, { reason: "The review failed twice.", by: "automation" })).automationPaused!;
+      expect(chat.liftAutomaticStop("alpha", task.id, plain, "Lifted.")).toBe(false);
+      await chat.setTaskAutomationPaused("alpha", task.id, null);
+
+      const again = (await chat.setTaskAutomationPaused("alpha", task.id, stop())).automationPaused!;
+      heard.length = 0;
+      // The pull request was read again by the sweep: only a task with such a stop is looked at for it.
+      const other = await create("No stop");
+      chat.pullRequestReadAgain("alpha", other.id);
+      chat.pullRequestReadAgain("alpha", task.id);
+      expect(heard).toEqual([task.id]);
+      expect(chat.liftAutomaticStop("alpha", task.id, again, "Automation resumed for this task: lifted.")).toBe(true);
+      expect((await row(task.id)).automationPaused).toBeUndefined();
+      expect(saved(task.id).automationPaused).toBeUndefined();
+      expect(chat.liftAutomaticStop("alpha", task.id, again, "Automation resumed for this task: lifted.")).toBe(false);
+    } finally {
+      await chat.dispose();
+    }
+  });
+});

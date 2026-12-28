@@ -18,8 +18,12 @@ function headerText(value: string | string[] | undefined): string {
 
 /** The encoding to answer with, from the request's `Accept-Encoding`: brotli, then gzip, else none. */
 export function acceptedEncoding(req: IncomingMessage): "br" | "gzip" | null {
+  return encodingForHeader(req.headers["accept-encoding"]);
+}
+
+export function encodingForHeader(header: string | string[] | undefined): "br" | "gzip" | null {
   const offered = new Map<string, number>();
-  for (const part of headerText(req.headers["accept-encoding"]).toLowerCase().split(",")) {
+  for (const part of headerText(header).toLowerCase().split(",")) {
     const [name = "", ...params] = part.split(";").map((piece) => piece.trim());
     const q = params.find((param) => param.startsWith("q="));
     if (name) offered.set(name, q ? Number(q.slice(2)) : 1);
@@ -29,6 +33,15 @@ export function acceptedEncoding(req: IncomingMessage): "br" | "gzip" | null {
     return Number.isFinite(weight) && weight > 0;
   };
   return takes("br") ? "br" : takes("gzip") ? "gzip" : null;
+}
+
+/** If-None-Match on a GET compares weakly, and * matches any current representation. */
+export function matchesValidator(header: string | string[] | undefined, etag: string): boolean {
+  const opaque = etag.replace(/^W\//, "");
+  return headerText(header).split(",").some((tag) => {
+    const value = tag.trim();
+    return value === "*" || value.replace(/^W\//, "") === opaque;
+  });
 }
 
 /**
@@ -47,8 +60,7 @@ export async function sendRevalidatedJson(
   // Weak: the same validator stands for the body under every encoding.
   const etag = `W/"${createHash("sha256").update(payload).digest("base64url")}"`;
   const headers: Record<string, string | number> = { ETag: etag, "Cache-Control": "no-store", Vary: "Accept-Encoding" };
-  const held = headerText(req.headers["if-none-match"]).split(",").map((tag) => tag.trim());
-  if (held.includes(etag) || held.includes(etag.slice(2)) || held.includes("*")) {
+  if (matchesValidator(req.headers["if-none-match"], etag)) {
     res.writeHead(304, headers);
     res.end();
     return;
