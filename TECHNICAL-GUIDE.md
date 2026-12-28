@@ -724,6 +724,8 @@ Task buttons use the full displayed task name as their native tooltip so truncat
 | --- | --- | --- | --- | --- |
 | Merge in progress | Merging… / Merging PR #n… | Activity | Merge | Merge in progress |
 | Permission pending, including Project Chat | Needs approval | Amber | Speech bubble | Approval prompt |
+| A command in the task's copy holds a test slot, even while another of its commands is in line | Running tests | Activity | Spinner | Live turn |
+| A command in the task's copy is in line for a test slot and none of its commands holds one | Waiting for a test slot (n of m in use) | Activity | Spinner | The same line above the message box; the tooltip says other test runs hold the slots |
 | Turn running, including Project Chat | Working | Activity | Spinner | Live turn |
 | Plan running | Running plan | Activity | Spinner | Running step or wave |
 | Review running | Reviewing… | Activity | Review | Reviewing / Re-reviewing, round number |
@@ -1018,7 +1020,7 @@ Verify with the [set-up tests](scripts/bench-review-open.test.mjs) (`node --test
 
 ### Shared test capacity
 
-Settings → Automation → Test capacity reads and saves a limit of 1–64 via authenticated `GET` and `POST /test-capacity`. The response contains counts, not worktree paths. The ordinary task list poll matches waiting directories to their containing task and shows the wait in its row and conversation. ACP prompt, review and hook-enabled push deadlines exclude sampled queue time in that folder. The Bridge does not control a provider's own command timeouts.
+Settings → Automation → Test capacity reads and saves a limit of 1–64 via authenticated `GET` and `POST /test-capacity`. The response contains counts, not worktree paths. The ordinary task list poll takes one ledger snapshot a second, shared by every project's poll, and matches both the holding and the waiting directories to their containing task (sub-folders included). A task whose copy holds a slot gets `runningTests` and its row reads **Running tests**. A task that only waits gets `waitingForTests` with `testSlots` (`inUse` of `limit`), and its row and conversation read **Waiting for a test slot (3 of 3 in use)**. Holding wins: a task can hold a slot with one command and queue a second, and a row that showed only the wait made three busy slots look like three lost ones. The page gets counts, never the holders' folders, which may belong to other projects. A busy or unreadable ledger is logged and the list is sent without test state. ACP prompt, review and hook-enabled push deadlines exclude sampled queue time in that folder. The Bridge does not control a provider's own command timeouts.
 
 Expensive commands share three slots by default, independent of the number of tasks or projects. The [admission module](shared/test-capacity.mjs) uses Node's built-in SQLite (use a current Node 22 LTS or newer). Each request gets a ticket under a short transaction. Only the first waiter can take a free slot. Lowering the setting lets existing runs finish. No Bridge process has to stay alive: a fresh reader sees live holders and removes dead ones. The database lives under the OS user's `.meridian` directory; processes with different home directories must use the same local `MERIDIAN_CAPACITY_DIR` to share a pool. Do not put it on a network share.
 
