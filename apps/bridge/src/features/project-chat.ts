@@ -435,7 +435,8 @@ export function createProjectChatFeature(
           return true;
         }
         case "/project-chat/pr":
-          await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true });
+          // `overChecks`: the person was asked about failed or unfinished checks and chose to merge.
+          await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true, overChecks: body.overChecks === true });
           void chat.resumeAutomationForAction(key, session);
           break;
         case "/project-chat/pr/checks/send": {

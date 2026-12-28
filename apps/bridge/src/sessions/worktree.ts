@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { clipCommitOutput } from "../../../../shared/commit-failure.js";
 import type { TaskCommitFailureStep } from "../../../../shared/contracts/project-chat.js";
+import { mergeRefusalLine, mergeRefusalMayBeConflict } from "../../../../shared/merge-refusal.js";
 
 export { commandRunner, runGh, runGit, TRUE_HISTORY_ENV, type GitRunner } from "./git-runner.js";
 
@@ -686,9 +687,10 @@ export async function copyBranch(folder: string, git: GitRunner = runGit): Promi
   return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref === "HEAD" ? null : undefined;
 }
 
-/** Whether `gh pr merge`'s refusal means the branch conflicts with its base. */
+/** Whether `gh pr merge`'s refusal may mean the branch conflicts with its base. A refusal that names a
+ *  branch rule or a required check is not one, although `gh` words it "not mergeable" too. */
 export function isMergeConflict(reason: string): boolean {
-  return /merge conflict|conflicting|not mergeable|cannot be cleanly created/i.test(reason);
+  return mergeRefusalMayBeConflict(reason);
 }
 
 /** Parses unmerged conflict paths (`UU`, `AA`, `DD`, `AU`, `UA`, `DU`, `UD`) from `git status --porcelain` (v1) output. */
@@ -821,10 +823,10 @@ export async function syncBranchWithBase(
 /** Squash-merges a pull request without `--delete-branch`, because `gh` tries to delete the local branch
  *  while the task's worktree still has it checked out (Meridian deletes both the worktree and remote branch
  *  right after). With `head`, GitHub merges only while that is the pull request's commit. Null on success;
- *  reason otherwise. */
+ *  otherwise the line that says why (`mergeRefusalLine`), never the flags `gh` suggests after it. */
 export async function mergePullRequest(root: string, url: string, gh: GitRunner = runGh, head?: string): Promise<string | null> {
   const merged = await gh(["pr", "merge", url, "--squash", ...(head ? ["--match-head-commit", head] : [])], root, 180_000);
-  return merged.code === 0 ? null : lastLine(merged.stderr);
+  return merged.code === 0 ? null : mergeRefusalLine(merged.stderr);
 }
 
 /** Best-effort deletion of a task's branch on `origin` and its local remote-tracking ref. Used when closing

@@ -504,7 +504,7 @@ describe("a pull request whose checks failed", () => {
     const open = { state: "open" as const, number: 7, url: "https://example.test/pull/7" };
     expect(recommendNextAction(recommendationStateForTask({ ...input, pr: { ...open, checks: { state: "failed", headSha: "aaa1111", failed: ["semgrep"] } } }))?.action).toBe("inspect_checks");
     expect(recommendNextAction(recommendationStateForTask({ ...input, pr: { ...open, checks: { state: "failed", headSha: "bbb2222", failed: ["semgrep"] } } }))?.action).toBe("ship_merge");
-    expect(recommendNextAction(recommendationStateForTask({ ...input, pr: { ...open, checks: { state: "pending", headSha: "aaa1111", failed: [] } } }))?.action).toBe("ship_merge");
+    expect(recommendNextAction(recommendationStateForTask({ ...input, pr: { ...open, checks: { state: "pending", headSha: "aaa1111", failed: [] } } }))?.action).toBe("wait_for_checks");
     expect(recommendNextAction(recommendationStateForTask({ ...input, pr: open }))?.action).toBe("ship_merge");
   });
 });
@@ -537,6 +537,7 @@ describe("failed checks a task can be asked to fix", () => {
     expect(recommendNextAction(state({ pr: fixable(), review: review(), taskRunning: true }))).toBeNull();
     expect(recommendNextAction(state({ pr: fixable(), review: review(), merging: true }))).toBeNull();
     expect(REVIEW_NEXT_ACTIONS).toContain("send_failed_checks");
+    expect(REVIEW_NEXT_ACTIONS).toContain("wait_for_checks");
     expect(SEND_FAILED_CHECKS_LABEL).toBe("Send failed checks to task");
     expect(MAX_AUTOMATIC_CHECK_SENDS).toBe(3);
   });

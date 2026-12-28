@@ -435,7 +435,14 @@ export interface ProjectChatContextBrief {
 /** POST /project-chat/pr: `{ merge: false }` opens a PR through a turn; `{ merge: true }` (default) ships and
  *  merges, or merges an already-open PR directly without a chat turn; `{ resolveConflicts: true }` starts a
  *  turn in which the task's CLI merges its base and resolves the conflicts. */
-export interface ProjectChatPrAction { project: string; session: string; merge?: boolean; resolveConflicts?: boolean }
+export interface ProjectChatPrAction {
+  project: string; session: string; merge?: boolean; resolveConflicts?: boolean;
+  /** The person was asked about checks that failed or have not finished on the pull request's head and chose
+   *  to merge. Without it such a merge is held back: 409 with `mergeHeld` (`failed`, `pending`, `restarted`,
+   *  or `unseen` when GitHub has not shown Meridian's own push yet). A merge GitHub refuses answers 409 with
+   *  `mergeRefusal`, the kind `explainMergeRefusal` read it as. */
+  overChecks?: boolean;
+}
 /** POST /project-chat/branch/return: checks the task's own branch out again in its copy. Refused (409) while
  *  the copy has uncommitted changes, or a detached HEAD holds commits no branch has. Never done unasked. */
 export interface ProjectChatBranchReturn { project: string; session: string }

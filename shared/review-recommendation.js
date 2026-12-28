@@ -24,6 +24,7 @@ export const REVIEW_NEXT_ACTIONS = Object.freeze([
   "resolve_conflicts",
   "inspect_checks",
   "send_failed_checks",
+  "wait_for_checks",
 ]);
 
 /** Longest reviewer-written reason that is kept. */
@@ -168,6 +169,12 @@ export function checksFailedReason(pr, failed) {
   return shown ? `${CHECKS_FAILED_PREFIX}${pr}: ${shown}${more}.` : `${CHECKS_FAILED_PREFIX}${pr}.`;
 }
 
+/** "Checks are still running on commit 1a2b3c4." One sentence wherever unfinished checks are named.
+ *  @param {string} headSha */
+export function checksRunningReason(headSha) {
+  return `Checks are still running on commit ${String(headSha).trim().slice(0, 7)}.`;
+}
+
 /** Whether a stop's reason is the one written for failed checks. @param {unknown} reason */
 export function isChecksFailedReason(reason) {
   return typeof reason === "string" && reason.startsWith(CHECKS_FAILED_PREFIX);
@@ -250,6 +257,10 @@ export function recommendNextAction(state) {
     }
     return rec("inspect_checks", `${said} Open the pull request to see why. Merge once they pass: ask the task for a fix, or run them again on GitHub.`);
   }
+  // Nor while they are still running: what would merge has not been checked yet. Nothing is pressed for
+  // this one; the merge button stays, unhighlighted, and asks before it merges over them.
+  const running = found?.action === "ship_merge" && !found.blocked && state.pr?.state === "open" ? state.pr.runningChecks : undefined;
+  if (running) return rec("wait_for_checks", `${running} Merge when they have passed.`);
   return found;
 }
 
@@ -575,12 +586,17 @@ export function recommendationStateForTask(input) {
       ? (() => {
         const failedChecks = knownFailedChecks(input.pr, input.headSha);
         const fixableChecks = failedChecks ? fixableFailedChecks(input.pr, input.headSha) : null;
+        const checks = input.pr.state === "open" ? input.pr.checks : null;
+        // Running on the commit that would merge; checks of another commit say nothing about this one.
+        const running = !failedChecks && checks?.state === "pending" && typeof checks.headSha === "string" && checks.headSha &&
+          (!input.headSha || checks.headSha === input.headSha) ? checksRunningReason(checks.headSha) : null;
         return {
           state: input.pr.state, conflicted: Boolean(input.pr.conflicted),
           ...(typeof input.pr.number === "number" ? { number: input.pr.number } : {}),
           ...(failedChecks ? { failedChecks } : {}),
           ...(fixableChecks ? { fixableChecks } : {}),
           ...(fixableChecks && failedChecksSentFor(input.pr, input.headSha) ? { checksSentHere: true } : {}),
+          ...(running ? { runningChecks: running } : {}),
         };
       })()
       : null,

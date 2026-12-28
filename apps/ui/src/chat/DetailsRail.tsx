@@ -36,7 +36,8 @@ import { pullRequestChecksUrl, RecommendationLine, recommendationSection, recomm
 import { reviewFindingCounts } from "./reviewStatus";
 import { TaskAutomation } from "./TaskAutomation";
 import { automationStopReason } from "../automation/automationText";
-import { isChecksFailedReason, SEND_FAILED_CHECKS_LABEL } from "../../../../shared/review-recommendation.js";
+import { failedChecksSentFor, isChecksFailedReason, SEND_FAILED_CHECKS_LABEL } from "../../../../shared/review-recommendation.js";
+import { explainMergeRefusal, mergeOverChecksQuestion, pullRequestChecksSaid } from "../../../../shared/merge-refusal.js";
 import type { TaskPullRequest } from "./chatClient";
 import {
   TaskReviewPanel,
@@ -58,10 +59,11 @@ import {
 
 type PrAction = "ship" | "open" | "merge" | "resolve" | "return" | "allow" | "sendChecks";
 
-const PR_ACTIONS: Record<PrAction, { run: (project: string, session: string, stamp: string) => Promise<void>; busy: string; failed: string }> = {
+const PR_ACTIONS: Record<PrAction, { run: (project: string, session: string, stamp: string, overChecks: boolean) => Promise<void>; busy: string; failed: string }> = {
   ship: { run: (project, session) => shipChatPullRequest(project, session), busy: "Shipping…", failed: "Couldn’t ship and merge the task." },
   open: { run: (project, session) => openChatPullRequest(project, session), busy: "Opening…", failed: "Couldn’t open the pull request." },
-  merge: { run: (project, session) => shipChatPullRequest(project, session), busy: "Merging…", failed: "Couldn’t merge the pull request." },
+  // `overChecks`: the person was asked about failed or unfinished checks and chose to merge.
+  merge: { run: (project, session, _stamp, overChecks) => overChecks ? shipChatPullRequest(project, session, true) : shipChatPullRequest(project, session), busy: "Merging…", failed: "Couldn’t merge the pull request." },
   resolve: { run: (project, session) => resolveChatPullRequestConflicts(project, session), busy: "Starting…", failed: "Couldn’t start resolving the conflicts." },
   return: { run: (project, session) => returnChatTaskBranch(project, session), busy: "Returning…", failed: "Couldn’t return the copy to the task branch." },
   allow: { run: (project, session, stamp) => allowChatChecks(project, session, stamp), busy: "Allowing…", failed: "Couldn’t allow the changed checks." },
@@ -484,7 +486,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     : null;
   // A refused merge is answered in the Pull Request section and nothing else is advised over it, except
   // looking at failed checks: they are the likeliest reason GitHub refused, and where to read why.
-  const aboutChecks = ruleSays?.action === "inspect_checks" || ruleSays?.action === "send_failed_checks";
+  const aboutChecks = ruleSays?.action === "inspect_checks" || ruleSays?.action === "send_failed_checks" || ruleSays?.action === "wait_for_checks";
   const recommendation = mergeRefused && !aboutChecks ? null : ruleSays;
   // Handing the failed checks to the task is the step; looking at them where they ran stays beside it.
   const sendChecks = recommendation?.action === "send_failed_checks";
@@ -564,7 +566,15 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const automationSince = stoppedForChecks === "passed" ? "Those checks have passed since. Resume automation to let it go on, or merge it yourself."
     : stoppedForChecks === "pending" ? "Those checks are running again. Resume automation to let it go on when they pass."
     : null;
-  const recommendsMerge = !mergeBlocked && !advisory && recommendation?.action === "ship_merge" && !recommendation.blocked;
+  // What GitHub's checks say of the commit the task is on, whenever that is known: shown in the section
+  // whatever else is, and asked about before a merge that would go over them.
+  const checksSaid = isMerged || !pr ? null : pullRequestChecksSaid(pr, statusCurrent ? taskStatusData?.headSha : undefined);
+  // Failed or still running: the pull request is not ready, whatever the review said of the work.
+  const checksHold = checksSaid && checksSaid.state !== "passed" ? checksSaid : null;
+  const checksSentHere = checksHold?.state === "failed" && failedChecksSentFor(pr, pr?.checks?.headSha);
+  // A merge GitHub refused, in Meridian's words; what GitHub said stays beside it.
+  const refusal = mergeRefused && pr ? explainMergeRefusal(pr.mergeError, { pr: pr.number, base: pr.base }) : null;
+  const recommendsMerge = !mergeBlocked && !advisory && !checksHold && recommendation?.action === "ship_merge" && !recommendation.blocked;
   // Blockers the latest review left open on the commit the task is on, sent back or not: merging now ships them.
   const reviewedHere = !isMerged && effectiveReviewSummary?.status === "completed" && !effectiveReviewSummary.stale
     ? effectiveReviewSummary : null;
@@ -577,7 +587,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   // no recommendation and a blocker open it used to be the one highlighted button on the screen.
   const mergeEarned = Boolean(reviewedHere && reviewedHere.verdict === "approve" && openBlockers === 0)
     || Boolean(!effectiveReviewSummary && effectiveLane === "fast");
-  const mergeBtnClass = recommendsMerge || (!mergeBlocked && !recommendation && mergeEarned)
+  const mergeBtnClass = recommendsMerge || (!mergeBlocked && !checksHold && !recommendation && mergeEarned)
     ? "project-chat-pill-btn project-chat-pr-primary"
     : "project-chat-pill-btn";
   const recSection = recommendation ? recommendationSection(recommendation.action, Boolean(offBranch)) : null;
@@ -724,6 +734,11 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       });
       if (!ok) return;
     }
+    // Nor over checks that failed or have not finished on this commit: the check is named and going back
+    // is the safe answer. Only an open pull request has checks, so Ship & Merge is not asked.
+    const checksQuestion = action === "merge" ? mergeOverChecksQuestion(checksHold) : null;
+    if (checksQuestion && !(await confirmPr({ ...checksQuestion, tone: "danger" }))) return;
+    const overChecks = Boolean(checksQuestion);
     const targetProjectKey = project.key;
     const targetSessionId = sessionId;
     const targetKey = sessionKey;
@@ -737,7 +752,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       return next;
     });
     try {
-      await PR_ACTIONS[action].run(targetProjectKey, targetSessionId, stamp);
+      await PR_ACTIONS[action].run(targetProjectKey, targetSessionId, stamp, overChecks);
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : PR_ACTIONS[action].failed;
       setActionErrorBySession((prev) => ({ ...prev, [targetKey]: message }));
@@ -966,14 +981,30 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         <div className="project-chat-details-section-content">
           {status?.task ? (
             <>
-              {isWorktreeTask && (reviewStatus || effectiveLane) && (
+              {isWorktreeTask && (reviewStatus || effectiveLane || checksHold) && (
                 <div className="project-chat-pr-review-row">
+                  {/* First, and in its own colour: a failed or unfinished check outranks an approval. */}
+                  {checksHold && pr?.url && (
+                    <a
+                      className="project-chat-review-pill"
+                      data-state={checksHold.state === "failed" ? "failed" : "running"}
+                      data-testid="pr-checks-pill"
+                      title={`${checksHold.text} Open the checks on GitHub.`}
+                      href={pullRequestChecksUrl(pr.url)}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {checksHold.state === "pending" && <span className="project-chat-task-spinner" aria-hidden="true" />}
+                      <span>{checksHold.pill}</span>
+                    </a>
+                  )}
                   {reviewStatus && (
                     <button
                       type="button"
                       className="project-chat-review-pill"
                       data-state={reviewStatus.kind}
                       data-severity={reviewStatus.severity}
+                      data-outranked={checksHold ? "true" : undefined}
                       data-testid="pr-review-pill"
                       title="Jump to Review section"
                       onClick={focusReviewSection}
@@ -1061,8 +1092,27 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   )}
                 </div>
               )}
-              {pr?.state === "open" && pr.mergeError && !pr.conflicted && !actionError && (
-                <p className="project-chat-sessions-error" role="alert">Merge failed · {pr.mergeError}</p>
+              {checksSaid && !resolving && (
+                <p className="project-chat-pr-checks" data-state={checksSaid.state} data-testid="pr-checks-line" role="status">
+                  {checksSaid.text}
+                  {checksSentHere ? " They were sent to the task." : ""}
+                </p>
+              )}
+              {refusal && (
+                <div className="project-chat-pr-conflict" role="alert" data-kind={refusal.kind} data-testid="pr-merge-refusal">
+                  <div className="project-chat-pr-conflict-head">
+                    <span className="project-chat-conflict-badge" aria-hidden="true">!</span>
+                    <div className="project-chat-pr-conflict-summary">
+                      <span>{refusal.said}</span>
+                      <span data-testid="pr-merge-refusal-next">{refusal.next}</span>
+                      {refusal.github && (
+                        <span className="project-chat-pr-behind" data-testid="pr-merge-refusal-github" title={pr?.mergeError}>
+                          GitHub said: “{refusal.github}”
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
               )}
               {commitFailure && (
                 <CommitBlockedCallout
@@ -1193,7 +1243,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 </div>
               )}
               {revertNotice && <p className="project-chat-details-muted" role="status" data-testid="pr-revert-notice">{revertNotice}</p>}
-              {actionError && <p className="project-chat-sessions-error" role="alert">{actionError}</p>}
+              {/* A refused merge is already said above, in the same words. */}
+              {actionError && actionError !== refusal?.text && <p className="project-chat-sessions-error" role="alert">{actionError}</p>}
               {cleanupError && (
                 <div className="project-chat-pr-conflict" role={retainedFiles(cleanupError) ? "status" : "alert"} data-testid="task-cleanup-error">
                   <div className="project-chat-pr-conflict-head">

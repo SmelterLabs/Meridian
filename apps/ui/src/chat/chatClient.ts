@@ -19,6 +19,7 @@ import { STATUS_READ_TIMEOUT_MS, requestBridge } from "../transport/http";
 import { openLiveStream } from "../transport/liveStreamSocket";
 import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
 import { HttpTransportError } from "../transport/types";
+import { explainMergeRefusal, pullRequestChecksSaid } from "../../../../shared/merge-refusal.js";
 
 /** The pre-sessions chat of each project, in the project folder itself. */
 export const MAIN_SESSION = "main";
@@ -948,7 +949,16 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   const recovery = automationRecoveryText(row, open?.number);
   if (open?.conflicted) return { kind: "pr", label: `PR #${open.number} · conflict`, ...(recovery ? { detail: recovery } : {}) };
   if (row.hasLocalConflicts) return { kind: "failed", label: "Merge conflict" };
-  if (open?.mergeError) return { kind: "pr", label: `PR #${open.number} · merge failed` };
+  if (open?.mergeError) {
+    // A refused merge says why, or what to do, in the words Details uses (`explainMergeRefusal`). Checks
+    // known to have failed come first: they are the likeliest reason and the first thing to put right.
+    const why = explainMergeRefusal(open.mergeError, { pr: open.number, base: open.base });
+    const failed = pullRequestChecksSaid(open);
+    if (failed?.state === "failed") return { kind: "pr", label: `PR #${open.number} · checks failed`, detail: `${failed.text} ${why.text}` };
+    // Nothing is wrong with the work when asking again is the whole step: amber, not red.
+    const passing = why.kind === "base_modified" || why.kind === "behind" || why.kind === "head_moved" || why.kind === "checks_running";
+    return { kind: "pr", label: `PR #${open.number} · ${why.row}`, detail: why.text, ...(passing ? { review: "check" as const } : {}) };
+  }
   // Before the plan and review states: none of them can move while the work cannot reach the branch.
   // A commit that waits for the person's OK is a question (amber), not a refusal (red).
   if (isCommitHold(row.commitFailure)) return { kind: "waiting", label: COMMIT_HOLD_LABEL };
@@ -990,6 +1000,8 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
     if (open) {
       // The work is ready and its checks are not: the row says so in place of "approved".
       if (action === "inspect_checks" || action === "send_failed_checks") return { kind: "pr", label: `PR #${open.number} · checks failed`, detail: recommendation?.reason };
+      // Ready but for checks that have not finished: nothing to press, and not yet "approved".
+      if (action === "wait_for_checks") return { kind: "pr", label: `PR #${open.number} · checks running`, review: "check", detail: recommendation?.reason };
       const head = latestReview?.headSha ?? latestReview?.commitSha;
       if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
         return { kind: "pr", label: `PR #${open.number} · approved · check PR`, review: "check" };
@@ -1272,8 +1284,8 @@ export async function fetchChatStatus(project: string, session?: string, signal?
 
 /** Ships a task: opens a pull request if needed, merges it, and cleans up its copy and branches. An already
  *  open pull request is merged directly, with no chat turn. */
-export async function shipChatPullRequest(project: string, session: string): Promise<void> {
-  await postSession("pr", { project, session, merge: true }, "Couldn’t ship and merge the task.");
+export async function shipChatPullRequest(project: string, session: string, overChecks = false): Promise<void> {
+  await postSession("pr", { project, session, merge: true, ...(overChecks ? { overChecks: true } : {}) }, "Couldn’t ship and merge the task.");
 }
 
 /** Opens the task's pull request through a turn, without merging it. */

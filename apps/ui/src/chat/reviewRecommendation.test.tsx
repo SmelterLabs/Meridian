@@ -1462,7 +1462,10 @@ describe("an approved task whose pull request checks failed", () => {
   it("advises the checks over a merge GitHub refused, and still shows the refusal", async () => {
     const refused: ProjectChatPullRequest = { ...failed, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." };
     await mountRail({ task: makeTask({ pr: refused }), status: makeStatus({ headSha: HEAD, pr: refused }), snapshot: approved() });
-    expect(alerts()).toEqual(["Merge failed · Pull request #18 is not mergeable: the base branch policy prohibits the merge."]);
+    // The refusal is said in Meridian's words; what GitHub said is beside it.
+    expect(alerts()).toHaveLength(1);
+    expect(byTestId(container, "pr-merge-refusal").getAttribute("data-kind")).toBe("protected");
+    expect(byTestId(container, "pr-merge-refusal-github").textContent).toBe("GitHub said: “Pull request #18 is not mergeable: the base branch policy prohibits the merge.”");
     expect(lines().map((n) => n.textContent)).toEqual([CHECKS_LINE]);
     // A refusal with no failed check known is answered as before: no advice over it.
     const { checks: _checks, ...plain } = refused;
@@ -1643,8 +1646,10 @@ describe("Send failed checks to task", () => {
     expect(actionOf({ ...open, checks: { state: "failed", headSha: HEAD, failed: ["build"], fixable: [] } })).toBe("inspect_checks");
     // A name in `fixable` that is not among the failed ones is not believed.
     expect(actionOf({ ...open, checks: { state: "failed", headSha: HEAD, failed: ["build"], fixable: ["Semgrep"] } })).toBe("inspect_checks");
-    // Running, passed, none, unread: nothing is known to have failed.
-    for (const state of ["pending", "passed", "none"] as const) {
+    // Still running: the step is to wait for them, and nothing is sent.
+    expect(actionOf({ ...open, checks: { state: "pending", headSha: HEAD, failed: [] } })).toBe("wait_for_checks");
+    // Passed, none, unread: nothing is known to have failed.
+    for (const state of ["passed", "none"] as const) {
       expect(actionOf({ ...open, checks: { state, headSha: HEAD, failed: [], fixable: ["Semgrep"] } })).toBe("ship_merge");
     }
     expect(actionOf(open)).toBe("ship_merge");
@@ -1676,7 +1681,193 @@ describe("Send failed checks to task", () => {
   it("is still the step over a merge GitHub refused, with the refusal shown", async () => {
     const refused: ProjectChatPullRequest = { ...failed, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." };
     await mountRail({ task: task(refused), status: makeStatus({ headSha: HEAD, pr: refused }), snapshot: approved() });
-    expect(alerts()).toEqual(["Merge failed · Pull request #18 is not mergeable: the base branch policy prohibits the merge."]);
+    // The refusal is said in Meridian's words; what GitHub said is beside it.
+    expect(alerts()).toHaveLength(1);
+    expect(byTestId(container, "pr-merge-refusal").getAttribute("data-kind")).toBe("protected");
+    expect(byTestId(container, "pr-merge-refusal-github").textContent).toBe("GitHub said: “Pull request #18 is not mergeable: the base branch policy prohibits the merge.”");
     expect(lines().map((n) => n.textContent)).toEqual([SEND_LINE]);
+  });
+});
+
+describe("the Pull Request section and the pull request's checks", () => {
+  const url = "https://example.test/o/r/pull/18";
+  const SHORT = HEAD.slice(0, 7);
+  const open: ProjectChatPullRequest = { number: 18, url, state: "open", base: "main", mergeableHead: HEAD };
+  const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["security mistakes (semgrep)"], fixable: ["security mistakes (semgrep)"] } };
+  const running: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
+  const passed: ProjectChatPullRequest = { ...open, checks: { state: "passed", headSha: HEAD, failed: [] } };
+  const BASE_MODIFIED = "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)";
+  const approved = () => makeSnapshot(makeRun());
+  const task = (pr: ProjectChatPullRequest) => makeTask({ pr, latestReview: summaryOf({ headSha: HEAD }) });
+  const show = (pr: ProjectChatPullRequest, onShip?: () => Promise<void>) =>
+    mountRail({ task: task(pr), status: makeStatus({ headSha: HEAD, pr }), snapshot: approved(), ...(onShip ? { onShip } : {}) });
+  const highlighted = () => findAll(container, (n) => n.getAttribute("data-recommended") === "true").map((n) => [n.tagName, n.getAttribute("data-testid"), n.textContent]);
+  const optional = (id: string) => findAll(container, (n) => n.getAttribute("data-testid") === id)[0];
+  const dialog = () => findAll(container.ownerDocument.body, (n) => n.getAttribute("role") === "alertdialog")[0];
+  const answer = async (label: string) => {
+    await act(async () => click(findOne(dialog()!, (n) => n.tagName === "BUTTON" && n.textContent === label)));
+    await flush();
+  };
+  const press = async (node: TestNode) => {
+    await act(async () => click(node));
+    await flush();
+  };
+  const mergeLook = () => {
+    const merge = byTestId(container, "pr-merge-btn");
+    return [merge.disabled, merge.getAttribute("class"), merge.getAttribute("data-recommended")];
+  };
+
+  it("shows which check failed and on which commit, ahead of the approval, and does not style Merge PR as the step", async () => {
+    await show(failed);
+    const line = byTestId(container, "pr-checks-line");
+    expect([line.textContent, line.getAttribute("data-state")]).toEqual([`Checks failed on commit ${SHORT}: security mistakes (semgrep).`, "failed"]);
+    // The badge row leads with the check, in the failure's colour; the approval is still named, without its green.
+    const pill = byTestId(container, "pr-checks-pill");
+    expect([pill.textContent, pill.getAttribute("data-state"), pill.getAttribute("href")]).toEqual(["Check failed", "failed", `${url}/checks`]);
+    const review = byTestId(container, "pr-review-pill");
+    expect(review.textContent).toContain("Approved");
+    expect(review.getAttribute("data-outranked")).toBe("true");
+    const row = byTestId(container, "pr-review-pill").parentNode as TestNode;
+    expect(row.children[0]).toBe(pill);
+    // Sending the check to the task is the one highlighted step; the merge is there, plain.
+    expect(highlighted()).toEqual([["BUTTON", "pr-send-checks-btn", "Send failed checks to task"]]);
+    expect(mergeLook()).toEqual([false, "project-chat-pill-btn", null]);
+    // And the task's row says the same.
+    expect(chatClient.taskStatus(task(failed))).toMatchObject({ kind: "pr", label: "PR #18 · checks failed" });
+  });
+
+  it("says once the failed check was sent to the task", async () => {
+    const sent: ProjectChatPullRequest = { ...failed, checksSent: [{ headSha: HEAD, at: "2026-12-08T10:30:00Z", failed: ["security mistakes (semgrep)"], by: "person", delivered: true }] };
+    await show(sent);
+    expect(byTestId(container, "pr-checks-line").textContent).toBe(`Checks failed on commit ${SHORT}: security mistakes (semgrep). They were sent to the task.`);
+  });
+
+  it("says checks are still running, advises waiting, and highlights nothing to press", async () => {
+    const seen: DetailsStepFacts[] = [];
+    await mountRail({ task: task(running), status: makeStatus({ headSha: HEAD, pr: running }), snapshot: approved(), onNextStep: (next) => { seen.push(next); } });
+    expect(byTestId(container, "pr-checks-line").textContent).toBe(`Checks are still running on commit ${SHORT}.`);
+    expect(byTestId(container, "pr-checks-pill").textContent).toBe("Checks running");
+    expect(byTestId(container, "pr-review-pill").getAttribute("data-outranked")).toBe("true");
+    expect(lines().map((n) => n.textContent)).toEqual([`Recommended: Wait for the checks. Checks are still running on commit ${SHORT}. Merge when they have passed.`]);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+    expect(highlighted()).toEqual([]);
+    expect(mergeLook()).toEqual([false, "project-chat-pill-btn", null]);
+    // The row is not "approved" yet, and is not red: nothing is wrong.
+    const status = chatClient.taskStatus(task(running));
+    expect(status).toMatchObject({ kind: "pr", label: "PR #18 · checks running" });
+    expect(chatClient.taskStatusTone(status)).toBe("attention");
+    // On a phone there is no button to press for it: the bar opens Details, at the Pull Request section.
+    expect(phoneNextStep({ row: task(running), details: seen.at(-1)! })).toMatchObject({ kind: "details", label: "Open Details", words: "PR #18 · checks running", section: "pr" });
+  });
+
+  it("says checks passed and recommends the merge as before", async () => {
+    await show(passed);
+    expect(byTestId(container, "pr-checks-line").textContent).toBe(`Checks passed on commit ${SHORT}.`);
+    expect(optional("pr-checks-pill")).toBeUndefined();
+    expect(byTestId(container, "pr-review-pill").getAttribute("data-outranked")).toBeNull();
+    expect(highlighted()).toEqual([["BUTTON", "pr-merge-btn", "Merge PR"]]);
+    // Nothing is said of checks nobody has read, or of another commit's.
+    await show(open);
+    expect(optional("pr-checks-line")).toBeUndefined();
+    await show({ ...open, checks: { state: "failed", headSha: "f".repeat(40), failed: ["semgrep"] } });
+    expect(optional("pr-checks-line")).toBeUndefined();
+    expect(optional("pr-checks-pill")).toBeUndefined();
+  });
+
+  it("asks before merging over a failed check, names it, and merges only when the person chooses to", async () => {
+    let merges = 0;
+    await show(failed, async () => { merges += 1; });
+    await press(byTestId(container, "pr-merge-btn"));
+    expect(dialog()!.textContent).toContain("A check failed");
+    expect(dialog()!.textContent).toContain(`Checks failed on commit ${SHORT}: security mistakes (semgrep).`);
+    expect(merges).toBe(0);
+    await answer("Go back");
+    expect(merges).toBe(0);
+    expect(dialog()).toBeUndefined();
+    await press(byTestId(container, "pr-merge-btn"));
+    await answer("Merge anyway");
+    expect(merges).toBe(1);
+    // The choice travels with the merge, so the Bridge does not hold it back for the same checks.
+    expect(vi.mocked(chatClient.shipChatPullRequest).mock.calls.at(-1)).toEqual(["proj", task(failed).id, true]);
+  });
+
+  it("asks before merging while checks are still running", async () => {
+    let merges = 0;
+    await show(running, async () => { merges += 1; });
+    await press(byTestId(container, "pr-merge-btn"));
+    expect(dialog()!.textContent).toContain("Checks are still running");
+    expect(dialog()!.textContent).toContain(`commit ${SHORT}`);
+    await answer("Wait for checks");
+    expect(merges).toBe(0);
+    await press(byTestId(container, "pr-merge-btn"));
+    await answer("Merge anyway");
+    expect(merges).toBe(1);
+    expect(vi.mocked(chatClient.shipChatPullRequest).mock.calls.at(-1)).toEqual(["proj", task(running).id, true]);
+  });
+
+  it("merges without a question when the checks passed", async () => {
+    let merges = 0;
+    await show(passed, async () => { merges += 1; });
+    await press(byTestId(container, "pr-merge-btn"));
+    expect(dialog()).toBeUndefined();
+    expect(merges).toBe(1);
+    expect(vi.mocked(chatClient.shipChatPullRequest).mock.calls.at(-1)).toEqual(["proj", task(passed).id]);
+  });
+
+  it.each([
+    ["base_modified", BASE_MODIFIED, "still taking in a change", "Press Merge PR again.", "Base branch was modified. Review and try the merge again."],
+    ["checks_failed", 'GraphQL: Required status check "semgrep" is failing. (mergePullRequest)', "a check that main requires failed", "Send the failed checks to the task", 'Required status check "semgrep" is failing.'],
+    ["checks_running", 'GraphQL: Required status check "semgrep" is expected. (mergePullRequest)', "has not finished", "when the checks have passed", 'Required status check "semgrep" is expected.'],
+    ["protected", "X Pull request #18 is not mergeable: the base branch policy prohibits the merge.", "a rule on main does not allow it yet", "Meridian does not go round a branch rule.", "Pull request #18 is not mergeable: the base branch policy prohibits the merge."],
+    ["not_mergeable", "GraphQL: Pull Request is not mergeable (mergePullRequest)", "did not say why", "Open the pull request", "Pull Request is not mergeable"],
+  ])("says a refused merge (%s) in Meridian's words with the next step, and keeps GitHub's beside it", async (kind, mergeError, said, next, github) => {
+    await show({ ...open, mergeError });
+    const refusal = byTestId(container, "pr-merge-refusal");
+    expect([refusal.getAttribute("role"), refusal.getAttribute("data-kind")]).toEqual(["alert", kind]);
+    expect(refusal.textContent).toContain("Pull request #18 was not merged:");
+    expect(refusal.textContent).toContain(said);
+    expect(byTestId(container, "pr-merge-refusal-next").textContent).toContain(next);
+    const words = byTestId(container, "pr-merge-refusal-github");
+    expect([words.textContent, words.getAttribute("title")]).toEqual([`GitHub said: “${github}”`, mergeError]);
+    // Never the raw text alone, and never the old bare "Merge failed".
+    expect(container.textContent).not.toMatch(/GraphQL|mergePullRequest|Merge failed ·/);
+    // Nothing is recommended over a refusal, and the merge button is not dressed as the step.
+    expect(highlighted()).toEqual([]);
+    expect(mergeLook()).toEqual([false, "project-chat-pill-btn", null]);
+  });
+
+  it("does not repeat the Bridge's answer to the press under the refusal it already shows", async () => {
+    const refused: ProjectChatPullRequest = { ...open, mergeError: BASE_MODIFIED };
+    const SAID = "Pull request #18 was not merged: GitHub was still taking in a change to the branch or to main when the merge was asked for. Nothing is wrong with the pull request. Press Merge PR again.";
+    let current = makeStatus({ headSha: HEAD, pr: open });
+    const rail = await mountRail({
+      task: task(open), status: current, snapshot: approved(),
+      onShip: async () => { current = makeStatus({ headSha: HEAD, pr: refused }); throw new Error(SAID); },
+    });
+    vi.mocked(chatClient.fetchChatStatus).mockImplementation(async () => current);
+    await press(byTestId(container, "pr-merge-btn"));
+    await rail.show({ task: task(refused) });
+    const alerts = findAll(container, (n) => n.getAttribute("role") === "alert");
+    expect(alerts.map((n) => n.getAttribute("data-testid"))).toEqual(["pr-merge-refusal"]);
+  });
+
+  it("words the task's row as Details does: what to do, or why", () => {
+    const rowOf = (mergeError: string, pr: ProjectChatPullRequest = open) => chatClient.taskStatus(task({ ...pr, mergeError }));
+    const again = rowOf(BASE_MODIFIED);
+    expect(again).toMatchObject({
+      kind: "pr", label: "PR #18 · not merged · try again",
+      detail: "Pull request #18 was not merged: GitHub was still taking in a change to the branch or to main when the merge was asked for. Nothing is wrong with the pull request. Press Merge PR again.",
+    });
+    expect(chatClient.taskStatusTone(again)).toBe("attention");
+    const rule = rowOf("X Pull request #18 is not mergeable: the base branch policy prohibits the merge.");
+    expect(rule.label).toBe("PR #18 · blocked by a branch rule");
+    expect(chatClient.taskStatusTone(rule)).toBe("failed");
+    expect(rowOf('GraphQL: Required status check "semgrep" is expected. (mergePullRequest)').label).toBe("PR #18 · required check running");
+    expect(rowOf("HTTP 502: Bad Gateway").label).toBe("PR #18 · merge refused · see Details");
+    // A check known to have failed is the row's word, whatever the refusal said.
+    const checks = rowOf(BASE_MODIFIED, failed);
+    expect(checks.label).toBe("PR #18 · checks failed");
+    expect(checks.detail).toContain(`Checks failed on commit ${SHORT}: security mistakes (semgrep).`);
+    for (const status of [again, rule, checks]) expect(status.label).not.toMatch(/merge failed|GraphQL/);
   });
 });

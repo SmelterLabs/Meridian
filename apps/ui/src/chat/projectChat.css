@@ -4894,6 +4894,31 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--err-text);
 }
 
+/* An approval beside a failed or unfinished check: still there, no longer the colour of "ready". */
+.project-chat-review-pill[data-outranked="true"] {
+  border-color: var(--panel-border);
+  background: var(--panel-subtle);
+  color: var(--text-dim);
+}
+
+a.project-chat-review-pill { text-decoration: none; }
+
+/* What GitHub's checks say of the commit the task is on. */
+.project-chat-pr-checks {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.project-chat-pr-checks[data-state="failed"] {
+  color: var(--err-text);
+  font-weight: 600;
+}
+
+.project-chat-pr-checks[data-state="passed"] { color: var(--ok-text); }
+
 .project-chat-review-pill[data-state="running"] {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--panel-border));
   background: var(--accent-soft);
