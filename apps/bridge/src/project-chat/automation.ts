@@ -719,7 +719,10 @@ export class TaskAutomation {
         this.notify(projectKey, session);
         return;
       }
-      await this.stopOnce(projectKey, session, head, `Could not merge pull request #${pr}: ${oneLine(error instanceof Error ? error.message : String(error))}`);
+      // A merge GitHub refused is already said in full, with what to do next.
+      const said = oneLine(error instanceof Error ? error.message : String(error));
+      const refused = typeof (error as { detail?: { mergeRefusal?: unknown } } | null)?.detail?.mergeRefusal === "string";
+      await this.stopOnce(projectKey, session, head, refused ? said : `Could not merge pull request #${pr}: ${said}`);
       return;
     }
     // The base moved: every other task of the project is looked at again, so one that now conflicts

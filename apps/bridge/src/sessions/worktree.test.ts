@@ -566,6 +566,10 @@ it("updates a project's folder only by a fast-forward to the merge, on the merge
     answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "MERGED", baseRefName: "main", headRefOid: checked, statusCheckRollup: rollup }), stderr: "" };
     expect((await pullRequestState(project, url, gh, { checks: true }))?.checks).toBeUndefined();
     expect(isMergeConflict("Pull request #7 is not mergeable: the merge commit cannot be cleanly created.")).toBe(true);
+    // A branch rule and a required check are worded "not mergeable" too, and are not conflicts.
+    expect(isMergeConflict("Pull request #7 is not mergeable: the base branch policy prohibits the merge.")).toBe(false);
+    expect(isMergeConflict('GraphQL: Required status check "semgrep" is expected. (mergePullRequest)')).toBe(false);
+    expect(isMergeConflict("GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)")).toBe(false);
     expect(isMergeConflict("GraphQL: Base branch was modified. Review and try the merge again.")).toBe(false);
     answer = { code: 0, stdout: "not json", stderr: "" };
     expect(await pullRequestState(project, url, gh)).toBeNull();

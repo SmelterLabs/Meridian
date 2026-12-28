@@ -119,7 +119,8 @@ export function phoneNextStep({ row, details = null }: {
     // A failed review comes with a choice (run it again, or with another reviewer): that is made in Details.
     const oneTap = ONE_TAP.has(action) && !blocked && details.button.present && row.latestReview?.status !== "failed";
     if (oneTap) return { kind: "action", ...said, label, disabled: details.button.disabled, reason: details.button.reason, section };
-    return { kind: "details", ...said, label: action === "decide" ? "Decide" : ONE_TAP.has(action) && !blocked ? "Open Details" : label, section };
+    // Waiting for checks has no button of its own: Details shows them and what they are of.
+    return { kind: "details", ...said, label: action === "decide" ? "Decide" : action === "wait_for_checks" || (ONE_TAP.has(action) && !blocked) ? "Open Details" : label, section };
   }
   return { kind: "details", ...said, label: "Open Details", section: details?.section ?? rowStepSection(row) };
 }

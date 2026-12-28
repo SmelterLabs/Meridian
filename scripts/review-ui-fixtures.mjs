@@ -131,6 +131,10 @@ const TASK_STEP_APPROVED = "task-order-tracking";
 const TASK_STEP_CONFLICT = "task-tax-by-region";
 // Approved, and a check of the pull request failed on that commit: the step is to send the failure to the task.
 const TASK_STEP_CHECKS = "task-free-shipping-bar";
+// Approved, and the checks of that commit have not finished: the step is to wait for them.
+const TASK_STEP_CHECKS_RUNNING = "task-store-pickup";
+// Approved, and GitHub refused the merge because it had not caught up with a push: the step is to press again.
+const TASK_STEP_MERGE_REFUSED = "task-reorder-button";
 const TASK_STEP_WAITING = "task-shipping-estimates";
 const TASK_STEP_REVIEWING = "task-barcode-scanner";
 // Findings were sent and the turn that carried them failed: nothing was worked on, and the step is to send again.
@@ -377,9 +381,11 @@ const STEP_RUNS = {
   [TASK_STEP_FINDINGS]: STEP_FINDINGS_RUN, [TASK_STEP_APPROVED]: STEP_APPROVED_RUN,
   [TASK_STEP_CONFLICT]: STEP_CONFLICT_RUN, [TASK_STEP_REVIEWING]: STEP_REVIEWING_RUN,
   [TASK_STEP_CHECKS]: STEP_CHECKS_RUN,
+  [TASK_STEP_CHECKS_RUNNING]: { ...STEP_APPROVED_RUN, id: "review-store-pickup-1", summary: "Store pickup is offered at checkout for stores that have the basket in stock." },
+  [TASK_STEP_MERGE_REFUSED]: { ...STEP_APPROVED_RUN, id: "review-reorder-button-1", summary: "A past order can be put back in the basket with one button." },
   [TASK_STEP_UNWORKED]: STEP_UNWORKED_RUN,
 };
-const STEP_TASKS = [TASK_STEP_UNREVIEWED, TASK_STEP_FINDINGS, TASK_STEP_APPROVED, TASK_STEP_CONFLICT, TASK_STEP_CHECKS, TASK_STEP_WAITING, TASK_STEP_REVIEWING, TASK_STEP_UNWORKED];
+const STEP_TASKS = [TASK_STEP_UNREVIEWED, TASK_STEP_FINDINGS, TASK_STEP_APPROVED, TASK_STEP_CONFLICT, TASK_STEP_CHECKS, TASK_STEP_CHECKS_RUNNING, TASK_STEP_MERGE_REFUSED, TASK_STEP_WAITING, TASK_STEP_REVIEWING, TASK_STEP_UNWORKED];
 
 const REVIEW_SUMMARY = {
   id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
@@ -500,6 +506,18 @@ const SESSIONS = [
     pr: { number: 241, url: "https://example.com/orchard/pull/241", state: "open", base: "main", mergeableHead: REVIEW_RUN.commitSha,
       checks: { state: "failed", headSha: REVIEW_RUN.commitSha, failed: ["static analysis"], fixable: ["static analysis"] } },
   }),
+  session(TASK_STEP_CHECKS_RUNNING, "Store pickup", {
+    commits: 2, lastCommitModel: MODELS[0].id, latestReview: stepSummary(STEP_RUNS[TASK_STEP_CHECKS_RUNNING]), lastTurnAt: ago(7),
+    pr: { number: 242, url: "https://example.com/orchard/pull/242", state: "open", base: "main", mergeableHead: REVIEW_RUN.commitSha,
+      checks: { state: "pending", headSha: REVIEW_RUN.commitSha, failed: [] } },
+  }),
+  session(TASK_STEP_MERGE_REFUSED, "Reorder button", {
+    commits: 2, lastCommitModel: MODELS[0].id, latestReview: stepSummary(STEP_RUNS[TASK_STEP_MERGE_REFUSED]), lastTurnAt: ago(6),
+    // What GitHub said, kept as it was said: the screen explains it and shows this under the explanation.
+    pr: { number: 243, url: "https://example.com/orchard/pull/243", state: "open", base: "main", mergeableHead: REVIEW_RUN.commitSha,
+      checks: { state: "passed", headSha: REVIEW_RUN.commitSha, failed: [] },
+      mergeError: "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)" },
+  }),
   // The task's last reply ended by asking the person something.
   // It has commits too: answering is still the next step, in the bar and on its row.
   session(TASK_STEP_WAITING, "Shipping estimates", { commits: 1, lastCommitModel: MODELS[0].id, lastTurnAt: ago(4), waitingFor: "Which carrier's rates should the estimate use?" }),
@@ -572,6 +590,8 @@ const TRANSCRIPTS = {
   ],
   [TASK_STEP_APPROVED]: [...stepTalk("ot", "Add a tracking link to the order page.", "The order page links to the carrier's tracking page. An order that has not shipped says so in place of the link."), { id: "ot-3", role: "notice", text: "Committed 2 files." }],
   [TASK_STEP_CONFLICT]: [...stepTalk("tr", "Work out tax by the shopper's region.", "Tax is looked up by region and shown on its own line in the order summary."), { id: "tr-3", role: "notice", text: "Committed 5 files." }],
+  [TASK_STEP_CHECKS_RUNNING]: [...stepTalk("sp", "Offer pickup from a store at checkout.", "Store pickup is offered for stores that have the whole basket in stock."), { id: "sp-3", role: "notice", text: "Committed 3 files." }],
+  [TASK_STEP_MERGE_REFUSED]: [...stepTalk("rb", "Let shoppers order the same things again.", "A past order can be put back in the basket with one button."), { id: "rb-3", role: "notice", text: "Committed 5 files." }],
   [TASK_STEP_CHECKS]: [...stepTalk("fs", "Show how far the basket is from free shipping.", "A bar above the basket counts down to free shipping and hides once the basket qualifies."), { id: "fs-3", role: "notice", text: "Committed 4 files." }],
   [TASK_STEP_WAITING]: stepTalk("se", "Show a shipping estimate on the product page.", "I can show an estimate from the parcel's weight and the shopper's postcode, but the shop has two carriers set up and their rates differ.\n\nWhich carrier's rates should the estimate use?"),
   [TASK_STEP_REVIEWING]: [...stepTalk("bs", "Let staff scan a barcode to find a product.", "Staff can scan with the device's camera from the stock page; an unknown code offers to create the product."), { id: "bs-3", role: "notice", text: "Committed 6 files." }],
@@ -2601,6 +2621,100 @@ export const SHOTS = [
       await page.click("[data-testid='pr-send-checks-btn']");
       await page.settle();
       if (postedTo("/project-chat/pr/checks/send", TASK_STEP_CHECKS) !== 1) throw new Error("Send failed checks to task did not send them once.");
+    },
+  },
+  {
+    // A failed check comes before the approval in the Pull Request section, and Merge PR asks before it
+    // merges over it: the check and the commit are named, and going back is the safe answer.
+    file: "54d-merge-over-failed-check.png",
+    async prepare(page) {
+      resetStepScene();
+      await openTask(page, "Free shipping bar");
+      await page.waitFor("[data-testid='pr-checks-line']");
+      const seen = await page.evaluate(`(() => {
+        const row = document.querySelector(".project-chat-pr-review-row");
+        return {
+          line: document.querySelector("[data-testid='pr-checks-line']")?.textContent ?? "",
+          first: row?.firstElementChild?.getAttribute("data-testid") ?? "",
+          pill: document.querySelector("[data-testid='pr-checks-pill']")?.textContent?.trim() ?? "",
+          outranked: document.querySelector("[data-testid='pr-review-pill']")?.getAttribute("data-outranked") ?? "",
+          merge: document.querySelector("[data-testid='pr-merge-btn']")?.className ?? "missing",
+        };
+      })()`);
+      const short = REVIEW_RUN.commitSha.slice(0, 7);
+      if (seen.line !== `Checks failed on commit ${short}: static analysis.`) throw new Error(`The checks line reads "${seen.line}".`);
+      if (seen.first !== "pr-checks-pill" || seen.pill !== "Check failed") throw new Error(`The badge row starts with "${seen.first}" reading "${seen.pill}".`);
+      if (seen.outranked !== "true") throw new Error("The approval badge still reads as ready beside a failed check.");
+      if (seen.merge !== "project-chat-pill-btn") throw new Error(`The merge button is "${seen.merge}".`);
+      await page.click("[data-testid='pr-merge-btn']");
+      await page.waitFor("[role='alertdialog']");
+      const asked = await page.evaluate(`document.querySelector("[role='alertdialog']")?.textContent ?? ""`);
+      if (!asked.includes("A check failed") || !asked.includes("static analysis") || !asked.includes(short)) throw new Error(`The question reads "${asked}".`);
+      if (postedTo("/project-chat/pr")) throw new Error("Merge PR merged over a failed check without asking.");
+    },
+  },
+  {
+    // Checks still running on the approved commit: the section says so, the advice is to wait, and
+    // nothing is highlighted to press.
+    file: "54e-checks-running.png",
+    async prepare(page) {
+      resetStepScene();
+      await openTask(page, "Store pickup");
+      await page.waitFor("[data-testid='pr-checks-line']");
+      const seen = await page.evaluate(`(() => ({
+        line: document.querySelector("[data-testid='pr-checks-line']")?.textContent ?? "",
+        advice: document.querySelector("[data-testid='next-action-recommendation']")?.textContent ?? "",
+        marked: document.querySelectorAll(".project-chat-details [data-recommended='true']").length,
+        merge: document.querySelector("[data-testid='pr-merge-btn']")?.className ?? "missing",
+        row: [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Store pickup")?.textContent ?? "",
+      }))()`);
+      const short = REVIEW_RUN.commitSha.slice(0, 7);
+      if (seen.line !== `Checks are still running on commit ${short}.`) throw new Error(`The checks line reads "${seen.line}".`);
+      if (seen.advice !== `Recommended: Wait for the checks. Checks are still running on commit ${short}. Merge when they have passed.`) throw new Error(`The recommendation reads "${seen.advice}".`);
+      if (seen.marked !== 0) throw new Error("A button is highlighted while the checks are still running.");
+      if (seen.merge !== "project-chat-pill-btn") throw new Error(`The merge button is "${seen.merge}".`);
+      if (!seen.row.includes("PR #242 · checks running")) throw new Error(`The task's row reads "${seen.row}".`);
+    },
+  },
+  {
+    // A merge GitHub refused because it had not caught up: said in Meridian's words with the next step,
+    // GitHub's own sentence under it, and the same few words in the task's row.
+    file: "54f-merge-refused.png",
+    async prepare(page) {
+      resetStepScene();
+      await openTask(page, "Reorder button");
+      await page.waitFor("[data-testid='pr-merge-refusal']");
+      const seen = await page.evaluate(`(() => ({
+        kind: document.querySelector("[data-testid='pr-merge-refusal']")?.getAttribute("data-kind") ?? "",
+        next: document.querySelector("[data-testid='pr-merge-refusal-next']")?.textContent ?? "",
+        github: document.querySelector("[data-testid='pr-merge-refusal-github']")?.textContent ?? "",
+        shown: document.querySelector(".project-chat-details")?.textContent ?? "",
+        row: [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Reorder button")?.textContent ?? "",
+      }))()`);
+      if (seen.kind !== "base_modified") throw new Error(`The refusal is read as "${seen.kind}".`);
+      if (seen.next !== "Nothing is wrong with the pull request. Press Merge PR again.") throw new Error(`The next step reads "${seen.next}".`);
+      if (seen.github !== "GitHub said: “Base branch was modified. Review and try the merge again.”") throw new Error(`GitHub's words read "${seen.github}".`);
+      if (/GraphQL|mergePullRequest|Merge failed/.test(seen.shown)) throw new Error("Details shows the raw refusal.");
+      if (!seen.row.includes("PR #243 · not merged · try again")) throw new Error(`The task's row reads "${seen.row}".`);
+    },
+  },
+  {
+    // The same refusal on a phone: Details opens at the Pull Request section with the explanation.
+    file: "54g-phone-merge-refused.png",
+    ...PHONE,
+    storage: STEP_STORAGE,
+    async prepare(page) {
+      resetStepScene();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Reorder button");
+      await expectArrival(page, "[data-testid='pr-merge-btn']", "pr");
+      const seen = await page.evaluate(`(() => ({
+        said: document.querySelector("[data-testid='pr-merge-refusal']")?.textContent ?? "",
+        wide: document.documentElement.scrollWidth > innerWidth,
+      }))()`);
+      if (!seen.said.includes("Pull request #243 was not merged") || !seen.said.includes("Press Merge PR again.")) throw new Error(`The refusal reads "${seen.said}".`);
+      if (/GraphQL|mergePullRequest/.test(seen.said)) throw new Error("The phone shows the raw refusal.");
+      if (seen.wide) throw new Error("The refusal makes the page scroll sideways.");
     },
   },
   {

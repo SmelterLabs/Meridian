@@ -16,7 +16,9 @@ export type ReviewNextAction =
   /** The pull request's checks failed: look at them on the pull request. Only the rule recommends it. */
   | "inspect_checks"
   /** Checks ran to their end and failed the commit the task is on: hand them to the task. Only the rule recommends it. */
-  | "send_failed_checks";
+  | "send_failed_checks"
+  /** The pull request's checks have not finished on the commit that would merge: nothing to press yet. Only the rule recommends it. */
+  | "wait_for_checks";
 
 export declare const REVIEW_NEXT_ACTIONS: readonly ReviewNextAction[];
 export declare const MAX_RECOMMENDATION_REASON_LENGTH: number;
@@ -48,6 +50,8 @@ export declare function failedChecksSentFor(
   headSha?: string | null | undefined,
 ): boolean;
 export declare const SEND_FAILED_CHECKS_LABEL: string;
+/** "Checks are still running on commit 1a2b3c4." */
+export declare function checksRunningReason(headSha: string): string;
 export declare const MAX_AUTOMATIC_CHECK_SENDS: number;
 /** Why the task stopped before it worked on the findings, as one sentence. */
 export declare function sendBackStoppedReason(standing: { how?: "failed" | "stopped" | undefined; cause?: string | undefined } | null | undefined): string;
@@ -134,6 +138,8 @@ export interface RecommendationState {
     fixableChecks?: readonly string[];
     /** The failed checks of this commit were already handed to the task. */
     checksSentHere?: boolean;
+    /** Set while the checks of the commit that would merge are still running: the sentence that says so. */
+    runningChecks?: string;
   } | null;
   /** The task copy has local unresolved merge conflicts (e.g. `status.task.conflictingFiles.length > 0`). */
   hasLocalConflicts?: boolean;

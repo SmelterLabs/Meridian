@@ -551,7 +551,8 @@ merges queue in is the order they were asked for.
 
 Inside `withProjectMergeLock` (a per-project FIFO promise chain; different projects run in parallel):
 
-1. Read the PR (`pullRequestState`); if GitHub already says merged, land it.
+1. Read the PR with its checks (`pullRequestState` with `checks`; asked again without them if that read
+   fails); if GitHub already says merged, land it.
 2. Push unpushed commits with normal hooks.
 3. Base branch = PR base, else `refs/remotes/origin/HEAD`, else skip sync (`resolveSyncBaseBranch`).
 4. `syncBranchWithBase`: on the task branch and clean only; `fetch origin refs/heads/<base>` (the full
@@ -560,11 +561,24 @@ Inside `withProjectMergeLock` (a per-project FIFO promise chain; different proje
    `git merge --no-edit FETCH_HEAD` unless the copy holds other repositories;
    a conflict is aborted and reported, other failures are reported as errors and the merge proceeds
    unsynced. A clean sync commit is pushed with `--no-verify`.
-5. `gh pr merge <url> --squash` (no `--delete-branch`). After a clean sync a refusal that looks like a
-   conflict is retried once after `mergeRetryDelayMs` (1.5 s) and marked conflicted only if GitHub then
-   says `CONFLICTING`.
-6. Refusals set `pr.conflicted` / `pr.mergeError` on the row immediately (`markPullRequest`) and answer
-   409; a later push to the open PR clears them.
+5. When this press pushed (a sync commit, or commits GitHub did not have), ask GitHub for the PR until
+   its head is the pushed commit, at most `MERGE_HEAD_READS` times `mergeRetryDelayMs` apart; if it never
+   is, answer 409 (`mergeHeld: "unseen"`) and merge nothing.
+6. A merge a person pressed (no `beforeMerge`, no `overChecks`) is held for the checks of the commit
+   that would merge (`mergeChecksHold`): failed, running, or starting again after the push in a
+   repository that had checks. A hold answers 409 with `mergeHeld` (`failed`, `pending`, `restarted`),
+   records the checks just read on the row and sets no `mergeError`. `POST /project-chat/pr` takes
+   `overChecks: true` when the person was asked and chose to merge; automation passes `beforeMerge` and
+   gates its own merges.
+7. `gh pr merge <url> --squash` (no `--delete-branch`), with `--match-head-commit <sha>` after a push
+   of step 5. "Base branch was modified", and after a push a head GitHub does not show yet, are asked
+   for again after `mergeRetryDelayMs` (1.5 s), at most `MERGE_ATTEMPTS` (3) times in all. After a clean
+   sync a refusal that looks like a conflict is retried once and marked conflicted only if GitHub then
+   says `CONFLICTING`. Any other refusal is final at once.
+8. Refusals set `pr.conflicted` / `pr.mergeError` on the row immediately (`markPullRequest`) and answer
+   409 with the explanation of `explainMergeRefusal` (shared/merge-refusal.js) and `mergeRefusal`, its
+   kind; `pr.mergeError` keeps what GitHub said. A later push to the open PR clears them, and a refusal
+   for a required check goes when a status read finds the checks passed.
 
 Merge PR on an already-open PR runs these steps directly, without a chat turn and without a
 transcript message from the person.

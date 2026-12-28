@@ -75,7 +75,7 @@ export interface TaskRecommendationInput extends Omit<SharedRecommendationInput,
 export function recommendationSection(action: ReviewNextAction, offBranch = false): "pr" | "review" {
   // The Return to task branch button is in the Pull Request section.
   if (offBranch && action === "check_work") return "pr";
-  return action === "ship_merge" || action === "resolve_conflicts" || action === "inspect_checks" || action === "send_failed_checks" ? "pr" : "review";
+  return action === "ship_merge" || action === "resolve_conflicts" || action === "inspect_checks" || action === "send_failed_checks" || action === "wait_for_checks" ? "pr" : "review";
 }
 
 /** The link that shows a pull request's failed checks, where they ran. */
@@ -85,6 +85,9 @@ export const VIEW_CHECKS_LABEL = "View failed checks";
 export function pullRequestChecksUrl(url: string): string {
   return `${url.replace(/\/+$/, "")}/checks`;
 }
+
+/** What is advised while a pull request's checks have not finished. It names no button: there is nothing to press. */
+export const WAIT_FOR_CHECKS_LABEL = "Wait for the checks";
 
 /** The send button of findings that were sent before, when the task stopped before it worked on them. */
 export const SEND_AGAIN_LABEL = "Send findings again";
@@ -126,6 +129,8 @@ export function recommendedButtonLabel(
       return VIEW_CHECKS_LABEL;
     case "send_failed_checks":
       return SEND_FAILED_CHECKS_LABEL;
+    case "wait_for_checks":
+      return WAIT_FOR_CHECKS_LABEL;
   }
 }
 

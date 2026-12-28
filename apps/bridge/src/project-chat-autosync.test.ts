@@ -444,7 +444,9 @@ describe("ProjectChat auto-sync with origin/main on Ship & Merge", () => {
 
       await expect(chat.openPr(target2, { merge: true })).rejects.toMatchObject({
         status: 409,
-        message: expect.stringContaining("Could not merge pull request #13"),
+        // Said in Meridian's words with the next step, never as a conflict.
+        detail: { mergeRefusal: "not_mergeable" },
+        message: "Pull request #13 was not merged: GitHub says it cannot be merged right now and did not say why. Open the pull request to see what it is waiting for, then press Merge PR again.",
       });
       expect(mergeAttempts).toBe(2);
       const row2 = (await chat.listSessions("proj")).find((s) => s.id === task2.id);
