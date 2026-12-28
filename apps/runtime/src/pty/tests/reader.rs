@@ -810,6 +810,8 @@ fn replay_snapshot_is_one_generation_consistent_view() {
 struct QuerySink {
     attached: bool,
     emitted: Mutex<Vec<u8>>,
+    /// The byte cursor each frame was emitted with.
+    ends: Mutex<Vec<u64>>,
 }
 
 impl EventSink for QuerySink {
@@ -818,6 +820,11 @@ impl EventSink for QuerySink {
             .decode(b64)
             .expect("emitted data is base64");
         self.emitted.lock().unwrap().extend_from_slice(&bytes);
+    }
+
+    fn emit_data_at(&self, id: &str, b64: &str, end: u64) {
+        self.ends.lock().unwrap().push(end);
+        self.emit_data(id, b64);
     }
 
     fn emit_exit(&self, _id: &str) {}
@@ -840,30 +847,90 @@ impl std::io::Write for MemWrite {
     }
 }
 
+/// A child input that refuses every write.
+struct BrokenWrite;
+
+impl std::io::Write for BrokenWrite {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// How a driven session was started.
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    /// The starting viewer said its cursor is at home.
+    FreshScreen,
+    /// The same, and the child's input refuses the reply.
+    FreshScreenBrokenInput,
+    /// The starting viewer said its cursor is at this (row, column).
+    CursorAt(u16, u16),
+    /// The start said nothing about the viewer's cursor.
+    Unstated,
+}
+
+/// What one reader run stored, sent to viewers and wrote back to the child.
+struct Driven {
+    stored: Vec<u8>,
+    emitted: Vec<u8>,
+    replied: Vec<u8>,
+    /// The session's output byte count, which viewers acknowledge against.
+    counted: u64,
+    /// The byte cursor of each emitted frame.
+    ends: Vec<u64>,
+}
+
 /// Drive the reader with `chunks` as the child's output.
 /// Returns the stored buffer, the bytes emitted to viewers, and the bytes
 /// written back to the child's input.
 fn drive_child_output(chunks: &[&[u8]], attached: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let driven = drive_child(chunks, attached, Start::Unstated);
+    (driven.stored, driven.emitted, driven.replied)
+}
+
+fn drive_child(chunks: &[&[u8]], attached: bool, start: Start) -> Driven {
+    // An attached viewer has already credited the cursor, so the test does not sit in the ack wait.
+    drive_child_acked(chunks, attached, start, if attached { u64::MAX } else { 0 })
+}
+
+/// `acked`: the viewer's ack cursor, which never moves during the run.
+fn drive_child_acked(chunks: &[&[u8]], attached: bool, start: Start, acked: u64) -> Driven {
     let mut reader = ChunkReader {
         chunks: chunks.iter().copied().map(<[u8]>::to_vec).collect(),
     };
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let input = Arc::new(Mutex::new(Vec::new()));
-    let writer: Mutex<Box<dyn std::io::Write + Send>> =
-        Mutex::new(Box::new(MemWrite(Arc::clone(&input))));
+    let writer: Mutex<Box<dyn std::io::Write + Send>> = if start == Start::FreshScreenBrokenInput {
+        Mutex::new(Box::new(BrokenWrite))
+    } else {
+        Mutex::new(Box::new(MemWrite(Arc::clone(&input))))
+    };
+    let output_bytes = Arc::new(AtomicU64::new(0));
     let sink = QuerySink {
         attached,
         emitted: Mutex::new(Vec::new()),
+        ends: Mutex::new(Vec::new()),
     };
     let (_ack_tx, ack_rx) = sync_channel(1);
     // An attached viewer has already credited the cursor, so the test does not sit in the ack wait.
-    let highest = Arc::new(AtomicU64::new(if attached { u64::MAX } else { 0 }));
+    let highest = Arc::new(AtomicU64::new(acked));
+    // As the spawn path wires it.
+    let viewer_cursor = match start {
+        Start::Unstated => None,
+        Start::CursorAt(row, col) => Some((row, col)),
+        Start::FreshScreen | Start::FreshScreenBrokenInput => Some((1, 1)),
+    };
+    let mut output = crate::pty::queries::OpeningCursorQuery::new(&mut reader, &writer, viewer_cursor);
     read_pty_output(
-        &mut reader,
+        &mut output,
         &ReaderContext {
             id: "headless",
             buffer: &buffer,
-            output_bytes: &Arc::new(AtomicU64::new(0)),
+            output_bytes: &output_bytes,
             highest_acked: &highest,
             last_output_ms: &Arc::new(AtomicU64::new(0)),
             sink: &sink,
@@ -881,7 +948,8 @@ fn drive_child_output(chunks: &[&[u8]], attached: bool) -> (Vec<u8>, Vec<u8>, Ve
     let stored = buffer.lock().unwrap().clone();
     let emitted = sink.emitted.lock().unwrap().clone();
     let replied = input.lock().unwrap().clone();
-    (stored, emitted, replied)
+    let ends = sink.ends.lock().unwrap().clone();
+    Driven { stored, emitted, replied, counted: output_bytes.load(Ordering::Relaxed), ends }
 }
 
 #[test]
@@ -903,6 +971,211 @@ fn attached_viewer_gets_no_runtime_reply() {
         replied.is_empty(),
         "an attached viewer answers; the runtime must not, got {replied:?}"
     );
+}
+
+#[test]
+fn opening_cursor_query_is_answered_at_once_and_dropped_with_or_without_a_viewer() {
+    for attached in [true, false] {
+        let driven = drive_child(&[b"\x1b[6nready"], attached, Start::FreshScreen);
+        assert_eq!(driven.replied, b"\x1b[1;1R", "attached={attached}: one home report");
+        assert_eq!(driven.stored, b"ready", "attached={attached}: a reload must not replay the query");
+        assert_eq!(driven.emitted, b"ready", "attached={attached}: a live viewer must not answer it again");
+    }
+}
+
+#[test]
+fn opening_query_is_answered_with_the_position_the_viewer_gave() {
+    // A viewer with a line of text already on screen: the console must be told
+    // row 2, or the program's first output is drawn over that line.
+    let driven = drive_child(&[b"\x1b[6nready"], true, Start::CursorAt(2, 1));
+    assert_eq!(driven.replied, b"\x1b[2;1R");
+    assert_eq!(driven.stored, b"ready");
+    let driven = drive_child(&[b"\x1b[6nready"], true, Start::CursorAt(24, 80));
+    assert_eq!(driven.replied, b"\x1b[24;80R");
+}
+
+#[test]
+fn a_reported_cursor_outside_the_grid_is_not_used() {
+    use crate::pty::queries::viewer_cursor;
+    assert_eq!(viewer_cursor(Some(2), Some(1), 24, 80), Some((2, 1)));
+    assert_eq!(viewer_cursor(Some(24), Some(80), 24, 80), Some((24, 80)));
+    for (row, col) in [(None, None), (Some(1), None), (None, Some(1)), (Some(0), Some(1)), (Some(1), Some(0)), (Some(25), Some(1)), (Some(1), Some(81))] {
+        assert_eq!(viewer_cursor(row, col, 24, 80), None, "{row:?} {col:?}");
+    }
+}
+
+#[test]
+fn dropped_opening_query_is_not_counted_as_output() {
+    // The byte count is what viewers acknowledge against: the four dropped
+    // bytes were never sent, so no cursor may include them.
+    let driven = drive_child(&[b"\x1b[6nready", b"more"], true, Start::FreshScreen);
+    assert_eq!(driven.counted, 9);
+    assert_eq!(driven.ends, vec![5, 9]);
+    assert_eq!(driven.stored, b"readymore");
+}
+
+#[test]
+fn dropped_opening_query_stays_uncounted_while_a_viewer_never_acknowledges() {
+    // A viewer that is subscribed and acknowledges nothing: the reader waits at
+    // the window, then stops waiting for it. Through all of that the byte
+    // count and every frame's cursor are the bytes that were sent, and the
+    // four answered bytes are in none of them.
+    let chunk = vec![b'x'; MIN_READ_BYTES];
+    let mut first = b"\x1b[6n".to_vec();
+    first.extend_from_slice(&chunk);
+    let mut chunks: Vec<&[u8]> = vec![&first];
+    let reads = (ACK_WINDOW_BYTES as usize / MIN_READ_BYTES) + ACK_STALL_WAITS as usize + 4;
+    for _ in 0..reads {
+        chunks.push(&chunk);
+    }
+    let driven = drive_child_acked(&chunks, true, Start::FreshScreen, 0);
+    let sent = (reads + 1) * MIN_READ_BYTES;
+    assert_eq!(driven.replied, b"\x1b[1;1R");
+    assert_eq!(driven.counted as usize, sent);
+    assert_eq!(driven.emitted.len(), sent);
+    assert_eq!(driven.ends.last().copied(), Some(sent as u64));
+    assert_eq!(driven.ends.first().copied(), Some(MIN_READ_BYTES as u64));
+    assert!(driven.emitted.iter().all(|byte| *byte == b'x'));
+}
+
+#[test]
+fn opening_query_alone_in_its_read_emits_no_frame() {
+    // ConPTY writes the query by itself, then waits for the report.
+    let driven = drive_child(&[b"\x1b[6n", b"\x1b[?9001h\x1b[?1004h", b"prompt>"], true, Start::FreshScreen);
+    assert_eq!(driven.replied, b"\x1b[1;1R");
+    assert_eq!(driven.emitted, b"\x1b[?9001h\x1b[?1004hprompt>");
+    assert_eq!(driven.ends, vec![16, 23], "no empty frame for the dropped read");
+    assert_eq!(driven.counted, 23);
+}
+
+#[test]
+fn queries_after_the_opening_one_still_go_to_the_attached_viewer_unanswered_here() {
+    // Later cursor requests, device attributes, keyboard protocol and version
+    // queries are the viewer's to answer, and must reach it byte for byte.
+    let later: &[u8] = b"text\x1b[6n\x1b[c\x1b[>c\x1b[?u\x1b[>q\x1b]11;?\x07\x1b[?2026$p";
+    let driven = drive_child(&[b"\x1b[6n", later, b"\x1b[6n"], true, Start::FreshScreen);
+    assert_eq!(driven.replied, b"\x1b[1;1R", "only the opening query is answered by the runtime");
+    let mut expected = later.to_vec();
+    expected.extend_from_slice(b"\x1b[6n");
+    assert_eq!(driven.emitted, expected);
+    assert_eq!(driven.stored, expected);
+}
+
+#[test]
+fn device_attributes_in_the_opening_read_stay_for_the_attached_viewer() {
+    let driven = drive_child(&[b"\x1b[6n\x1b[c"], true, Start::FreshScreen);
+    assert_eq!(driven.stored, b"\x1b[c");
+    assert_eq!(driven.emitted, b"\x1b[c");
+    assert_eq!(driven.replied, b"\x1b[1;1R", "the viewer answers device attributes; the runtime must not");
+}
+
+#[test]
+fn headless_session_answers_the_opening_query_once_and_later_ones_as_before() {
+    let driven = drive_child(&[b"\x1b[6n\x1b[c", b"x\x1b[6n"], false, Start::FreshScreen);
+    assert_eq!(driven.replied, b"\x1b[1;1R\x1b[?1;2c\x1b[1;1R");
+    assert_eq!(driven.stored, b"\x1b[cx\x1b[6n");
+}
+
+#[test]
+fn a_cursor_query_that_is_not_the_first_bytes_is_left_alone() {
+    for chunks in [&[b"x\x1b[6n".as_slice()][..], &[b"banner".as_slice(), b"\x1b[6n".as_slice()][..]] {
+        let driven = drive_child(chunks, true, Start::FreshScreen);
+        assert_eq!(driven.stored, chunks.concat());
+        assert_eq!(driven.emitted, chunks.concat());
+        assert!(driven.replied.is_empty(), "got {:?}", driven.replied);
+    }
+}
+
+#[test]
+fn unanswerable_opening_query_stays_in_the_stream_for_the_viewer() {
+    // No fast path: the bytes must reach the viewer, which answers as before.
+    let driven = drive_child(&[b"\x1b[6nready", b"more"], true, Start::FreshScreenBrokenInput);
+    assert_eq!(driven.stored, b"\x1b[6nreadymore");
+    assert_eq!(driven.emitted, b"\x1b[6nreadymore");
+    assert_eq!(driven.counted, 13);
+    assert!(driven.replied.is_empty());
+}
+
+#[test]
+fn opening_query_split_across_reads_takes_the_older_path() {
+    let driven = drive_child(&[b"\x1b[6", b"nready"], true, Start::FreshScreen);
+    assert_eq!(driven.stored, b"\x1b[6nready", "the viewer answers a split query, as before");
+    assert!(driven.replied.is_empty());
+}
+
+#[test]
+fn output_that_ends_with_the_opening_query_ends_the_stream_cleanly() {
+    let driven = drive_child(&[b"\x1b[6n"], true, Start::FreshScreen);
+    assert_eq!(driven.replied, b"\x1b[1;1R");
+    assert!(driven.stored.is_empty());
+    assert!(driven.ends.is_empty());
+}
+
+#[test]
+fn large_first_read_keeps_every_byte_after_the_query() {
+    let mut first = b"\x1b[6n".to_vec();
+    first.extend(std::iter::repeat_n(b'x', 3 * READ_CHUNK_BYTES));
+    let driven = drive_child(&[&first], true, Start::FreshScreen);
+    assert_eq!(driven.counted as usize, 3 * READ_CHUNK_BYTES);
+    assert!(driven.stored.iter().all(|byte| *byte == b'x'));
+    assert_eq!(driven.emitted.len(), 3 * READ_CHUNK_BYTES);
+}
+
+/// A program in a real pseudoconsole starts with a viewer attached that never
+/// answers anything. Before the runtime answered the opening query itself this
+/// produced no output at all.
+#[cfg(windows)]
+#[test]
+fn real_console_program_starts_while_the_attached_viewer_stays_silent() {
+    let pair = native_pty_system()
+        .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+        .expect("openpty");
+    let mut reader = pair.master.try_clone_reader().expect("reader");
+    let writer: Mutex<Box<dyn std::io::Write + Send>> = Mutex::new(pair.master.take_writer().expect("writer"));
+    let mut cmd = CommandBuilder::new("cmd.exe");
+    cmd.args(["/d", "/c", "echo MERIDIAN_STARTED"]);
+    let mut child = pair.slave.spawn_command(cmd).expect("spawn");
+    drop(pair.slave);
+
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let buffer_r = Arc::clone(&buffer);
+    let gate = Arc::new(Mutex::new(StreamGate { sealed: false, truncated: false }));
+    let gate_r = Arc::clone(&gate);
+    // The reader thread is left blocked in its last read: ConPTY does not end
+    // the stream when the child exits. Sealing the gate stops it publishing.
+    std::thread::spawn(move || {
+        let sink = QuerySink { attached: true, emitted: Mutex::new(Vec::new()), ends: Mutex::new(Vec::new()) };
+        let (_ack_tx, ack_rx) = sync_channel(1);
+        let mut output = crate::pty::queries::OpeningCursorQuery::new(&mut *reader, &writer, Some((1, 1)));
+        read_pty_output(
+            &mut output,
+            &ReaderContext {
+                id: "real",
+                buffer: &buffer_r,
+                output_bytes: &Arc::new(AtomicU64::new(0)),
+                highest_acked: &Arc::new(AtomicU64::new(u64::MAX)),
+                last_output_ms: &Arc::new(AtomicU64::new(0)),
+                sink: &sink,
+                ack_rx: &ack_rx,
+                ack_wait_max: Duration::from_millis(5),
+                gate: &gate_r,
+                drain_requested: &AtomicBool::new(false),
+                generation_id: 1,
+                writer: Some(&writer),
+            },
+        );
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let has = |needle: &[u8]| buffer.lock().unwrap().windows(needle.len()).any(|w| w == needle);
+    while !has(b"MERIDIAN_STARTED") && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    gate.lock().unwrap().sealed = true;
+    let _ = child.kill();
+    let stored = buffer.lock().unwrap().clone();
+    assert!(has(b"MERIDIAN_STARTED"), "the program never ran: {:?}", String::from_utf8_lossy(&stored));
+    assert!(!has(b"\x1b[6n"), "the opening query must not reach the stream: {:?}", String::from_utf8_lossy(&stored));
 }
 
 #[test]

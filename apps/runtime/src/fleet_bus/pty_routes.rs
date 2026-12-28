@@ -37,6 +37,13 @@ pub(super) struct PtyStartRequest {
     /// Extra child environment (CLAUDE_CONFIG_DIR / CODEX_HOME select an account). Absent = none.
     #[serde(default)]
     env: std::collections::HashMap<String, String>,
+    /// Where the starting viewer's cursor is, 1-based. With both, the runtime
+    /// answers the console's opening cursor query for that viewer. Absent: the
+    /// viewer answers, as for every caller before these fields.
+    #[serde(default)]
+    cursor_row: Option<u16>,
+    #[serde(default)]
+    cursor_col: Option<u16>,
     /// Viewer that owns the terminal from spawn. Absent = unowned until claimed.
     #[serde(default)]
     viewer: Option<String>,
@@ -128,6 +135,7 @@ pub(super) fn start(body: &str, sup: &PtySupervisor) -> (u16, String, Effect) {
         fast: req.fast,
         pass_api_keys: req.pass_api_keys,
         env: req.env,
+        viewer_cursor: crate::pty::viewer_cursor(req.cursor_row, req.cursor_col, req.rows, req.cols),
     }) {
         Ok(id) => {
             // The spawner owns its terminal from birth, so the first paint

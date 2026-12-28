@@ -29,6 +29,7 @@ pub use types::{
     ReplaySnapshot, SafeWinningLaunch, SessionInfo, TileInfo, WriteLease,
     VIEWER_PROTOCOL_VERSION,
 };
+pub(crate) use queries::viewer_cursor;
 pub(crate) use types::{now_ms, TRUNCATED_STREAM};
 
 #[cfg(test)]

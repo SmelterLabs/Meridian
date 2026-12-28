@@ -27,6 +27,7 @@ fn shell_request(id: &str) -> SpawnSessionRequest {
         fast: false,
         pass_api_keys: false,
         env: [("PROMPT".into(), "MERIDIAN_READY$G".into())].into(),
+        viewer_cursor: None,
     }
 }
 
