@@ -1,6 +1,7 @@
-import { execFile } from "node:child_process";
-import { appendFile, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { appendFile, lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaultServedRepo } from "./post-merge-deploy.js";
 import { programPath } from "./program-path.js";
@@ -135,6 +136,93 @@ function sameDirectory(first: VerifiedDirectory, second: VerifiedDirectory): boo
     first.device === second.device && first.inode === second.inode;
 }
 
+/**
+ * The folders "Delete repo from disk" is deleting now. The files go after the registry lock is
+ * released, so the lock no longer keeps a folder inside one of them from being registered while
+ * they do; this does. An entry is added under the lock, after the overlap check.
+ */
+const foldersBeingDeleted = new Set<VerifiedDirectory>();
+
+const REMOVER_SCRIPT = [
+  "const { rm } = require('node:fs').promises;",
+  "require('node:readline').createInterface({ input: process.stdin }).on('line', async (line) => {",
+  "  const { id, path } = JSON.parse(line); let failure;",
+  "  try { await rm(path, { recursive: true }); } catch (e) { failure = { code: e.code, message: e.message }; }",
+  "  process.stdout.write(JSON.stringify({ id, failure }) + '\\n');",
+  "});",
+].join("\n");
+
+type RemovalFailure = { code?: unknown; message?: unknown };
+interface Remover {
+  readonly child: ChildProcess;
+  readonly pending: Map<number, (failure: RemovalFailure | undefined) => void>;
+}
+
+let remover: Remover | undefined;
+let removerUsers = 0;
+let removals = 0;
+
+/** Starts the child process that deletes the folders it is sent and answers for each. It ends when its input does. */
+function startRemover(): Remover {
+  const child = spawn(process.execPath, ["-e", REMOVER_SCRIPT], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  const started: Remover = { child, pending: new Map() };
+  const stopped = (message: string) => {
+    if (remover === started) remover = undefined;
+    for (const settle of started.pending.values()) settle({ message });
+    started.pending.clear();
+  };
+  createInterface({ input: child.stdout! }).on("line", (line) => {
+    let answer: { id?: unknown; failure?: RemovalFailure };
+    try { answer = JSON.parse(line) as typeof answer; } catch { return; }
+    const settle = started.pending.get(answer.id as number);
+    started.pending.delete(answer.id as number);
+    settle?.(answer.failure);
+  });
+  child.stdin!.on("error", () => { /* Reported by the exit that follows. */ });
+  child.once("error", (error) => stopped("the process that deletes files could not be started: " + error.message));
+  child.once("exit", () => stopped("the process that deletes files stopped before it had finished"));
+  return started;
+}
+
+/** One child process serves every folder deleted inside `run`, and is ended when the last such run is over. */
+async function withRemover<T>(run: () => Promise<T>): Promise<T> {
+  removerUsers += 1;
+  try {
+    return await run();
+  } finally {
+    removerUsers -= 1;
+    if (removerUsers === 0) {
+      remover?.child.stdin!.end();
+      remover = undefined;
+    }
+  }
+}
+
+/**
+ * Deletes a folder and everything in it, in a child process. Node's recursive delete queues every
+ * file of the tree at once on the few threads that all of a process's file work shares, so deleting
+ * a large repository inside the Bridge made every other file operation (a pin, a chat save) wait
+ * until the deletion had finished. The child runs the same delete at the same speed; a failure
+ * comes back with its code and message, so the retry and the wording are as before.
+ */
+function removeTree(path: string): Promise<void> {
+  return withRemover(() => new Promise<void>((resolveRemoval, rejectRemoval) => {
+    const current = remover ??= startRemover();
+    const id = removals++;
+    current.pending.set(id, (failure) => {
+      if (!failure) return resolveRemoval();
+      rejectRemoval(Object.assign(
+        new Error(typeof failure.message === "string" ? failure.message : "could not delete " + path),
+        typeof failure.code === "string" ? { code: failure.code } : {},
+      ));
+    });
+    current.child.stdin!.write(JSON.stringify({ id, path }) + "\n");
+  }));
+}
+
+/** The file work a deletion hands off; tests replace it. */
+export const projectFiles = { removeTree };
+
 async function removeVerifiedDirectory(target: VerifiedDirectory): Promise<void> {
   const retryDelays = [50, 100, 150] as const;
   for (let attempt = 0; ; attempt++) {
@@ -143,7 +231,7 @@ async function removeVerifiedDirectory(target: VerifiedDirectory): Promise<void>
       if (!sameDirectory(target, await verifiedDirectory(target.path))) {
         throw new Error("directory identity changed: " + target.path);
       }
-      await rm(target.canonical, { recursive: true });
+      await projectFiles.removeTree(target.canonical);
       return;
     } catch (error) {
       const retryDelay = retryDelays[attempt];
@@ -187,9 +275,21 @@ async function planDelete(entry: ProjectEntry, others: ProjectEntry[], git: Proj
  * `servedRepo` is the checkout the running Bridge was started from. It can be unregistered like any
  * project, but its files are never deleted: that would delete the running app.
  */
-export function deleteProject(
+export async function deleteProject(
   writer: RegistryWriter, folder: string, deleteFiles: boolean, git: ProjectCommand, now: () => number,
   servedRepo: string | null = defaultServedRepo(),
+): Promise<void> {
+  const targets: VerifiedDirectory[] = [];
+  try {
+    await removeProject(writer, folder, deleteFiles, git, now, servedRepo, targets);
+  } finally {
+    for (const target of targets) foldersBeingDeleted.delete(target);
+  }
+}
+
+function removeProject(
+  writer: RegistryWriter, folder: string, deleteFiles: boolean, git: ProjectCommand, now: () => number,
+  servedRepo: string | null, targets: VerifiedDirectory[],
 ) {
   return writer.rmw(async (list) => {
     const entry = findProject(list, folder);
@@ -214,21 +314,26 @@ export function deleteProject(
     } catch (error) {
       throw new Error("cannot delete files for project folder '" + entry.folder + "': " + errorMessage(error) + "; nothing was deleted");
     }
+    targets.push(...plan.worktrees, plan.root);
+    for (const target of targets) foldersBeingDeleted.add(target);
     return {
       list: remaining,
       result: undefined,
-      afterCommit: async () => {
+      // One child process for the whole deletion: starting one per task copy doubled the time for sixty.
+      afterCommit: () => withRemover(async () => {
         const failures: string[] = [];
         for (const worktree of plan.worktrees) {
-          try { await removeVerifiedDirectory(worktree); }
-          catch (error) { failures.push(worktree.path + ": " + errorMessage(error)); }
+          try {
+            // The clean-up of finished task copies can remove one between the checks and here.
+            if (await metadata(worktree.path)) await removeVerifiedDirectory(worktree);
+          } catch (error) { failures.push(worktree.path + ": " + errorMessage(error)); }
         }
         if (failures.length) {
           throw new Error("registry entry removed; retained primary folder " + plan.root.path + ": " + failures.join("; "));
         }
         try { await removeVerifiedDirectory(plan.root); }
         catch (error) { throw new Error("registry entry removed; primary folder could not be deleted: " + errorMessage(error)); }
-      },
+      }),
     };
   }, { operation: "delete" });
 }
@@ -312,6 +417,11 @@ function scaffoldIdentity(list: ProjectEntry[], name: string, folder: string) {
   const folderKey = normalizeFolder(folder);
   const existing = list.find((row) => normalizeFolder(row.folder) === folderKey);
   const slug = name.match(/[a-zA-Z0-9]+/g)?.join("-").toLowerCase() ?? "";
+  for (const target of foldersBeingDeleted) {
+    if (containsFolder(target.canonical, folder) || containsFolder(target.path, folder)) {
+      throw new Error("cannot add " + folder + " while " + target.path + " is being deleted from disk");
+    }
+  }
   const key = existing?.key ?? (/^\d/.test(slug) ? "project-" + slug : slug);
   if (!isValidProjectKey(key)) throw new Error("project name must derive to a valid project key: " + name);
   const conflict = list.find((row) => row !== existing && row.key === key);

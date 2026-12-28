@@ -27,7 +27,7 @@ To set what **Preview** runs for a project, open **Settings → Projects**, ente
 
 **To tidy the list without deleting files**, choose **Remove from Meridian** in **Settings → Projects** or **Remove from Meridian…** in the Tasks project menu. In Settings, check the path and confirm **Remove project**. Meridian closes the project’s terminals first. If a terminal cannot close, the project stays listed. Both removal options keep your files on disk.
 
-**Delete repo from disk…** permanently deletes the entire repository folder and all its linked Git worktrees, including those outside the main folder. Preserve your work first. Check the full path in the warning before choosing **Delete permanently**. If an operation fails, check which folders and list entries remain before retrying.
+**Delete repo from disk…** permanently deletes the entire repository folder and all its linked Git worktrees, including those outside the main folder. Preserve your work first. Check the full path in the warning before choosing **Delete permanently**. If an operation fails, check which folders and list entries remain before retrying. If Meridian is stopped or restarted while it is deleting, the project is already off the list and some of its files may still be on disk: check the folder, and delete what is left of it yourself.
 
 ### Choose where new projects go
 
