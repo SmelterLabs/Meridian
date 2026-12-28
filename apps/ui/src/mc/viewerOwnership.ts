@@ -168,6 +168,15 @@ export function isLegacyServerError(error: unknown): boolean {
   );
 }
 
+/** True only for the daemon's typed 404: no terminal has this id (yet, or any more). */
+export function isNoSuchSessionError(error: unknown): boolean {
+  return (
+    error instanceof HttpTransportError &&
+    error.status === 404 &&
+    error.body?.code === NO_SUCH_SESSION_CODE
+  );
+}
+
 /** Parse a claim/owner/broadcast payload; null when it is not an owner snapshot. */
 export function ownerStateFromPayload(payload: unknown): OwnerState | null {
   if (!payload || typeof payload !== "object") return null;
