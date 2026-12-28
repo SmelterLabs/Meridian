@@ -294,8 +294,12 @@ export interface ProjectChatSessionSummary {
   provider: string;
   /** `"project-chat"` for `id === "main"` or any tab created with `projectChat: true`; `"task"` for worktree tasks. */
   kind?: ProjectChatSessionKind;
-  /** Live only: a test command in this task’s copy is waiting for capacity. */
+  /** Live only: a test command in this task’s copy holds a test slot. Never set together with `waitingForTests`. */
+  runningTests?: boolean;
+  /** Live only: a test command in this task’s copy is waiting for capacity, and none of its commands holds a slot. */
   waitingForTests?: boolean;
+  /** Live only, with `waitingForTests`: how many slots are held, by any folder, out of the limit. */
+  testSlots?: { inUse: number; limit: number };
   branch: string | null;
   folder: string | null;
   running: boolean;

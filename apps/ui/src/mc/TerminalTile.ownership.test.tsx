@@ -442,8 +442,12 @@ describe("TerminalTile viewer ownership", () => {
   let root: Root | null = null;
 
   const term = () => terminalHarness.instances[terminalHarness.instances.length - 1] as any;
+  /** What was asked of the transport. A write's order numbers (ptyWriteQueue.ts) are left out: these tests are about what is sent and when. */
   const calls = (name: string) =>
-    transportHarness.calls.filter((c) => c.name === name).map((c) => c.args);
+    transportHarness.calls.filter((c) => c.name === name).map(({ args }) => {
+      const { orderStream: _stream, orderSeq: _seq, orderBase: _base, ...rest } = args as Record<string, unknown>;
+      return rest;
+    });
 
   const settle = async (ms = 120) => {
     await act(async () => {

@@ -138,7 +138,7 @@ export function createReviewFeature(
         // A reader that draws the Review section asks for the short form; anything else gets it whole.
         const lazyTranscript = url.searchParams.get("transcript") === "lazy";
         if (path === "/project-chat/review") {
-          const snapshot = await runner.snapshot(key, session);
+          const snapshot = await runner.snapshot(key, session, { poll: chat.pollGit });
           sendJson(res, 200, { ...(lazyTranscript ? lazyTranscriptSnapshot(snapshot) : snapshot) });
           return true;
         }
