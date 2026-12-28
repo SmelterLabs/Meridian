@@ -360,6 +360,8 @@ export async function requestBridge(
       if (response.status === 401) announceSessionExpired();
     }
   }
+  // "Not changed" is an answer, not a failure, to a request that named the copy it holds.
+  if (response.status === 304 && Object.keys(headers).some((name) => name.toLowerCase() === "if-none-match")) return response;
   if (!response.ok) throw await errorFromResponse(response);
   return response;
 }

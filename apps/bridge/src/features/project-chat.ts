@@ -1,7 +1,7 @@
 import { isAbsolute, join, relative, sep } from "node:path";
 import { capacityStatus, setCapacity } from "../../../../shared/test-capacity.mjs";
 import type { AccountPolicyDocument } from "../account-types.js";
-import { readBodyBuffer, sendJson } from "../http-util.js";
+import { readBodyBuffer, sendJson, sendRevalidatedJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
 import { readProjectSettings } from "../project-settings.js";
 import { MAIN_SESSION, ProjectChat, ProjectChatError, parseChatAttachments, type ProjectChatDeps } from "../project-chat.js";
@@ -67,6 +67,7 @@ export function createProjectChatFeature(
       return true;
     }
 
+    let postProjectKey: string | undefined;
     try {
       let body: Record<string, unknown> | undefined;
       if (method === "POST") {
@@ -108,9 +109,14 @@ export function createProjectChatFeature(
       }
       if (isClosing() || res.destroyed) throw new ProjectChatError(503, "Project chat is unavailable.");
       const root = { key, folder };
+      // A request that can change a task: a list read already running is not handed to callers that ask after it.
+      if (method === "POST") {
+        postProjectKey = key;
+        chat.listChanged(key);
+      }
 
       if (path === "/project-chat/sessions") {
-        const sessions = await chat.listSessions(key);
+        let sessions = await chat.listSessions(key);
         // All projects poll together. Share one snapshot without sending other projects' paths to the page.
         if (sessions.some(row => row.kind === "task" && row.folder)) {
           if (Date.now() >= refreshAt) {
@@ -122,12 +128,15 @@ export function createProjectChatFeature(
               log(`[test-capacity] Could not read waiting tasks: ${String(error)}`);
             }
           }
-          for (const row of sessions) {
+          // Never modify a shared list. The waiting state belongs to this response's ETag.
+          if (waiting.length) sessions = sessions.map(row => {
             const folder = row.folder;
-            if (row.kind === "task" && folder && waiting.some(cwd => insideFolder(folder, cwd))) row.waitingForTests = true;
-          }
+            return row.kind === "task" && folder && waiting.some(cwd => insideFolder(folder, cwd))
+              ? { ...row, waitingForTests: true } : row;
+          });
         }
-        sendJson(res, 200, { sessions });
+        // Asked every few seconds by every open tab: an unchanged list costs its headers, not its body.
+        await sendRevalidatedJson(req, res, { sessions });
         return true;
       }
       if (path === "/project-chat/status") {
@@ -270,6 +279,7 @@ export function createProjectChatFeature(
           planSteps: url.searchParams.get("planSteps") === "1",
           localModels: url.searchParams.get("localModels") === "1",
           context: url.searchParams.get("context") === "1",
+          list: url.searchParams.get("list") === "1",
           imageRefs: url.searchParams.get("images") === "ref",
         });
         return true;
@@ -464,6 +474,8 @@ export function createProjectChatFeature(
     } catch (error) {
       if (error instanceof ProjectChatError) sendJson(res, error.status, { ...error.detail, error: error.message });
       else sendJson(res, 500, { error: "Project chat request failed." });
+    } finally {
+      if (postProjectKey !== undefined) chat.listChanged(postProjectKey);
     }
     return true;
   };
