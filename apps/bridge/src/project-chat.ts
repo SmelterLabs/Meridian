@@ -4369,6 +4369,12 @@ export class ProjectChat {
           const mergeHead = synced.synced && synced.headSha ? synced.headSha : (await taskStand(task.folder, git)).head;
           // Meridian's own push, a moment ago, made it the pull request's head: GitHub had another one.
           const pushedNow = Boolean(synced.synced) || Boolean(mergeHead && existing?.headSha && existing.headSha !== mergeHead);
+          if (pushedNow) {
+            // A refusal on record was of the commit before this push. It says nothing of the new one, so it
+            // goes now: whatever stops this merge next (a hold for checks, a new refusal) is what is shown.
+            const stale = this.loadStore().get(key)?.pr;
+            if (stale?.mergeError) this.markPullRequest(key, { conflicted: synced.synced ? false : Boolean(stale.conflicted), headSha: stale.headSha, mergeableHead: stale.mergeableHead });
+          }
           let seenNow = existing;
           if (pushedNow && mergeHead) {
             // GitHub takes a push in a moment after git reports it done. A merge asked for in between is

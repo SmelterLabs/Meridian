@@ -288,6 +288,26 @@ describe("Merge PR, pressed by a person, and the pull request's checks", () => {
     }
   }, 60_000);
 
+  it("drops an earlier commit's refusal when a later press pushes a new commit and is held for its checks", async () => {
+    const { chat, github, target, row, head, moveBase } = await setUp();
+    try {
+      const reviewed = head();
+      github.rollupFor = (sha) => sha === reviewed ? [run("semgrep", "SUCCESS")] : [];
+      github.refuse = BASE_MODIFIED;
+      await expect(chat.openPr(target, { merge: true })).rejects.toMatchObject({ detail: { mergeRefusal: "base_modified" } });
+      expect((await row())?.pr?.mergeError).toBe(BASE_MODIFIED);
+
+      github.refuse = "";
+      moveBase();
+      await expect(chat.openPr(target, { merge: true })).rejects.toMatchObject({ status: 409, detail: { mergeHeld: "restarted" } });
+      const held = (await row())?.pr;
+      expect(held).toMatchObject({ state: "open", headSha: head(), checks: { state: "pending", headSha: head() } });
+      expect(held?.mergeError).toBeUndefined();
+    } finally {
+      await chat.dispose();
+    }
+  }, 60_000);
+
   it("after bringing the base in, a failing check of the new commit is not merged over either", async () => {
     const { chat, github, target, head, moveBase } = await setUp();
     try {
