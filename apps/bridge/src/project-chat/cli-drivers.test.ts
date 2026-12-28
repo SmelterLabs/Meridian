@@ -141,7 +141,7 @@ describe("createChatDriver readOnly propagation and permission toolKind", () => 
         "    send({ id: msg.id, result: { thread: { id: look ? 'thr-1' : '' } } }); return;",
         "  }",
         "  if (msg.method === 'turn/start') {",
-        "    if (msg.params.environments?.length !== 0) return;",
+        "    if (msg.params.environments?.length !== 0 || msg.params.model !== 'gpt-5.4' || msg.params.serviceTierForTurn !== 'priority') process.exit(1);",
         "    send({ id: msg.id, result: { turn: { id: 'turn-1' } } });",
         "    send({ id: 'p-1', method: 'item/fileChange/requestApproval', params: { itemId: 'fc-1', reason: 'Apply patch' } });",
         "    return;",
@@ -161,7 +161,7 @@ describe("createChatDriver readOnly propagation and permission toolKind", () => 
     const spawns: ChatSpawnRequest[] = [];
     const seenPerms: Array<{ title: string; toolKind?: string | undefined }> = [];
     const driver = await createChatDriver(
-      { provider: "codex", cwd: dir, env: process.env, modelId: "gpt-5.4", readOnly: true },
+      { provider: "codex", cwd: dir, env: process.env, modelId: "gpt-5.4@fast", readOnly: true },
       (req) => {
         spawns.push(req);
         return spawn(process.execPath, [scriptPath], { cwd: dir, stdio: ["pipe", "pipe", "pipe"] });

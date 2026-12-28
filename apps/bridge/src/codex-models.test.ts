@@ -75,6 +75,17 @@ async function makeHomes(): Promise<{
 }
 
 describe("mergeCodexModelCaches", () => {
+  it("prefers the tier list and only offers Fast across compatible accounts", () => {
+    const base = model("demo", "Demo") as object;
+    const source = (accountId: string, tiers: object) => ({ accountId,
+      json: cache("2026-09-24T06:30:00Z", [{ ...base, ...tiers }]) });
+    const fast = source("first", { service_tiers: [{ id: "priority" }] });
+    const legacy = source("second", { additional_speed_tiers: ["fast"] });
+    const off = source("third", { service_tiers: [], additional_speed_tiers: ["fast"] });
+    expect(mergeCodexModelCaches([fast, legacy]).models[0]?.fast).toBe(true);
+    expect(mergeCodexModelCaches([fast, off]).models[0]?.fast).toBeFalsy();
+    expect(mergeCodexModelCaches([off, fast]).models[0]?.fast).toBeFalsy();
+  });
   it("merges overlapping models in first-home order with account availability", () => {
     const result = mergeCodexModelCaches([
       {
@@ -187,6 +198,7 @@ const efforts = (list) => list.map((reasoningEffort) => ({ reasoningEffort, desc
 const pages = {
   "": { data: [
     { id: "gpt-6.3-astra", model: "gpt-6.3-astra", displayName: "GPT-6.3-Astra", hidden: false,
+      serviceTiers: [{ id: "priority" }],
       supportedReasoningEfforts: efforts(["low", "medium", "high", "xhigh", "max", "ultra"]), defaultReasoningEffort: "medium" },
     { id: "not-a-model" },
   ], nextCursor: "page-2" },
@@ -257,6 +269,7 @@ describe("probeCodexModels", () => {
       models: [
         {
           slug: "gpt-6.3-astra",
+          service_tiers: [{ id: "priority" }],
           display_name: "GPT-6.3-Astra",
           default_reasoning_level: "medium",
           supported_reasoning_levels: ["low", "medium", "high", "xhigh", "max", "ultra"].map((effort) => ({ effort })),

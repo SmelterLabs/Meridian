@@ -2636,6 +2636,13 @@ export class ProjectChat {
           model.efforts = ["low", "high", "max", "default"];
         }
         models.push(model);
+        // As with context variants, store the full choice everywhere but never send its suffix to the CLI.
+        // Pre-tier inventories have no flag. Only the verified built-in routes get a fallback;
+        // the next inventory refresh records explicit negatives as well as positives.
+        const fast = "fast" in entry ? entry.fast : /^(?:gpt-6\.3-astra|gpt-6\.2-sol|gpt-6\.1-terra|gpt-6-luna)(?:-900k)?$/.test(entry.id);
+        if (provider === "codex" && fast) {
+          models.push({ ...model, id: `${id}@fast`, label: `${model.label} · Fast`, fastOf: id });
+        }
       }
     }
     return { models, fleet };

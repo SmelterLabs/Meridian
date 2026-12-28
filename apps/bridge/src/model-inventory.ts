@@ -214,6 +214,7 @@ function parseInventoryModel(value: unknown): InventoryModel | null {
     id: value.id,
     label: value.label,
     efforts: value.efforts === null ? null : [...value.efforts],
+    ...(typeof value.fast === "boolean" ? { fast: value.fast } : {}),
   };
 }
 
@@ -415,6 +416,7 @@ export function createModelInventoryService(
           id: model.id,
           label: model.label || model.id,
           efforts: model.efforts.length > 0 ? [...model.efforts] : null,
+          ...(model.fast !== undefined ? { fast: model.fast } : {}),
         });
       }
       if (baseModels.length === 0) {
@@ -438,6 +440,7 @@ export function createModelInventoryService(
           id: variantId,
           label: `${entry.label} 900K`,
           efforts: entry.efforts ? [...entry.efforts] : null,
+          ...(typeof entry.fast === "boolean" ? { fast: entry.fast } : {}),
         });
       }
       return { source: "live", models, error: null };

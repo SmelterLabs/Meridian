@@ -21,6 +21,16 @@ const models = [
 
 const rows = modelRows(models);
 
+it("keeps a priority choice on one row with its context and effort visible", () => {
+  const base = models[3]!;
+  const fast = { ...base, id: base.id + "@fast", label: base.label + " · Fast", fastOf: base.id };
+  expect(modelRows([base, fast])).toHaveLength(1);
+  const trigger = renderToStaticMarkup(<ChatModelPicker models={[base, fast]} model={fast.id} disabled={false}
+    effort="ultra" onSelect={vi.fn()} />);
+  expect(trigger).toContain("900K · Fast · Ultra");
+  expect(trigger).not.toContain("@fast");
+});
+
 it("keeps named and context variants directly selectable and groups only reasoning variants", () => {
   expect(rows.slice(0, 8).map((row) => row.name)).toEqual([
     "Opus 5.5", "Opus 5 · 1M", "GPT-7.0 Nova", "GPT-7.0 Nova · 900K", "Gemini 4 Neon",
