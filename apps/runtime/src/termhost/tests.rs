@@ -1393,9 +1393,22 @@ fn scoped_upgrade_waits_past_legacy_grace_for_the_first_subscription() {
         let sup = PtySupervisor::with_event_sink(sink.clone());
         sup.insert_test_session("tile", b"history");
         let server = tokio::spawn(serve_ws(listener, sink, sup, "test".into()));
-        let url = format!("ws://{address}/termhost-ws?token=test");
-        let (mut scoped, _) = tokio_tungstenite::connect_async(format!("{url}&scoped=1")).await.unwrap();
-        let (mut legacy, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        // Connect only to the test listener. The handshake URI supplies the
+        // Host header and request target, never the TCP destination.
+        assert!(address.ip().is_loopback());
+        let connect = async |target: &'static str| {
+            let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            assert_eq!(stream.peer_addr().unwrap(), address);
+            let uri = tokio_tungstenite::tungstenite::http::Uri::builder()
+                .scheme("ws")
+                .authority(address.to_string())
+                .path_and_query(target)
+                .build()
+                .unwrap();
+            tokio_tungstenite::client_async(uri, stream).await.unwrap().0
+        };
+        let mut scoped = connect("/termhost-ws?token=test&scoped=1").await;
+        let mut legacy = connect("/termhost-ws?token=test").await;
 
         // A legacy peer still receives its automatic replay. Delay the modern
         // subscription beyond grace, as on a link with a 300 ms round trip.

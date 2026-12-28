@@ -1147,6 +1147,17 @@ describe("browserEndpoints", () => {
 });
 
 describe("HttpTransport — token auth & loopback", () => {
+  function expectRemoteSubscription(search: string) {
+    const raw = FakeWebSocket.instances[0].url;
+    const url = new URL(raw);
+    expect(url.protocol).toBe("ws:");
+    expect(url.host).toBe("remote.ts.net");
+    expect(url.pathname).toBe(WS_PATH);
+    expect(url.search).toBe(search);
+    // Also reject credentials, fragments and noncanonical spellings.
+    expect(raw).toBe(url.origin + WS_PATH + search);
+  }
+
   it("attaches token on HTTP and WS even when origin is loopback (Bridge requires auth)", async () => {
     const fetchMock = makeFetch(() => jsonResponse([]));
     const t = new HttpTransport({
@@ -1202,9 +1213,7 @@ describe("HttpTransport — token auth & loopback", () => {
     );
 
     await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(
-      `ws://remote.ts.net${WS_PATH}?token=secret-token-123&scoped=1`,
-    );
+    expectRemoteSubscription("?token=secret-token-123&scoped=1");
   });
 
   it("uses the mount prefix for HTTP requests and WebSocket subscriptions", async () => {
@@ -1328,7 +1337,7 @@ describe("HttpTransport — token auth & loopback", () => {
     const [, init] = fetchMock.mock.calls[0];
     expect((init.headers as Record<string, string>)?.["Authorization"]).toBeUndefined();
     await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(`ws://remote.ts.net${WS_PATH}?scoped=1`);
+    expectRemoteSubscription("?scoped=1");
   });
 });
 
