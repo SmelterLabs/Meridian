@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
+import { taskTimeout } from "../task-timeout.js";
 import { programPath } from "../program-path.js";
 
 /**
@@ -76,14 +77,20 @@ type Exec = (args: string[], cwd: string, timeoutMs: number | undefined, env: Re
 const execute = (command: string): Exec => (args, cwd, timeoutMs = 60_000, env) => new Promise((resolve) => {
   // A list of every file of a large project is longer than anything else that is read whole.
   const listing = /^ls-(files|tree)$/.test(args[0] ?? "");
+  // Only pushes running pre-push hooks can be queued behind another suite.
+  const push = command === "git" && args[subcommandAt(args)] === "push" && !args.includes("--no-verify") && timeoutMs > 0;
+  const controller = push ? new AbortController() : undefined;
+  const stop = controller && taskTimeout(cwd, timeoutMs, () => controller.abort());
   execFile(programPath(command), args, {
-    cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: (listing ? 64 : 4) * 1024 * 1024,
+    cwd, ...(controller ? { signal: controller.signal } : { timeout: timeoutMs }),
+    windowsHide: true, maxBuffer: (listing ? 64 : 4) * 1024 * 1024,
     env: { ...process.env, ...TRUE_HISTORY_ENV, ...env },
   }, (error, stdout, stderr) => {
+    stop?.();
     const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
     const code = failure ? (typeof failure.code === "number" ? Number(failure.code) : 1) : 0;
     const said = String(stderr) || (failure?.code === "ENOENT" ? `${command} was not found on this computer.`
-      : failure?.killed ? `${command} did not answer in time.` : "");
+      : failure?.killed || controller?.signal.aborted ? `${command} did not answer in time.` : "");
     resolve({ code, stdout: String(stdout), stderr: said });
   });
 });

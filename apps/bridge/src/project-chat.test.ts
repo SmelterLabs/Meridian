@@ -1894,6 +1894,7 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
     expect(prompts[0]).toMatch(/^\[Meridian\] You are a task session in the project "alpha"\./);
     expect(prompts[0]).toContain(`Your copy of the project is ${task.folder}, on branch ${task.branch}.`);
     expect(prompts[0]).toContain(`The project's own folder is ${alpha}`);
+    expect(prompts[0]).toContain(`node "${fileURLToPath(new URL("../../../shared/test-capacity.mjs", import.meta.url))}" -- executable args`);
     expect(prompts[0]).toContain(join(alpha, "AGENTS.md"));
     expect(prompts[0]).not.toContain("TECHNICAL-GUIDE.md");
     // The task is told where screenshots of a UI change go: a folder of its own outside its copy,
@@ -3903,14 +3904,13 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
 
     // Let the merge and landing finish; once landed, merging is cleared.
     releaseMerge();
-    for (let attempt = 0; attempt < 400; attempt++) {
-      const current = await findRow(task.id);
-      if (current?.landed) break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    const afterLanded = await findRow(task.id);
-    expect(afterLanded).toMatchObject({ landed: true, running: false });
-    expect(afterLanded?.merging).toBeUndefined();
+    // Real Git subprocesses can take longer under load. Wait for the whole
+    // transition, not just the first poll after the landed flag changes.
+    await vi.waitFor(async () => {
+      const afterLanded = await findRow(task.id);
+      expect(afterLanded).toMatchObject({ landed: true, running: false });
+      expect(afterLanded?.merging).toBeUndefined();
+    }, { timeout: 30_000, interval: 100 });
     expect(previewStops).toContain("merge");
     expect(previewKills).toEqual([9_100]);
     expect(previews.activePids()).toEqual([]);

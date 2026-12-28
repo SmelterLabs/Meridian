@@ -250,6 +250,7 @@ export interface ChatSessionSummary extends ProjectChatSessionSummary {
  *  - `"live-messages"`: derived from `live.conversation.messages` (`handleMessageDelta`, `flushPendingAutoTitle` and `handleToolCall` invalidate reads directly while `persistConversation` saves the store).
  *  - `"live-automation"`: derived from `this.automationActivity` (`setAutomationActivity` and `saveAutomationRow` call `this.listChanged(key)`).
  *  - `"live-review"`: derived from `TaskReviewRunner` (`onReviewChanged` and `onReviewFinished` call `chat.listChanged(projectKey)`).
+ *  - `"capacity-ledger"`: added after the shared read, before response revalidation, from a one-second snapshot.
  *  - `"worktree-git"`: read from `git status` on each unshared `readSessions` call (and invalidated by any Meridian turn/branch/check POST via `listChanged`).
  *
  *  Adding a field to `ProjectChatSessionSummary` or `ChatSessionSummary` fails `pnpm typecheck` until its invalidation
@@ -263,6 +264,7 @@ export type SummaryFieldEpochSource =
   | "live-messages"
   | "live-automation"
   | "live-review"
+  | "capacity-ledger"
   | "worktree-git";
 
 export const SUMMARY_FIELD_EPOCH_SOURCES = {
@@ -282,6 +284,7 @@ export const SUMMARY_FIELD_EPOCH_SOURCES = {
   merging: "live-merging",
   needsAttention: "live-permission",
   waitingFor: "live-turn",
+  waitingForTests: "capacity-ledger",
   commits: "worktree-git",
   pr: "store",
   landed: "store",
@@ -534,7 +537,11 @@ export function projectChatBriefing(projectKey: string, folder: string): string 
 }
 
 function verificationInstruction(command: string | undefined): string {
-  return command ? `Use this project verification command in your copy: ${command}` : "";
+  const runner = fileURLToPath(new URL("../../../shared/test-capacity.mjs", import.meta.url));
+  return [
+    command ? `Use this project verification command in your copy: ${command}` : "",
+    `For custom full test commands, run node "${runner}" -- executable args from your copy. Waiting for test capacity is normal; let it finish. Lightweight checks can run directly.`,
+  ].filter(Boolean).join("\n");
 }
 
 /** What a task's CLI session is told ahead of its first message: which project, what it is, where to write

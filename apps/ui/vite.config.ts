@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { testCapacity } from "../../scripts/vitest-capacity";
 import fs from "node:fs";
 import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,7 @@ const BRIDGE_HTTP_PREFIXES = [
   "/desk",
   "/dashboard",
   "/projects",
+  "/test-capacity",
   "/profiles",
   "/accounts",
   "/models",
@@ -63,7 +65,6 @@ export const BRIDGE_PROXY_PREFIXES: readonly string[] = BRIDGE_HTTP_PREFIXES;
  * this bundle `-dirty`.
  */
 function resolveBuildTag(): string {
-  // @ts-expect-error process is a nodejs global
   const envSha = (process.env.MERIDIAN_UI_BUILD_SHA || "").trim();
   if (envSha) {
     return envSha;
@@ -103,7 +104,6 @@ function resolveSourceSha(packageFolder: string): string {
 
 /** The product version: `MERIDIAN_VERSION` or the workspace root package.json. */
 function resolveMeridianVersion(): string {
-  // @ts-expect-error process is a nodejs global
   const envVersion = process.env.MERIDIAN_VERSION?.trim();
   const rootPackage = fileURLToPath(new URL("../../package.json", import.meta.url));
   const fromPackage = (JSON.parse(fs.readFileSync(rootPackage, "utf8")) as { version?: string }).version ?? "";
@@ -124,7 +124,7 @@ function resolveBuildDate(): string {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [testCapacity(2), react()],
   define: {
     __MERIDIAN_VERSION__: JSON.stringify(resolveMeridianVersion()),
     __MERIDIAN_BUILD_SHA__: JSON.stringify(resolveBuildTag()),

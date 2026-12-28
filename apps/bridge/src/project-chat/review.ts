@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { taskTimeout } from "../task-timeout.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -2139,6 +2140,8 @@ export interface TaskReviewRunnerDeps {
 }
 
 interface ActiveReview {
+  readonly folder: string;
+  queuedMs: number;
   readonly run: TaskReviewRun;
   readonly replies: Map<string, { id: string; raw: string; synthetic?: boolean | undefined }>;
   readonly tools: Map<string, ProjectChatMessage>;
@@ -3865,6 +3868,8 @@ export class TaskReviewRunner {
       if (mergeBase) this.setComparisonCache(key, { reviewId: run.id, mergeBase, holds: true });
 
       const activeReview: ActiveReview = {
+        folder: latestTask.folder,
+        queuedMs: 0,
         run,
         replies: new Map(),
         tools: new Map(),
@@ -4082,6 +4087,8 @@ export class TaskReviewRunner {
     };
 
     const activeReview: ActiveReview = {
+      folder: task.folder,
+      queuedMs: 0,
       run,
       replies: new Map(),
       tools: new Map(),
@@ -4298,20 +4305,19 @@ export class TaskReviewRunner {
     const timeoutMs = timeoutOverrideMs !== undefined
       ? Math.max(1, Math.floor(timeoutOverrideMs))
       : resolveReviewTimeoutMs(this.deps.reviewTimeoutMs);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stop: (() => number) | undefined;
     try {
       const timeoutPromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
+        stop = taskTimeout(active.folder, timeoutMs, () => {
           active.timedOut = true;
           try { driver.cancel(); } catch { /* ignore */ }
           try { driver.close(); } catch { /* ignore */ }
           reject(new Error(`Review timed out after ${formatTimeoutDuration(timeoutMs)} and was stopped.`));
-        }, timeoutMs);
-        timer.unref?.();
+        });
       });
       return await Promise.race([driver.send(prompt, []), timeoutPromise]);
     } finally {
-      if (timer) clearTimeout(timer);
+      active.queuedMs += stop?.() ?? 0;
     }
   }
 
@@ -4479,7 +4485,8 @@ export class TaskReviewRunner {
       });
 
       const reviewTimeoutMs = resolveReviewTimeoutMs(this.deps.reviewTimeoutMs);
-      const reviewStartedAtMs = Date.now();
+      const deadline = performance.now() + reviewTimeoutMs;
+      const remaining = () => deadline + active.queuedMs - performance.now();
       // The same model reviews on the next available account before another model is offered.
       const firstOutcome = await this.onAvailableAccount(active, key, ctx.provider, ctx.task.folder, async (account) => {
         run.cliAccountId = account.accountId ?? null;
@@ -4492,14 +4499,14 @@ export class TaskReviewRunner {
         }, readOnly);
         active.driver = started;
         if (active.canceling || this.disposed) return "interrupted";
-        return this.sendWithTimeout(active, started, prompt, reviewTimeoutMs - (Date.now() - reviewStartedAtMs));
+        return this.sendWithTimeout(active, started, prompt, remaining());
       });
       driver = active.driver;
       if (!driver || firstOutcome === "interrupted") {
         finalStatus = "canceled";
         return;
       }
-      const askedAgain = await this.askOnceAfterRefusal(active, driver, firstOutcome, ctx.shouldVerifyUi, reviewTimeoutMs - (Date.now() - reviewStartedAtMs));
+      const askedAgain = await this.askOnceAfterRefusal(active, driver, firstOutcome, ctx.shouldVerifyUi, remaining());
       const outcome = askedAgain ?? firstOutcome;
       if (active.canceling || this.disposed || outcome === "interrupted") {
         finalStatus = "canceled";
@@ -4522,7 +4529,7 @@ export class TaskReviewRunner {
           run.messages.length >= MAX_MESSAGES ||
           initialMessages.length >= MAX_MESSAGES ||
           initialMessages.some((reply) => reply.length >= MAX_MESSAGE_CHARS);
-        const remainingMs = reviewTimeoutMs - (Date.now() - reviewStartedAtMs);
+        const remainingMs = remaining();
         if (
           outcome === "finished" &&
           // At most one extra turn per review: a reviewer that was asked to finish is not asked for a repair.
