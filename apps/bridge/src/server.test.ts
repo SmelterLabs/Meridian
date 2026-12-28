@@ -255,6 +255,28 @@ describe("Bridge server", () => {
     expect(runtime.captured.filter(({ path }) => path === "/pty/list_sessions")).toHaveLength(2);
   });
 
+  it("hands a terminal's numbered writes to the Runtime in the order they were typed", async () => {
+    const write = (data: string, seq: number, oldest: number) => fetch(`${base}/pty/write`, {
+      method: "POST", headers: { ...auth, "content-type": "application/json", "x-meridian-client": "cockpit" },
+      body: JSON.stringify({ id: "t1", data, viewer: "v1", viewer_version: 1, order_stream: "s1", order_seq: seq, order_base: oldest }),
+    });
+    // The second key overtakes the first on the way here, as it does on a link whose delay varies.
+    const second = write("b", 1, 0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const first = write("a", 0, 0);
+    expect((await first).status).toBe(200);
+    expect((await second).status).toBe(200);
+    const writes = runtime.captured.filter(({ path }) => path === "/pty/write").map(({ body }) => JSON.parse(body));
+    expect(writes.map(({ data }) => data)).toEqual(["a", "b"]);
+    // What the Runtime is sent is what the page sent, byte for byte.
+    expect(writes[0]).toEqual({ id: "t1", data: "a", viewer: "v1", viewer_version: 1, order_stream: "s1", order_seq: 0, order_base: 0 });
+    // A request the browser sent again after a cut connection is answered, and not typed a second time.
+    const again = await write("b", 1, 0);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ ok: true });
+    expect(runtime.captured.filter(({ path }) => path === "/pty/write")).toHaveLength(2);
+  });
+
   it("serves /health without a token and the UI shell at /", async () => {
     const health = await fetch(`${base}/health`);
     expect(health.status).toBe(200);
