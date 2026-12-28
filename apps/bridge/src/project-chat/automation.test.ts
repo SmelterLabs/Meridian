@@ -1478,6 +1478,31 @@ describe("TaskAutomation: failed checks go back to the task", () => {
     });
   });
 
+  it.each(["cancelled", "timed_out", "stale"])("leaves a manual merge alone when the only check is %s", async conclusion => {
+    const w = world(on({ autoReview: "on", autoSendFindings: "blockers" }));
+    failing(w, ["build"]);
+    w.task.checks = { state: "failed", headSha: HEAD, total: 1, failed: ["build"],
+      details: [{ name: "build", conclusion, codeFailure: false }] };
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.notices).toEqual(["Ready to merge. Automatic merge is off."]);
+    expect(w.paused()).toBeUndefined();
+  });
+
+  it("preserves a merge hold or quiet approval when the second read finds nothing fixable", async () => {
+    for (const held of [true, false]) {
+      const w = world(held ? settings : on({ autoSendFindings: "blockers" }));
+      failing(w);
+      w.task.uiFilesTouched = held;
+      w.task.checksSendFails = refusal("not_fixable", "The check was cancelled.");
+      await w.settle();
+      expect(w.calls).toEqual([]);
+      expect(w.paused()).toBeUndefined();
+      expect(w.task.activity).toEqual(held ? { state: "held", detail: "UI files changed" } : null);
+      expect(w.notices).toEqual(held ? ["Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)."] : []);
+    }
+  });
+
   it("sends them for an approved task that automation does not merge, and says nothing when the checks are fine", async () => {
     // The review is automatic and the merge is not: the failure is still the task's to fix.
     const ready = world(on({ autoReview: "on", autoSendFindings: "blockers_and_warnings" }));

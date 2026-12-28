@@ -317,6 +317,7 @@ function checksFailedCause(pr: number, head: string, failed: readonly string[] |
 
 /** A task as automation just read it, for `sendFailedChecks`. */
 interface FailedChecksContext {
+  merging: boolean;
   root: { key: string; folder: string };
   /** The commit the task's copy is on. */
   head: string;
@@ -532,15 +533,19 @@ export class TaskAutomation {
     };
     const short = detail.headSha.slice(0, 7);
     /** What sending failed checks back needs to know of the task as it was just read. */
-    const checksFor = (pr: number) => ({ root: task.root, head: detail.headSha, pr, settings, source: sourceOf("autoSendFindings"), lastTurn: task.lastTurn });
+    const checksFor = (pr: number) => ({ root: task.root, head: detail.headSha, pr, merging: choice.kind === "merge", settings, source: sourceOf("autoSendFindings"), lastTurn: task.lastTurn });
 
     if (choice.kind === "ready" || choice.kind === "approved") {
       // Approved and not merged by automation. Its checks can still have failed, and with sending back on
       // that is the task's to fix whoever merges: GitHub is asked once, now, and nothing waits on a timer.
       if (settings.autoSendFindings !== "off" && detail.pr?.state === "open") {
         const checks = await this.chat.taskPullRequestChecks(projectKey, session);
+        // A cancellation cannot block an automatic merge when the merge is already a person's.
         if (checks.state === "failed" && checks.headSha === detail.headSha &&
-            await this.sendFailedChecks(projectKey, session, checksFor(detail.pr.number), checks.failed) !== "no") return;
+            (!checks.details || checks.details.some(check => check.codeFailure))) {
+          if (await this.sendFailedChecks(projectKey, session, checksFor(detail.pr.number), checks.failed) !== "no") return;
+          if (choice.kind === "ready" && choice.held) say({ state: "held", detail: choice.held });
+        }
       }
       if (choice.kind === "ready" && this.chat.claimAutomationAction(projectKey, session, choice.key)) this.chat.automationNotice(projectKey, session, choice.text);
       return;
@@ -759,7 +764,7 @@ export class TaskAutomation {
       this.chat.setAutomationActivity(projectKey, session, null);
       const code = (error as { detail?: { checksSend?: unknown } } | null)?.detail?.checksSend;
       const message = error instanceof Error ? error.message : String(error);
-      if (code === "not_fixable") return stop(message);
+      if (code === "not_fixable") return ctx.merging ? stop(message) : "no";
       if (code === "already_sent") return stop(`${said} They were sent to the task for this commit and it made no new commit.`);
       // GitHub or the task moved on between the two reads: nothing was sent and nothing is wrong.
       if (typeof code === "string") return "moved";

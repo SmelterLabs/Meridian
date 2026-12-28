@@ -1153,7 +1153,7 @@ an approved task whose merge is left to a person (`ready`, or `approved` when `a
 the once-per-commit guard. Before the call it stops, with the reason, when `pr.checksSent` already has
 this head (the task answered without a commit or ended waiting) or has `MAX_AUTOMATIC_CHECK_SENDS`
 consecutive commits; a last turn that failed, was stopped or ended waiting is left to the person, with
-the ordinary stop for failed checks. A refusal `not_fixable` stops with the service's
+the ordinary stop for failed checks. When a person owns the merge, checks with no code failure leave the ready notice, hold or quiet approval intact, including a second read that returns `not_fixable`. At the automatic merge gate that refusal stops with the service's
 sentence; `head_mismatch`, `not_failed`, `busy` and `changed` mean the world moved and the task is read
 again; any other fault pauses with "Could not send the failed checks…". The turn's end brings the task
 back as a new commit, which is reviewed like any other.

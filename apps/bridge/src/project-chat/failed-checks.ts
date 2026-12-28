@@ -41,7 +41,10 @@ export type FailedChecksVerdict =
 /** A name GitHub gave (a check, a workflow), as plain words on one line. Anything that could read as
  *  markup, a command or a second line is dropped: it is shown and passed on, never interpreted. */
 export function plainCheckText(value: unknown, max = MAX_CHECK_TEXT): string {
-  const text = String(value ?? "").replace(/[^\p{L}\p{N} ._:/()@#+,=\-[\]]/gu, " ").replace(/\s+/g, " ").trim();
+  // Remove link targets before truncation, including their query strings. Keep ordinary job paths.
+  const text = String(value ?? "")
+    .split(/\s+/).filter(word => !/\/\/|\bwww\./i.test(word)).join(" ")
+    .replace(/[^\p{L}\p{N} ._/()@#+,=\-[\]]/gu, " ").replace(/\s+/g, " ").trim();
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }
 
