@@ -74,20 +74,23 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   return path;
 }
 
-/** The reviewer: answers each review with the next verdict in the queue file, and counts the reviews. */
+/** The reviewer: answers each review with the next verdict in the queue file, and counts the reviews. A
+ *  verdict queued with `hold` is answered only once the test releases it (`releaseReview`). */
 function reviewerCli(dir: string): string {
   const path = join(dir, "fake-reviewer-cli.mjs");
   writeFileSync(path, `
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
-createInterface({ input: process.stdin }).on("line", (line) => {
+createInterface({ input: process.stdin }).on("line", async (line) => {
   const msg = JSON.parse(line);
   if (msg.type !== "user") return;
   const queue = JSON.parse(readFileSync(process.env.FAKE_VERDICTS, "utf8"));
-  const verdict = queue.pending.shift() ?? { verdict: "approve", summary: "Fine.", findings: [] };
+  const { hold, ...verdict } = queue.pending.shift() ?? { verdict: "approve", summary: "Fine.", findings: [] };
   queue.done += 1;
   writeFileSync(process.env.FAKE_VERDICTS, JSON.stringify(queue));
+  // A held review answers only once the test lets it go.
+  while (hold && !existsSync(process.env.FAKE_VERDICTS + ".go")) await new Promise((resolve) => setTimeout(resolve, 20));
   send({ type: "system", subtype: "init", session_id: "rev-sess", cwd: process.cwd() });
   const reply = "Reviewed.\\n\\n\`\`\`meridian-review\\n" + JSON.stringify({ riskLevel: "low", changeGroups: [], ...verdict }) + "\\n\`\`\`";
   send({ type: "assistant", message: { id: "r" + Date.now(), content: [{ type: "text", text: reply }] } });
@@ -230,6 +233,17 @@ function start(world: World, automation: Partial<AutomationSettings>) {
   const saved = (id: string) =>
     (JSON.parse(readFileSync(join(dataDir, "project-chat.json"), "utf8")) as Record<string, Record<string, unknown>>)[`alpha\u0000${id}`]!;
   const stop = async () => { await feature.stop(); await chat.dispose(); };
+  /** Lets a review queued with `hold` give its answer. */
+  const releaseReview = () => writeFileSync(`${verdicts}.go`, "");
+  /** What sending a message from the task's composer does: the route calls this and nothing else. */
+  const message = async (id: string, text: string) => chat.send({ key: "alpha", folder: await chat.sessionFolder(project, id), session: id }, text, []);
+  const until = async (what: string, done: () => Promise<boolean> | boolean) => {
+    for (let i = 0; i < 1200; i++) {
+      if (await done()) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`never happened: ${what}`);
+  };
   /** Waits until a task's pull request is merged and the task is landed. */
   const merged = async (id: string) => {
     for (let i = 0; i < 2400; i++) {
@@ -243,7 +257,7 @@ function start(world: World, automation: Partial<AutomationSettings>) {
     (await chat.createSession(project, { title: "Cart totals", model: author, prompt, start: true })).id;
   return {
     chat, feature, project, configure, row, settle, task, begin, merged, queue, reviewsRun, taskPrompts, transcript, notices, history,
-    saved, stop, github: github!,
+    saved, stop, releaseReview, message, until, github: github!,
   };
 }
 
@@ -355,7 +369,7 @@ describe("automation, end to end", () => {
     }
   }, 120_000);
 
-  it("does not review a reply that ends with the waiting line, pauses on a person's message, and carries on when resumed", async () => {
+  it("does not review a reply that ends with the waiting line, and reviews the work unprompted once a person's message is answered", async () => {
     const s = start(newWorld(), { autoReview: "on" });
     try {
       await s.configure();
@@ -369,18 +383,90 @@ describe("automation, end to end", () => {
       const reply = s.transcript(id).filter((message) => message.role === "assistant").at(-1)!.text;
       expect(reply).toBe("I need to know one thing first.");
 
-      // The person answers. That is them taking the task: automation waits for them to hand it back.
-      const folder = await s.chat.sessionFolder(s.project, id);
-      s.chat.send({ key: "alpha", folder, session: id }, "Use euros. [[write:currency.txt]]", []);
-      await s.chat.pauseAutomationForPerson("alpha", id, "You sent the task a message.");
+      // The person answers. Automation waits only while the task works on the answer: nothing is paused,
+      // and when the reply ends the new work is reviewed with nobody pressing Resume.
+      await s.message(id, "Use euros. [[write:currency.txt]]");
       await s.settle(id);
       expect((await s.row(id)).commits).toBe(2);
-      expect((await s.row(id)).automationPaused?.reason).toBe("You sent the task a message.");
       // The answer was given and the next reply finished the work: nothing is waited for.
       expect((await s.row(id)).waitingFor).toBeUndefined();
-      // The person paused it: that is not automation stopping itself.
+      expect((await s.row(id)).automationPaused).toBeUndefined();
+      expect(s.saved(id).automationPaused).toBeUndefined();
+      expect(s.transcript(id).some((message) => /^Automation (paused|resumed)/.test(message.text))).toBe(false);
+      expect(s.reviewsRun()).toBe(1);
+      expect(s.notices(id)).toEqual([expect.stringMatching(/^Automation: started a review of [0-9a-f]{7} /)]);
+      expect((await s.row(id)).latestReview).toMatchObject({ verdict: "approve", round: 1, stale: false });
+
+      // A second message whose reply asks something is not reviewed: the rule for a waiting reply is unchanged.
+      await s.message(id, "And the rounding? [[write:rounding.txt]] [[ask]]");
+      await s.settle(id);
+      expect((await s.row(id)).commits).toBe(3);
+      expect(s.reviewsRun()).toBe(1);
+      expect((await s.row(id)).automationPaused).toBeUndefined();
+    } finally {
+      await s.stop();
+    }
+  }, 120_000);
+
+  it("lets a review that was running when a message arrived finish, then reviews the message's commit and sends nothing from the old one", async () => {
+    const s = start(newWorld(), { autoReview: "on", autoSendFindings: "blockers" });
+    try {
+      await s.configure();
+      s.queue(
+        { hold: true, verdict: "changes_requested", summary: "Totals break on an empty cart.", findings: [blocker("Totals are wrong for an empty cart", "totals.txt")] },
+        { verdict: "approve", summary: "Fine.", findings: [] },
+      );
+      const id = await s.begin("Add the totals. [[write:totals.txt]]");
+      await s.until("automation's review is running", async () => (await s.row(id)).latestReview?.status === "running");
+      const first = (await s.row(id)).latestReview!.commitSha;
+
+      // The message arrives while the review runs. The task works on it and commits; the review is still out.
+      await s.message(id, "Add shipping as well. [[write:shipping.txt]]");
+      await s.until("the reply ended with its commit", async () => { const row = await s.row(id); return !row.running && row.commits === 2; });
+      await s.feature.automation.idle();
+      expect(s.reviewsRun()).toBe(1);
+      expect((await s.row(id)).latestReview?.status).toBe("running");
+      expect((await s.row(id)).automationPaused).toBeUndefined();
+
+      // The review of the first commit ends with a blocker. The task has moved on, so its findings are not
+      // sent: the commit the task is on now is reviewed, and that review is the one that counts.
+      s.releaseReview();
+      await s.settle(id);
+      expect(s.reviewsRun()).toBe(2);
+      const runs = (await s.history(id)).reverse();
+      expect(runs).toHaveLength(2);
+      expect(runs[0]).toMatchObject({ commitSha: first, status: "completed" });
+      expect(runs[0]!.sentBackAt).toBeUndefined();
+      expect(runs[1]!.commitSha).not.toBe(first);
+      expect(runs[1]).toMatchObject({ status: "completed", verdict: "approve" });
+      expect(s.taskPrompts().filter((text) => text.includes("Please address the findings"))).toEqual([]);
+      expect(s.notices(id).filter((text) => text.startsWith("Automation: started a review of "))).toHaveLength(2);
+      expect(s.notices(id).some((text) => text.includes("sent"))).toBe(false);
+      expect((await s.row(id)).latestReview).toMatchObject({ verdict: "approve", stale: false });
+      expect((await s.row(id)).automationPaused).toBeUndefined();
+    } finally {
+      s.releaseReview();
+      await s.stop();
+    }
+  }, 120_000);
+
+  it("stays paused after Stop, through later messages, until the person resumes it", async () => {
+    const s = start(newWorld(), { autoReview: "on" });
+    try {
+      await s.configure();
+      const id = await s.task("Add the totals. [[write:totals.txt]] [[ask]]");
+      expect(s.reviewsRun()).toBe(0);
+      // What the Stop route records beside ending the turn.
+      await s.chat.pauseAutomationForPerson("alpha", id, "You stopped the task.");
+      expect((await s.row(id)).automationPaused).toMatchObject({ reason: "You stopped the task." });
       expect((await s.row(id)).automationPaused?.by).toBeUndefined();
-      expect(s.transcript(id).some((message) => message.text.startsWith("Automation paused for this task: You sent the task a message."))).toBe(true);
+      expect(s.transcript(id).some((message) => message.text === "Automation paused for this task: You stopped the task. Resume it when you want it to carry on.")).toBe(true);
+
+      // A message is answered and its reply finishes the work. That ends nothing: Stop was their decision.
+      await s.message(id, "Use euros. [[write:currency.txt]]");
+      await s.settle(id);
+      expect((await s.row(id)).commits).toBe(2);
+      expect((await s.row(id)).automationPaused?.reason).toBe("You stopped the task.");
       expect(s.reviewsRun()).toBe(0);
 
       await s.chat.setTaskAutomationPaused("alpha", id, null);
@@ -393,12 +479,54 @@ describe("automation, end to end", () => {
     }
   }, 120_000);
 
-  it("does not pause a task whose settings are all off when a person sends a message", async () => {
+  it("releases at start the pauses an earlier version left for a message, and no other pause", async () => {
+    const world = newWorld();
+    // Nothing automatic yet: three tasks finish their work unreviewed.
+    const first = start(world, {});
+    await first.configure();
+    const messaged = await first.task("Add the totals. [[write:totals.txt]]");
+    const stopped = await first.task("Add shipping. [[write:shipping.txt]]");
+    const failed = await first.task("Add tax. [[write:tax.txt]]");
+    await first.stop();
+
+    const path = join(world.dataDir, "project-chat.json");
+    const rows = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, unknown>>;
+    const at = new Date().toISOString();
+    rows[`alpha\u0000${messaged}`]!.automationPaused = { reason: "You sent the task a message.", at };
+    rows[`alpha\u0000${stopped}`]!.automationPaused = { reason: "You stopped the task.", at };
+    // The same words from automation itself would be a stop of its own, which only a person ends.
+    rows[`alpha\u0000${failed}`]!.automationPaused = { reason: "You sent the task a message.", at, by: "automation" };
+    writeFileSync(path, JSON.stringify(rows));
+
+    const second = start(world, { autoReview: "on" });
+    try {
+      await second.configure();
+      // What the Bridge does once after it starts.
+      await second.chat.resumeInterruptedTasks();
+      for (const id of [messaged, stopped, failed]) await second.settle(id);
+      expect((await second.row(messaged)).automationPaused).toBeUndefined();
+      expect(second.saved(messaged).automationPaused).toBeUndefined();
+      expect(second.transcript(messaged).filter((message) => message.text === "Automation resumed for this task: a message to a task no longer pauses it.")).toHaveLength(1);
+      // Released, it is looked at like any other task: its finished work is reviewed.
+      expect((await second.row(messaged)).latestReview).toMatchObject({ verdict: "approve", round: 1 });
+      expect(second.reviewsRun()).toBe(1);
+      expect((await second.row(stopped)).automationPaused).toEqual({ reason: "You stopped the task.", at });
+      expect((await second.row(failed)).automationPaused).toEqual({ reason: "You sent the task a message.", at, by: "automation" });
+      expect(await second.history(stopped)).toEqual([]);
+      expect(await second.history(failed)).toEqual([]);
+      // A second start finds nothing left to release.
+      expect(second.chat.releaseMessagePauses()).toBe(0);
+    } finally {
+      await second.stop();
+    }
+  }, 120_000);
+
+  it("does not pause a task whose settings are all off when a person presses Stop", async () => {
     const s = start(newWorld(), {});
     try {
       await s.configure();
       const id = await s.task("Add the totals. [[write:totals.txt]]");
-      await s.chat.pauseAutomationForPerson("alpha", id, "You sent the task a message.");
+      await s.chat.pauseAutomationForPerson("alpha", id, "You stopped the task.");
       expect((await s.row(id)).automationPaused).toBeUndefined();
       expect(s.transcript(id).some((message) => message.text.includes("Automation"))).toBe(false);
     } finally {
@@ -599,40 +727,38 @@ describe("a stop whose cause is over, end to end", () => {
     }
   }, 180_000);
 
-  it("stays paused for a person who stepped in, and reviews their new commit afresh when they hand it back", async () => {
+  it("carries on after a message that fixed the failing check: the stop is lifted and the new commit is reviewed before it merges", async () => {
     const s = start(newWorld({ remote: true }), ALL);
     try {
       await s.configure();
       let tests = "FAILURE";
       s.github.control.rollup = () => [check("tests", tests)];
       const id = await s.begin("Change line two. [[two:two from the task]]");
-      await stopped(s, id);
+      const stop = await stopped(s, id);
       expect(s.reviewsRun()).toBe(1);
-      // The person tells the task to fix it. That is them taking the task.
-      const folder = await s.chat.sessionFolder(s.project, id);
-      s.chat.send({ key: "alpha", folder, session: id }, "Fix the failing test. [[write:fix.txt]]", []);
-      await s.chat.pauseAutomationForPerson("alpha", id, "You sent the task a message.");
+      // The person tells the task to fix it. The message pauses nothing, and it lifts nothing either: the
+      // stop automation made is still the one in force while the check is failing.
+      await s.message(id, "Fix the failing test. [[write:fix.txt]]");
       await s.settle(id);
-      const theirs = (await s.row(id)).automationPaused;
-      expect(theirs).toMatchObject({ reason: "You sent the task a message." });
-      expect(theirs).not.toHaveProperty("by");
-      expect(theirs).not.toHaveProperty("cause");
-      expect(s.notices(id).at(-1)).toBe("Automation paused for this task: You sent the task a message. Resume it when you want it to carry on.");
-      // The check passes on the new commit, and everything that could report the task does.
+      expect((await s.row(id)).commits).toBe(2);
+      expect((await s.row(id)).automationPaused).toEqual(stop);
+      expect(s.notices(id).some((text) => text.includes("You sent the task a message"))).toBe(false);
+      expect(s.github.seen.merges).toEqual([]);
+      expect(s.reviewsRun()).toBe(1);
+      // The check passes on the new commit, and the pull request is read again.
       tests = "SUCCESS";
       await s.chat.projectStatus(s.project, id);
       s.chat.pullRequestReadAgain("alpha", id);
-      s.feature.automation.notifyAll();
-      await s.settle(id);
-      expect((await s.row(id)).automationPaused).toEqual(theirs);
-      expect(s.github.seen.merges).toEqual([]);
-      expect(s.reviewsRun()).toBe(1);
-      // They hand it back: the commit they asked for is reviewed before it merges.
-      await s.chat.setTaskAutomationPaused("alpha", id, null);
+      // Nobody resumes it: the stop is lifted, the commit they asked for is reviewed, and only then merged.
       const landed = await s.merged(id);
       expect(landed.pr?.state).toBe("merged");
       expect(s.reviewsRun()).toBe(2);
       expect(s.github.seen.merges).toHaveLength(1);
+      const said = s.notices(id);
+      const order = ["Automation resumed for this task: the checks that had failed", "Automation: started a review of", "Automation: merging pull request"]
+        .map((part) => said.map((text) => text.startsWith(part)).lastIndexOf(true));
+      expect(order.every((at) => at >= 0)).toBe(true);
+      expect([...order].sort((x, y) => x - y)).toEqual(order);
     } finally {
       await s.stop();
     }

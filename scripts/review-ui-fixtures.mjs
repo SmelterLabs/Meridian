@@ -457,7 +457,9 @@ const SESSIONS = [
   }),
   session(TASK_AUTO_PAUSED, "Size guide on product pages", {
     commits: 2, lastCommitModel: MODELS[0].id, lastTurnAt: ago(22), autoBase: { autoReview: "on", autoSendFindings: "blockers_and_warnings" },
-    autoPaused: { reason: "You sent the task a message.", at: ago(22) },
+    autoPaused: { reason: "You stopped the task.", at: ago(22) },
+    // An open pull request nobody reviewed: the row still has to say the task is paused, and why.
+    pr: { number: 232, url: "https://example.com/orchard/pull/232", state: "open", base: "main" },
   }),
   session(TASK_AUTO_STOPPED, "Delivery slots", {
     commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(40), autoBase: AUTOMATION_ALL, latestReview: AUTO_APPROVED_SUMMARY,
@@ -2929,7 +2931,7 @@ export const SHOTS = [
   ...[
     ["30-automation-reviewing.png", "Gift notes at checkout", "busy", "Reviewing automatically"],
     ["31-automation-waiting-checks.png", "Loyalty tiers", "waiting", "Waiting for checks"],
-    ["32-automation-paused.png", "Size guide on product pages", "paused", "Paused: you sent the task a message"],
+    ["32-automation-paused.png", "Size guide on product pages", "paused", "Paused: you stopped the task"],
     ["33-automation-stopped.png", "Delivery slots", "stopped", "Stopped: Checks failed on pull request #233: unit tests."],
     ["34-automation-held.png", "Wishlist badge in the header", "held", "Ready to merge, held: UI files changed"],
   ].map(([file, title, tone, words]) => ({
@@ -2943,9 +2945,14 @@ export const SHOTS = [
       // A stopped task is in Needs you with its reason; one automation may act for carries the quiet marker.
       const stopped = tone === "stopped";
       if (stopped !== seen.row.startsWith("Automation stopped: Checks failed")) throw new Error(`The task's row reads "${seen.row}".`);
+      // A task a person paused says so on its row, with the reason, on a phone as well.
+      if (tone === "paused" && seen.row !== "Paused: you stopped the task") throw new Error(`The paused task's row reads "${seen.row}".`);
       if (seen.marked !== (tone !== "paused" && tone !== "stopped")) throw new Error(`The row's automation marker is ${seen.marked ? "shown" : "missing"}.`);
       const buttons = stopped || tone === "paused" ? "Resume automation, Change" : "Pause, Change";
       if (seen.buttons !== buttons) throw new Error(`The line offers "${seen.buttons}".`);
+      // The screenshot shows the row these checks read.
+      await page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
+        .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)})?.scrollIntoView({ block: "center" })`);
       if (!stopped) return;
       // Stopped for failed checks: Details recommends looking at them on the pull request, never the merge,
       // and nothing speaks of a conflict.

@@ -1055,7 +1055,7 @@ When a project's settings cannot be read, a task resolves against the defaults, 
 
 `POST /project-chat/automation/pause {project, session, paused, reason?}` sets or clears
 `automationPaused: { reason, at, by? }` on the row (`setTaskAutomationPaused`). `by: "automation"` marks a
-pause automation made itself when it could not go on; a pause from the route, a message or Stop has none. Pausing a paused task keeps
+pause automation made itself when it could not go on; a pause from the route or Stop has none. Pausing a paused task keeps
 the first reason and time. A pause that cannot be read on load is kept as a pause. A stop for failed
 checks or for a pull request that still conflicted also carries
 `cause: { kind: "checks_failed", pr, head, failed[] } | { kind: "conflict", pr, head }`
@@ -1147,8 +1147,13 @@ and the next turn's outcome replaces it. The task briefing carries
 the instruction for the line (`TASK_WAITING_INSTRUCTION`), and its wording version was raised so
 sessions already at work are told once.
 
-**Pause and resume.** `POST /project-chat/send` without a `reviewId` and `POST /project-chat/cancel`, for
-a task with any setting on, call `pauseAutomationForPerson`. `POST /project-chat/review/start`,
+**Pause and resume.** `POST /project-chat/cancel`, for a task with any setting on, calls
+`pauseAutomationForPerson`. `POST /project-chat/send` without a `reviewId` records nothing: a working
+task is skipped by the executor, and the end of the reply is a settle event that reads it again. A call
+the executor had chosen and that the service refuses with `detail.busy` (`TASK_BUSY`: the task started
+working on a message first) has its once-per-state record released and is not a pause (`stepAside`). At
+start, `releaseMessagePauses` clears each `automationPaused` whose reason is "You sent the task a
+message." and that has no `by: "automation"`, before the startup pass reads every task. `POST /project-chat/review/start`,
 `POST /project-chat/send` with a `reviewId`, and `POST /project-chat/pr` call
 `resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`. Each
 adds a line to the transcript. `pauseAutomationForPerson` leaves a task that is already paused alone,

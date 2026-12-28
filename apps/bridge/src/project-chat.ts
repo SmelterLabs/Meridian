@@ -911,6 +911,14 @@ async function resolveSyncBaseBranch(root: string, explicitBase?: string, git: G
   return null;
 }
 
+/** The reason an earlier version recorded when it paused a task's automation for a message sent to it.
+ *  Nothing records it now; it is kept to recognise those pauses and end them (`releaseMessagePauses`). */
+export const LEGACY_MESSAGE_PAUSE_REASON = "You sent the task a message.";
+
+/** The `detail` of a refusal made only because the task is working: nothing is wrong, and the same call
+ *  is good again when its turn ends. Automation reads it to tell that from a refusal a person must see. */
+export const TASK_BUSY = { busy: true } as const;
+
 export class ProjectChatError extends Error {
   /** `detail` rides beside `error` in the JSON answer (e.g. the ignored files a close would delete). */
   constructor(readonly status: number, message: string, readonly detail?: Record<string, unknown>) { super(message); }
@@ -1548,11 +1556,12 @@ export class ProjectChat {
     return this.automationAnswer(projectKey, row);
   }
 
-  /** A person sent the task a message or pressed Stop: whatever automation was doing for the task waits
-   *  until they resume it. Does nothing for a task with every setting off, or one already paused, except
-   *  that it takes over a stop automation could lift by itself: once a person has stepped in, carrying on
-   *  is theirs to say. That is done before anything is awaited, so a lift already on its way finds a pause
-   *  that is no longer the one it read. */
+  /** A person pressed Stop: whatever automation was doing for the task waits until they resume it. Does
+   *  nothing for a task with every setting off, or one already paused, except that it takes over a stop
+   *  automation could lift by itself: once a person has stepped in, carrying on is theirs to say. That is
+   *  done before anything is awaited, so a lift already on its way finds a pause that is no longer the one
+   *  it read. A message is not a pause: the task is working while it answers, which holds automation by
+   *  itself, and the end of the reply releases it. */
   async pauseAutomationForPerson(projectKey: string, session: string, reason: string): Promise<void> {
     try {
       const key = storeKey(projectKey, session);
@@ -1571,6 +1580,33 @@ export class ProjectChat {
     } catch (error) {
       this.deps.log?.(`[project-chat] could not pause automation: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /** Ends every pause an earlier version recorded for a message sent to a task. Those pauses never ended
+   *  by themselves, so a task that had answered its message waited for Resume automation with nothing to
+   *  say it should. Run once at start; every other pause (Stop, the Pause control, a stop automation made)
+   *  is a decision and is kept. A task still working is released too: its turn's end is what it waits for. */
+  releaseMessagePauses(): number {
+    if (this.disposed) return 0;
+    const released: { row: PersistedProject; pause: TaskAutomationPause }[] = [];
+    for (const [key, row] of this.loadStore()) {
+      const pause = row.automationPaused;
+      if (!pause || pause.by === "automation" || pause.reason !== LEGACY_MESSAGE_PAUSE_REASON) continue;
+      if (!row.project || !row.session || !this.isTask(key, row, row.project) || this.closing.has(key)) continue;
+      delete row.automationPaused;
+      released.push({ row, pause });
+    }
+    if (!released.length) return 0;
+    if (!this.trySave()) {
+      for (const { row, pause } of released) row.automationPaused = pause;
+      this.deps.log?.("[project-chat] pauses left by a message could not be released: the task list could not be saved");
+      return 0;
+    }
+    for (const { row } of released) {
+      if (row.landed || isTaskMerged(row)) continue;
+      this.automationNotice(row.project!, row.session!, "Automation resumed for this task: a message to a task no longer pauses it.");
+    }
+    return released.length;
   }
 
   /** A person pressed one of the task's own action buttons (review, send findings, pull request): that is
@@ -1673,12 +1709,16 @@ export class ProjectChat {
     return false;
   }
 
-  /** Takes back a claim for an action that was not attempted after all, so it may be taken later. */
-  releaseAutomationAction(projectKey: string, session: string, actionKey: string): void {
+  /** Takes back a claim for an action that was not attempted after all, so it may be taken later.
+   *  `resolve` also takes back the conflict-resolution attempt the claim counted. */
+  releaseAutomationAction(projectKey: string, session: string, actionKey: string, extra: { resolve?: boolean } = {}): void {
     const row = this.loadStore().get(storeKey(projectKey, session));
     if (!row?.automationActed?.includes(actionKey)) return;
     row.automationActed = row.automationActed.filter((key) => key !== actionKey);
     if (!row.automationActed.length) delete row.automationActed;
+    if (extra.resolve && row.automationResolves) {
+      if (row.automationResolves > 1) row.automationResolves -= 1; else delete row.automationResolves;
+    }
     this.trySave();
   }
 
@@ -3445,7 +3485,7 @@ export class ProjectChat {
    * A steer shares another prompt's reply and cannot establish an independent handoff. */
   sendReviewFindings(project: Project, text: string, attachments: ProjectChatAttachment[], reviewId: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      if (this.state(project).turn) throw new ProjectChatError(409, "Wait for the current task reply before sending findings.");
+      if (this.state(project).turn) throw new ProjectChatError(409, "Wait for the current task reply before sending findings.", TASK_BUSY);
       this.send(project, text, attachments, { handoff: { reviewId, resolve, reject } });
     });
   }
@@ -4249,7 +4289,7 @@ export class ProjectChat {
       throw new ProjectChatError(409, "Start this draft task before opening a pull request.");
     }
     const state = this.state(project);
-    const busy = () => { if (state.turn || state.editing || this.hasParallelPlanWorkers(storeKey(project.key, project.session))) throw new ProjectChatError(409, "Project chat is busy."); };
+    const busy = () => { if (state.turn || state.editing || this.hasParallelPlanWorkers(storeKey(project.key, project.session))) throw new ProjectChatError(409, "Project chat is busy.", TASK_BUSY); };
     busy();
     const { session } = project;
     const key = storeKey(project.key, session);
@@ -8507,7 +8547,9 @@ export class ProjectChat {
       return 0;
     });
     const tracked: Promise<void> = pass.then(() => {
-      // Whatever was not resumed is looked at once from what was saved.
+      // Whatever was not resumed is looked at once from what was saved, after the pauses an earlier version
+      // left behind for a message are ended, so those tasks are looked at too.
+      try { this.releaseMessagePauses(); } catch { /* Never break the start. */ }
       try { if (!this.disposed) this.afterRestartPass?.(); } catch { /* Never break the start. */ }
     }).finally(() => this.operations.delete(tracked));
     this.operations.add(tracked);
