@@ -4,10 +4,10 @@ import { Readable, Writable } from "node:stream";
 
 import { authorizeApiOrigin, safeEqualString } from "./auth.js";
 import { DEFAULT_ALLOWED_ORIGINS } from "./config.js";
+import { LIVE_STREAM_WS_PATH } from "./routes-table.js";
 import { wsAcceptKey } from "./termhost-ws.js";
 
-/** Path the Bridge exposes for carrying one live stream over a WebSocket. */
-export const LIVE_STREAM_WS_PATH = "/live-ws";
+export { LIVE_STREAM_WS_PATH };
 
 /**
  * The only routes that may be asked for through {@link LIVE_STREAM_WS_PATH}: the two never-ending NDJSON
