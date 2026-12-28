@@ -2,7 +2,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  BRIDGE_RESTART_RESUME_NOTE, BRIDGE_RESTART_WAITING_TITLE, DeployBanner, describeRestartBlockers, type DeployStatus,
+  BRIDGE_RESTART_OVERDUE_MESSAGE, BRIDGE_RESTART_RESUME_NOTE, BRIDGE_RESTART_WAITING_TITLE, DeployBanner,
+  describeRestartBlockers, type DeployStatus,
 } from "./DeployBanner";
 import { resetModalFocusState } from "./components/useModalFocus";
 
@@ -469,6 +470,139 @@ describe("DeployBanner", () => {
       expect(container.find(byTestId("deploy-error"))?.textContent).toContain(
         "Bridge restart failed: Win32_Process.Create returned 2.",
       );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says the Bridge has not come back when it stays unreachable after a restart, and clears when it answers again", async () => {
+    vi.useFakeTimers();
+    try {
+      let bridgeUp = true;
+      let currentStatus = makeStatus({ pending: { ui: 0, bridge: 1, runtime: 0 } });
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+        if (!bridgeUp) throw new TypeError("Failed to fetch");
+        if (url.endsWith("/deploy/status")) return jsonResponse(currentStatus);
+        if (url.endsWith("/deploy/restart-bridge")) return jsonResponse({ ok: true, chatTurns: 0 });
+        return jsonResponse({ error: "not found" }, 404);
+      });
+      await act(async () => {
+        root.render(
+          <DeployBanner
+            fetchImpl={fetchMock as unknown as typeof fetch}
+            token="test-token"
+            buildSha="abc1234"
+            checkStale={async () => false}
+            pollMs={5_000}
+            stalePollMs={600_000}
+            restartOverdueMs={12_000}
+          />,
+        );
+      });
+      await flushMicrotasks();
+
+      await click(container.find(byTestId("deploy-bridge-restart"))!);
+      await flushMicrotasks();
+      expect(container.find(byTestId("deploy-bridge-restarting"))).toBeDefined();
+
+      // The Bridge goes away for its restart. A short absence is the restart itself: nothing is said.
+      bridgeUp = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      await flushMicrotasks();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      await flushMicrotasks();
+      expect(container.find(byTestId("deploy-bridge-overdue"))).toBeUndefined();
+      expect(container.find(byTestId("deploy-bridge-restarting"))).toBeDefined();
+
+      // Still away past the limit: the banner says so in place of "Restarting Bridge…".
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      await flushMicrotasks();
+      expect(container.find(byTestId("deploy-bridge-overdue"))?.textContent).toBe(BRIDGE_RESTART_OVERDUE_MESSAGE);
+      expect(container.find(byTestId("deploy-bridge-restarting"))).toBeUndefined();
+
+      // The new build starts after all and reports the starts that failed: the notice gives way to its error.
+      bridgeUp = true;
+      currentStatus = makeStatus({ lastError: "Bridge restart failed once before the new build started." });
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      await flushMicrotasks();
+      expect(container.find(byTestId("deploy-bridge-overdue"))).toBeUndefined();
+      expect(container.find(byTestId("deploy-error"))?.textContent).toContain("Bridge restart failed once");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says so too when the Bridge goes away straight after a Bridge build, before any poll saw the restart pending", async () => {
+    vi.useFakeTimers();
+    try {
+      let bridgeUp = true;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+        if (!bridgeUp) throw new TypeError("Failed to fetch");
+        if (url.endsWith("/deploy/status")) return jsonResponse(makeStatus({ building: { ui: false, bridge: true, runtime: false } }));
+        return jsonResponse({ error: "not found" }, 404);
+      });
+      await act(async () => {
+        root.render(
+          <DeployBanner
+            fetchImpl={fetchMock as unknown as typeof fetch}
+            token="test-token"
+            buildSha="abc1234"
+            checkStale={async () => false}
+            pollMs={5_000}
+            stalePollMs={600_000}
+            restartOverdueMs={12_000}
+          />,
+        );
+      });
+      await flushMicrotasks();
+      expect(container.find(byTestId("deploy-bridge-building"))).toBeDefined();
+      bridgeUp = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      await flushMicrotasks();
+      expect(container.find(byTestId("deploy-bridge-overdue"))?.textContent).toBe(BRIDGE_RESTART_OVERDUE_MESSAGE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { pending: { ui: 1, bridge: 0, runtime: 0 } },
+    { pending: { ui: 1, bridge: 1, runtime: 0 } },
+    { pending: { ui: 1, bridge: 0, runtime: 0 }, bridgeStale: true },
+  ])("stays silent when no restart was asked for (%j)", async (status) => {
+    vi.useFakeTimers();
+    try {
+      let bridgeUp = true;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+        if (!bridgeUp) throw new TypeError("Failed to fetch");
+        if (url.endsWith("/deploy/status")) return jsonResponse(makeStatus(status));
+        return jsonResponse({ error: "not found" }, 404);
+      });
+      await act(async () => {
+        root.render(
+          <DeployBanner
+            fetchImpl={fetchMock as unknown as typeof fetch}
+            token="test-token"
+            buildSha="abc1234"
+            checkStale={async () => false}
+            pollMs={5_000}
+            stalePollMs={600_000}
+            restartOverdueMs={12_000}
+          />,
+        );
+      });
+      await flushMicrotasks();
+      bridgeUp = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(40_000); });
+      await flushMicrotasks();
+      expect(container.find(byTestId("deploy-bridge-overdue"))).toBeUndefined();
+      expect(container.find(byTestId("deploy-ui-pending"))).toBeDefined();
     } finally {
       vi.useRealTimers();
     }

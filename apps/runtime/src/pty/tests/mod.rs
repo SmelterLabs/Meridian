@@ -8,6 +8,9 @@ mod spawn;
 mod input;
 mod sessions;
 mod integration;
+mod exit;
+#[cfg(windows)]
+mod job;
 
 struct ChunkReader {
     chunks: std::collections::VecDeque<Vec<u8>>,
@@ -126,12 +129,13 @@ fn insert_meta_session(
         .insert(
             id.to_string(),
             PtySession {
-                master: Arc::new(Mutex::new(pair.master)),
+                master: Arc::new(Mutex::new(Console::new(pair.master))),
                 writer: Arc::new(Mutex::new(writer)),
                 child: Arc::new(Mutex::new(Box::new(TestChild {
                     wait_calls: Arc::new(AtomicUsize::new(0)),
                     killed: Arc::new(AtomicBool::new(false)),
                 }))),
+                job: None,
                 ack_tx,
                 buffer: Arc::new(Mutex::new(Vec::new())),
                 output_bytes: Arc::new(AtomicU64::new(0)),
@@ -387,6 +391,7 @@ fn registered_teardown(sup: &PtySupervisor, id: &str, budget: Duration) -> Close
         id: id.to_string(),
         generation,
         child,
+        job: None,
         attempt,
         deadline: Instant::now() + budget,
     }
@@ -607,5 +612,6 @@ fn spawn_freeform(
         fast: false,
         pass_api_keys: false,
         env: std::collections::HashMap::new(),
+        viewer_cursor: None,
     })
 }

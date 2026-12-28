@@ -6,6 +6,9 @@ use std::time::Instant;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
 use super::close::{kill_child_tree, lock_child};
+use super::exit::{close_console_when_unused, ExitSignal};
+use super::job::TerminalJob;
+use super::queries::OpeningCursorQuery;
 use super::reader::{
     await_reader_drain, finish_after_child_exit, finish_generation, read_pty_output, ReaderContext,
 };
@@ -34,6 +37,11 @@ pub struct SpawnSessionRequest {
     /// which is what a caller that says nothing gets.
     pub pass_api_keys: bool,
     pub env: std::collections::HashMap<String, String>,
+    /// Where the cursor of the viewer starting this session is, 1-based (row,
+    /// column). With it the console's opening cursor query is answered here
+    /// and not by that viewer (`OpeningCursorQuery`). `None`, which is what a
+    /// caller that says nothing gets, leaves the query to the viewer.
+    pub viewer_cursor: Option<(u16, u16)>,
 }
 
 /// Caller-supplied env (the Bridge's account pick: CLAUDE_CONFIG_DIR / CODEX_HOME)
@@ -158,6 +166,7 @@ impl PtySupervisor {
             fast,
             pass_api_keys,
             env,
+            viewer_cursor,
         } = req;
         // Reserve the session id before any PTY or process exists. Drop rolls
         // the reservation back if open or spawn fails, and a duplicate never
@@ -228,7 +237,7 @@ impl PtySupervisor {
             .master
             .take_writer()
             .map_err(|e| format!("take writer: {e}"))?;
-        let master = Arc::new(Mutex::new(pair.master));
+        let master = Arc::new(Mutex::new(Console::new(pair.master)));
         let writer = Arc::new(Mutex::new(writer));
 
         let mut cmd = match crate::harness::cmd::shell_for(&program) {
@@ -252,6 +261,13 @@ impl PtySupervisor {
             .slave
             .spawn_command(cmd)
             .map_err(|e| format!("spawn {exe}: {e}"))?;
+        // The library starts the process running, so the job is attached a moment after it starts.
+        // A process the child creates in that moment is outside the job; a close still finds it,
+        // by its parent, in the process table (`TerminalJob::end_tree`).
+        let job = TerminalJob::attach(child.as_ref()).map(Arc::new);
+        if cfg!(windows) && job.is_none() {
+            eprintln!("[pty] id={id} has no job object; its close will run taskkill");
+        }
         drop(pair.slave);
 
         let (ack_tx, ack_rx): (SyncSender<()>, Receiver<()>) = sync_channel(1);
@@ -284,6 +300,7 @@ impl PtySupervisor {
             master: Arc::clone(&master),
             writer: Arc::clone(&writer),
             child: Arc::clone(&child_arc),
+            job,
             ack_tx,
             buffer: Arc::clone(&buffer),
             output_bytes: Arc::clone(&output_bytes),
@@ -306,7 +323,11 @@ impl PtySupervisor {
         let generation_r = generation.clone();
         let generation_w = generation;
         if let Err(rejected) = reservation.commit(session) {
-            if let Err(e) = kill_child_tree(&rejected.child, Instant::now() + CLOSE_TEARDOWN_DEADLINE) {
+            if let Err(e) = kill_child_tree(
+                &rejected.child,
+                rejected.job.as_deref(),
+                Instant::now() + CLOSE_TEARDOWN_DEADLINE,
+            ) {
                 eprintln!("[pty] canceled spawn id={id} left its child running: {e}");
             }
             return Err(format!("session id already in use: {id}"));
@@ -338,8 +359,10 @@ impl PtySupervisor {
         let writer_for_reader = Arc::clone(&writer);
         std::thread::spawn(move || {
             let mut reader = reader;
+            let mut output =
+                OpeningCursorQuery::new(&mut *reader, writer_for_reader.as_ref(), viewer_cursor);
             let stop = read_pty_output(
-                &mut *reader,
+                &mut output,
                 &ReaderContext {
                     id: &id_t,
                     buffer: &buffer_t,
@@ -369,15 +392,33 @@ impl PtySupervisor {
         let child_x = Arc::clone(&child_arc);
         let sessions_x = Arc::clone(&self.sessions);
         let sink_x = self.event_sink();
+        let master_x = Arc::clone(&master);
+        // Wakes when the child ends. Without a process to wait on it is the
+        // `EXIT_POLL` sleep, and the loop below is the poll it always was.
+        let exit_signal = ExitSignal::of(&child_arc);
         std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            exit_signal.wait(EXIT_POLL);
             if reader_finished_w.load(Ordering::Acquire) {
                 // The reader already published EOF, or the session was closed.
                 break;
             }
             let exited = matches!(lock_child(&child_x).try_wait(), Ok(Some(_)));
             if exited {
-                await_reader_drain(&drain_requested_w, &reader_finished_w, EXIT_DRAIN_GRACE);
+                // Closing the console is what gives the reader its EOF. While
+                // another program still uses the console it stays open, and
+                // the drain bound ends the wait as it always did.
+                let grace = if close_console_when_unused(
+                    &exit_signal,
+                    &master_x,
+                    &drain_requested_w,
+                    &reader_finished_w,
+                    EXIT_DRAIN_GRACE,
+                ) {
+                    EXIT_DRAIN_GRACE
+                } else {
+                    std::time::Duration::ZERO
+                };
+                await_reader_drain(&drain_requested_w, &reader_finished_w, grace);
                 finish_after_child_exit(
                     &generation_w,
                     &id_x,

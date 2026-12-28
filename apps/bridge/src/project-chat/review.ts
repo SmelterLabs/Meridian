@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { taskTimeout } from "../task-timeout.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -1558,12 +1559,19 @@ export function detectUiHarnessCommand(folder: string): string | undefined {
  * never fail the review.
  */
 export async function readRepoReviewRules(folder: string, baseRef: string, git: GitRunner = runGit): Promise<string | undefined> {
+  return (await readRepoReviewRulesAnswer(folder, baseRef, git)).rules;
+}
+
+/** The same, and whether git answered: `settled` is false when git could not be run or was stopped for
+ *  taking too long, which says nothing about the rules and must not be kept as "there are none". Git's own
+ *  refusal (128) is its answer that the base has no such file. */
+async function readRepoReviewRulesAnswer(folder: string, baseRef: string, git: GitRunner): Promise<{ rules: string | undefined; settled: boolean }> {
   const read = await git(["cat-file", "blob", `${baseRef}:${REPO_REVIEW_RULES_PATH}`], folder, 15_000).catch(() => null);
-  if (!read || read.code !== 0) return undefined;
+  if (!read || read.code !== 0) return { rules: undefined, settled: read?.code === 128 };
   const raw = Buffer.from(read.stdout, "utf8");
   const text = raw.length > MAX_REPO_REVIEW_RULES_BYTES
     ? new StringDecoder("utf8").write(raw.subarray(0, MAX_REPO_REVIEW_RULES_BYTES)) : read.stdout;
-  return text.replace(/^\uFEFF/, "").trim() || undefined;
+  return { rules: text.replace(/^\uFEFF/, "").trim() || undefined, settled: true };
 }
 
 export interface ReviewDiffContext {
@@ -2119,6 +2127,8 @@ export interface TaskReviewRunnerDeps {
   readonly onFollowUpMessages?: (project: string, session: string, messages: ProjectChatMessage[]) => Promise<void>;
   /** Called when a review or follow-up finishes so idle build-cache pruning can be scheduled. */
   readonly onReviewFinished?: ((projectKey: string, sessionId: string) => void) | undefined;
+  /** Called whenever any task's review history is written or deleted so shared session-list reads refresh. */
+  readonly onReviewChanged?: ((projectKey?: string) => void) | undefined;
   /** Optional hard timeout per review / follow-up run in ms (defaults to `DEFAULT_REVIEW_TIMEOUT_MS`). */
   readonly reviewTimeoutMs?: number | undefined;
   /** Counts each reviewer's CLI as Meridian's own, and holds a new one while that CLI updates. */
@@ -2130,6 +2140,8 @@ export interface TaskReviewRunnerDeps {
 }
 
 interface ActiveReview {
+  readonly folder: string;
+  queuedMs: number;
   readonly run: TaskReviewRun;
   readonly replies: Map<string, { id: string; raw: string; synthetic?: boolean | undefined }>;
   readonly tools: Map<string, ProjectChatMessage>;
@@ -2371,6 +2383,22 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
   };
 }
 
+/** What a review reads from a task's copy before anything else: see `TaskReviewRunner.readGitState`. */
+interface TaskGitState {
+  headSha: string | null;
+  base: ReviewBase | null;
+  uiFilesTouched: boolean;
+  commitCount: number;
+  suggestedEffort: TaskReviewEffort;
+  suggestedEffortReason: string | null;
+  suggestedLane: TaskReviewLane;
+  suggestedLaneReason: string | null;
+}
+const COMMIT_ID = /^[0-9a-f]{40,64}$/;
+/** How long a kept read of a copy is used before git is asked again: the same limit, for the same reason, as
+ *  the status read's (`KEPT_GIT_ANSWER_MAX_AGE_MS` in `project-chat.ts`). */
+const KEPT_GIT_ANSWER_MAX_AGE_MS = 60_000;
+
 export class TaskReviewRunner {
   /** Bounded LRU cache of full per-task review histories (transcripts + screenshots). */
   private readonly historyCache = new Map<string, TaskReviewRun[]>();
@@ -2404,6 +2432,10 @@ export class TaskReviewRunner {
   /** When the task list last held a review against `origin`. */
   private readonly comparedAt = new Map<string, { reviewId: string; at: number }>();
   private readonly bases = new ReviewBaseReader(() => this.deps.git ?? runGit);
+  /** Per copy, what `readGitState` worked out for one HEAD commit against one base commit. It follows from
+   *  those two commits alone, so it is worked out once for them and again the moment either changes; reads
+   *  that arrive together share the one working-out. */
+  private readonly gitStates = new Map<string, { stamp: string; at: number; state: Promise<TaskGitState> }>();
   private readonly streams = new Map<string, Set<ServerResponse>>();
   /** The open streams whose reader asked for snapshots in the short form. */
   private readonly lazyStreams = new WeakSet<ServerResponse>();
@@ -2436,6 +2468,7 @@ export class TaskReviewRunner {
 
   private bumpKeyVersion(key: string): void {
     this.keyVersion.set(key, (this.keyVersion.get(key) ?? 0) + 1);
+    this.deps.onReviewChanged?.(key.split("\u0000")[0]);
   }
 
   private setSidecarEntry(key: string, entry: SummarySidecarEntry): void {
@@ -3463,16 +3496,7 @@ export class TaskReviewRunner {
     return updated;
   }
 
-  private async readGitState(task: TaskReviewInfo, opts: { freshBase?: boolean } = {}): Promise<{
-    headSha: string | null;
-    base: ReviewBase | null;
-    uiFilesTouched: boolean;
-    commitCount: number;
-    suggestedEffort: TaskReviewEffort;
-    suggestedEffortReason: string | null;
-    suggestedLane: TaskReviewLane;
-    suggestedLaneReason: string | null;
-  }> {
+  private async readGitState(task: TaskReviewInfo, opts: { freshBase?: boolean } = {}): Promise<TaskGitState> {
     if (task.landed) {
       return {
         headSha: null,
@@ -3488,7 +3512,7 @@ export class TaskReviewRunner {
     const git = this.deps.git ?? runGit;
     const headRes = await git(["rev-parse", "HEAD"], task.folder);
     const headSha = headRes.code === 0 ? headRes.stdout.trim() || null : null;
-    const base = headSha ? await this.bases.read(task, { fresh: Boolean(opts.freshBase) }) : null;
+    const base = headSha ? await this.bases.read(task, { fresh: Boolean(opts.freshBase), head: headSha }) : null;
     if (!headSha || !base) {
       return {
         headSha,
@@ -3501,18 +3525,42 @@ export class TaskReviewRunner {
         suggestedLaneReason: null,
       };
     }
+    // A base that is a branch name can move under the same name: only a commit is kept against.
+    const stamp = COMMIT_ID.test(base.ref) ? [headSha, base.ref, base.name, base.confirmed].join("\u0000") : "";
+    // Not for a review that is starting, nor past the age at which git's own settings are taken again: see
+    // `KEPT_GIT_ANSWER_MAX_AGE_MS`.
+    const known = stamp && !opts.freshBase ? this.gitStates.get(task.folder) : undefined;
+    if (known?.stamp === stamp && Date.now() - known.at < KEPT_GIT_ANSWER_MAX_AGE_MS) return known.state;
+    // With a stamp the questions name the commit HEAD was read at, so the answers are that commit's.
+    const work = this.workOutGitState(task, headSha, base, stamp ? headSha : "HEAD");
+    if (!stamp) return (await work).state;
+    const entry = { stamp, at: Date.now(), state: work.then((done) => done.state) };
+    this.gitStates.delete(task.folder);
+    if (this.gitStates.size >= 256) this.gitStates.delete(this.gitStates.keys().next().value!);
+    this.gitStates.set(task.folder, entry);
+    // An answer git did not give in full is this read's only: the next one asks again.
+    const drop = () => { if (this.gitStates.get(task.folder) === entry) this.gitStates.delete(task.folder); };
+    work.then((done) => { if (!done.settled) drop(); }, drop);
+    return entry.state;
+  }
+
+  /** The part of `readGitState` that follows from the two commits. `settled` is false when git left any of
+   *  its questions unanswered. */
+  private async workOutGitState(task: TaskReviewInfo, headSha: string, base: ReviewBase, head: string): Promise<{ state: TaskGitState; settled: boolean }> {
+    const git = this.deps.git ?? runGit;
     // Without -z git quotes and escapes a name with non-ASCII or control characters, and no path rule matches it.
     const [countRes, diffRes, numstatRes] = await Promise.all([
-      git(["rev-list", "--count", `${base.ref}..HEAD`], task.folder),
+      git(["rev-list", "--count", `${base.ref}..${head}`], task.folder),
       // Both names of a renamed file: a rule for the old one still holds.
-      git(["diff", "--name-only", "--no-renames", "-z", `${base.ref}...HEAD`], task.folder),
-      git(["diff", "--numstat", "--no-textconv", "-z", `${base.ref}...HEAD`], task.folder),
+      git(["diff", "--name-only", "--no-renames", "-z", `${base.ref}...${head}`], task.folder),
+      git(["diff", "--numstat", "--no-textconv", "-z", `${base.ref}...${head}`], task.folder),
     ]);
     const commitCount = countRes.code === 0 ? Number(countRes.stdout.trim()) || 0 : 0;
     const files = diffRes.code === 0 ? diffRes.stdout.split("\0").filter(Boolean) : [];
     const binaryFiles = numstatRes.code === 0 ? numstatBinaryFiles(numstatRes.stdout) : [];
     const changedSourceLines = numstatRes.code === 0 ? parseNumstatChangedLines(numstatRes.stdout) : 0;
-    const repoLaneRules = parseRepoLaneRules(await readRepoReviewRules(task.folder, base.ref, git));
+    const rules = await readRepoReviewRulesAnswer(task.folder, base.ref, git);
+    const repoLaneRules = parseRepoLaneRules(rules.rules);
     const { suggestedLane, suggestedLaneReason } = assessReviewLane(files, changedSourceLines, { repoLaneRules, binaryFiles });
     const baseEffort = assessSuggestedEffort(files, changedSourceLines);
     const suggestedEffort: TaskReviewEffort = suggestedLane === "deep" ? "deep" : baseEffort.suggestedEffort;
@@ -3520,14 +3568,17 @@ export class TaskReviewRunner {
       ? (suggestedLaneReason ?? baseEffort.suggestedEffortReason)
       : baseEffort.suggestedEffortReason;
     return {
-      headSha,
-      base,
-      uiFilesTouched: hasUiFilesTouched(files),
-      commitCount,
-      suggestedEffort,
-      suggestedEffortReason,
-      suggestedLane,
-      suggestedLaneReason,
+      state: {
+        headSha,
+        base,
+        uiFilesTouched: hasUiFilesTouched(files),
+        commitCount,
+        suggestedEffort,
+        suggestedEffortReason,
+        suggestedLane,
+        suggestedLaneReason,
+      },
+      settled: countRes.code === 0 && diffRes.code === 0 && numstatRes.code === 0 && rules.settled,
     };
   }
 
@@ -3817,6 +3868,8 @@ export class TaskReviewRunner {
       if (mergeBase) this.setComparisonCache(key, { reviewId: run.id, mergeBase, holds: true });
 
       const activeReview: ActiveReview = {
+        folder: latestTask.folder,
+        queuedMs: 0,
         run,
         replies: new Map(),
         tools: new Map(),
@@ -4034,6 +4087,8 @@ export class TaskReviewRunner {
     };
 
     const activeReview: ActiveReview = {
+      folder: task.folder,
+      queuedMs: 0,
       run,
       replies: new Map(),
       tools: new Map(),
@@ -4250,20 +4305,19 @@ export class TaskReviewRunner {
     const timeoutMs = timeoutOverrideMs !== undefined
       ? Math.max(1, Math.floor(timeoutOverrideMs))
       : resolveReviewTimeoutMs(this.deps.reviewTimeoutMs);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stop: (() => number) | undefined;
     try {
       const timeoutPromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
+        stop = taskTimeout(active.folder, timeoutMs, () => {
           active.timedOut = true;
           try { driver.cancel(); } catch { /* ignore */ }
           try { driver.close(); } catch { /* ignore */ }
           reject(new Error(`Review timed out after ${formatTimeoutDuration(timeoutMs)} and was stopped.`));
-        }, timeoutMs);
-        timer.unref?.();
+        });
       });
       return await Promise.race([driver.send(prompt, []), timeoutPromise]);
     } finally {
-      if (timer) clearTimeout(timer);
+      active.queuedMs += stop?.() ?? 0;
     }
   }
 
@@ -4431,7 +4485,8 @@ export class TaskReviewRunner {
       });
 
       const reviewTimeoutMs = resolveReviewTimeoutMs(this.deps.reviewTimeoutMs);
-      const reviewStartedAtMs = Date.now();
+      const deadline = performance.now() + reviewTimeoutMs;
+      const remaining = () => deadline + active.queuedMs - performance.now();
       // The same model reviews on the next available account before another model is offered.
       const firstOutcome = await this.onAvailableAccount(active, key, ctx.provider, ctx.task.folder, async (account) => {
         run.cliAccountId = account.accountId ?? null;
@@ -4444,14 +4499,14 @@ export class TaskReviewRunner {
         }, readOnly);
         active.driver = started;
         if (active.canceling || this.disposed) return "interrupted";
-        return this.sendWithTimeout(active, started, prompt, reviewTimeoutMs - (Date.now() - reviewStartedAtMs));
+        return this.sendWithTimeout(active, started, prompt, remaining());
       });
       driver = active.driver;
       if (!driver || firstOutcome === "interrupted") {
         finalStatus = "canceled";
         return;
       }
-      const askedAgain = await this.askOnceAfterRefusal(active, driver, firstOutcome, ctx.shouldVerifyUi, reviewTimeoutMs - (Date.now() - reviewStartedAtMs));
+      const askedAgain = await this.askOnceAfterRefusal(active, driver, firstOutcome, ctx.shouldVerifyUi, remaining());
       const outcome = askedAgain ?? firstOutcome;
       if (active.canceling || this.disposed || outcome === "interrupted") {
         finalStatus = "canceled";
@@ -4474,7 +4529,7 @@ export class TaskReviewRunner {
           run.messages.length >= MAX_MESSAGES ||
           initialMessages.length >= MAX_MESSAGES ||
           initialMessages.some((reply) => reply.length >= MAX_MESSAGE_CHARS);
-        const remainingMs = reviewTimeoutMs - (Date.now() - reviewStartedAtMs);
+        const remainingMs = remaining();
         if (
           outcome === "finished" &&
           // At most one extra turn per review: a reviewer that was asked to finish is not asked for a repair.

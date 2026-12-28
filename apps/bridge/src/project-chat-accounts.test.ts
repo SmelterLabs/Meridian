@@ -4,9 +4,11 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
+import * as capacity from "../../../shared/test-capacity.mjs";
+import * as enrollment from "./account-enrollment.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { DEFAULT_ACCOUNT_POLICY, type AccountPolicyDocument } from "./account-types.js";
 import { loadConfig } from "./config.js";
@@ -269,7 +271,105 @@ async function startHarness(opts: {
   };
 }
 
+it("authenticates test capacity and reports waiting tasks without disclosing queue paths", async () => {
+  const h = await startHarness({ gitInit: true });
+  const created = await h.api("/project-chat/session/create", { method: "POST", body: JSON.stringify({ project: "demo", title: "Capacity" }) });
+  const { session } = await created.json() as { session: { folder: string; id: string } };
+  const status = { limit: 3, waiting: [join(session.folder, "apps"), `${session.folder}-other`], running: ["unrelated"] };
+  const read = vi.spyOn(capacity, "capacityStatus").mockReturnValue(status);
+  const save = vi.spyOn(capacity, "setCapacity").mockImplementation(limit => { status.limit = limit; });
+  try {
+    const path = "/test-capacity";
+    for (const method of ["GET", "POST"]) {
+      expect((await h.api(path, { method, headers: { Authorization: "" } })).status).toBe(401);
+    }
+    expect(await (await h.api(path)).json()).toEqual({ limit: 3, waiting: 2, running: 1 });
+    const post = (limit: unknown) => h.api(path, { method: "POST", body: JSON.stringify({ limit }) });
+    for (const invalid of [0, 65, 1.5, "3", null]) expect((await post(invalid)).status).toBe(400);
+    expect(save).not.toHaveBeenCalled();
+    expect(await (await post(64)).json()).toEqual({ limit: 64, waiting: 2, running: 1 });
+    const list = async () => (await h.api("/project-chat/sessions?project=demo")).json();
+    expect(await list()).toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining({ id: session.id, waitingForTests: true })]) });
+    status.waiting = [`${session.folder}-other`];
+    await vi.waitFor(async () => expect(JSON.stringify(await list())).not.toContain("waitingForTests"), { timeout: 3000, interval: 300 });
+  } finally {
+    save.mockRestore();
+    read.mockRestore();
+  }
+});
+
 describe("ProjectChat account switching", () => {
+  it("continues sequential turns on the verified fallback while one primary check is hung", async () => {
+    const h = await startHarness();
+    const policy = await h.accountStore.getPolicy();
+    const claude = policy.policies.find((p) => p.provider === "claude")!;
+    claude.automaticFallback = true;
+    claude.fallbackOrder = ["claude_work"];
+    await h.accountStore.savePolicy(policy, policy.revision);
+    const stream = await h.openStream();
+    let finish!: () => void;
+    const hung = new Promise<void>((resolve) => { finish = resolve; });
+    const check = vi.spyOn(enrollment, "checkAccount").mockReturnValue(hung);
+    try {
+      await stream.nextEvent();
+      await h.accountStore.updateAccountHealth("claude_personal", {
+        state: "temporary_failure", identityVerified: false, checkedAt: new Date().toISOString(),
+      });
+      for (let turn = 0; turn < 2; turn++) {
+        const send = await h.api("/project-chat/send", {
+          method: "POST", body: JSON.stringify({ project: "demo", text: "env", attachments: [] }),
+        });
+        expect(send.status).toBe(200);
+        await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+        expect(h.spawns.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
+      }
+      expect(check).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      check.mockRestore();
+      stream.close();
+    }
+  });
+
+  it.each([
+    ["temporary_failure", true, false, "claudePersonal"],
+    ["login_required", true, false, "claudePersonal"],
+    ["temporary_failure", false, false, "claudeWork"],
+    ["login_required", true, true, "claudeWork"],
+  ] as const)("rechecks a failed primary before routing a turn (%s, recovered %s, provider hold %s)", async (state, recovered, held, home) => {
+    const h = await startHarness();
+    const policy = await h.accountStore.getPolicy();
+    const claude = policy.policies.find((p) => p.provider === "claude")!;
+    claude.automaticFallback = true;
+    claude.fallbackOrder = ["claude_work"];
+    await h.accountStore.savePolicy(policy, policy.revision);
+    const check = vi.spyOn(enrollment, "checkAccount").mockImplementation(async (deps, account) => {
+      await enrollment.verifyAccount({
+        ...deps, probe: async () => recovered
+          ? { state: "ready", identityVerified: true }
+          : { state: "temporary_failure", identityVerified: false },
+      }, account);
+    });
+    const stream = await h.openStream();
+    try {
+      await stream.nextEvent();
+      await h.accountStore.updateAccountHealth("claude_personal", {
+        state, identityVerified: false, checkedAt: new Date(Date.now() - 1000).toISOString(),
+        heldUntil: held ? new Date(Date.now() + 60_000).toISOString() : null,
+      });
+      const send = await h.api("/project-chat/send", {
+        method: "POST", body: JSON.stringify({ project: "demo", text: "env", attachments: [] }),
+      });
+      expect(send.status).toBe(200);
+      await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+      expect(check.mock.calls.map(([, account]) => account.id)).toEqual(held ? [] : ["claude_personal"]);
+      expect(h.spawns.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(h.homes[home]);
+    } finally {
+      check.mockRestore();
+      stream.close();
+    }
+  });
+
   it("uses the first healthy fallback for both chat and terminal defaults and returns to a recovered primary", async () => {
     const h = await startHarness();
     const policy = await h.accountStore.getPolicy();
@@ -571,6 +671,57 @@ describe("ProjectChat account switching", () => {
       expect(h.spawns).toHaveLength(1);
       expect(h.spawns[0]!.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
       expect(h.spawns[0]!.resumeId).toBeUndefined();
+    } finally {
+      stream.close();
+    }
+  });
+
+  it("starts a saved Codex chat's CLI on the newly selected account behind its saved conversation, with the notice and the handoff brief", async () => {
+    const h = await startHarness({
+      initialStore: {
+        demo: {
+          provider: "codex",
+          model: "codex:gpt-6.3-astra",
+          accountId: "codex_personal",
+          sessionId: "thread-on-personal",
+          messages: [
+            { id: "u1", role: "user", text: "Earlier question" },
+            { id: "a1", role: "assistant", text: "Earlier answer" },
+          ],
+        },
+      },
+    });
+    await h.switchPrimary("codex", "codex_work_1");
+
+    const stream = await h.openStream();
+    try {
+      // Shown as it was saved, before any CLI is chosen or started.
+      const saved = await stream.nextEvent();
+      expect(saved.type === "snapshot" && saved.messages.map(({ text }) => text)).toEqual(["Earlier question", "Earlier answer"]);
+      // The CLI then starts on the selected account, as a new session: the other account's thread is not asked for.
+      // Only the line the start wrote is sent after it: the conversation does not travel twice.
+      const after = await stream.waitFor((e) => e.type === "message");
+      expect(after.map((e) => e.type)).toEqual(["message"]);
+      const said = after.at(-1)!;
+      expect(said.type === "message" && [said.message.role, said.mode]).toEqual(["notice", "replace"]);
+      expect(said.type === "message" && said.message.text)
+        .toMatch(/^Switched account from .+ to .+\. Starting a new CLI session with a handoff brief\.$/);
+      expect(h.spawns).toHaveLength(1);
+      expect(h.spawns[0]!.env.CODEX_HOME).toBe(h.homes.codexWork1);
+      expect(h.spawns[0]!.resumeId).toBeUndefined();
+
+      const sendRes = await h.api("/project-chat/send", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", text: "[fake:echo-prompt] next question", attachments: [] }),
+      });
+      expect(sendRes.status).toBe(200);
+      const events = await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+      const reply = events.filter((e) => e.type === "message" && e.message.role === "assistant").at(-1);
+      const text = reply && reply.type === "message" ? reply.message.text : "";
+      expect(text).toContain(`HOME=${h.homes.codexWork1}`);
+      expect(text).toContain("Continuing this conversation in a new CLI session. Prior messages:");
+      expect(text).toContain("Earlier answer");
+      expect(h.spawns).toHaveLength(1);
     } finally {
       stream.close();
     }

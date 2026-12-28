@@ -50,7 +50,7 @@ import {
 } from "./TaskReviewPanel";
 import {
   DETAILS_CHAT_MIN_WIDTH, DETAILS_DEFAULT_WIDTH, DETAILS_EXPANDED_WIDTH, DETAILS_MAX_WIDTH,
-  DETAILS_MIN_WIDTH, DETAILS_POLL_MS, DETAILS_RESIZE_STEP, DETAILS_WIDTH_KEY,
+  DETAILS_MIN_WIDTH, detailsPollDelay, DETAILS_RESIZE_STEP, DETAILS_WIDTH_KEY,
   IconCheck, IconChevron, IconClose, IconCollapse, IconExpand, IconRefresh,
   MAX_CONFLICT_FILES, prefersReducedMotion, subscribeReducedMotion,
   type RegisteredProject,
@@ -242,6 +242,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const [, setViewportTick] = useState(0);
   const actionSeqRef = useRef(0);
   const lastManualRef = useRef({ projectKey: "", sessionId: "", signalKey: "", tick: -1 });
+  /** Status reads in a row that said GitHub was still being asked. */
+  const githubPendingReadsRef = useRef(0);
   const dragRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const latestWidthRef = useRef(detailsWidth);
   const compactWidthRef = useRef(
@@ -804,7 +806,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   }
 
   // Schedule the next status poll only after the last read settles, even after repeated failures.
-  const pollDelay = task?.running || resolving?.active ? DETAILS_POLL_MS : 15_000;
+  const pollDelay = detailsPollDelay(Boolean(task?.running || resolving?.active), Boolean(taskStatusData?.githubPending), githubPendingReadsRef.current);
   useEffect(() => {
     if (!isWorktreeTask || isMerged || polling) return;
     const timer = setTimeout(() => setPollTick((n) => n + 1), pollDelay);
@@ -823,11 +825,13 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     if (isManual) {
       setLoading(true);
       setError(null);
+      githubPendingReadsRef.current = 0;
     }
     setPolling(true);
     void fetchChatStatus(project.key, sessionId, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) {
+          githubPendingReadsRef.current = data.task?.githubPending ? githubPendingReadsRef.current + 1 : 0;
           setStatusRead({ key: statusKey, data });
           setLoading(false);
           setError(null);

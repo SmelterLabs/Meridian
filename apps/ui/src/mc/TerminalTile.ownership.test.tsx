@@ -565,9 +565,9 @@ describe("TerminalTile viewer ownership", () => {
   });
 
   it("a fresh tile sends the terminal's startup answer once its claim confirms, and never held typing", async () => {
-    // Grok and Antigravity ask for the cursor position before drawing. On a
-    // fresh session the claim is confirmed only after pty_start returns, so
-    // xterm's answer arrives while the tile is still read-only.
+    // A program can ask the terminal a question before drawing. On a fresh
+    // session the claim is confirmed only after pty_start returns, so xterm's
+    // answer arrives while the tile is still read-only.
     let claimCount = 0;
     let confirmClaim: ((value: unknown) => void) | null = null;
     transportHarness.claimImpl = (args) => {
@@ -599,6 +599,301 @@ describe("TerminalTile viewer ownership", () => {
     });
     await settle(20);
     expect(calls("pty_write")).toEqual([{ id: "fresh-probe", data: "\x1b[24;1R" }]);
+  });
+
+  it("a tile on an empty screen sends its cursor at home with the start", async () => {
+    // With the cursor the Runtime answers the console's opening cursor
+    // question itself, with the answer this terminal would give.
+    transportHarness.startImpl = (args) => args.id;
+    await act(async () => {
+      root?.render(<TerminalTile id="fresh-empty" program="cmd" cwd="C:/fixture" attach={false} />);
+    });
+    await settle(250);
+    expect(calls("pty_start")).toHaveLength(1);
+    expect(calls("pty_start")[0]).toMatchObject({ cursorRow: 1, cursorCol: 1 });
+  });
+
+  it("a notice written ahead of the program is parsed before the start reads the cursor", async () => {
+    // Restart under another account writes a line into the new terminal. The
+    // program must be drawn below it, so the start waits for xterm to parse
+    // the line and sends the row after it.
+    transportHarness.startImpl = (args) => args.id;
+    await act(async () => {
+      root?.render(<TerminalTile id="fresh-notice" program="cmd" cwd="C:/fixture" attach={false} />);
+    });
+    let parsed: (() => void) | null = null;
+    term().write = vi.fn((_data: unknown, onComplete?: () => void) => {
+      parsed = onComplete ?? null;
+    });
+    await act(async () => {
+      registryHarness.apis.get("fresh-notice").write("Restarted under another account\r\n");
+    });
+    await settle(250);
+    expect(calls("pty_start")).toHaveLength(0);
+
+    term().buffer.active.cursorY = 1;
+    await act(async () => {
+      parsed?.();
+    });
+    await settle(20);
+    expect(calls("pty_start")).toHaveLength(1);
+    expect(calls("pty_start")[0]).toMatchObject({ cursorRow: 2, cursorCol: 1 });
+  });
+
+  it("a seeded tile leaves the question to the terminal", async () => {
+    transportHarness.startImpl = (args) => args.id;
+    await act(async () => {
+      root?.render(
+        <TerminalTile id="fresh-seeded" program="cmd" cwd="C:/fixture" attach={false} serialized="old screen\r\n" />,
+      );
+    });
+    await settle(250);
+    expect(calls("pty_start")).toHaveLength(1);
+    expect(calls("pty_start")[0]).not.toHaveProperty("cursorRow");
+    expect(calls("pty_start")[0]).not.toHaveProperty("cursorCol");
+  });
+
+  it("a scrolled screen leaves the question to the terminal", async () => {
+    transportHarness.startImpl = (args) => args.id;
+    await act(async () => {
+      root?.render(<TerminalTile id="fresh-scrolled" program="cmd" cwd="C:/fixture" attach={false} />);
+    });
+    term().buffer.active.baseY = 5;
+    await settle(250);
+    expect(calls("pty_start")).toHaveLength(1);
+    expect(calls("pty_start")[0]).not.toHaveProperty("cursorRow");
+  });
+
+  it("a tile starts its program at its own measured grid and holds that grid from the first byte", async () => {
+    // A read-only tile is never laid out, so the first terminal of a page had
+    // no grid and started at 80x24, to be resized after its program had drawn.
+    transportHarness.startImpl = (args) => args.id;
+    const rect = vi.spyOn(FakeElement.prototype, "getBoundingClientRect").mockReturnValue({
+      left: 0, top: 0, right: 960, bottom: 480, width: 960, height: 480, x: 0, y: 0,
+    } as any);
+    try {
+      await act(async () => {
+        root?.render(<TerminalTile id="fresh-grid" program="claude" cwd="C:/fixture" attach={false} />);
+      });
+      await settle(250);
+    } finally {
+      rect.mockRestore();
+    }
+    expect(calls("pty_start")).toHaveLength(1);
+    // 960x480 at the mocked 8x16 cell.
+    expect(calls("pty_start")[0]).toMatchObject({ cols: 120, rows: 30 });
+    expect(term().resize).toHaveBeenCalledWith(120, 30);
+    expect(calls("pty_resize")).toHaveLength(0);
+  });
+
+  it("an answer held for one program is never delivered to another", async () => {
+    // The terminal's answer to program A's question is held while A's claim
+    // is in flight. The tile then moves to terminal B (a quick Restart): B's
+    // confirmed claim must not send A's answer into B.
+    let confirmFirst: ((value: unknown) => void) | null = null;
+    let claims = 0;
+    transportHarness.claimImpl = (args) => {
+      claims += 1;
+      if (claims === 1) {
+        throw new HttpTransportError("no such session", 404, { code: "no_such_session" });
+      }
+      if (args.id === "prog-a") {
+        return new Promise((resolve) => {
+          confirmFirst = () => resolve({ ok: true, owner: args.viewer, epoch: 1, version: 1 });
+        });
+      }
+      return { ok: true, owner: args.viewer, epoch: 1, version: 1 };
+    };
+    transportHarness.startImpl = (args) => args.id;
+
+    await act(async () => {
+      root?.render(<TerminalTile id="prog-a" program="codex" cwd="C:/fixture" attach={false} />);
+    });
+    await settle(250);
+    const termA = term();
+    await act(async () => {
+      termA.dataHandler?.("\x1b[5;1R");
+    });
+    await settle(20);
+    expect(calls("pty_write")).toHaveLength(0);
+
+    // Same tile, another terminal.
+    await act(async () => {
+      root?.render(<TerminalTile id="prog-b" program="codex" cwd="C:/fixture" attach />);
+    });
+    await settle(250);
+    expect(calls("pty_claim").some((args) => args.id === "prog-b")).toBe(true);
+    expect(calls("pty_write")).toHaveLength(0);
+
+    // A's claim confirms late: the answer held for A is gone, not sent on.
+    await act(async () => {
+      confirmFirst?.(undefined);
+    });
+    await settle(20);
+    expect(calls("pty_write")).toHaveLength(0);
+
+    // B still works: its own terminal's typing goes to B only.
+    await act(async () => {
+      term().dataHandler?.("x");
+    });
+    await settle(20);
+    expect(calls("pty_write")).toEqual([{ id: "prog-b", data: "x" }]);
+  });
+
+  it("an answer held by a tile that was closed is not sent when its claim confirms late", async () => {
+    let confirm: ((value: unknown) => void) | null = null;
+    let claims = 0;
+    transportHarness.claimImpl = (args) => {
+      claims += 1;
+      if (claims === 1) {
+        throw new HttpTransportError("no such session", 404, { code: "no_such_session" });
+      }
+      return new Promise((resolve) => {
+        confirm = () => resolve({ ok: true, owner: args.viewer, epoch: 1, version: 1 });
+      });
+    };
+    transportHarness.startImpl = (args) => args.id;
+    await act(async () => {
+      root?.render(<TerminalTile id="prog-closed" program="codex" cwd="C:/fixture" attach={false} />);
+    });
+    await settle(250);
+    await act(async () => {
+      term().dataHandler?.("\x1b[5;1R");
+    });
+    await act(async () => {
+      root?.render(<div />);
+    });
+    await act(async () => {
+      confirm?.(undefined);
+    });
+    await settle(20);
+    expect(calls("pty_write")).toHaveLength(0);
+  });
+
+  it("a fresh tile keeps the terminal able to answer while its own start is in flight", async () => {
+    // The claim at mount names a terminal that does not exist yet. Blocking on
+    // it switched off xterm's input, and xterm then drops its own answers
+    // before they can be held.
+    let claimCount = 0;
+    transportHarness.claimImpl = (args) => {
+      claimCount += 1;
+      if (claimCount === 1) {
+        throw new HttpTransportError("no such session", 404, { code: "no_such_session" });
+      }
+      return { ok: true, owner: args.viewer, epoch: 1, version: 1 };
+    };
+    let finishStart: ((value: unknown) => void) | null = null;
+    transportHarness.startImpl = () => new Promise((resolve) => {
+      finishStart = resolve;
+    });
+
+    await act(async () => {
+      root?.render(<TerminalTile id="fresh-slow" program="codex" cwd="C:/fixture" attach={false} />);
+    });
+    await settle(250);
+    expect(calls("pty_start")).toHaveLength(1);
+    expect(calls("pty_claim")).toHaveLength(1);
+    expect(term().options.disableStdin).not.toBe(true);
+    expect(byClass(container, "mc-blocked-banner")).toHaveLength(0);
+
+    // Still read-only: an answer is held, typing is dropped.
+    await act(async () => {
+      term().dataHandler?.("\x1b[?1;2c");
+      term().dataHandler?.("x");
+    });
+    await settle(20);
+    expect(calls("pty_write")).toHaveLength(0);
+
+    await act(async () => {
+      finishStart?.("fresh-slow");
+    });
+    await settle(20);
+    expect(calls("pty_claim")).toHaveLength(2);
+    expect(calls("pty_write")).toEqual([{ id: "fresh-slow", data: "\x1b[?1;2c" }]);
+  });
+
+  it("a fresh tile is not blocked when the answer to its early claim arrives after its start returned", async () => {
+    // Out of order on a slow link: pty_start has returned and the second claim
+    // is still in flight when the first claim's 404 comes in.
+    let rejectFirst: ((error: unknown) => void) | null = null;
+    let confirmSecond: ((value: unknown) => void) | null = null;
+    let claimCount = 0;
+    transportHarness.claimImpl = (args) => {
+      claimCount += 1;
+      if (claimCount === 1) {
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return new Promise((resolve) => {
+        confirmSecond = () => resolve({ ok: true, owner: args.viewer, epoch: 1, version: 1 });
+      });
+    };
+    transportHarness.startImpl = (args) => args.id;
+
+    await act(async () => {
+      root?.render(<TerminalTile id="fresh-late" program="codex" cwd="C:/fixture" attach={false} />);
+    });
+    await settle(250);
+    expect(calls("pty_start")).toHaveLength(1);
+    expect(calls("pty_claim")).toHaveLength(2);
+
+    await act(async () => {
+      rejectFirst?.(new HttpTransportError("no such session", 404, { code: "no_such_session" }));
+    });
+    await settle(20);
+    expect(term().options.disableStdin).not.toBe(true);
+    expect(byClass(container, "mc-blocked-banner")).toHaveLength(0);
+
+    await act(async () => {
+      term().dataHandler?.("\x1b[?1;2c");
+    });
+    await act(async () => {
+      confirmSecond?.(undefined);
+    });
+    await settle(20);
+    expect(calls("pty_write")).toEqual([{ id: "fresh-late", data: "\x1b[?1;2c" }]);
+  });
+
+  it("a fresh tile whose start fails is read-only with the reason shown", async () => {
+    transportHarness.claimImpl = () => {
+      throw new HttpTransportError("no such session", 404, { code: "no_such_session" });
+    };
+    transportHarness.startImpl = () => {
+      throw new Error("spawn refused");
+    };
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await act(async () => {
+      root?.render(<TerminalTile id="fresh-failed" program="codex" cwd="C:/fixture" attach={false} />);
+    });
+    await settle(250);
+    consoleError.mockRestore();
+
+    expect(calls("pty_claim")).toHaveLength(2);
+    expect(byClass(container, "mc-blocked-banner")).toHaveLength(1);
+    expect(term().options.disableStdin).toBe(true);
+  });
+
+  it("a fresh tile is still blocked by a claim that fails for another reason", async () => {
+    let finishStart: ((value: unknown) => void) | null = null;
+    transportHarness.claimImpl = () => {
+      throw new HttpTransportError("busy", 503, {});
+    };
+    transportHarness.startImpl = () => new Promise((resolve) => {
+      finishStart = resolve;
+    });
+
+    await act(async () => {
+      root?.render(<TerminalTile id="fresh-busy" program="codex" cwd="C:/fixture" attach={false} />);
+    });
+    await settle(250);
+    expect(byClass(container, "mc-blocked-banner")).toHaveLength(1);
+    expect(term().options.disableStdin).toBe(true);
+    await act(async () => {
+      finishStart?.("fresh-busy");
+    });
+    await settle(20);
   });
 
   it("an observer's terminal answers are dropped, not held for a later takeover", async () => {

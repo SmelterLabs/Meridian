@@ -50,6 +50,7 @@ import { TaskWorktreeSweeper } from "./sessions/sweep.js";
 import { findProcessesInFolder, runtimeFirstProcessSnapshot, snapshotRunningProcesses, type ProcessSnapshot } from "./sessions/worktree.js";
 import { claimsNativePath, usesNamespaceFallback, type FeatureName } from "./features/routing.js";
 import type { FeatureHandler } from "./features/context.js";
+import { createLauncherRestart, launcherIsRunning, reportRestartOutcome, type LauncherStart } from "./launcher-restart.js";
 
 export interface BridgeServerOptions {
   readonly config: BridgeConfig;
@@ -110,6 +111,10 @@ export interface BridgeServerOptions {
   readonly taskSweepOnStart?: boolean;
   /** Run the startup resume of tasks cut off by the last Bridge stop in tests when explicitly enabled. */
   readonly restartResumeOnStart?: boolean;
+  /** What the service launcher told this process when it started it (`takeLauncherStart`). */
+  readonly launcherStart?: LauncherStart;
+  /** Ends the process for a restart through the launcher. Without it every restart uses the script. */
+  readonly exitForRestart?: (code: number) => void;
   /** Preview process hooks; tests inject fakes instead of starting a real dev server. */
   readonly previewDeps?: import("./project-chat/preview.js").PreviewRunnerDeps;
   /** Test seam for visual proof: the clock its screenshots are stamped with. */
@@ -183,6 +188,16 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const projects = createProjects(context);
   const toolSettings = createToolSettingsFeature(context);
   const clockSettings = createClockSettingsFeature(context);
+  const { launcherStart, exitForRestart } = options;
+  /** Closes the Bridge and exits with the code its launcher starts it again on; null when nothing can end the process. */
+  const restartThroughLauncher = exitForRestart
+    ? createLauncherRestart({
+      close: closeBridge,
+      stopRemainingClis: () => projectChat.chat.stopRemainingClis(),
+      exit: exitForRestart,
+      log,
+    })
+    : null;
   const activeWork = () => projectChat.activeTurns + review.activeRuns;
   /** What a Bridge restart waits for: only the work that would not resume by itself afterwards. */
   const restartBlockers = (): RestartBlockers => ({ ...projectChat.restartBlockers, reviews: review.activeRuns });
@@ -190,6 +205,11 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     chatTurns: activeWork,
     restartBlockers,
     prepareRestart: () => projectChat.chat.markWorkForRestart(),
+    launcherRestart: () => {
+      if (!restartThroughLauncher || !launcherIsRunning(launcherStart?.lockFile ?? null)) return false;
+      restartThroughLauncher();
+      return true;
+    },
   });
   const appUpdate = createAppUpdateFeature(
     context,
@@ -210,12 +230,16 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     localModels.gate,
     localModels.sessionCatalog,
     processSnapshot,
+    accounts.retryPrimary,
   );
   // Each phase of a model being loaded, swapped or unloaded goes to the chat streams that asked for it.
   localModels.lifecycle.subscribe((progress) => projectChat.chat.broadcastLocalModel(progress));
   const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle, localModels.gate);
-  // A project's automation overrides changed: its tasks are looked at again.
-  projects.onSettingsChanged((projectKey) => review.automation.notifyAll(projectKey));
+  // A project's settings or automation overrides changed: its task list and tasks are looked at again.
+  projects.onSettingsChanged((projectKey) => {
+    projectChat.chat.listChanged(projectKey);
+    review.automation.notifyAll(projectKey);
+  });
   const preview = createPreviewFeature(context, projectChat.chat);
   const visualProof = createVisualProofFeature(context, projectChat.chat, review);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();
@@ -269,6 +293,8 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     if (typeof origin !== "string") return false;
     if (!DEFAULT_ALLOWED_ORIGINS.some((allowed) => allowed === origin)) return false;
     res.setHeader("Access-Control-Allow-Origin", origin);
+    // The task list's validator: a page on another loopback origin must be able to read it and send it back.
+    res.setHeader("Access-Control-Expose-Headers", "ETag");
     return true;
   }
 
@@ -303,7 +329,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
 
     if (method === "OPTIONS") {
       if (corsAllowed) {
-        res.setHeader("Access-Control-Allow-Headers", "authorization, content-type");
+        res.setHeader("Access-Control-Allow-Headers", "authorization, content-type, if-none-match");
         res.setHeader("Access-Control-Allow-Methods", allowedMethodsFor(path));
       }
       res.writeHead(204);
@@ -434,24 +460,28 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     server.once("listening", () => projectChat.chat.scheduleRestartResume());
   }
 
-  return {
-    server,
-    uiDir,
-    cliUpdatesManager,
-    close(): Promise<void> {
-      closing = true;
-      const stopPostUpdateRefresh = profiles.stop();
-      wsHandler.dispose();
-      liveStreamWs.dispose();
-      const stopUpdater = cliUpdates.stop();
-      const stopTaskSweeper = taskSweeper.dispose();
-      localModels.stop();
-      return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
-        server.closeAllConnections();
-        server.close((error) => (error ? reject(error) : resolve()));
-      }));
-    },
-  };
+  if (launcherStart && launcherStart.restartAttempt > 0) {
+    // Started by the launcher after this Bridge's predecessor asked for a restart: say so in the restart log.
+    server.once("listening", () => reportRestartOutcome(launcherStart, { pid: process.pid, version: SERVICE_VERSION }, {
+      failed: (message) => deploy.deploy.restartFailed(message),
+    }));
+  }
+
+  function closeBridge(): Promise<void> {
+    closing = true;
+    const stopPostUpdateRefresh = profiles.stop();
+    wsHandler.dispose();
+    liveStreamWs.dispose();
+    const stopUpdater = cliUpdates.stop();
+    const stopTaskSweeper = taskSweeper.dispose();
+    localModels.stop();
+    return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
+      server.closeAllConnections();
+      server.close((error) => (error ? reject(error) : resolve()));
+    }));
+  }
+
+  return { server, uiDir, cliUpdatesManager, close: closeBridge };
 }
 
 export {

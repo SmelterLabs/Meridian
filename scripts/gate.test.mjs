@@ -18,7 +18,7 @@ test('quick keeps typecheck and the private-terms check', () => {
 
 test('full gate adds the UI and Bridge suites and skips Rust when runtime matches origin/main', () => {
   const steps = selectSteps({ quick: false, runtimeChanged: false });
-  assert.deepEqual(names(steps), ['typecheck', 'classic-compiler', 'ui', 'bridge', 'private-terms']);
+  assert.deepEqual(names(steps), ['typecheck', 'classic-compiler', 'test-capacity', 'ui', 'bridge', 'private-terms']);
   assert.equal(steps.find((step) => step.name === 'classic-compiler').classic, typecheckPackages);
   assert.deepEqual(steps.find((step) => step.name === 'ui').args, ['--filter', '@meridian/ui', 'test']);
   assert.deepEqual(steps.find((step) => step.name === 'bridge').args, [
@@ -27,7 +27,7 @@ test('full gate adds the UI and Bridge suites and skips Rust when runtime matche
     'exec',
     'vitest',
     'run',
-    '--maxWorkers=2',
+    `--maxWorkers=${Math.min(2, Number(process.env.MERIDIAN_TEST_WORKERS || 2))}`,
   ]);
 });
 
@@ -36,6 +36,7 @@ test('full gate adds Rust in apps/runtime when that tree differs', () => {
   assert.deepEqual(names(steps), [
     'typecheck',
     'classic-compiler',
+    'test-capacity',
     'ui',
     'bridge',
     'private-terms',

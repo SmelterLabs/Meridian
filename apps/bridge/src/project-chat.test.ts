@@ -235,8 +235,12 @@ it("uses the live Codex ladder for both context sizes, including new tiers and e
     },
   });
   try {
-    const rows = (await chat.getAvailableModels()).filter((model) => model.id.startsWith("codex:"));
+    const catalog = (await chat.getAvailableModels()).filter((model) => model.id.startsWith("codex:"));
+    const rows = catalog.filter((row) => !row.fastOf);
     expect(rows.map((row) => row.efforts)).toEqual([live, live, []]);
+    expect(catalog.filter((row) => row.fastOf).map(({ id, fastOf, efforts }) => ({ id, fastOf, efforts }))).toEqual(
+      rows.slice(0, 2).map(({ id }) => ({ id: `${id}@fast`, fastOf: id, efforts: live })),
+    );
     const project = { key: "alpha", folder: alpha };
     const empty = await chat.createSession(project, { model: "codex:other", title: "Other", draft: true });
     expect(empty.effort).toBeUndefined();
@@ -355,8 +359,11 @@ it("applies ACP levels on new and loaded sessions and never publishes a refused 
     await chat.edit(project, grok, "low");
     await expect(chat.edit(project, grok, "xhigh")).rejects.toThrow();
     expect((await latestSnapshot()).effort).toBe("low");
-    expect(calls.some((c) => c.method === "session/load")).toBe(true);
-    expect(calls.at(-1)?.params).toMatchObject({ configId: "reasoning_effort", value: "low" });
+    // The saved chat is shown at once; its CLI loads the session and is given the saved level behind it.
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.method === "session/load")).toBe(true);
+      expect(calls.at(-1)?.params).toMatchObject({ configId: "reasoning_effort", value: "low" });
+    });
     await chat.edit(project, "antigravity:gemini-4-neon-high");
     expect(calls.at(-1)?.params.modelId).toBe("gemini-4-neon-high");
     expect((await latestSnapshot()).effort).toBe("high");
@@ -1887,6 +1894,7 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
     expect(prompts[0]).toMatch(/^\[Meridian\] You are a task session in the project "alpha"\./);
     expect(prompts[0]).toContain(`Your copy of the project is ${task.folder}, on branch ${task.branch}.`);
     expect(prompts[0]).toContain(`The project's own folder is ${alpha}`);
+    expect(prompts[0]).toContain(`node "${fileURLToPath(new URL("../../../shared/test-capacity.mjs", import.meta.url))}" -- executable args`);
     expect(prompts[0]).toContain(join(alpha, "AGENTS.md"));
     expect(prompts[0]).not.toContain("TECHNICAL-GUIDE.md");
     // The task is told where screenshots of a UI change go: a folder of its own outside its copy,
@@ -2183,7 +2191,8 @@ describe("Clear chat in a Project Chat", () => {
       await chat.dispose();
       chat = new ProjectChat(data, { spawnCli });
       const reopened = lastSnapshot(await open(chat));
-      expect(seen.loaded.at(-1)).toBe("cli-session-2");
+      // The saved conversation is shown at once; the CLI resumes the session behind it.
+      await vi.waitFor(() => expect(seen.loaded.at(-1)).toBe("cli-session-2"));
       expect(reopened.type === "snapshot" && reopened.earlier).toEqual([earlier]);
       expect(reopened.type === "snapshot" && userTexts(reopened.messages)).toEqual(["third", "fourth"]);
       expect(userTexts(chat.earlierSession("alpha", undefined, earlier!.id))).toEqual(["first", "second"]);
@@ -3895,14 +3904,13 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
 
     // Let the merge and landing finish; once landed, merging is cleared.
     releaseMerge();
-    for (let attempt = 0; attempt < 400; attempt++) {
-      const current = await findRow(task.id);
-      if (current?.landed) break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    const afterLanded = await findRow(task.id);
-    expect(afterLanded).toMatchObject({ landed: true, running: false });
-    expect(afterLanded?.merging).toBeUndefined();
+    // Real Git subprocesses can take longer under load. Wait for the whole
+    // transition, not just the first poll after the landed flag changes.
+    await vi.waitFor(async () => {
+      const afterLanded = await findRow(task.id);
+      expect(afterLanded).toMatchObject({ landed: true, running: false });
+      expect(afterLanded?.merging).toBeUndefined();
+    }, { timeout: 30_000, interval: 100 });
     expect(previewStops).toContain("merge");
     expect(previewKills).toEqual([9_100]);
     expect(previews.activePids()).toEqual([]);

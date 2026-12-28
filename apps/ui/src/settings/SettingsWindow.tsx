@@ -4,7 +4,7 @@ import { AccountSettingsBody } from "./AccountSettings";
 import { LocalModelsSection } from "./LocalModelsSettings";
 import { PermissionsSection } from "./PermissionsSettings";
 import { ReviewSection } from "./ReviewSettings";
-import { AutomationSection } from "./AutomationSettings";
+import { AutomationSection, TestCapacityField } from "./AutomationSettings";
 import {
   closeSettings,
   getSettingsPhoneList,
@@ -260,7 +260,7 @@ export function SettingsWindow({ projects }: { projects?: ReactNode } = {}) {
       {section === "permissions" ? <PermissionsSection /> : null}
       {section === "local-models" ? <LocalModelsSection /> : null}
       {section === "review" ? <ReviewSection /> : null}
-      {section === "automation" ? <AutomationSection /> : null}
+      {section === "automation" ? <><AutomationSection /><TestCapacityField /></> : null}
       {section === "appearance" ? <AppearanceSection /> : null}
       {section === "updates" ? (
         <>

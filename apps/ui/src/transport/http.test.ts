@@ -1163,7 +1163,7 @@ describe("HttpTransport — token auth & loopback", () => {
     expect((init.headers as Record<string, string>)?.["Authorization"]).toBe("Bearer secret-token-123");
 
     await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=secret-token-123`);
+    expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=secret-token-123&scoped=1`);
   });
 
   it("sends no auth when loopback and token is null", async () => {
@@ -1181,7 +1181,7 @@ describe("HttpTransport — token auth & loopback", () => {
     expect((init.headers as Record<string, string>)?.["Authorization"]).toBeUndefined();
 
     await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}`);
+    expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?scoped=1`);
   });
 
   it("attaches Authorization header and WS ?token= when origin is non-loopback and token present", async () => {
@@ -1203,7 +1203,7 @@ describe("HttpTransport — token auth & loopback", () => {
 
     await t.subscribe("pty:data:1", vi.fn());
     expect(FakeWebSocket.instances[0].url).toBe(
-      `ws://remote.ts.net${WS_PATH}?token=secret-token-123`,
+      `ws://remote.ts.net${WS_PATH}?token=secret-token-123&scoped=1`,
     );
   });
 
@@ -1221,7 +1221,7 @@ describe("HttpTransport — token auth & loopback", () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/chat/projects");
     await t.subscribe("pty:data:tile-1", vi.fn());
     expect(FakeWebSocket.instances[0]?.url).toBe(
-      `wss://remote.ts.net/chat${WS_PATH}?token=mount-token`,
+      `wss://remote.ts.net/chat${WS_PATH}?token=mount-token&scoped=1`,
     );
     t.dispose();
   });
@@ -1304,7 +1304,7 @@ describe("HttpTransport — token auth & loopback", () => {
       expect((init.headers as Record<string, string>)?.["Authorization"]).toBe("Bearer pre-stored-tok");
 
       await t.subscribe("pty:data:1", vi.fn());
-      expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=pre-stored-tok`);
+      expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=pre-stored-tok&scoped=1`);
     } finally {
       Object.defineProperty(globalThis, "localStorage", {
         value: originalStorage,
@@ -1328,7 +1328,7 @@ describe("HttpTransport — token auth & loopback", () => {
     const [, init] = fetchMock.mock.calls[0];
     expect((init.headers as Record<string, string>)?.["Authorization"]).toBeUndefined();
     await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(`ws://remote.ts.net${WS_PATH}`);
+    expect(FakeWebSocket.instances[0].url).toBe(`ws://remote.ts.net${WS_PATH}?scoped=1`);
   });
 });
 
@@ -1611,7 +1611,7 @@ describe("bootstrapDaemonToken", () => {
 
     await t.subscribe("pty:data:1", vi.fn());
     expect(FakeWebSocket.instances[0]?.url).toBe(
-      `wss://cockpit.example.ts.net/chat${WS_PATH}?token=fake-tailnet-bootstrap-tok`,
+      `wss://cockpit.example.ts.net/chat${WS_PATH}?token=fake-tailnet-bootstrap-tok&scoped=1`,
     );
     t.dispose();
   });
@@ -1771,7 +1771,7 @@ describe("HttpTransport — lazy Bridge token (M1e)", () => {
 
       await t.subscribe("pty:data:tile-1", vi.fn());
       expect(FakeWebSocket.instances).toHaveLength(1);
-      expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=stale`);
+      expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=stale&scoped=1`);
       FakeWebSocket.instances[0].open();
 
       await t.call("projects_list");
@@ -1779,7 +1779,7 @@ describe("HttpTransport — lazy Bridge token (M1e)", () => {
       await vi.advanceTimersByTimeAsync(10);
       expect(FakeWebSocket.instances).toHaveLength(2);
       expect(FakeWebSocket.instances[1].url).toBe(
-        `ws://localhost${WS_PATH}?token=fresh`,
+        `ws://localhost${WS_PATH}?token=fresh&scoped=1`,
       );
       t.dispose();
     } finally {
@@ -1805,7 +1805,7 @@ describe("HttpTransport — lazy Bridge token (M1e)", () => {
 
     await t.subscribe("pty:data:1", vi.fn());
     expect(FakeWebSocket.instances[0].url).toBe(
-      `ws://localhost${WS_PATH}?token=injected-tok`,
+      `ws://localhost${WS_PATH}?token=injected-tok&scoped=1`,
     );
     t.dispose();
   });

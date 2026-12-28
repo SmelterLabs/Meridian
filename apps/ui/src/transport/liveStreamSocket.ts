@@ -88,6 +88,34 @@ const standIns = new Set<() => void>();
 let recheckTimer: ReturnType<typeof setTimeout> | undefined;
 let recheckIndex = 0;
 
+/**
+ * Six HTTP/1 fetch streams across windows can hold every connection. If a list round stalls,
+ * check whether even a small read is queued before releasing one slot. A slow Git read alone
+ * should never interrupt a conversation. LiveStream reopens from a fresh snapshot on the
+ * usual retry or resume. Sockets and multiplexed HTTP have no fallback to release.
+ */
+export function yieldFallbackOnStall(ms: number): (() => void) | undefined {
+  const end = standIns.values().next().value;
+  if (!end) return;
+  const probe = new AbortController();
+  let release: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    clearTimeout(start);
+    clearTimeout(release);
+    probe.abort();
+  };
+  const start = setTimeout(() => {
+    if (!standIns.has(end)) return;
+    release = setTimeout(() => {
+      stop();
+      end();
+    }, 1_000);
+    // Any answer (even a refusal) proves a connection was available.
+    void bridgeAnswers(probe.signal).then(stop, stop);
+  }, ms);
+  return stop;
+}
+
 /** Forgets what this page has learnt about the WebSocket (tests). */
 export function resetLiveStreamSocket(): void {
   socketBlocked = false;
@@ -358,7 +386,7 @@ async function fetchInPlace(fetchStream: () => Promise<Response>, env: LiveStrea
       return reader.cancel(reason);
     },
   });
-  scheduleRecheck(env);
+  if (env.WebSocket) scheduleRecheck(env);
   return { body };
 }
 
@@ -383,8 +411,9 @@ export function openLiveStream(
 ): Promise<LiveStreamResponse> {
   const init = { signal, headers: { Accept: "application/x-ndjson" } };
   // Where the stream is fetched as before, the fetch's own promise is returned: nothing is added around it.
-  const wsUrl = env.WebSocket && env.onHttp1() ? socketUrl(url) : null;
+  const wsUrl = env.onHttp1() ? socketUrl(url) : null;
   if (!wsUrl) return http.requestBridge(url, init);
+  if (!env.WebSocket) return fetchInPlace(() => http.requestBridge(url, init), env);
   // Otherwise Firefox can queue a second window's identical GET behind a stream that never finishes.
   const fetchStream = () => http.requestBridge(url, { ...init, cache: "no-store" });
   if (socketBlocked) return fetchInPlace(fetchStream, env);

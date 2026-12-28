@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
 
 mod close;
+mod exit;
 mod input;
+mod job;
 mod queries;
 mod reader;
 mod sessions;
@@ -27,10 +29,13 @@ pub use types::{
     ReplaySnapshot, SafeWinningLaunch, SessionInfo, TileInfo, WriteLease,
     VIEWER_PROTOCOL_VERSION,
 };
+pub(crate) use queries::viewer_cursor;
 pub(crate) use types::{now_ms, TRUNCATED_STREAM};
 
 #[cfg(test)]
 use close::*;
+#[cfg(test)]
+use exit::*;
 #[cfg(test)]
 use reader::*;
 #[cfg(test)]

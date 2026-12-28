@@ -129,6 +129,12 @@ describe("live streams over a WebSocket", () => {
     git("add", "README.md"); git("commit", "-m", "initial");
     const registryPath = join(root, "registry.json");
     writeFileSync(registryPath, JSON.stringify([{ key: "alpha", folder: project }]));
+    await startBridge();
+  });
+
+  async function startBridge(hold?: (resume: () => void) => void) {
+    const registryPath = join(root, "registry.json");
+    const claudeHome = join(root, "claude-home");
     bridge = createBridgeServer({
       config: { host: "127.0.0.1", port: 0, appDataDir: root, tokenFile: join(root, "unused"), maxBodyBytes: 65536, taskHome: join(root, "tasks") },
       token: TOKEN,
@@ -140,13 +146,20 @@ describe("live streams over a WebSocket", () => {
       registryPath,
       uiDir: root,
       termhostOrigin: "http://127.0.0.1:1",
-      projectChatSpawn: (req) => spawn(process.execPath, [FAKE_CLI, req.provider, req.modelId, req.resumeId ?? ""], { stdio: "pipe", cwd: req.cwd, env: req.env }),
+      projectChatSpawn: (req) => {
+        const child = spawn(process.execPath, [FAKE_CLI, req.provider, req.modelId, req.resumeId ?? ""], { stdio: "pipe", cwd: req.cwd, env: req.env });
+        if (hold) {
+          child.stdin.cork();
+          hold(() => child.stdin.uncork());
+        }
+        return child;
+      },
       findProcessesInFolder: async () => ({ status: "ok" as const, processes: [] }),
     });
     await new Promise<void>((done) => bridge.server.listen(0, "127.0.0.1", done));
     port = (bridge.server.address() as AddressInfo).port;
     base = `http://127.0.0.1:${port}`;
-  });
+  }
 
   afterEach(async () => {
     for (const socket of sockets.splice(0)) socket.destroy();
@@ -223,6 +236,61 @@ describe("live streams over a WebSocket", () => {
     const [overSocket, overHttp] = await Promise.all([until(socket, finished), until(plain, finished)]);
     expect(overSocket.length).toBeGreaterThan(2);
     expect(overSocket).toEqual(overHttp);
+  });
+
+  it.each(["codex", "antigravity"])("opens a saved %s chat with image references over both transports before the handshake", async (provider) => {
+    const seed = await get(CHAT);
+    const { models } = await seed.event() as { models: { id: string }[] };
+    const model = models.find(({ id }) => id.startsWith(provider + ":"))!.id;
+    expect((await post("model", { model })).status).toBe(200);
+    const bytes = Buffer.alloc(1024, 7);
+    const image = { name: "photo.png", mediaType: "image/png", base64: bytes.toString("base64") };
+    expect((await post("send", { text: "saved", attachments: [image] })).status).toBe(200);
+    await until(seed, finished);
+    aborts.pop()!.abort();
+    await bridge.close();
+
+    // Hold initialize until both readers have the saved transcript and can fetch its image.
+    const starts: (() => void)[] = [];
+    await startBridge((resume) => starts.push(resume));
+    const path = CHAT + "&images=ref";
+    const socket = await ws(path);
+    expect(await socket.answer()).toEqual({ status: 200 });
+    const plain = await get(path);
+    try {
+      const first = await socket.event();
+      expect(first.type).toBe("snapshot");
+      expect(first).toEqual(await plain.event());
+      const legacy = await get(CHAT);
+      expect(JSON.stringify(await legacy.event())).toContain(image.base64);
+      expect(JSON.stringify(first)).not.toContain(image.base64);
+      const messages = first.messages as { images?: { url: string }[] }[];
+      const ref = messages.find((m) => m.images?.length)!.images![0]!;
+      expect(ref).toMatchObject({ name: image.name, bytes: bytes.length, url: expect.stringContaining("/project-chat/image?") });
+      const response = await fetch(base + ref.url, { headers: auth });
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+      expect((await post("send", { text: "immediate", attachments: [image] })).status).toBe(200);
+    } finally {
+      for (const resume of starts) resume();
+    }
+    const [overSocket, overHttp] = await Promise.all([until(socket, finished), until(plain, finished)]);
+    expect(starts).toHaveLength(1);
+    expect(overSocket).toEqual(overHttp);
+    expect(overSocket.some((event) => event.type === "snapshot")).toBe(false);
+    expect(JSON.stringify(overSocket)).toContain("/project-chat/image?");
+    expect(JSON.stringify(overSocket)).not.toContain(image.base64);
+  });
+
+  it("pushes the same scoped task-list hint over a socket and a fetched chat with image references", async () => {
+    const path = CHAT + "&list=1&images=ref";
+    const plain = await get(path);
+    const socket = await ws(path);
+    expect(await socket.answer()).toEqual({ status: 200 });
+    expect(await socket.event()).toEqual(await plain.event());
+    expect((await post("session/create", { title: "List update", draft: true })).status).toBe(200);
+    const hint = { type: "list-changed", project: "alpha" };
+    expect(await socket.event()).toEqual(hint);
+    expect(await plain.event()).toEqual(hint);
   });
 
   it("carries a task's review stream as the plain stream does", async () => {
@@ -458,7 +526,8 @@ describe("the response a stream handler writes to", () => {
     page.on("data", (data: Buffer) => { received += data.length; });
     res.writeHead(200);
     for (let i = 0; i < 8; i++) res.write(Buffer.alloc(1024 * 1024, 0x62));
-    for (let i = 0; i < 100 && res.writableLength > 0; i++) await sleep(20);
+    // The sender can drain into the OS before the reader's last data callback runs.
+    for (let i = 0; i < 100 && (res.writableLength > 0 || received <= 8 * 1024 * 1024); i++) await sleep(20);
     expect(res.writableLength).toBe(0);
     expect(received).toBeGreaterThan(8 * 1024 * 1024);
     const closed = new Promise<void>((resolve) => res.once("close", resolve));

@@ -4,10 +4,60 @@ import type { AutomationSettings } from "../../../../shared/contracts/automation
 import type { ReviewSettings } from "../../../../shared/contracts/review";
 import { AutomationCautions, AutomationControls } from "../automation/AutomationControls";
 import { AUTOMATION_SETTING_NAMES, automationValueLabel } from "../automation/automationText";
+import { browserEndpoints, requestBridge } from "../transport/http";
 import { getReviewSettings, putReviewSettings } from "../transport/review";
 
 function sentence(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
+}
+
+async function testLimit(init: RequestInit): Promise<number> {
+  const response = await requestBridge(`${browserEndpoints().httpBase}/test-capacity`, init);
+  const { limit } = await response.json();
+  if (!Number.isInteger(limit) || limit < 1 || limit > 64) throw new Error("The Bridge returned an invalid test limit.");
+  return limit;
+}
+
+export function TestCapacityField() {
+  const [saved, setSaved] = useState<number>();
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    testLimit({ method: "GET", signal: controller.signal }).then(limit => {
+      setSaved(limit);
+      setDraft(String(limit));
+    }, reason => {
+      if (!controller.signal.aborted) setError(sentence(reason, "Could not read test capacity."));
+    });
+    return () => controller.abort();
+  }, []);
+
+  return (
+    <form className="settings-project-preview" onSubmit={event => {
+      event.preventDefault();
+      setSaving(true);
+      setError("");
+      testLimit({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ limit: Number(draft) }) })
+        .then(limit => {
+          setSaved(limit);
+          setDraft(String(limit));
+        }, reason => setError(sentence(reason, "Could not save test capacity.")))
+        .finally(() => setSaving(false));
+    }}>
+      <label htmlFor="test-capacity">Test capacity</label>
+      <p className="settings-note" id="test-capacity-note">Maximum simultaneous test runs across all projects (1–64, default 3). Extra runs wait for a free slot.</p>
+      <div className="settings-project-preview-row">
+        <input id="test-capacity" type="number" min={1} max={64} required aria-describedby="test-capacity-note"
+          disabled={saving || saved === undefined} value={draft} onChange={event => setDraft(event.target.value)} />
+        <button type="submit" className="settings-project-button" disabled={saving || saved === undefined || saved === Number(draft)}>
+          {saving ? "Saving…" : "Save limit"}
+        </button>
+      </div>
+      {error && <p role="alert" className="settings-project-error">{error}</p>}
+    </form>
+  );
 }
 
 /**

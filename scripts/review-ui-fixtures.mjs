@@ -1013,8 +1013,41 @@ const ndjson = (events) => ({ body: events.map((event) => JSON.stringify(event))
 const posted = [];
 /** The review of the "Barcode scanner" task: running until a state says it has finished. */
 const stepScene = { reviewFinished: false, conflicted: false };
+/**
+ * What `GET /usage` answers. Nothing, unless a state is about the quota strip: then the reading of
+ * that state, as the Bridge would send it (the last reading at once, dated when it was taken).
+ */
+const usageScene = { roster: null };
+export const usageSceneOn = () => usageScene.roster !== null;
+export function setUsageScene(name) {
+  // The strip counts resets down from the clock of the browser it is drawn in, so these times are real ones.
+  const now = Date.now();
+  const at = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
+  const window = (pct, hours) => ({ pct, resetAt: new Date(now + hours * 3600_000).toISOString() });
+  const meter = (accountId, provider, label, weeklyPct, extra) => ({
+    accountId, provider, label, status: "ok", weekly: window(weeklyPct, 150), fiveHour: window(8, 3), credits: null,
+    note: null, source: "fetched", capped: null, unknownWindows: [], ...extra,
+  });
+  const accounts = (extra) => [
+    meter("claude_personal", "claude", "Personal", 41, extra),
+    meter("claude_work", "claude", "Work", 92, extra),
+    meter("codex_personal", "codex", "Personal", 17, extra),
+  ];
+  if (name === "old") {
+    // Read twelve minutes ago and answered now: a Bridge just started, with the new reading still on its way.
+    usageScene.roster = { at: at(0), refreshedAt: at(12), accounts: accounts({ readAt: at(12) }), profiles: [] };
+  } else if (name === "stale") {
+    // No network since a restart: the reading is of this minute, and every figure in it is two days old.
+    usageScene.roster = { at: at(0), refreshedAt: at(0), profiles: [],
+      accounts: accounts({ status: "stale", note: "fetch failed", readAt: at(2 * 24 * 60) }) };
+  } else {
+    usageScene.roster = null;
+  }
+}
+
 export function resetStepScene() {
   posted.length = 0;
+  usageScene.roster = null;
   stepScene.reviewFinished = false;
   stepScene.conflicted = false;
 }
@@ -1084,6 +1117,7 @@ export function answerRequest(method, url, postData) {
     case "/projects":
       if (phoneScene.projects === "down") return { status: 503, body: { error: "The project registry could not be read." } };
       return { body: phoneScene.projects === "none" ? [] : PROJECTS };
+    case "/test-capacity": return { body: { limit: 3, running: 0, waiting: 0 } };
     case "/tools/settings": return { body: {
       approvals: { claude: "ask", codex: "auto", antigravity: "ask", grok: "ask", opencode: "ask", muse: "ask" },
       passApiKeys: false,
@@ -1098,6 +1132,7 @@ export function answerRequest(method, url, postData) {
     case "/models/local/settings": return { body: LOCAL_SETTINGS };
     case "/models/local/commands": return { body: LOCAL_COMMANDS };
     case "/models/new": return { body: { models: newModelsScene.models } };
+    case "/usage": return usageScene.roster ? { body: usageScene.roster } : null;
     case "/models/inventory": {
       const ids = ["claude", "codex", "grok", "antigravity", "opencode", "muse"];
       const entries = ids.map(id => {
@@ -1453,11 +1488,11 @@ async function pressInSettings(page, name) {
 }
 
 /**
- * What a section holds beyond its first view: a project's five categories, and the forms that open
+ * What a section holds beyond its first view: a project's four categories, and the forms that open
  * inside a section. Each is opened with a finger and held to the same rules as the section itself.
  */
 const PHONE_SETTINGS_MORE = {
-  projects: ["Automation", "Models", "Accounts", "Workspace", "Review"],
+  projects: ["Automation", "Models", "Workspace", "Review"],
   accounts: ["+ Add account"],
   "local-models": ["Add endpoint", "Start/stop commands for osprey-9b"],
 };
@@ -1879,6 +1914,14 @@ async function expectCliUpdates(page, want) {
     if (seen.text.includes(words)) throw new Error(`The pop-up says "${words}".`);
   }
   if (seen.clipped) throw new Error("A row of the pop-up is wider than the pop-up.");
+}
+
+/** Terminals, from the title bar, with the quota strip at its foot. */
+async function openTerminals(page) {
+  await page.waitFor(".meridian-titlebar");
+  await page.evaluate(`[...document.querySelectorAll(".meridian-titlebar button")].find((el) => el.textContent.trim() === "Terminals")?.click()`);
+  await page.waitFor(".mc-root");
+  await page.waitFor("[data-testid='mc-usage-strip']");
 }
 
 export const SHOTS = [
@@ -3850,6 +3893,42 @@ export const SHOTS = [
         if (document.querySelector("[data-testid='clear-chat-nudge']")) return "the amber line shows while a reply runs";
       })()`);
       if (fault) throw new Error(`Clear chat on a phone while a reply runs: ${fault}.`);
+    },
+  },
+  {
+    // The quota strip straight after a restart: the last reading at once, with the line that says how old it is.
+    file: "24-usage-old-reading.png",
+    wideOnly: true,
+    scene() { setUsageScene("old"); },
+    async prepare(page) {
+      await openTerminals(page);
+      await page.waitFor("[data-testid='mc-usage-age']");
+      const seen = await page.evaluate(`({
+        age: document.querySelector("[data-testid='mc-usage-age']").textContent,
+        chips: document.querySelectorAll("[data-testid='mc-usage-chip']").length,
+        beforeChips: Boolean(document.querySelector("[data-testid='mc-usage-age']").compareDocumentPosition(document.querySelector("[data-testid='mc-usage-chip']")) & Node.DOCUMENT_POSITION_FOLLOWING),
+      })`);
+      if (seen.age !== "Last updated 12 min ago") throw new Error(`The strip says "${seen.age}" of a reading twelve minutes old.`);
+      if (seen.chips !== 3 || !seen.beforeChips) throw new Error("The age line is not in front of the three account chips.");
+    },
+  },
+  {
+    // No network: the figures stay, every account reads stale, and the open detail says when each was last read.
+    file: "25-usage-stale-last-read.png",
+    wideOnly: true,
+    storage: { "meridian.usageStrip.open": "true" },
+    scene() { setUsageScene("stale"); },
+    async prepare(page) {
+      await openTerminals(page);
+      await page.waitFor("[data-testid='mc-usage-detail-age']");
+      const seen = await page.evaluate(`({
+        notes: [...document.querySelectorAll("[data-testid='mc-usage-detail-age']")].map((el) => el.textContent),
+        states: [...document.querySelectorAll("[data-testid='mc-usage-chip']")].map((el) => el.dataset.state),
+        age: document.querySelector("[data-testid='mc-usage-age']")?.textContent ?? null,
+      })`);
+      if (seen.age !== "Some figures last read 2 d ago") throw new Error(`The strip lost the age after a failed refresh: ${seen.age}`);
+      if (seen.notes.length !== 3 || seen.notes.some((note) => note !== "figures last read 2 d ago")) throw new Error(`The detail says ${JSON.stringify(seen.notes)} of figures two days old.`);
+      if (seen.states.some((state) => state !== "stale")) throw new Error(`The chips read ${seen.states.join(", ")}, not stale.`);
     },
   },
   // The sidebar at its narrowest, in every theme, grouped by status so each group a row can sit in is on

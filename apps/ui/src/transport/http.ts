@@ -360,6 +360,8 @@ export async function requestBridge(
       if (response.status === 401) announceSessionExpired();
     }
   }
+  // "Not changed" is an answer, not a failure, to a request that named the copy it holds.
+  if (response.status === 304 && Object.keys(headers).some((name) => name.toLowerCase() === "if-none-match")) return response;
   if (!response.ok) throw await errorFromResponse(response);
   return response;
 }
@@ -1117,9 +1119,9 @@ export class HttpTransport implements Transport {
   private wsUrlWithToken(): string {
     const base = this.endpoints.wsUrl;
     const token = this.currentToken();
-    if (!token) return base;
     const joinChar = base.includes("?") ? "&" : "?";
-    return `${base}${joinChar}token=${encodeURIComponent(token)}`;
+    const auth = token ? "token=" + encodeURIComponent(token) + "&" : "";
+    return base + joinChar + auth + "scoped=1";
   }
 
   async call<T = unknown>(name: string, args: Record<string, unknown> = {}): Promise<T> {

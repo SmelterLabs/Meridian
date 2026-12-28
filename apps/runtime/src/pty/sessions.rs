@@ -298,9 +298,10 @@ impl PtySupervisor {
             }
         }
         let session = PtySession {
-            master: Arc::new(Mutex::new(pair.master)),
+            master: Arc::new(Mutex::new(Console::new(pair.master))),
             writer: Arc::new(Mutex::new(writer)),
             child: Arc::new(Mutex::new(Box::new(DummyChild { exited: child_exited }))),
+            job: None,
             ack_tx,
             buffer: Arc::new(Mutex::new(initial_buffer.to_vec())),
             output_bytes: Arc::new(AtomicU64::new(initial_buffer.len() as u64)),
@@ -382,9 +383,10 @@ impl PtySupervisor {
             }
         }
         PtySession {
-            master: Arc::new(Mutex::new(pair.master)),
+            master: Arc::new(Mutex::new(Console::new(pair.master))),
             writer: Arc::new(Mutex::new(writer)),
             child: Arc::new(Mutex::new(Box::new(KillProbe { killed }))),
+            job: None,
             ack_tx,
             buffer: Arc::new(Mutex::new(initial_buffer.to_vec())),
             output_bytes: Arc::new(AtomicU64::new(initial_buffer.len() as u64)),

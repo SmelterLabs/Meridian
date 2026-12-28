@@ -15,8 +15,9 @@ export function onVisibilityChange(cb: () => void): () => void {
 }
 
 /** `persisted`: the browser restored the page from its back/forward cache. `wasHidden`: the document has been
- *  hidden since the last resume, so anything started before it may have been frozen or cut. */
-export type PageResume = { persisted: boolean; wasHidden: boolean };
+ *  hidden since the last resume, so anything started before it may have been frozen or cut. `online`: the
+ *  browser reported that the network came back. */
+export type PageResume = { persisted: boolean; wasHidden: boolean; online?: boolean };
 
 /**
  * Calls back when a person is looking at the page again after it could have been suspended: the document
@@ -30,23 +31,24 @@ export function onPageResume(cb: (resume: PageResume) => void): () => void {
     return () => {};
   }
   let wasHidden = !isDocumentVisible();
-  const fire = (persisted: boolean) => {
+  const fire = (persisted: boolean, online = false) => {
     if (!isDocumentVisible()) {
       wasHidden = true;
       return;
     }
-    const resume = { persisted, wasHidden };
+    const resume: PageResume = online ? { persisted, wasHidden, online: true } : { persisted, wasHidden };
     wasHidden = false;
     cb(resume);
   };
   const onChange = () => fire(false);
+  const onOnline = () => fire(false, true);
   const onShow = (event: Event) => fire(Boolean((event as PageTransitionEvent).persisted));
   const offVisibility = onVisibilityChange(onChange);
   window.addEventListener("pageshow", onShow);
-  window.addEventListener("online", onChange);
+  window.addEventListener("online", onOnline);
   return () => {
     offVisibility();
     window.removeEventListener("pageshow", onShow);
-    window.removeEventListener("online", onChange);
+    window.removeEventListener("online", onOnline);
   };
 }

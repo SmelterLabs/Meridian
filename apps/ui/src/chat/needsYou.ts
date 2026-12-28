@@ -45,6 +45,35 @@ export function needsYouStates(
   return states;
 }
 
+/** How often an idle hidden tab with the "Needs you" sound on checks every project, so work started from
+ *  another tab, another device or automation is still noticed and can ding. */
+export const HIDDEN_DING_HEARTBEAT_MS = 60_000;
+
+/** Which projects a hidden page still asks for so the "Needs you" ding can sound when work ends. Empty while
+ *  everything is at rest until `HIDDEN_DING_HEARTBEAT_MS` has elapsed since the last full check, so an idle
+ *  hidden page makes one light `304` round a minute instead of polling every four seconds, while still catching
+ *  work started elsewhere. While a Project Chat reply is running it can start a task in any project, so every
+ *  project is watched; otherwise only projects with a working task of their own are asked for between heartbeats. */
+export function projectsToPollForDing<T extends { key: string }>(
+  projects: readonly T[],
+  sessionsByProject: Record<string, readonly ChatSessionSummary[]>,
+  opts?: { elapsedSinceFullPollMs?: number; heartbeatMs?: number },
+): readonly T[] {
+  if (
+    opts?.elapsedSinceFullPollMs !== undefined &&
+    opts.elapsedSinceFullPollMs >= (opts.heartbeatMs ?? HIDDEN_DING_HEARTBEAT_MS)
+  ) {
+    return projects;
+  }
+  for (const project of projects) {
+    const rows = sessionsByProject[project.key];
+    if (rows?.some((row) => isProjectChatSession(row) && row.running && !row.needsAttention)) return projects;
+  }
+  return projects.filter((project) =>
+    sessionsByProject[project.key]?.some((row) => !isProjectChatSession(row) && sidebarState(row) === "Working"),
+  );
+}
+
 /** How long after one ding further arrivals stay silent, so a burst is heard once. */
 export const NEEDS_YOU_DING_SHARE_MS = 1000;
 
