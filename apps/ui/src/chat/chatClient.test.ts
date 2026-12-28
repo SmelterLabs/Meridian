@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describeReviewStatus } from "./reviewStatus";
 import { fakePage } from "../transport/liveStream.fixture";
 import {
-  ChatLineReader, ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, fetchEarlierSession, fetchPlanStep, compareFinishedTasks, createChatSession, isTaskMerged, listChatSessions,
+  ChatLineReader, ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, fetchEarlierSession, fetchPlanStep, compareFinishedTasks, createChatSession, isTaskMerged, keepUnchangedRows, listChatSessions,
   openChatPullRequest, resolveChatPullRequestConflicts, setChatSessionDone,
   shipChatPullRequest, startDraftSession, taskFinishedAt, taskProgress, taskReviewState, taskStatus, taskStatusText, taskStatusTone, planStepTone, type ChatSessionSummary, updateDraftSession,
 } from "./chatClient";
@@ -991,6 +991,7 @@ describe("a task's pull request", () => {
       ["Idle", { id: MAIN_SESSION }, "rest", null],
       ["Needs approval", { id: MAIN_SESSION, needsAttention: true }, "attention", null],
       ["Working", { running: true }, "active", null],
+      ["Waiting for a test slot", { running: true, waitingForTests: true }, "active", null],
       ["Merging…", { merging: true }, "active", null],
       ["Merging PR #101…", { merging: true, pr }, "active", null],
       ["Draft", { draft: true, draftDependency: "Waiting for step 1" }, "rest", null],
@@ -1362,5 +1363,101 @@ describe("context readings on a session's stream", () => {
     wire.event({ type: "context", context: { ...reading, used: -5 } } as ProjectChatStreamEvent);
     await vi.waitFor(() => expect(session.getState().connection).toBe("disconnected"));
     expect(session.getState().context).toBeUndefined();
+  });
+
+  it("asks for list=1 only when given an onListChanged callback, and forwards list-changed hints without touching transcript state", async () => {
+    const wire = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(wire.body));
+    vi.stubGlobal("fetch", fetch);
+    const seen: Array<string | undefined> = [];
+    const session = new ChatSession("project-a", () => true, MAIN_SESSION, undefined, (project) => seen.push(project));
+    sessions.push(session);
+    const notifications = vi.fn();
+    session.subscribe(notifications);
+    session.connect();
+
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(String(fetch.mock.calls[0]![0]).split("?")[1]).toBe("project=project-a&context=1&list=1&images=ref");
+    wire.event(snapshot);
+    await vi.waitFor(() => expect(session.getState().connection).toBe("connected"));
+    const stateAfterSnapshot = session.getState();
+    notifications.mockClear();
+
+    wire.event({ type: "list-changed", project: "project-b" });
+    wire.event({ type: "list-changed" });
+    await vi.waitFor(() => expect(seen).toEqual(["project-b", undefined]));
+    expect(session.getState()).toBe(stateAfterSnapshot);
+    expect(notifications).not.toHaveBeenCalled();
+  });
+});
+
+describe("a task list that is asked for again and again", () => {
+  const row = { id: "task-1", title: "Rail", model: "claude:opus", provider: "claude", branch: "task/rail", folder: "C:/tasks/rail", running: false, landed: false, createdAt: null, updatedAt: null, commits: 1, pr: null };
+  const other = { ...row, id: "task-2", title: "Sidebar" };
+  const list = (sessions: unknown[], etag: string) => Response.json({ sessions }, { headers: { ETag: etag } });
+
+  it("names the answer it holds, and keeps that answer when the Bridge says it has not changed", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(list([row, other], 'W/"one"'))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }))
+      .mockResolvedValueOnce(list([row, { ...other, title: "Sidebar, renamed" }], 'W/"two"'))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    vi.stubGlobal("fetch", fetch);
+    const first = await listChatSessions("project-etag");
+    expect(fetch.mock.calls[0]![1]?.headers).not.toHaveProperty("If-None-Match");
+    // Not changed: the very same rows, so nothing that holds them re-renders.
+    expect(await listChatSessions("project-etag", undefined, { timeoutMs: 15_000 })).toBe(first);
+    expect(fetch.mock.calls[1]![1]?.headers).toMatchObject({ "If-None-Match": 'W/"one"' });
+    // Changed: the row that reads the same keeps its object, the other is new.
+    const changed = await listChatSessions("project-etag");
+    expect(changed).not.toBe(first);
+    expect(changed[0]).toBe(first[0]);
+    expect(changed[1]).toMatchObject({ title: "Sidebar, renamed" });
+    expect(await listChatSessions("project-etag")).toBe(changed);
+    expect(fetch.mock.calls[3]![1]?.headers).toMatchObject({ "If-None-Match": 'W/"two"' });
+    // Another project holds nothing yet.
+    fetch.mockResolvedValueOnce(list([row], 'W/"three"'));
+    await listChatSessions("project-etag-other");
+    expect(fetch.mock.calls[4]![1]?.headers).not.toHaveProperty("If-None-Match");
+  });
+
+  it("asks plainly when the Bridge gave no validator, and after a failed read still holds the last answer", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ sessions: [row] }))
+      .mockResolvedValueOnce(list([row], 'W/"one"'))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    vi.stubGlobal("fetch", fetch);
+    await listChatSessions("project-plain");
+    const held = await listChatSessions("project-plain");
+    expect(fetch.mock.calls[1]![1]?.headers).not.toHaveProperty("If-None-Match");
+    await expect(listChatSessions("project-plain")).rejects.toThrow("Failed to fetch");
+    expect(await listChatSessions("project-plain")).toBe(held);
+  });
+
+  it("keeps the list itself when every row reads the same, whatever objects arrived", () => {
+    const a = { ...row } as ChatSessionSummary, b = { ...other } as ChatSessionSummary;
+    const prev = [a, b];
+    expect(keepUnchangedRows(prev, [{ ...a }, { ...b }])).toBe(prev);
+    expect(keepUnchangedRows(undefined, prev)).toBe(prev);
+    const reordered = keepUnchangedRows(prev, [{ ...b }, { ...a }]);
+    expect(reordered).not.toBe(prev);
+    expect(reordered[0]).toBe(b);
+    const shorter = keepUnchangedRows(prev, [{ ...a }]);
+    expect(shorter).toEqual([a]);
+    expect(shorter).not.toBe(prev);
+  });
+
+  it("freezes held lists and row objects so a caller cannot mutate cached 304 answers in place", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(list([row], 'W/"frozen-1"'))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    vi.stubGlobal("fetch", fetch);
+    const first = await listChatSessions("project-frozen");
+    expect(() => { (first as unknown as unknown[]).push(other); }).toThrow(TypeError);
+    expect(() => { (first[0] as { title: string }).title = "Mutated"; }).toThrow(TypeError);
+    const revalidated = await listChatSessions("project-frozen");
+    expect(revalidated).toBe(first);
+    expect(revalidated[0]?.title).toBe("Rail");
   });
 });

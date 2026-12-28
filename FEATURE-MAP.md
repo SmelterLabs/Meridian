@@ -2,6 +2,10 @@
 
 Each entry describes one capability. Follow the links under a heading to trace that workflow and its checks. “API” and “tool” identify functions outside the normal screen flow. For instructions see the [user guide](USER-GUIDE.md); for setup and verification see the [technical guide](TECHNICAL-GUIDE.md).
 
+## Test capacity
+
+- [Share test slots across task folders](TECHNICAL-GUIDE.md#shared-test-capacity) without limiting concurrent agents. [Queue and cancellation tests](scripts/test-capacity.test.mjs).
+
 ## Connect and navigate
 
 [Architecture](TECHNICAL-GUIDE.md#architecture) · [Browser behavior](TECHNICAL-GUIDE.md#browser-behavior) · [Shell](apps/ui/src/Shell.tsx)
@@ -9,6 +13,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Open the local workspace or a trusted private origin at root or `/chat/`.
 - Bootstrap a browser session and refresh an expired service credential on eligible requests.
 - Install the responsive web app; load fresh pages rather than an offline workspace.
+- Load the app's own files compressed, keep content-hashed files without asking again, and re-check the page, the service worker and the manifest for a few hundred bytes when unchanged ([rules](TECHNICAL-GUIDE.md#browser-behavior), [handler tests](apps/bridge/src/static-ui.test.ts), [build step tests](apps/ui/tools/precompress.test.mjs)).
 - Switch between Tasks and Terminals without ending host processes.
 - Delay loading terminal workspaces on small or touch screens.
 - On a phone, show the task list, the conversation or Details one at a time, moved between with a bar along the bottom; Quick Task opens from the bar as a sheet ([rule](TECHNICAL-GUIDE.md#browser-behavior), [bar](apps/ui/src/chat/PhonePaneBar.test.tsx), checked by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui`).
@@ -74,9 +79,11 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 - Discuss a repository in its main folder and hand work off to tasks.
 - Create, select and close additional project chat tabs.
+- [Read a saved chat or task at once](TECHNICAL-GUIDE.md#state-and-recovery) when its CLI is not running: the conversation shows as it was saved and becomes live in place when the CLI is up; a CLI that cannot start says why in the conversation, with Reconnect ([rules](docs/chat.md#4-streams-and-events), [tests](apps/bridge/src/project-chat-open-behind.test.ts), [benchmark](scripts/bench-chat-open.mjs)).
 - [Clear a Project Chat](docs/chat.md#54-clear-chat-edit-with-no-model-post-project-chatnew) with **Clear chat** from its header, its right-click menu, the context ring's detail or the amber line: after a plain-worded question the conversation is kept as an earlier session above the chat, and the assistant starts fresh and is told again to read the project's guide and work list. While a reply runs each of those places says it is available after the reply. Not offered for a task, whose ring says to change its model instead ([Bridge tests](apps/bridge/src/project-chat.test.ts), [store tests](apps/bridge/src/project-chat/store.test.ts), [UI tests](apps/ui/src/chat/ProjectChat.test.tsx), [ring](apps/ui/src/chat/ContextRing.test.tsx)). Check by hand: clear one mid-conversation, ask the CLI what was said before, then open the earlier session and restart Meridian to see it still listed.
 - [Be told when a Project Chat is nearly full](TECHNICAL-GUIDE.md#task-setup-and-preview): one amber line above the message box from 75% of the context window, with Clear chat and a dismiss; once per session of the chat, again at 90%, never during a reply, never in a task, and nothing is cleared automatically ([UI tests](apps/ui/src/chat/ProjectChat.test.tsx), [thresholds](apps/ui/src/chat/contextUsage.test.ts)). Verify: `pnpm review:ui clear-chat`.
 - [Search models across providers](TECHNICAL-GUIDE.md#chat-models-and-reasoning-effort), star favorites and choose a model or an inline effort in two clicks. Context windows have separate rows.
+- Choose **Speed → Fast** in the [model picker](TECHNICAL-GUIDE.md#chat-models-and-reasoning-effort) for supported Codex chats, tasks, drafts and Quick Task. Fast uses more quota. Choose **Standard** to stop requesting priority.
 - [See how full the session's context window is](TECHNICAL-GUIDE.md#context-usage-ring) from the ring beside the model picker, in Project Chat and tasks: green, amber from 50%, red from 80%, and an empty ring that says why when the CLI has reported nothing. Hover, focus or click for tokens used of the window, what is left, what counts, and Clear chat in a Project Chat; the figure survives a reload and a restart ([extraction](apps/bridge/src/usage/context-usage.test.ts), [drivers](apps/bridge/src/project-chat/cli-drivers-context.test.ts), [session](apps/bridge/src/project-chat-context.test.ts), [rules](apps/ui/src/chat/contextUsage.test.ts), [ring](apps/ui/src/chat/ContextRing.test.tsx)).
 - See the effective reasoning level, change it between turns and resume with the saved choice ([picker tests](apps/ui/src/chat/ChatModelPicker.test.tsx), [driver tests](apps/bridge/src/project-chat.test.ts)).
 - Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session; account switches between turns post a transcript notice naming both accounts, and a Claude session is carried to the new account and resumed where its saved session can be copied ([account tests](apps/bridge/src/project-chat-accounts.test.ts)).
@@ -125,7 +132,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Search across projects and tasks; filter active, waiting, draft or idle work, and filter individual status, date or Done categories to a single project from each category header ([filter tests](apps/ui/src/chat/CategoryProjectFilter.test.tsx)).
 - Group by project, status, date or none; order independently and reset defaults.
 - Read the [sidebar status](TECHNICAL-GUIDE.md#sidebar-status-vocabulary) across tasks, plans, steps, pull requests and Project Chat. Green means ready, amber needs a choice, red signals a failure or conflict, blue or violet means active and grey means resting. Approved work with open warnings stays amber and offers both shipping and sending warnings in Review. Approval survives repeated base updates when every merge is clean and preserves the reviewed changes.
-- [Hear a short ding](TECHNICAL-GUIDE.md#browser-behavior) when a task moves into Needs you, also from a background tab; switch it off or play it under Settings → Appearance → Sound ([transition tests](apps/ui/src/chat/needsYou.test.ts), [sound tests](apps/ui/src/sound/ding.test.ts)). Verify by ear: let a task finish with the Meridian tab in the background.
+- [Hear a short ding](TECHNICAL-GUIDE.md#browser-behavior) when a task moves into Needs you, also from a background tab; switch it off or play it under Settings → Appearance → Sound ([transition and background-poll tests](apps/ui/src/chat/needsYou.test.ts), [sound tests](apps/ui/src/sound/ding.test.ts)). Verify by ear: let a task finish with the Meridian tab in the background.
+- Refresh project task lists with conditional `ETag`/`304` revalidation, Brotli or gzip compression, shared Bridge reads guarded by an exhaustive summary-field epoch map, single-flight non-overlapping polls that sleep between once-a-minute checks on an idle hidden tab while waking at once on `list=1` stream hints for the Needs you ding (or falling back to 4 s when no stream is open, and stopping altogether when the sound is off), immediate catch-up on return or reconnect, and stable row references so idle polls do not re-render ([rules](TECHNICAL-GUIDE.md#browser-behavior), [HTTP tests](apps/bridge/src/http-util.test.ts), [sharing tests](apps/bridge/src/project-chat-list-sharing.test.ts), [client tests](apps/ui/src/chat/chatClient.test.ts), [timer tests](apps/ui/src/chat/listPoll.test.ts), [workspace tests](apps/ui/src/chat/ProjectChat.test.tsx)).
 - Keep recent rows stable during turns and show finished work by completion time.
 - Inspect detected subagent activity separately from the parent conversation.
 - Resize and fold panels; remember expansion of long file and commit lists per task.
@@ -208,7 +216,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Terminal architecture](docs/terminals.md) · [New terminal](apps/ui/src/mc/NewTerminalDialog.tsx) · [Terminal controls](apps/ui/src/mc/terminal/TerminalChrome.tsx)
 
-- Start a shell or one of six coding tools in a project or live task without another branch. Settings → Projects → Workspace chooses the [Shell program](docs/terminals.md#shell-programs) for New Terminal. Options include Command Prompt, Windows PowerShell, PowerShell 7, Bash and WSL.
+- Start a shell or one of six coding tools in a project or live task without another branch. Settings → Projects → Workspace chooses the [Shell program](docs/terminals.md#shell-programs) for New Terminal. Options include Command Prompt, Windows PowerShell, PowerShell 7, Bash and WSL. The program starts without waiting for the page, also on a slow connection or a busy browser ([rule](docs/terminals.md#stream), [Runtime tests](apps/runtime/src/pty/tests/reader.rs)).
 - Select supported models, accounts and the remembered Codex Fast preference at launch. Pickers offer [only the newest model of each family](docs/providers.md#models), and saved choices follow their family.
 - Open several tiles in one folder and arrange them into a responsive grid.
 - Switch workspaces and return to existing terminals or recent conversations.
@@ -273,5 +281,6 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Identify changed layers after a landing and coordinate builds and pending actions.
 - Reload the UI, or separately confirm Runtime replacement. A Bridge restart [waits only for Project Chat, reviews and pull request steps](TECHNICAL-GUIDE.md#updates-and-service-boundaries), named in the banner; running tasks and plan steps are cut off and resume ([deploy](apps/bridge/src/post-merge-deploy.test.ts), [resume](apps/bridge/src/project-chat-restart-resume.test.ts) and [banner](apps/ui/src/DeployBanner.test.tsx) tests).
 - Have an update or restart bring a service back however it was started: through its scheduled task, or directly when there is none, on whichever Node.js is installed ([rules](TECHNICAL-GUIDE.md#updates-and-service-boundaries); run `python -m unittest discover -s scripts/pm -p "service_*_test.py"`).
+- Have a Bridge that its launcher started restart in about a second, see an outage notice during a build or restart, and check `bridge-restart.log` for failed starts ([rules](TECHNICAL-GUIDE.md#updates-and-service-boundaries); [helper](apps/bridge/src/launcher-restart.test.ts), [launcher](scripts/pm/service_launcher_test.py) and [banner](apps/ui/src/DeployBanner.test.tsx) tests).
 - Optionally [start Meridian at sign-in](USER-GUIDE.md#start-meridian-at-sign-in) with `scripts\install-services.ps1`, and remove the tasks again with `-Remove`.
 - Inspect, retry or dismiss build errors and recheck running versions.

@@ -53,6 +53,7 @@ fn list_sessions_returns_stored_terminal_role() {
                     wait_calls: Arc::new(AtomicUsize::new(0)),
                     killed: Arc::new(AtomicBool::new(false)),
                 }))),
+                job: None,
                 ack_tx,
                 buffer: Arc::new(Mutex::new(b"router buffer".to_vec())),
                 output_bytes: Arc::new(AtomicU64::new(0)),

@@ -374,6 +374,7 @@ fn stale_settle_after_a_replacement_touches_nothing() {
             id: "reused".to_string(),
             generation: old,
             child: old_child,
+            job: None,
             attempt: Arc::new(CloseAttempt::new()),
             deadline: Instant::now() + Duration::from_millis(100),
         };
@@ -546,7 +547,7 @@ fn close_error_reason_is_bounded() {
 }
 
 /// Disposable real process: a plain cmd.exe in a temp folder, closed
-/// through the production path with a real taskkill.
+/// through the production path (its job on Windows).
 #[cfg(windows)]
 #[test]
 fn closing_a_real_disposable_shell_confirms_it_exited() {
@@ -572,6 +573,7 @@ fn closing_a_real_disposable_shell_confirms_it_exited() {
             fast: false,
             pass_api_keys: false,
             env: std::collections::HashMap::new(),
+            viewer_cursor: None,
         })
         .expect("spawn a disposable cmd.exe");
         let child = {

@@ -1385,6 +1385,53 @@ fn regression_disconnect_and_unsub_preserves_survivor_bookkeeping() {
 }
 
 #[test]
+fn scoped_upgrade_waits_past_legacy_grace_for_the_first_subscription() {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let sink = Arc::new(WebSocketSink::new(DrainStateMachine::detached()));
+        let sup = PtySupervisor::with_event_sink(sink.clone());
+        sup.insert_test_session("tile", b"history");
+        let server = tokio::spawn(serve_ws(listener, sink, sup, "test".into()));
+        // Connect only to the test listener. The handshake URI supplies the
+        // Host header and request target, never the TCP destination.
+        assert!(address.ip().is_loopback());
+        let connect = async |target: &'static str| {
+            let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            assert_eq!(stream.peer_addr().unwrap(), address);
+            let uri = tokio_tungstenite::tungstenite::http::Uri::builder()
+                .scheme("ws")
+                .authority(address.to_string())
+                .path_and_query(target)
+                .build()
+                .unwrap();
+            tokio_tungstenite::client_async(uri, stream).await.unwrap().0
+        };
+        let mut scoped = connect("/termhost-ws?token=test&scoped=1").await;
+        let mut legacy = connect("/termhost-ws?token=test").await;
+
+        // A legacy peer still receives its automatic replay. Delay the modern
+        // subscription beyond grace, as on a link with a 300 ms round trip.
+        tokio::time::sleep(WS_SUB_GRACE * 3).await;
+        let next = async |ws: &mut tokio_tungstenite::WebSocketStream<_>| {
+            let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await.unwrap().unwrap().unwrap();
+            serde_json::from_str::<serde_json::Value>(message.to_text().unwrap()).unwrap()
+        };
+        let old = next(&mut legacy).await;
+        assert_eq!(old["replay"], true);
+        assert!(old.get("flowVersion").is_none());
+        scoped.send(Message::Text(r#"{"kind":"sub","ids":["tile"],"flowVersion":1}"#.into())).await.unwrap();
+        let first = next(&mut scoped).await;
+        assert_eq!(first["replay"], true);
+        assert_eq!(first["flowVersion"], 1);
+        assert!(first["generation"].is_string());
+        assert_eq!(first["end"], 7);
+        server.abort();
+    });
+}
+
+#[test]
 fn regression_scoped_replay_only_snapshots_requested_sessions() {
     let ws_sink = Arc::new(WebSocketSink::new(DrainStateMachine::detached()));
     let sup = PtySupervisor::with_event_sink(ws_sink);

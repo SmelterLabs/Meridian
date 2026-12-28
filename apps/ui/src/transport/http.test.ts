@@ -10,6 +10,9 @@ import {
   trySkipUnsubscribedPtyData,
   MAX_OUTBOUND_ACKS,
   BACKOFF_STABLE_MS,
+  QUICK_RECONNECT_MS,
+  QUICK_RECONNECT_JITTER_MS,
+  WsHub,
 } from "./http";
 import { HttpTransportError, TransportUnavailableError } from "./types";
 
@@ -1144,6 +1147,17 @@ describe("browserEndpoints", () => {
 });
 
 describe("HttpTransport — token auth & loopback", () => {
+  function expectRemoteSubscription(search: string) {
+    const raw = FakeWebSocket.instances[0].url;
+    const url = new URL(raw);
+    expect(url.protocol).toBe("ws:");
+    expect(url.host).toBe("remote.ts.net");
+    expect(url.pathname).toBe(WS_PATH);
+    expect(url.search).toBe(search);
+    // Also reject credentials, fragments and noncanonical spellings.
+    expect(raw).toBe(url.origin + WS_PATH + search);
+  }
+
   it("attaches token on HTTP and WS even when origin is loopback (Bridge requires auth)", async () => {
     const fetchMock = makeFetch(() => jsonResponse([]));
     const t = new HttpTransport({
@@ -1160,7 +1174,7 @@ describe("HttpTransport — token auth & loopback", () => {
     expect((init.headers as Record<string, string>)?.["Authorization"]).toBe("Bearer secret-token-123");
 
     await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=secret-token-123`);
+    expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=secret-token-123&scoped=1`);
   });
 
   it("sends no auth when loopback and token is null", async () => {
@@ -1178,7 +1192,7 @@ describe("HttpTransport — token auth & loopback", () => {
     expect((init.headers as Record<string, string>)?.["Authorization"]).toBeUndefined();
 
     await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}`);
+    expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?scoped=1`);
   });
 
   it("attaches Authorization header and WS ?token= when origin is non-loopback and token present", async () => {
@@ -1199,9 +1213,7 @@ describe("HttpTransport — token auth & loopback", () => {
     );
 
     await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(
-      `ws://remote.ts.net${WS_PATH}?token=secret-token-123`,
-    );
+    expectRemoteSubscription("?token=secret-token-123&scoped=1");
   });
 
   it("uses the mount prefix for HTTP requests and WebSocket subscriptions", async () => {
@@ -1218,7 +1230,7 @@ describe("HttpTransport — token auth & loopback", () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/chat/projects");
     await t.subscribe("pty:data:tile-1", vi.fn());
     expect(FakeWebSocket.instances[0]?.url).toBe(
-      `wss://remote.ts.net/chat${WS_PATH}?token=mount-token`,
+      `wss://remote.ts.net/chat${WS_PATH}?token=mount-token&scoped=1`,
     );
     t.dispose();
   });
@@ -1301,7 +1313,7 @@ describe("HttpTransport — token auth & loopback", () => {
       expect((init.headers as Record<string, string>)?.["Authorization"]).toBe("Bearer pre-stored-tok");
 
       await t.subscribe("pty:data:1", vi.fn());
-      expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=pre-stored-tok`);
+      expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=pre-stored-tok&scoped=1`);
     } finally {
       Object.defineProperty(globalThis, "localStorage", {
         value: originalStorage,
@@ -1325,7 +1337,7 @@ describe("HttpTransport — token auth & loopback", () => {
     const [, init] = fetchMock.mock.calls[0];
     expect((init.headers as Record<string, string>)?.["Authorization"]).toBeUndefined();
     await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(`ws://remote.ts.net${WS_PATH}`);
+    expectRemoteSubscription("?scoped=1");
   });
 });
 
@@ -1608,7 +1620,7 @@ describe("bootstrapDaemonToken", () => {
 
     await t.subscribe("pty:data:1", vi.fn());
     expect(FakeWebSocket.instances[0]?.url).toBe(
-      `wss://cockpit.example.ts.net/chat${WS_PATH}?token=fake-tailnet-bootstrap-tok`,
+      `wss://cockpit.example.ts.net/chat${WS_PATH}?token=fake-tailnet-bootstrap-tok&scoped=1`,
     );
     t.dispose();
   });
@@ -1768,7 +1780,7 @@ describe("HttpTransport — lazy Bridge token (M1e)", () => {
 
       await t.subscribe("pty:data:tile-1", vi.fn());
       expect(FakeWebSocket.instances).toHaveLength(1);
-      expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=stale`);
+      expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=stale&scoped=1`);
       FakeWebSocket.instances[0].open();
 
       await t.call("projects_list");
@@ -1776,7 +1788,7 @@ describe("HttpTransport — lazy Bridge token (M1e)", () => {
       await vi.advanceTimersByTimeAsync(10);
       expect(FakeWebSocket.instances).toHaveLength(2);
       expect(FakeWebSocket.instances[1].url).toBe(
-        `ws://localhost${WS_PATH}?token=fresh`,
+        `ws://localhost${WS_PATH}?token=fresh&scoped=1`,
       );
       t.dispose();
     } finally {
@@ -1802,7 +1814,7 @@ describe("HttpTransport — lazy Bridge token (M1e)", () => {
 
     await t.subscribe("pty:data:1", vi.fn());
     expect(FakeWebSocket.instances[0].url).toBe(
-      `ws://localhost${WS_PATH}?token=injected-tok`,
+      `ws://localhost${WS_PATH}?token=injected-tok&scoped=1`,
     );
     t.dispose();
   });
@@ -1962,5 +1974,234 @@ describe("F-E viewer ownership", () => {
     t.dispose();
     expect(calls.map((c) => c.url)).toEqual(["/pty/claim", "/pty/release", "/pty/owner?id=tile-1"]);
     expect(calls[0].body).toEqual({ id: "tile-1", viewer: "viewer-a", version: 1, takeover: false });
+  });
+});
+
+describe("WsHub — one quick reopen after a blip", () => {
+  const BASE = 1_000;
+
+  function makeHub(opts: { visible?: () => boolean; random?: () => number } = {}): WsHub {
+    return new WsHub(
+      "ws://localhost/termhost-ws",
+      () => FakeWebSocket as never,
+      BASE,
+      opts.visible ?? (() => true),
+      opts.random ?? (() => 0),
+    );
+  }
+
+  /** A hub with one terminal subscribed and its first socket open for `openForMs`. */
+  function hubWithOpenSocket(openForMs: number, opts: Parameters<typeof makeHub>[0] = {}): WsHub {
+    const hub = makeHub(opts);
+    hub.subscribe("pty:data:1", vi.fn());
+    FakeWebSocket.instances[0].open();
+    vi.advanceTimersByTime(openForMs);
+    return hub;
+  }
+
+  /**
+   * Drops the newest socket, then steps the clock one millisecond at a time and reports when each new
+   * socket is made. `onSocket` plays the far end: refuse it, or accept it and drop it again.
+   */
+  function reopenTimes(forMs: number, onSocket: (ws: FakeWebSocket) => void): number[] {
+    const times: number[] = [];
+    let known = FakeWebSocket.instances.length;
+    FakeWebSocket.instances.at(-1)!.drop();
+    for (let ms = 1; ms <= forMs; ms++) {
+      vi.advanceTimersByTime(1);
+      while (FakeWebSocket.instances.length > known) {
+        times.push(ms);
+        onSocket(FakeWebSocket.instances[known++]);
+      }
+    }
+    return times;
+  }
+
+  const refuse = (ws: FakeWebSocket) => ws.drop();
+
+  beforeEach(() => {
+    FakeWebSocket.reset();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps each tile's cursor through a quick reopen mid-flood and delivers every byte once", () => {
+    const hub = makeHub();
+    const busy = vi.fn();
+    const quiet = vi.fn();
+    hub.subscribe("pty:data:busy", busy);
+    hub.subscribe("pty:data:quiet", quiet);
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    first.emit({ kind: "data", id: "busy", b64: "", end: 0, replay: true });
+    first.emit({ kind: "data", id: "quiet", b64: btoa("ok"), end: 2, replay: true });
+    vi.advanceTimersByTime(BACKOFF_STABLE_MS);
+
+    const chunk = 4096;
+    let stream = "";
+    for (let i = 0; i < 64; i++) {
+      const bytes = String.fromCharCode(128 + i).repeat(chunk);
+      stream += bytes;
+      first.emit({ kind: "data", id: "busy", b64: btoa(bytes), end: stream.length });
+    }
+    first.drop();
+    vi.advanceTimersByTime(QUICK_RECONNECT_MS);
+    const second = FakeWebSocket.instances[1];
+    second.open();
+    // The replay window rolled by one chunk while disconnected. Only its tail is new.
+    const missing = "x".repeat(chunk);
+    const end = stream.length + missing.length;
+    second.emit({ kind: "data", id: "busy", b64: btoa(stream.slice(chunk) + missing), end, replay: true });
+    second.emit({ kind: "data", id: "quiet", b64: btoa("ok"), end: 2, replay: true });
+    second.emit({ kind: "data", id: "quiet", b64: btoa("!"), end: 3 });
+    second.emit({ kind: "data", id: "busy", b64: btoa("."), end: end + 1 });
+
+    expect(busy.mock.calls.map(([frame]) => atob(frame.b64)).join("")).toBe(stream + missing + ".");
+    expect(quiet.mock.calls.map(([frame]) => atob(frame.b64)).join("")).toBe("ok!");
+    hub.dispose();
+  });
+
+  it("posts input during the socket gap exactly once and never resends it on quick reopen", async () => {
+    const fetchMock = makeFetch(() => jsonResponse({ ok: true }));
+    const transport = makeTransport(fetchMock, BASE);
+    await transport.subscribe("pty:data:tile", vi.fn());
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    vi.advanceTimersByTime(BACKOFF_STABLE_MS);
+    first.drop();
+
+    const writes = () => fetchMock.mock.calls.map(([url, init]) => {
+      const { id, data } = JSON.parse(String(init.body));
+      return [url, id, data];
+    });
+    await transport.call("pty_write", { id: "tile", data: "a" });
+    expect(writes()).toEqual([["/pty/write", "tile", "a"]]);
+    vi.advanceTimersByTime(QUICK_RECONNECT_MS + QUICK_RECONNECT_JITTER_MS);
+    const second = FakeWebSocket.instances[1];
+    await transport.call("pty_write", { id: "tile", data: "b" });
+    second.open();
+    second.emit({ kind: "data", id: "tile", b64: btoa("ab"), end: 2, replay: true });
+    vi.advanceTimersByTime(BASE);
+    expect(writes()).toEqual([["/pty/write", "tile", "a"], ["/pty/write", "tile", "b"]]);
+    transport.dispose();
+  });
+
+  it("reopens a socket that had been healthy after the quick delay, and resubscribes as any reopen does", () => {
+    const hub = hubWithOpenSocket(BACKOFF_STABLE_MS, { random: () => 0.5 });
+    const reconnected = vi.fn();
+    hub.addReconnectListener(reconnected);
+    const delay = QUICK_RECONNECT_MS + QUICK_RECONNECT_JITTER_MS / 2;
+
+    FakeWebSocket.instances[0].drop();
+    vi.advanceTimersByTime(delay - 1);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    // The quick reopen spends no backoff step: a failure after it starts from the first one.
+    expect(hub.currentBackoff()).toBe(BASE);
+
+    const second = FakeWebSocket.instances[1];
+    second.open();
+    expect(JSON.parse(second.sent[0])).toEqual({ kind: "sub", ids: ["1"], flowVersion: 1 });
+    // Tiles are told to check who owns the terminal, exactly once, as after a backoff reopen.
+    expect(reconnected).toHaveBeenCalledTimes(1);
+    hub.dispose();
+  });
+
+  it("adds exactly one attempt when the far end stays down, then follows the backoff unchanged", () => {
+    // Today's schedule: a socket that had not yet proved itself drops and every reopen is refused.
+    const unproven = hubWithOpenSocket(BACKOFF_STABLE_MS - 1);
+    const backoffOnly = reopenTimes(32_000, refuse);
+    expect(backoffOnly).toEqual([1_000, 3_000, 7_000, 15_000, 31_000]);
+    unproven.dispose();
+
+    FakeWebSocket.reset();
+    hubWithOpenSocket(BACKOFF_STABLE_MS);
+    const withQuick = reopenTimes(32_000, refuse);
+    expect(withQuick).toEqual([QUICK_RECONNECT_MS, ...backoffOnly.map((ms) => ms + QUICK_RECONNECT_MS)]);
+  });
+
+  it("gives no quick reopen to a socket that is accepted and dropped again", () => {
+    // A Bridge whose Runtime is down accepts the socket and closes it at once.
+    hubWithOpenSocket(BACKOFF_STABLE_MS);
+    const acceptThenDrop = (ws: FakeWebSocket) => {
+      ws.open();
+      ws.drop();
+    };
+    const times = reopenTimes(32_000, acceptThenDrop);
+    expect(times).toEqual([50, 1_050, 3_050, 7_050, 15_050, 31_050]);
+  });
+
+  it("is quick again only after the reopened socket has itself stayed open long enough", () => {
+    const hub = hubWithOpenSocket(BACKOFF_STABLE_MS);
+    const stay = (ws: FakeWebSocket) => ws.open();
+    expect(reopenTimes(200, stay)).toEqual([QUICK_RECONNECT_MS]);
+
+    // Dropped again inside the stable window: the backoff, one step at a time, as before.
+    vi.advanceTimersByTime(BACKOFF_STABLE_MS - 201);
+    expect(reopenTimes(1_500, stay)).toEqual([1_000]);
+    expect(reopenTimes(2_500, stay)).toEqual([2_000]);
+
+    // Open long enough: the backoff is back at its start and the next drop is quick.
+    vi.advanceTimersByTime(BACKOFF_STABLE_MS);
+    expect(hub.currentBackoff()).toBe(BASE);
+    expect(reopenTimes(200, stay)).toEqual([QUICK_RECONNECT_MS]);
+    hub.dispose();
+  });
+
+  it("leaves a hidden page on the backoff alone", () => {
+    const hub = hubWithOpenSocket(BACKOFF_STABLE_MS, { visible: () => false });
+    expect(reopenTimes(32_000, refuse)).toEqual([1_000, 3_000, 7_000, 15_000, 31_000]);
+    // The person coming back still reopens at once, as before.
+    const before = FakeWebSocket.instances.length;
+    hub.wake();
+    expect(FakeWebSocket.instances).toHaveLength(before + 1);
+    hub.dispose();
+  });
+
+  it("spreads the quick reopen so tabs that lose one link do not reopen together", () => {
+    const delays: number[] = [];
+    for (let tab = 0; tab < 20; tab++) {
+      FakeWebSocket.reset();
+      const hub = hubWithOpenSocket(BACKOFF_STABLE_MS, { random: () => tab / 20 });
+      delays.push(reopenTimes(200, (ws) => ws.open())[0]);
+      hub.dispose();
+    }
+    expect(new Set(delays).size).toBe(20);
+    expect(Math.min(...delays)).toBe(QUICK_RECONNECT_MS);
+    expect(Math.max(...delays)).toBeLessThan(QUICK_RECONNECT_MS + QUICK_RECONNECT_JITTER_MS);
+
+    // The real source of randomness stays inside the same window.
+    for (let i = 0; i < 50; i++) {
+      FakeWebSocket.reset();
+      const hub = new WsHub("ws://localhost/termhost-ws", () => FakeWebSocket as never, BASE, () => true);
+      hub.subscribe("pty:data:1", vi.fn());
+      FakeWebSocket.instances[0].open();
+      vi.advanceTimersByTime(BACKOFF_STABLE_MS);
+      const [at] = reopenTimes(200, (ws) => ws.open());
+      expect(at).toBeGreaterThanOrEqual(QUICK_RECONNECT_MS);
+      expect(at).toBeLessThan(QUICK_RECONNECT_MS + QUICK_RECONNECT_JITTER_MS);
+      hub.dispose();
+    }
+  });
+
+  it("opens at once, and only once, when the person returns during the quick wait", () => {
+    const hub = hubWithOpenSocket(BACKOFF_STABLE_MS, { random: () => 0.99 });
+    FakeWebSocket.instances[0].drop();
+    vi.advanceTimersByTime(10);
+    hub.wake();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    hub.dispose();
+  });
+
+  it("does not reopen a hub that was disposed while its socket was healthy", () => {
+    const hub = hubWithOpenSocket(BACKOFF_STABLE_MS);
+    hub.dispose();
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
   });
 });

@@ -34,6 +34,8 @@ export interface ProjectChatModel {
   label: string;
   /** Chat driver options, in display order. "default" explicitly restores an opaque provider default. */
   efforts?: readonly string[];
+  /** Priority variant; references its ordinary picker row. */
+  fastOf?: string;
   /** A concrete model variant whose id already selects this effort. */
   variantEffort?: string;
   /**
@@ -266,9 +268,17 @@ export type ProjectChatLocalModelEvent = { type: "local-model"; progress: import
  *  longer describes it. Sent only to a stream opened with `context=1`, for the same reason plan step events
  *  are opt-in. */
 export type ProjectChatContextEvent = { type: "context"; context: ProjectChatContextUsage | null };
+/** Sent only to a stream opened with `list=1`: a session row changed (in `project` when known, or across
+ *  projects when omitted), so a hidden tab listening for the "Needs you" ding can re-read at once instead of
+ *  polling on a short timer or waiting for its minute heartbeat. */
+export type ProjectChatListChangedEvent = { type: "list-changed"; project?: string };
 /** Every line a stream can carry once it has asked for the opt-in kinds. */
 export type ProjectChatStreamEvent =
-  ProjectChatEvent | ProjectChatPlanStepEvent | ProjectChatContextEvent | ProjectChatLocalModelEvent;
+  | ProjectChatEvent
+  | ProjectChatPlanStepEvent
+  | ProjectChatContextEvent
+  | ProjectChatLocalModelEvent
+  | ProjectChatListChangedEvent;
 /** One session returned by GET /project-chat/sessions or POST /project-chat/session/create. */
 export interface ProjectChatSessionSummary {
   /** Main chat only. The resolved project task model, when a task CLI or model is configured. */
@@ -284,6 +294,8 @@ export interface ProjectChatSessionSummary {
   provider: string;
   /** `"project-chat"` for `id === "main"` or any tab created with `projectChat: true`; `"task"` for worktree tasks. */
   kind?: ProjectChatSessionKind;
+  /** Live only: a test command in this task’s copy is waiting for capacity. */
+  waitingForTests?: boolean;
   branch: string | null;
   folder: string | null;
   running: boolean;

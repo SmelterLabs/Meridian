@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
+import * as capacity from "../../../shared/test-capacity.mjs";
 import * as enrollment from "./account-enrollment.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { DEFAULT_ACCOUNT_POLICY, type AccountPolicyDocument } from "./account-types.js";
@@ -269,6 +270,33 @@ async function startHarness(opts: {
     homes: { claudePersonal, claudeWork, codexPersonal, codexWork1 },
   };
 }
+
+it("authenticates test capacity and reports waiting tasks without disclosing queue paths", async () => {
+  const h = await startHarness({ gitInit: true });
+  const created = await h.api("/project-chat/session/create", { method: "POST", body: JSON.stringify({ project: "demo", title: "Capacity" }) });
+  const { session } = await created.json() as { session: { folder: string; id: string } };
+  const status = { limit: 3, waiting: [join(session.folder, "apps"), `${session.folder}-other`], running: ["unrelated"] };
+  const read = vi.spyOn(capacity, "capacityStatus").mockReturnValue(status);
+  const save = vi.spyOn(capacity, "setCapacity").mockImplementation(limit => { status.limit = limit; });
+  try {
+    const path = "/test-capacity";
+    for (const method of ["GET", "POST"]) {
+      expect((await h.api(path, { method, headers: { Authorization: "" } })).status).toBe(401);
+    }
+    expect(await (await h.api(path)).json()).toEqual({ limit: 3, waiting: 2, running: 1 });
+    const post = (limit: unknown) => h.api(path, { method: "POST", body: JSON.stringify({ limit }) });
+    for (const invalid of [0, 65, 1.5, "3", null]) expect((await post(invalid)).status).toBe(400);
+    expect(save).not.toHaveBeenCalled();
+    expect(await (await post(64)).json()).toEqual({ limit: 64, waiting: 2, running: 1 });
+    const list = async () => (await h.api("/project-chat/sessions?project=demo")).json();
+    expect(await list()).toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining({ id: session.id, waitingForTests: true })]) });
+    status.waiting = [`${session.folder}-other`];
+    await vi.waitFor(async () => expect(JSON.stringify(await list())).not.toContain("waitingForTests"), { timeout: 3000, interval: 300 });
+  } finally {
+    save.mockRestore();
+    read.mockRestore();
+  }
+});
 
 describe("ProjectChat account switching", () => {
   it("continues sequential turns on the verified fallback while one primary check is hung", async () => {
@@ -643,6 +671,57 @@ describe("ProjectChat account switching", () => {
       expect(h.spawns).toHaveLength(1);
       expect(h.spawns[0]!.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
       expect(h.spawns[0]!.resumeId).toBeUndefined();
+    } finally {
+      stream.close();
+    }
+  });
+
+  it("starts a saved Codex chat's CLI on the newly selected account behind its saved conversation, with the notice and the handoff brief", async () => {
+    const h = await startHarness({
+      initialStore: {
+        demo: {
+          provider: "codex",
+          model: "codex:gpt-6.3-astra",
+          accountId: "codex_personal",
+          sessionId: "thread-on-personal",
+          messages: [
+            { id: "u1", role: "user", text: "Earlier question" },
+            { id: "a1", role: "assistant", text: "Earlier answer" },
+          ],
+        },
+      },
+    });
+    await h.switchPrimary("codex", "codex_work_1");
+
+    const stream = await h.openStream();
+    try {
+      // Shown as it was saved, before any CLI is chosen or started.
+      const saved = await stream.nextEvent();
+      expect(saved.type === "snapshot" && saved.messages.map(({ text }) => text)).toEqual(["Earlier question", "Earlier answer"]);
+      // The CLI then starts on the selected account, as a new session: the other account's thread is not asked for.
+      // Only the line the start wrote is sent after it: the conversation does not travel twice.
+      const after = await stream.waitFor((e) => e.type === "message");
+      expect(after.map((e) => e.type)).toEqual(["message"]);
+      const said = after.at(-1)!;
+      expect(said.type === "message" && [said.message.role, said.mode]).toEqual(["notice", "replace"]);
+      expect(said.type === "message" && said.message.text)
+        .toMatch(/^Switched account from .+ to .+\. Starting a new CLI session with a handoff brief\.$/);
+      expect(h.spawns).toHaveLength(1);
+      expect(h.spawns[0]!.env.CODEX_HOME).toBe(h.homes.codexWork1);
+      expect(h.spawns[0]!.resumeId).toBeUndefined();
+
+      const sendRes = await h.api("/project-chat/send", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", text: "[fake:echo-prompt] next question", attachments: [] }),
+      });
+      expect(sendRes.status).toBe(200);
+      const events = await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+      const reply = events.filter((e) => e.type === "message" && e.message.role === "assistant").at(-1);
+      const text = reply && reply.type === "message" ? reply.message.text : "";
+      expect(text).toContain(`HOME=${h.homes.codexWork1}`);
+      expect(text).toContain("Continuing this conversation in a new CLI session. Prior messages:");
+      expect(text).toContain("Earlier answer");
+      expect(h.spawns).toHaveLength(1);
     } finally {
       stream.close();
     }

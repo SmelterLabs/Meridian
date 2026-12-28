@@ -4,6 +4,9 @@
  * static-UI reserved API path list so adding a route happens in one place.
  */
 
+/** The upgrade listener owns this path. A plain GET must never get the SPA shell. */
+export const LIVE_STREAM_WS_PATH = "/live-ws";
+
 export interface BridgeRouteSpec {
   readonly path: string;
   readonly methods: readonly string[];
@@ -112,6 +115,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/projects/folder", methods: ["GET", "PUT"], proxyDenied: true },
   { path: "/projects/starter-docs", methods: ["GET", "PUT"], proxyDenied: true },
   { path: "/tools/settings", methods: ["GET", "PUT"] },
+  { path: "/test-capacity", methods: ["GET", "POST"] },
   { path: "/clock/settings", methods: ["GET", "PUT"] },
   { path: "/projects/reload", methods: ["POST"], proxyDenied: true },
   ...PROJECT_MUTATION_PATHS.map((path) => ({ path, methods: ["POST"], proxyDenied: true })),
@@ -194,6 +198,7 @@ export function allowedMethodsFor(path: string): string {
  * subpaths under any native API namespace), plus every termhost-proxied prefix.
  */
 export function isBridgeApiPath(path: string): boolean {
+  if (path === LIVE_STREAM_WS_PATH) return true;
   if (path === "/project-chat" || path.startsWith("/project-chat/")) return true;
   for (const route of BRIDGE_NATIVE_ROUTES) {
     if (path === route.path || path.startsWith(route.path + "/")) {

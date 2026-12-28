@@ -12,6 +12,7 @@ export interface CodexModel {
   readonly label: string;
   readonly efforts: string[];
   readonly defaultEffort: string;
+  readonly fast?: boolean;
   readonly visible: boolean;
   readonly accounts: string[];
 }
@@ -28,6 +29,7 @@ export interface CodexModelCacheInput {
 
 interface CacheModel {
   readonly slug: string;
+  readonly fast?: boolean;
   readonly display_name: string;
   readonly default_reasoning_level: string;
   readonly supported_reasoning_levels: ReadonlyArray<{ readonly effort: string }>;
@@ -69,6 +71,8 @@ function parseCacheModel(value: unknown): CacheModel | null {
 
   return {
     slug: value.slug,
+    ...(Array.isArray(value.service_tiers) || Array.isArray(value.additional_speed_tiers)
+      ? { fast: hasFastTier(value.service_tiers, value.additional_speed_tiers) } : {}),
     display_name: value.display_name,
     default_reasoning_level: value.default_reasoning_level,
     supported_reasoning_levels: supportedReasoningLevels,
@@ -112,6 +116,12 @@ export function mergeCodexModelCaches(
     for (const model of cache.models) {
       const existing = byId.get(model.slug);
       if (existing) {
+        // Account failover must not move an opted-in turn to a route without that tier.
+        if (existing.fast !== model.fast && existing.fast !== false) {
+          const ordinary = { ...existing, fast: false };
+          models[models.indexOf(existing)] = ordinary;
+          byId.set(model.slug, ordinary);
+        }
         if (!existing.accounts.includes(input.accountId)) {
           existing.accounts.push(input.accountId);
         }
@@ -123,6 +133,7 @@ export function mergeCodexModelCaches(
       );
       const merged: CodexModel = {
         id: model.slug,
+        ...(model.fast !== undefined ? { fast: model.fast } : {}),
         label: model.display_name,
         efforts,
         defaultEffort: model.default_reasoning_level,
@@ -152,6 +163,12 @@ export interface CodexProbeOptions {
 /** Asks the installed Codex CLI for one account's models and returns them in `models_cache.json` shape. */
 export type CodexModelsProbe = (home: string) => Promise<unknown>;
 
+// Codex replaced the speed list with named service tiers. An explicit list wins.
+function hasFastTier(tiers: unknown, legacy: unknown): boolean {
+  if (Array.isArray(tiers)) return tiers.some(tier => fields(tier)?.id === "priority");
+  return Array.isArray(legacy) && legacy.includes("fast");
+}
+
 function probeModelToCacheModel(value: unknown): Record<string, unknown> | null {
   const model = fields(value);
   if (!model) return null;
@@ -167,6 +184,8 @@ function probeModelToCacheModel(value: unknown): Record<string, unknown> | null 
     display_name: typeof model.displayName === "string" && model.displayName ? model.displayName : slug,
     default_reasoning_level: typeof model.defaultReasoningEffort === "string" ? model.defaultReasoningEffort : "",
     supported_reasoning_levels: levels,
+    ...(Array.isArray(model.serviceTiers) ? { service_tiers: model.serviceTiers } : {}),
+    ...(Array.isArray(model.additionalSpeedTiers) ? { additional_speed_tiers: model.additionalSpeedTiers } : {}),
     visibility: model.hidden === true ? "hide" : "list",
   };
 }

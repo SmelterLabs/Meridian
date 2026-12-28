@@ -1,8 +1,11 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { testCapacity } from "../../scripts/vitest-capacity";
 import fs from "node:fs";
 import { execSync } from "node:child_process";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { precompressDist } from "./tools/precompress.mjs";
 
 // WS proxy path — MUST match `WS_PATH` in src/transport/http.ts. A Node config
 // can't cheaply import the browser transport module, so the literal is duplicated.
@@ -19,6 +22,7 @@ const BRIDGE_HTTP_PREFIXES = [
   "/desk",
   "/dashboard",
   "/projects",
+  "/test-capacity",
   "/profiles",
   "/accounts",
   "/models",
@@ -63,7 +67,6 @@ export const BRIDGE_PROXY_PREFIXES: readonly string[] = BRIDGE_HTTP_PREFIXES;
  * this bundle `-dirty`.
  */
 function resolveBuildTag(): string {
-  // @ts-expect-error process is a nodejs global
   const envSha = (process.env.MERIDIAN_UI_BUILD_SHA || "").trim();
   if (envSha) {
     return envSha;
@@ -103,7 +106,6 @@ function resolveSourceSha(packageFolder: string): string {
 
 /** The product version: `MERIDIAN_VERSION` or the workspace root package.json. */
 function resolveMeridianVersion(): string {
-  // @ts-expect-error process is a nodejs global
   const envVersion = process.env.MERIDIAN_VERSION?.trim();
   const rootPackage = fileURLToPath(new URL("../../package.json", import.meta.url));
   const fromPackage = (JSON.parse(fs.readFileSync(rootPackage, "utf8")) as { version?: string }).version ?? "";
@@ -122,9 +124,39 @@ function resolveBuildDate(): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+/**
+ * After a build that wrote its files: compressed copies of the text files and the list of
+ * content-hashed files, for the Bridge to serve (see tools/precompress.mjs). It runs in `closeBundle`,
+ * when the bundle and the copied `public/` files are all on disk, and not at all when the build failed
+ * before writing.
+ */
+function precompress(): Plugin {
+  let outDir = "";
+  let bundled: string[] | null = null;
+  return {
+    name: "meridian-precompress",
+    apply: "build",
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    writeBundle(_options, bundle) {
+      bundled = Object.keys(bundle);
+    },
+    closeBundle() {
+      if (bundled === null) return;
+      const made = precompressDist(outDir, bundled);
+      bundled = null;
+      const kb = (bytes: number): string => `${(bytes / 1024).toFixed(0)} kB`;
+      console.log(
+        `precompressed ${made.compressed} files: ${kb(made.sourceBytes)} -> ${kb(made.brotliBytes)} brotli, ${kb(made.gzipBytes)} gzip; ${made.immutable} content-hashed files recorded`,
+      );
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [testCapacity(2), react(), precompress()],
   define: {
     __MERIDIAN_VERSION__: JSON.stringify(resolveMeridianVersion()),
     __MERIDIAN_BUILD_SHA__: JSON.stringify(resolveBuildTag()),

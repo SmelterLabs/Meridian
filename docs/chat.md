@@ -146,6 +146,31 @@ messages. Idle eviction keeps that live transcript in `evictedTranscripts` (boun
 NDJSON with `TCP_NODELAY`, `flushHeaders()`, and a blank-line keep-alive every 5 s that is skipped while
 earlier data is queued. Each stream begins with a full snapshot, so reconnecting the reader does not require resubmitting a message.
 
+**A saved chat is shown before its CLI is up.** Codex and the ACP CLIs must be started, shake hands and
+resume their session before `open()` returns; Claude Code's process starts with the first message. So when a
+chat that has been saved, is doing nothing (no turn, no model change, no close) and has no live CLI is
+opened on one of the former, `stream()` writes the conversation as it was saved (`savedSnapshot`: the
+transcript, the model and effort the start will use, the context reading saved with the session it will
+resume) and only then starts the CLI (`openBehind`). The chat becomes live in place; a message sent
+meanwhile waits on the same start. When the CLI is up, a stream that was sent the saved conversation is not
+sent the transcript a second time (`publishLive`): it is sent only what the live conversation adds
+(`addedByStart`), as events the page already takes, a `message` for each line the start wrote (an account
+notice, for example), a `model` event for a changed model or effort and a `context` event for a changed
+reading, and nothing at all when the two are the same. `state.behind` holds what those streams were sent;
+a turn starting is followed on it, and any other event to every stream ends it. A stream that was not sent
+the saved conversation, and every stream when the live conversation differs in any other way (a message
+that is not the same, another model list, an approval), is sent the whole snapshot as before. A
+start that fails is published as an `error` event carrying what the CLI said, the chat stays as shown, and
+its next message or Reconnect starts the CLI again; a turn that was waiting on the start reports the
+failure itself, so it is said once. Everything else waits for `open()` as before, and a failure there is
+the response to the request: a chat never saved, a saved model that is no longer offered (`open()` picks its
+successor), a chat with a turn or an edit under way, and Reconnect (`recover=1`). Reason: reading a task
+must not cost a process start and a session resume, which take from a fraction of a second to several
+seconds and never end for a CLI that hangs.
+
+On both transports, `images=ref` applies from the first saved snapshot through the live reply. The image
+route can read the saved bytes while the CLI is starting. Other readers still receive inline images.
+
 Either stream can also be read over a WebSocket: `GET /live-ws?token=<bridge token>&path=<route and query>`
 ([`live-stream-ws.ts`](../apps/bridge/src/live-stream-ws.ts)). The first frame is text, `{"status":200}` or
 `{"status":<n>,"body":"<the JSON body of the refusal>"}` followed by a close; after a 200 every chunk of the
@@ -244,6 +269,10 @@ loaded, swapped or unloaded on a local server, whichever chat or setting asked f
 ([Local models](providers.md#local-models)). A turn that had to load its model also shows the phases in its
 own transcript as one notice line, which needs no opt-in.
 
+With `list=1` both the WebSocket and fetched streams carry microtask-coalesced `{ type: "list-changed", project? }` lines whenever
+`ProjectChat.listChanged()` fires, so a hidden Tasks tab with the "Needs you" sound on refreshes the hinted
+project at once without polling every four seconds while idle.
+
 **A chat on a local model.** A model on a local server is an OpenCode model, `opencode:<provider>/<model>`,
 and is in the chat's model list with `local: { endpointId, endpointName, available }`; it stays in the list,
 with `available: false`, while its server is off. When the chat's `opencode acp` process is started the
@@ -259,6 +288,37 @@ Review events (`TaskReviewStreamEvent`): `snapshot`, `message`, `status` (carrie
 
 A draft or a merged task gets a passive snapshot: no CLI is opened, the model list is the real catalog
 (the page takes new-task models from it), and a merged task shows its saved transcript.
+
+### 4.1 Task list polling (`GET /project-chat/sessions`)
+
+`GET /project-chat/sessions?project=<key>` returns `{ sessions: ChatSessionSummary[] }` (including
+`plan.steps[].prompt` for the plan step inspector) through `sendRevalidatedJson`
+([`http-util.ts`](../apps/bridge/src/http-util.ts)):
+
+* Weak SHA-256 `ETag` over the serialized JSON, `Cache-Control: no-store`, `Vary: Accept-Encoding`;
+  `If-None-Match` answers `304` with an empty body; bodies ≥ 1 KiB compress with Brotli (quality 4) or
+  gzip when accepted. Loopback CORS exposes `ETag` and permits `If-None-Match`.
+* `ProjectChat.listSessions(projectKey)` shares one in-flight `readSessions(projectKey)` across concurrent
+  callers while `listEpoch` is unchanged and deeply freezes the resolved array and row objects so no caller
+  can mutate a shared read. Index saves, turn and parallel-wave starts/ends, merge/close set changes, new
+  assistant or tool messages, permission prompt changes, `setAutomationActivity`, review history
+  writes/deletes (`onReviewChanged`), and mutating `/project-chat/*`, `/review/*` and `/projects/settings`
+  requests bump `listEpoch`. Except for transcript growth alone, these changes also push `{ type: "list-changed", project? }` to `list=1`
+  streams; `SUMMARY_FIELD_EPOCH_SOURCES` enforces at compile time that every `ChatSessionSummary` field maps
+  to an invalidation source.
+* When HTTP/1 has to fetch streams, six windows can take every connection. A list round still waiting at
+  four seconds probes `/health`. If both still wait a second later the page releases one fallback stream
+  so queued reads can run. The stream reopens from a snapshot on retry or resume.
+* In the browser, `listChatSessions` ([`chatClient.ts`](../apps/ui/src/chat/chatClient.ts)) holds deeply frozen
+  `{ etag, rows }` per project, reuses `rows` on `304`, and preserves unchanged row and array references via
+  `keepUnchangedRows` so unchanged polls cause no React state updates. `startListPoll`
+  ([`listPoll.ts`](../apps/ui/src/chat/listPoll.ts)) runs single-flight with a 15 s deadline per periodic read and a 60 s guard for the whole round,
+  stops while hidden when the "Needs you" sound is off, wakes at once on `list-changed` stream hints (or falls
+  back to 4 s polling when no `list=1` stream is connected) while watching running work every 4 s plus a
+  once-a-minute full safety check (`HIDDEN_DING_HEARTBEAT_MS` = 60 s, stamped only once at least one project
+  answers so a failed check retries on the next tick or `online`) when the sound is on
+  (`projectsToPollForDing`), and aborts any stalled read to refresh immediately when a hidden or restored
+  page returns or the network comes back `online`.
 
 ## 5. Turn lifecycle (`ProjectChat.send`)
 
@@ -1157,7 +1217,7 @@ empty and nothing holds the restart; a manual restart while something does is qu
 answers 409 while any build runs. What holds it is `restartBlocking`, the total of `restartBlockers`
 (§5.3): Project Chat turns, reviews, pull request turns and task work with no resume mark. Task turns
 and plan steps that are marked do not; `prepareRestart` (`markWorkForRestart`) saves their marks just
-before the hand-off to `restart-service.ps1`, and a failed save holds the restart
+before the hand-off (to the launcher that started the Bridge, otherwise to `restart-service.ps1`), and a failed save holds the restart
 (`resume_marks_unsaved`, retried at the next `onChatIdle`). The script's own wait reads
 `/health.restartBlocking`. `restart-runtime` is explicit (stamped `cargo build --release --target-dir
 target-staging --locked`, then the swap script) because it closes every tile. `bridgeStale` compares
@@ -1213,9 +1273,11 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Idle prune | [`project-chat-prune.test.ts`](../apps/bridge/src/project-chat-prune.test.ts) |
 | Orphaned tool rows | [`project-chat-recovery.test.ts`](../apps/bridge/src/project-chat-recovery.test.ts) |
 | Context reading: stream, save, restart, replaced session | [`project-chat-context.test.ts`](../apps/bridge/src/project-chat-context.test.ts); per-CLI extraction in [`usage/context-usage.test.ts`](../apps/bridge/src/usage/context-usage.test.ts) and [`project-chat/cli-drivers-context.test.ts`](../apps/bridge/src/project-chat/cli-drivers-context.test.ts) |
+| Opening a saved chat before its CLI is up: what is shown, going live in place, a message sent at once, Stop and mid-turn messages, a CLI that exits or never answers, ten chats at once, the idle limits, a running turn, Claude unchanged | [`project-chat-open-behind.test.ts`](../apps/bridge/src/project-chat-open-behind.test.ts); an account changed meanwhile in [`project-chat-accounts.test.ts`](../apps/bridge/src/project-chat-accounts.test.ts); measured by [`scripts/bench-chat-open.mjs`](../scripts/bench-chat-open.mjs) |
 | Refused resume, Reconnect | [`project-chat-resume-recovery.test.ts`](../apps/bridge/src/project-chat-resume-recovery.test.ts) |
 | Resume after a Bridge restart | [`project-chat-restart-resume.test.ts`](../apps/bridge/src/project-chat-restart-resume.test.ts) |
 | List order | [`project-chat-turn-order.test.ts`](../apps/bridge/src/project-chat-turn-order.test.ts) |
+| List revalidation, compression, single-flight sharing, poll timer | [`http-util.test.ts`](../apps/bridge/src/http-util.test.ts), [`project-chat-list-sharing.test.ts`](../apps/bridge/src/project-chat-list-sharing.test.ts), [`chatClient.test.ts`](../apps/ui/src/chat/chatClient.test.ts), [`listPoll.test.ts`](../apps/ui/src/chat/listPoll.test.ts) |
 | Which edited files are read for a diff | [`project-chat/edit-text.test.ts`](../apps/bridge/src/project-chat/edit-text.test.ts) |
 | Drivers | [`project-chat/cli-drivers.test.ts`](../apps/bridge/src/project-chat/cli-drivers.test.ts), [`project-chat/process-lifecycle.test.ts`](../apps/bridge/src/project-chat/process-lifecycle.test.ts) (fake CLI: [`project-chat/fake-cli.mjs`](../apps/bridge/src/project-chat/fake-cli.mjs)) |
 | Store | [`project-chat/store.test.ts`](../apps/bridge/src/project-chat/store.test.ts) |

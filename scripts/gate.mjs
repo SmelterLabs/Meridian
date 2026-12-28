@@ -8,6 +8,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { compareBridgeEmit } from './emit-parity.mjs';
 import { runTsc } from './tsc.mjs';
+import { insideSuite, runSuite } from '../shared/test-capacity.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(here, '..');
@@ -29,11 +30,12 @@ export function selectSteps({ quick = false, runtimeChanged = false } = {}) {
     // everything until the native one was adopted, checks the same packages too, and the Bridge is built with
     // both and compared, so a difference between the two compilers stops a merge instead of passing unseen.
     steps.push({ name: 'classic-compiler', classic: typecheckPackages });
+    steps.push({ name: 'test-capacity', command: process.execPath, args: ['--test', 'scripts/test-capacity.test.mjs'] });
     steps.push({ name: 'ui', command: 'pnpm', args: ['--filter', '@meridian/ui', 'test'] });
     steps.push({
       name: 'bridge',
       command: 'pnpm',
-      args: ['--filter', '@meridian/bridge', 'exec', 'vitest', 'run', '--maxWorkers=2'],
+      args: ['--filter', '@meridian/bridge', 'exec', 'vitest', 'run', `--maxWorkers=${Math.min(2, Number(process.env.MERIDIAN_TEST_WORKERS || 2))}`],
     });
   }
   if (existsSync(path.join(repoRoot, 'scripts/check_private_terms.py'))) {
@@ -191,6 +193,10 @@ async function main() {
     process.exit(2);
   }
   const quick = args.includes('--quick');
+  if (!quick && !insideSuite()) {
+    process.exitCode = await runSuite([process.execPath, fileURLToPath(import.meta.url)]);
+    return;
+  }
   let runtimeChanged = false;
   if (!quick) {
     const detected = detectRuntimeChanged();

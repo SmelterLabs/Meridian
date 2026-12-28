@@ -1,4 +1,4 @@
-import { act, Children, isValidElement, type ReactElement, type ReactNode } from "react";
+import { act, Children, isValidElement, Profiler, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
@@ -17,6 +17,8 @@ import { ProjectChat } from "./ProjectChat";
 import { PHONE_QUERY } from "../smallScreen";
 import type { ChatSession } from "./chatClient";
 import { drafts, SESSION_KEY_PREFIX as SAVED_SESSION_KEY_PREFIX } from "./chatShared";
+import { dingForTests, playDing, setDingEnabled } from "../sound/ding";
+import { HIDDEN_DING_HEARTBEAT_MS } from "./needsYou";
 import { forgetClearChatNudges } from "./ClearChatNudge";
 
 const fixture = vi.hoisted(() => ({
@@ -1221,6 +1223,7 @@ async function mountMainWorkspace(opts: {
   cloneError?: string;
   onPrRequest?: (body: unknown) => Promise<Response> | Response;
   onDoneRequest?: (body: unknown) => Promise<Response> | Response;
+  onSessionsRequest?: (projectKey: string, headers: Headers) => Promise<Response> | Response;
   reviewSnapshot?: Record<string, unknown>;
   /** A phone-width window: the query that asks for one matches. */
   phone?: boolean;
@@ -1360,6 +1363,9 @@ async function mountMainWorkspace(opts: {
     if (url.includes("/project-chat/sessions")) {
       const parsed = new URL(url, "http://localhost");
       const projKey = parsed.searchParams.get("project") ?? "";
+      if (opts.onSessionsRequest) {
+        return await opts.onSessionsRequest(projKey, new Headers(init?.headers));
+      }
       if (opts.tasksByProject) {
         return Response.json({ sessions: [mainSession, ...(opts.tasksByProject[projKey] ?? [])] });
       }
@@ -1491,9 +1497,14 @@ async function mountMainWorkspace(opts: {
     return Response.json({ ok: true });
   }));
 
+  let renders = 0;
   const container = document.createElement("div");
   root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root?.render(<ProjectChat mode="main" onClose={() => {}} />));
+  await act(async () => root?.render(
+    <Profiler id="workspace" onRender={() => { renders++; }}>
+      <ProjectChat mode="main" onClose={() => {}} />
+    </Profiler>,
+  ));
   // Flush the main conversation snapshot so the workspace learns available models.
   await act(async () => {
     writer.enqueue(new TextEncoder().encode(JSON.stringify({
@@ -1527,7 +1538,9 @@ async function mountMainWorkspace(opts: {
     requests,
     transportCalls,
     projectsList,
+    document,
     window,
+    renders: () => renders,
     fire,
     setSessions: (next: Array<Record<string, unknown>>) => { liveSessions = next; },
     emitMain: (event: object) => act(async () => { writer.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n")); }),
@@ -1738,9 +1751,14 @@ it("renders distinct Merging… status and indicator in the task sidebar and act
     return Response.json({ ok: true });
   }));
 
+  let renders = 0;
   const container = document.createElement("div");
   root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root?.render(<ProjectChat mode="main" onClose={() => {}} />));
+  await act(async () => root?.render(
+    <Profiler id="workspace" onRender={() => { renders++; }}>
+      <ProjectChat mode="main" onClose={() => {}} />
+    </Profiler>,
+  ));
   await act(async () => {
     writer.enqueue(new TextEncoder().encode(JSON.stringify({
       ...snapshot,
@@ -3724,9 +3742,14 @@ it("hides the Resume button on a landed (read-only) task", async () => {
     return Response.json({ ok: true });
   }));
 
+  let renders = 0;
   const container = document.createElement("div");
   root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root?.render(<ProjectChat mode="main" onClose={() => {}} />));
+  await act(async () => root?.render(
+    <Profiler id="workspace" onRender={() => { renders++; }}>
+      <ProjectChat mode="main" onClose={() => {}} />
+    </Profiler>,
+  ));
   await act(async () => {
     writer.enqueue(new TextEncoder().encode(JSON.stringify({
       ...snapshot,
@@ -3942,9 +3965,14 @@ it("splits unread Replied tasks (clearing to Idle on view) from actionable Needs
     return Response.json({ ok: true });
   }));
 
+  let renders = 0;
   const container = document.createElement("div");
   root = createRoot(container as unknown as HTMLElement);
-  await act(async () => root?.render(<ProjectChat mode="main" onClose={() => {}} />));
+  await act(async () => root?.render(
+    <Profiler id="workspace" onRender={() => { renders++; }}>
+      <ProjectChat mode="main" onClose={() => {}} />
+    </Profiler>,
+  ));
 
   const findButton = (predicate: (node: TestNode) => boolean) =>
     container.find((n) => n.nodeName === "BUTTON" && predicate(n));
@@ -5492,5 +5520,539 @@ describe("a phone opens the pane the next step is in", () => {
     await chat.tickPoll();
     expect(chat.pane()).toBe("chat");
     expect(chat.detailsMounted()).toBe(false);
+  });
+});
+
+describe("mounted task-list polling across projects", () => {
+  const mkMain = () => ({
+    id: "main", title: "Project chat", model: "codex:gpt", provider: "codex", kind: "project-chat",
+    branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, messageCount: 0, createdAt: null, updatedAt: null,
+  });
+  const mkTask = (id: string, title: string, over: Record<string, unknown> = {}) => ({
+    id, title, model: "codex:gpt", provider: "codex", kind: "task",
+    branch: `task/${id}`, folder: `C:/Tasks/${id}`, running: false, commits: 0, pr: null, landed: false,
+    createdAt: "2026-12-06T00:00:00.000Z", updatedAt: "2026-12-06T00:00:00.000Z", ...over,
+  });
+
+  it("does not re-render the multi-project workspace on unchanged 304 or 200 polls, and re-renders when a row changes", async () => {
+    const state: Record<string, { etag: string; rows: Array<Record<string, unknown>> }> = {
+      "poll-alpha": { etag: 'W/"alpha-1"', rows: [mkMain(), mkTask("a1", "Alpha steady", { commits: 1 })] },
+      "poll-beta": { etag: 'W/"beta-1"', rows: [mkMain(), mkTask("b1", "Beta steady")] },
+    };
+    let force200 = false;
+    const seenIfNoneMatch: Record<string, string | null> = {};
+
+    const chat = await mountMainWorkspace({
+      initialStorage: { "meridian.taskSidebarGroupBy": "project" },
+      projects: [
+        { key: "poll-alpha", name: "Poll Alpha", folder: "C:/Projects/PollAlpha" },
+        { key: "poll-beta", name: "Poll Beta", folder: "C:/Projects/PollBeta" },
+      ],
+      onSessionsRequest: (projKey, headers) => {
+        const entry = state[projKey]!;
+        const inm = headers.get("if-none-match");
+        seenIfNoneMatch[projKey] = inm;
+        if (!force200 && inm === entry.etag) {
+          return new Response(null, { status: 304, headers: { ETag: entry.etag } });
+        }
+        // Clone rows on 200 so fresh object allocations still prove structural preservation.
+        return Response.json(
+          { sessions: entry.rows.map((row) => ({ ...row })) },
+          { headers: { ETag: entry.etag } },
+        );
+      },
+    });
+
+    // Settle mount timers and the first 304 revalidation round, then measure steady-state idle polls.
+    await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+    expect(seenIfNoneMatch).toEqual({ "poll-alpha": 'W/"alpha-1"', "poll-beta": 'W/"beta-1"' });
+    expect(chat.text()).toContain("Alpha steady");
+    expect(chat.text()).toContain("Beta steady");
+    const baselineRenders = chat.renders();
+
+    // Subsequent idle 304 rounds across both projects: zero React commits in the workspace.
+    await chat.tickPoll();
+    await chat.tickPoll();
+    expect(chat.renders()).toBe(baselineRenders);
+
+    // An unchanged 200 round with fresh JSON objects also causes zero React commits.
+    force200 = true;
+    await chat.tickPoll();
+    expect(chat.renders()).toBe(baselineRenders);
+
+    // A real row change on one project updates the DOM within the next poll period.
+    force200 = false;
+    state["poll-beta"] = {
+      etag: 'W/"beta-2"',
+      rows: [mkMain(), mkTask("b1", "Beta updated", { commits: 2 })],
+    };
+    await chat.tickPoll();
+    expect(chat.renders()).toBeGreaterThan(baselineRenders);
+    expect(chat.text()).toContain("Beta updated");
+  });
+
+  it("checks a hidden idle tab once a minute while the ding is on so work started elsewhere still dings, and stops when the ding is off", async () => {
+    dingForTests.reset();
+    let now = 100_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const rows: Record<string, Array<Record<string, unknown>>> = {
+      "ding-alpha": [mkMain(), mkTask("da", "Alpha idle")],
+      "ding-beta": [mkMain(), mkTask("db", "Beta idle")],
+    };
+    let visibility: DocumentVisibilityState = "visible";
+
+    try {
+      const chat = await mountMainWorkspace({
+        projects: [
+          { key: "ding-alpha", name: "Ding Alpha", folder: "C:/Projects/DingAlpha" },
+          { key: "ding-beta", name: "Ding Beta", folder: "C:/Projects/DingBeta" },
+        ],
+        onSessionsRequest: (projKey) => Response.json({ sessions: rows[projKey]!.map((r) => ({ ...r })) }),
+      });
+
+      let tonesPlayed = 0;
+      (chat.window as unknown as { AudioContext: unknown }).AudioContext = class {
+        state = "running";
+        currentTime = 0;
+        destination = {};
+        resume = async () => {};
+        createGain() {
+          return {
+            gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+            connect() {},
+            disconnect() {},
+          };
+        }
+        createOscillator() {
+          return {
+            type: "",
+            frequency: { setValueAtTime() {} },
+            connect() {},
+            start() { tonesPlayed++; },
+            stop() {},
+          };
+        }
+      };
+      // Unlock Web Audio with one gesture, then reset the counter.
+      playDing({ fromGesture: true });
+      expect(tonesPlayed).toBe(2);
+      tonesPlayed = 0;
+
+      Object.defineProperty(chat.document, "visibilityState", { configurable: true, get: () => visibility });
+      const polledProjects = () => chat.requests
+        .filter((r) => r.url.includes("/project-chat/sessions"))
+        .map((r) => new URL(r.url, "http://localhost").searchParams.get("project"));
+
+      chat.requests.length = 0;
+      visibility = "hidden";
+      chat.document.dispatchEvent(new Event("visibilitychange"));
+
+      // Quiet for 56 s while hidden and idle (< HIDDEN_DING_HEARTBEAT_MS).
+      for (let elapsed = 4_000; elapsed < HIDDEN_DING_HEARTBEAT_MS; elapsed += 4_000) {
+        now += 4_000;
+        await chat.tickPoll();
+      }
+      expect(polledProjects()).toEqual([]);
+
+      // Work starts elsewhere on ding-beta while the tab is still hidden.
+      rows["ding-beta"] = [mkMain(), mkTask("db", "Beta running", { running: true })];
+      now += 4_000;
+      await chat.tickPoll();
+      // The 60 s heartbeat checks every project and spots ding-beta working.
+      expect(polledProjects()).toEqual(["ding-alpha", "ding-beta"]);
+      expect(tonesPlayed).toBe(0);
+
+      // Next 4 s tick watches only ding-beta at the normal 4 s cadence, and dings when it lands in Needs you.
+      chat.requests.length = 0;
+      rows["ding-beta"] = [mkMain(), mkTask("db", "Beta finished", { running: false, commits: 2 })];
+      now += 4_000;
+      await chat.tickPoll();
+      expect(polledProjects()).toEqual(["ding-beta"]);
+      expect(tonesPlayed).toBe(2);
+
+      // With the sound switched off, an idle hidden tab makes zero requests even past two full heartbeat intervals.
+      setDingEnabled(false);
+      chat.requests.length = 0;
+      for (let i = 0; i < 30; i++) {
+        now += 4_000;
+        await chat.tickPoll();
+      }
+      expect(polledProjects()).toEqual([]);
+    } finally {
+      dingForTests.reset();
+    }
+  });
+
+  it("dings at once in a hidden idle tab when list-changed arrives on the stream, and falls back to 4 s polling when no stream is open", async () => {
+    dingForTests.reset();
+    let now = 300_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const rows: Record<string, Array<Record<string, unknown>>> = {
+      "stream-alpha": [mkMain(), mkTask("sa", "Alpha idle", { messageCount: 0, lastAssistantMessageId: null })],
+      "stream-beta": [mkMain(), mkTask("sb", "Beta idle", { messageCount: 0, lastAssistantMessageId: null })],
+    };
+    let visibility: DocumentVisibilityState = "visible";
+
+    try {
+      const chat = await mountMainWorkspace({
+        projects: [
+          { key: "stream-alpha", name: "Stream Alpha", folder: "C:/Projects/StreamAlpha" },
+          { key: "stream-beta", name: "Stream Beta", folder: "C:/Projects/StreamBeta" },
+        ],
+        onSessionsRequest: (projKey) => Response.json({ sessions: rows[projKey]!.map((r) => ({ ...r })) }),
+      });
+
+      let tonesPlayed = 0;
+      (chat.window as unknown as { AudioContext: unknown }).AudioContext = class {
+        state = "running";
+        currentTime = 0;
+        destination = {};
+        resume = async () => {};
+        createGain() {
+          return {
+            gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+            connect() {},
+            disconnect() {},
+          };
+        }
+        createOscillator() {
+          return {
+            type: "",
+            frequency: { setValueAtTime() {} },
+            connect() {},
+            start() { tonesPlayed++; },
+            stop() {},
+          };
+        }
+      };
+      playDing({ fromGesture: true });
+      expect(tonesPlayed).toBe(2);
+      tonesPlayed = 0;
+
+      const flushReads = () => act(async () => {
+        for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      const needsYouPill = () => chat.findAll(byClass("project-chat-filter-pill")).find((n) => n.textContent.startsWith("Needs you"))!;
+      await flushReads();
+      expect(needsYouPill().textContent).toBe("Needs you0");
+      expect(chat.text()).toContain("Alpha idle");
+
+      // Main workspace stream opted into list=1.
+      const streamReq = chat.requests.find((r) => r.url.includes("/project-chat/stream"));
+      expect(streamReq?.url).toContain("list=1");
+
+      Object.defineProperty(chat.document, "visibilityState", { configurable: true, get: () => visibility });
+      const polledProjects = () => chat.requests
+        .filter((r) => r.url.includes("/project-chat/sessions"))
+        .map((r) => new URL(r.url, "http://localhost").searchParams.get("project"));
+
+      visibility = "hidden";
+      chat.document.dispatchEvent(new Event("visibilitychange"));
+      chat.requests.length = 0;
+
+      // 2 s into hiding (long before the 4 s tick or 60 s heartbeat), work starts AND finishes in stream-beta
+      // and the Bridge emits `{ type: "list-changed", project: "stream-beta" }`.
+      now += 2_000;
+      rows["stream-beta"] = [mkMain(), mkTask("sb", "Beta ready now", { commits: 2 })];
+      await chat.emitMain({ type: "list-changed", project: "stream-beta" });
+      await flushReads();
+
+      // Only the hinted project is polled, Needs you updates to 1, and the Needs you ding fires immediately with zero timer delay.
+      expect(polledProjects()).toEqual(["stream-beta"]);
+      expect(needsYouPill().textContent).toBe("Needs you1");
+      expect(tonesPlayed).toBe(2);
+
+      // With the sound switched off, list-changed hints on a hidden tab are ignored (zero polls).
+      setDingEnabled(false);
+      chat.requests.length = 0;
+      rows["stream-alpha"] = [mkMain(), mkTask("sa", "Alpha silent while off", { commits: 1 })];
+      await chat.emitMain({ type: "list-changed", project: "stream-alpha" });
+      await flushReads();
+      expect(polledProjects()).toEqual([]);
+
+      // When no Conversation stream is mounted (e.g. user opened New task and then hid the tab with sound on),
+      // hidden polling falls back to the 4 s cadence so arrivals still ding within one 4 s period.
+      setDingEnabled(true);
+      visibility = "visible";
+      await act(async () => { chat.document.dispatchEvent(new Event("visibilitychange")); });
+      await flushReads();
+      tonesPlayed = 0;
+      await chat.click(chat.find(byLabel("New task"))!);
+
+      visibility = "hidden";
+      chat.document.dispatchEvent(new Event("visibilitychange"));
+      chat.requests.length = 0;
+      rows["stream-alpha"] = [mkMain(), mkTask("sa", "Alpha back to idle", { commits: 0, messageCount: 0, lastAssistantMessageId: null })];
+      now += 4_000;
+      await chat.tickPoll();
+      await flushReads();
+      expect(polledProjects()).toEqual(["stream-alpha", "stream-beta"]);
+
+      chat.requests.length = 0;
+      rows["stream-alpha"] = [mkMain(), mkTask("sa", "Alpha needs you on fallback", { commits: 3, messageCount: 2, lastAssistantMessageId: "m-fb" })];
+      now += 4_000;
+      await chat.tickPoll();
+      await flushReads();
+      expect(polledProjects()).toEqual(["stream-alpha", "stream-beta"]);
+      expect(tonesPlayed).toBe(2);
+    } finally {
+      dingForTests.reset();
+    }
+  });
+
+  it("retries a failed hidden heartbeat on the next tick or immediately when the network comes back online", async () => {
+    dingForTests.reset();
+    let now = 200_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const rows: Record<string, Array<Record<string, unknown>>> = {
+      "retry-alpha": [mkMain(), mkTask("ra", "Alpha draft", { draft: true })],
+      "retry-beta": [mkMain(), mkTask("rb", "Beta draft", { draft: true })],
+    };
+    let visibility: DocumentVisibilityState = "visible";
+    let offline = false;
+
+    try {
+      const chat = await mountMainWorkspace({
+        projects: [
+          { key: "retry-alpha", name: "Retry Alpha", folder: "C:/Projects/RetryAlpha" },
+          { key: "retry-beta", name: "Retry Beta", folder: "C:/Projects/RetryBeta" },
+        ],
+        onSessionsRequest: (projKey) => {
+          if (offline) throw new TypeError("Failed to fetch");
+          return Response.json({ sessions: rows[projKey]!.map((r) => ({ ...r })) });
+        },
+      });
+
+      let tonesPlayed = 0;
+      (chat.window as unknown as { AudioContext: unknown }).AudioContext = class {
+        state = "running";
+        currentTime = 0;
+        destination = {};
+        resume = async () => {};
+        createGain() {
+          return {
+            gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+            connect() {},
+            disconnect() {},
+          };
+        }
+        createOscillator() {
+          return {
+            type: "",
+            frequency: { setValueAtTime() {} },
+            connect() {},
+            start() { tonesPlayed++; },
+            stop() {},
+          };
+        }
+      };
+      playDing({ fromGesture: true });
+      expect(tonesPlayed).toBe(2);
+      tonesPlayed = 0;
+
+      Object.defineProperty(chat.document, "visibilityState", { configurable: true, get: () => visibility });
+      const polledProjects = () => chat.requests
+        .filter((r) => r.url.includes("/project-chat/sessions"))
+        .map((r) => new URL(r.url, "http://localhost").searchParams.get("project"));
+
+      const flushReads = () => act(async () => {
+        for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      // Let the opening visible full poll finish so baselines and lastFullPollAtRef are recorded.
+      await flushReads();
+
+      visibility = "hidden";
+      chat.document.dispatchEvent(new Event("visibilitychange"));
+      chat.requests.length = 0;
+
+      // Advance to the 60 s heartbeat while the Bridge/network is unreachable: both requests fail.
+      offline = true;
+      for (let elapsed = 4_000; elapsed <= HIDDEN_DING_HEARTBEAT_MS; elapsed += 4_000) {
+        now += 4_000;
+        await chat.tickPoll();
+      }
+      expect(polledProjects()).toEqual(["retry-alpha", "retry-beta"]);
+
+      // Because no project answered, the heartbeat stays due and retries on the very next 4 s tick (not 60 s later).
+      chat.requests.length = 0;
+      offline = false;
+      now += 4_000;
+      await chat.tickPoll();
+      await flushReads();
+      expect(polledProjects()).toEqual(["retry-alpha", "retry-beta"]);
+
+      // Once that full round succeeds, the hidden tab goes back to sleep for the next 56 s.
+      chat.requests.length = 0;
+      for (let elapsed = 4_000; elapsed < HIDDEN_DING_HEARTBEAT_MS; elapsed += 4_000) {
+        now += 4_000;
+        await chat.tickPoll();
+      }
+      expect(polledProjects()).toEqual([]);
+
+      // Next 60 s heartbeat also hits an outage; meanwhile work started elsewhere reaches Needs you.
+      offline = true;
+      rows["retry-alpha"] = [mkMain(), mkTask("ra", "Alpha needs you", { commits: 2 })];
+      now += 4_000;
+      await chat.tickPoll();
+      expect(polledProjects()).toEqual(["retry-alpha", "retry-beta"]);
+      expect(tonesPlayed).toBe(0);
+
+      // Network returns 1 s later: online immediately retries the due heartbeat and plays the ding without waiting.
+      chat.requests.length = 0;
+      offline = false;
+      now += 1_000;
+      await act(async () => {
+        chat.window.dispatchEvent(new Event("online"));
+      });
+      await flushReads();
+      expect(polledProjects()).toEqual(["retry-alpha", "retry-beta"]);
+      expect(chat.text()).toContain("Alpha needs you");
+      expect(tonesPlayed).toBe(2);
+
+      // Stamped after the online recovery succeeded, so subsequent hidden ticks are quiet again.
+      chat.requests.length = 0;
+      now += 4_000;
+      await chat.tickPoll();
+      expect(polledProjects()).toEqual([]);
+    } finally {
+      dingForTests.reset();
+    }
+  });
+
+  it("updates a visible tab within one poll period, and catches up rows, Needs you counts, and Project Chat attention immediately on return from hidden", async () => {
+    dingForTests.reset();
+    setDingEnabled(false);
+    let visibility: DocumentVisibilityState = "visible";
+    const state: Record<string, { etag: string; rows: Array<Record<string, unknown>> }> = {
+      "vis-alpha": {
+        etag: 'W/"va-1"',
+        rows: [
+          mkMain(),
+          { ...mkMain(), id: "chat-bg", title: "Chat 2", messageCount: 1, lastAssistantMessageId: "m1" },
+          mkTask("va-t1", "Alpha draft", { draft: true }),
+        ],
+      },
+      "vis-beta": {
+        etag: 'W/"vb-1"',
+        rows: [mkMain(), mkTask("vb-t1", "Beta draft", { draft: true })],
+      },
+    };
+
+    try {
+      const chat = await mountMainWorkspace({
+        initialStorage: { "meridian.taskSidebarGroupBy": "status" },
+        projects: [
+          { key: "vis-alpha", name: "Vis Alpha", folder: "C:/Projects/VisAlpha" },
+          { key: "vis-beta", name: "Vis Beta", folder: "C:/Projects/VisBeta" },
+        ],
+        onSessionsRequest: (projKey, headers) => {
+          const entry = state[projKey]!;
+          if (headers.get("if-none-match") === entry.etag) {
+            return new Response(null, { status: 304, headers: { ETag: entry.etag } });
+          }
+          return Response.json({ sessions: entry.rows.map((r) => ({ ...r })) }, { headers: { ETag: entry.etag } });
+        },
+      });
+      const flushReads = () => act(async () => {
+        for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      await flushReads();
+      Object.defineProperty(chat.document, "visibilityState", { configurable: true, get: () => visibility });
+      const needsYouPill = () => chat.findAll(byClass("project-chat-filter-pill")).find((n) => n.textContent.startsWith("Needs you"))!;
+      expect(needsYouPill().textContent).toBe("Needs you0");
+
+      // (e.1) Visible tab: a change on the Bridge appears within one 4 s poll period.
+      state["vis-beta"] = {
+        etag: 'W/"vb-2"',
+        rows: [mkMain(), mkTask("vb-t1", "Beta ready for review", { commits: 1 })],
+      };
+      await chat.tickPoll();
+      await flushReads();
+      expect(chat.text()).toContain("Beta ready for review");
+      expect(needsYouPill().textContent).toBe("Needs you1");
+
+      // (a) + (e.2) Hidden tab with sound off makes zero requests across 20 s, then catches up at once (0 ms timer wait)
+      // on visibilitychange back to visible — updating task rows, Needs you counts, and Project Chat unread attention.
+      visibility = "hidden";
+      chat.document.dispatchEvent(new Event("visibilitychange"));
+      chat.requests.length = 0;
+      state["vis-alpha"] = {
+        etag: 'W/"va-2"',
+        rows: [
+          mkMain(),
+          { ...mkMain(), id: "chat-bg", title: "Chat 2", messageCount: 3, lastAssistantMessageId: "m3", needsAttention: true },
+          mkTask("va-t1", "Alpha ready on return", { commits: 2 }),
+        ],
+      };
+      for (let i = 0; i < 5; i++) await chat.tickPoll();
+      expect(chat.requests.filter((r) => r.url.includes("/project-chat/sessions"))).toHaveLength(0);
+
+      visibility = "visible";
+      await act(async () => {
+        chat.document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flushReads();
+      expect(chat.text()).toContain("Alpha ready on return");
+      expect(needsYouPill().textContent).toBe("Needs you2");
+      expect(chat.find(byLabel("1 Project Chat tab needs your attention"))).toBeDefined();
+    } finally {
+      dingForTests.reset();
+    }
+  });
+
+  it("recovers from a dropped connection mid-poll on the next tick with no retry storm and held 304 validators intact", async () => {
+    let dropConnection = false;
+    const seenIfNoneMatch: Array<string | null> = [];
+    const state: Record<string, { etag: string; rows: Array<Record<string, unknown>> }> = {
+      "drop-alpha": { etag: 'W/"da-1"', rows: [mkMain(), mkTask("da1", "Alpha kept", { commits: 1 })] },
+      "drop-beta": { etag: 'W/"db-1"', rows: [mkMain(), mkTask("db1", "Beta kept", { commits: 1 })] },
+    };
+
+    const chat = await mountMainWorkspace({
+      projects: [
+        { key: "drop-alpha", name: "Drop Alpha", folder: "C:/Projects/DropAlpha" },
+        { key: "drop-beta", name: "Drop Beta", folder: "C:/Projects/DropBeta" },
+      ],
+      onSessionsRequest: (projKey, headers) => {
+        if (dropConnection) throw new TypeError("Failed to fetch");
+        const inm = headers.get("if-none-match");
+        seenIfNoneMatch.push(inm);
+        const entry = state[projKey]!;
+        if (inm === entry.etag) return new Response(null, { status: 304, headers: { ETag: entry.etag } });
+        return Response.json({ sessions: entry.rows.map((r) => ({ ...r })) }, { headers: { ETag: entry.etag } });
+      },
+    });
+    const flushReads = () => act(async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    await flushReads();
+    expect(chat.text()).toContain("Alpha kept");
+    expect(chat.text()).toContain("Beta kept");
+
+    // Drop the connection on the next poll round.
+    chat.requests.length = 0;
+    dropConnection = true;
+    await chat.tickPoll();
+    const sessionCalls = () => chat.requests.filter((r) => r.url.includes("/project-chat/sessions"));
+    expect(sessionCalls()).toHaveLength(2);
+    // Existing rows stay intact and zero retry storm occurs across the remaining 3.9 s before the next period.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3900); });
+    expect(sessionCalls()).toHaveLength(2);
+    expect(chat.text()).toContain("Alpha kept");
+    expect(chat.text()).toContain("Beta kept");
+
+    // Connection returns: the very next scheduled tick (100 ms later) sends If-None-Match and recovers cleanly via 304.
+    chat.requests.length = 0;
+    seenIfNoneMatch.length = 0;
+    dropConnection = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    await flushReads();
+    expect(sessionCalls()).toHaveLength(2);
+    expect(seenIfNoneMatch).toEqual(['W/"da-1"', 'W/"db-1"']);
+    expect(chat.text()).toContain("Alpha kept");
   });
 });

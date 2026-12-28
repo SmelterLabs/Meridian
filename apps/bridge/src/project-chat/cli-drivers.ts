@@ -181,9 +181,10 @@ function codexFileList(item: Fields | undefined): string {
 const CODEX_900K_WINDOW = 872_000;
 
 /** Meridian's `-900k` Codex suffix is a launch config flag, never a provider model id (see runtime/src/harness/codex.rs). */
-export function resolveCodexModel(modelId: string): { model: string; extended: boolean } {
-  const extended = /-900k$/i.test(modelId);
-  return { model: extended ? modelId.replace(/-900k$/i, "") : modelId, extended };
+export function resolveCodexModel(modelId: string): { model: string; extended: boolean; fast?: boolean } {
+  const base = modelId.replace(/@fast$/, "");
+  const extended = /-900k$/i.test(base);
+  return { model: base.replace(/-900k$/i, ""), extended, ...(base !== modelId ? { fast: true } : {}) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -441,6 +442,7 @@ export class ClaudeDriver implements ChatDriver {
             : undefined;
         this.cb.onPermission({
           title,
+          ...(limitedString(req.tool_use_id, 256) ? { toolId: req.tool_use_id } : {}),
           toolKind,
           command,
           toolName,
@@ -873,6 +875,8 @@ export class CodexDriver implements ChatDriver {
     void done.catch(() => {});
     const res = fields(await this.rpc.request("turn/start", {
       threadId: this.threadId, input, model: resolved.model, effort: this.effort,
+      // Never persist a billed tier on the thread. Ordinary turns keep their previous behavior.
+      ...(resolved.fast ? { serviceTierForTurn: "priority" } : {}),
       // No environment is no shell, whatever the thread was opened with.
       ...(this.access === "look" ? { environments: [] } : {}),
     }).catch((error: unknown) => {
@@ -972,6 +976,7 @@ export class AcpDriver implements ChatDriver {
 
   protected constructor(
     readonly provider: AcpProvider,
+    cwd: string,
     child: ChildProcessWithoutNullStreams,
     private readonly cb: ChatDriverCallbacks,
   ) {
@@ -984,6 +989,7 @@ export class AcpDriver implements ChatDriver {
       (id, method, params) => this.onRequest(id, method, params),
       (exit) => this.cb.onClose(exit?.said || `${ACP_LABELS[provider]} connection closed.`),
       ACP_LABELS[provider],
+      cwd,
     );
     this.exited = this.rpc.exited;
   }
@@ -1009,7 +1015,7 @@ export class AcpDriver implements ChatDriver {
       ...(readOnly !== undefined ? { readOnly } : {}),
       ...(autoApprove !== undefined ? { autoApprove } : {}),
     });
-    const driver = new AcpDriver(provider, child, cb);
+    const driver = new AcpDriver(provider, cwd, child, cb);
     const access = accessOf({ readOnly, autoApprove });
     const mcpServers = access === "look" ? [{ name: LOOK_ONLY_SERVER, ...lookOnlyServer(cwd), env: [] }] : [];
     try {

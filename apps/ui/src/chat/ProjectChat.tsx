@@ -17,12 +17,13 @@ import {
 } from "../mc/workspaceStorage";
 import { getTransport } from "../transport";
 import { PERIODIC_READ_TIMEOUT_MS, requestBridge } from "../transport/http";
-import { onPageResume } from "../visibility";
+import { isDocumentVisible, onPageResume } from "../visibility";
+import { startListPoll } from "./listPoll";
 import { NEW_TASK_DRAFT_KEY, readNewTaskProject, writeNewTaskProject } from "./draftStore";
 import { sentReviewHeader } from "../../../../shared/review-recommendation.js";
 import {
   ChatSession, MAIN_SESSION, closeChatSession, createChatSession, isProjectChatSession,
-  isTaskDone, isTaskMerged, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone,
+  isTaskDone, isTaskMerged, keepUnchangedRows, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone,
   startDraftSession, taskStatus,
   type ChatSessionSummary,
 } from "./chatClient";
@@ -35,7 +36,7 @@ import {
   taskReadStamp, writeTaskReadMap,
   type ProjectChatAttentionMap, type TaskReadMap,
 } from "./projectChatAttention";
-import { createNeedsYouDingTracker, needsYouStates } from "./needsYou";
+import { createNeedsYouDingTracker, needsYouStates, projectsToPollForDing } from "./needsYou";
 import { getDingEnabled, playDing } from "../sound/ding";
 import { extractSubagents, sameSubagents, type LiveSubagent } from "./subagents";
 import { AddProjectDialog } from "./AddProjectDialog";
@@ -65,7 +66,7 @@ import { isCommitHold } from "./commitBlocked";
 import {
   Header, IconArrowDown, IconClearChat, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   attachmentError, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
-  SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
+  SESSION_KEY_PREFIX, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
   canMoveProjectBy, closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
   readAttachments, registeredProject, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
   subscribeSelection,
@@ -334,7 +335,34 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     return () => controller.abort();
   }, [attempt, selectTask]);
 
-  const refreshAll = useCallback(async (list: RegisteredProject[], signal?: AbortSignal, options?: { timeoutMs?: number }) => {
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const sessionsByProjectRef = useRef(sessionsByProject);
+  sessionsByProjectRef.current = sessionsByProject;
+  const lastFullPollAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const listStreamConnectedRef = useRef(false);
+  const listSignalListenersRef = useRef(new Set<() => void>());
+  const pendingHiddenProjectsRef = useRef<Set<string> | "all" | null>(null);
+
+  const handleListStreamConnected = useCallback((connected: boolean) => {
+    listStreamConnectedRef.current = connected;
+  }, []);
+
+  const handleListChanged = useCallback((projectKey?: string) => {
+    if (isDocumentVisible() || !getDingEnabled()) return;
+    if (!projectKey || pendingHiddenProjectsRef.current === "all") {
+      pendingHiddenProjectsRef.current = "all";
+    } else if (pendingHiddenProjectsRef.current === null) {
+      pendingHiddenProjectsRef.current = new Set([projectKey]);
+    } else {
+      pendingHiddenProjectsRef.current.add(projectKey);
+    }
+    for (const nudge of listSignalListenersRef.current) nudge();
+  }, []);
+
+  const refreshAll = useCallback(async (list: readonly RegisteredProject[], signal?: AbortSignal, options?: { timeoutMs?: number }): Promise<boolean> => {
+    if (list.length === 0) return true;
+    const startedAt = Date.now();
     const seq = ++refreshSeqRef.current;
     const before = lastLiveReview.current;
     const entries = await Promise.all(list.map(async (proj) => {
@@ -345,13 +373,29 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         return null;
       }
     }));
-    if (signal?.aborted || seq !== refreshSeqRef.current) return;
+    const answered = entries.some((entry) => entry !== null);
+    if (signal?.aborted || !answered) return false;
+    if (seq !== refreshSeqRef.current) return true;
+    const allProjects = projectsRef.current;
+    if (allProjects && allProjects.length > 0 && list.length === allProjects.length) {
+      lastFullPollAtRef.current = Math.max(lastFullPollAtRef.current, startedAt);
+    }
     const pushed = before !== lastLiveReview.current ? lastLiveReview.current : null;
+    if (
+      !pushed &&
+      pendingDraftStartsRef.current.size === 0 &&
+      entries.every((entry) => !entry || entry[1] === sessionsByProjectRef.current[entry[0]])
+    ) {
+      return true;
+    }
     setSessionsByProject((prev) => {
       const next = { ...prev };
       for (const entry of entries) {
         if (!entry) continue;
         const [projKey, polledRows] = entry;
+        if (polledRows === prev[projKey] && pushed?.projectKey !== projKey && pendingDraftStartsRef.current.size === 0) {
+          continue;
+        }
         const prevRows = prev[projKey] ?? [];
         // A review stream can finish a round during a slow multi-project list read.
         // Keep its revision, but let a later HEAD comparison for that revision through.
@@ -376,21 +420,69 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
             : merged.reduce((idx, r, i) => isProjectChatSession(r) ? i + 1 : idx, 1);
           merged.splice(Math.min(insertAt, merged.length), 0, retained);
         }
-        next[projKey] = merged;
+        next[projKey] = keepUnchangedRows(prev[projKey], merged);
       }
-      return next;
+      // A round that found nothing new keeps the state it had: nothing that reads the lists re-renders.
+      return Object.keys(next).every((key) => next[key] === prev[key]) ? prev : next;
     });
+    return true;
   }, []);
 
   useEffect(() => {
     if (!projects?.length) return;
-    const controller = new AbortController();
-    const poll = () => void refreshAll(projects, controller.signal, { timeoutMs: PERIODIC_READ_TIMEOUT_MS });
-    poll();
-    const timer = setInterval(poll, SESSION_POLL_MS);
-    // Back on the page (a phone froze it in the background): the task list is refreshed now, not a poll later.
-    const offResume = onPageResume(poll);
-    return () => { controller.abort(); clearInterval(timer); offResume(); };
+    lastFullPollAtRef.current = Number.NEGATIVE_INFINITY;
+    pendingHiddenProjectsRef.current = null;
+    // A hidden page stops completely when the "Needs you" sound is off. With the sound on, the open chat stream
+    // pushes `list-changed` so work started and finished elsewhere dings at once with zero idle polling between
+    // once-a-minute external-git safety checks; while no `list=1` stream is connected (for example on the New
+    // task or Draft screen, or during a reconnect), it falls back to the 4 s period.
+    const hiddenProjects = (consume: boolean): readonly RegisteredProject[] => {
+      if (!getDingEnabled()) {
+        if (consume) pendingHiddenProjectsRef.current = null;
+        return [];
+      }
+      if (!listStreamConnectedRef.current) {
+        if (consume) pendingHiddenProjectsRef.current = null;
+        return projects;
+      }
+      const base = projectsToPollForDing(projects, sessionsByProjectRef.current, {
+        elapsedSinceFullPollMs: Date.now() - lastFullPollAtRef.current,
+      });
+      const hinted = pendingHiddenProjectsRef.current;
+      if (consume) pendingHiddenProjectsRef.current = null;
+      if (!hinted) return base;
+      if (hinted === "all" || base === projects) return projects;
+      const wanted = new Set(base.map((p) => p.key));
+      for (const key of hinted) wanted.add(key);
+      return projects.filter((p) => wanted.has(p.key));
+    };
+    const restorePending = (taken: Set<string> | "all" | null) => {
+      if (!taken) return;
+      const cur = pendingHiddenProjectsRef.current;
+      if (!cur) pendingHiddenProjectsRef.current = taken === "all" ? "all" : new Set(taken);
+      else if (cur === "all" || taken === "all") pendingHiddenProjectsRef.current = "all";
+      else for (const key of taken) cur.add(key);
+    };
+    return startListPoll({
+      read: async (signal) => {
+        if (isDocumentVisible()) {
+          pendingHiddenProjectsRef.current = null;
+          await refreshAll(projects, signal, { timeoutMs: PERIODIC_READ_TIMEOUT_MS });
+          return;
+        }
+        const taken = pendingHiddenProjectsRef.current === "all"
+          ? "all"
+          : pendingHiddenProjectsRef.current ? new Set(pendingHiddenProjectsRef.current) : null;
+        const targets = hiddenProjects(true);
+        const answered = await refreshAll(targets, signal, { timeoutMs: PERIODIC_READ_TIMEOUT_MS });
+        if (!answered) restorePending(taken);
+      },
+      whileHidden: () => hiddenProjects(false).length > 0,
+      subscribe: (nudge) => {
+        listSignalListenersRef.current.add(nudge);
+        return () => { listSignalListenersRef.current.delete(nudge); };
+      },
+    });
   }, [projects, refreshAll]);
 
   // A project list that failed to load (the network was not back yet) is asked for again on return.
@@ -1392,6 +1484,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onSubagents={onConversationSubagents}
           onTitle={onTitle}
           onPlanUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
+          onListChanged={handleListChanged}
+          onListStreamConnected={handleListStreamConnected}
           composerInsert={composerInsert?.key === activeConversationKey ? composerInsert : undefined}
           onComposerInsertConsumed={handleComposerInsertConsumed}
           onSessionContextMenu={sessionMenu.onContextMenu}
@@ -1596,12 +1690,7 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
   }, [project.key]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const poll = () => void refresh(controller.signal, { timeoutMs: PERIODIC_READ_TIMEOUT_MS });
-    poll();
-    const timer = setInterval(poll, SESSION_POLL_MS);
-    const offResume = onPageResume(poll);
-    return () => { controller.abort(); clearInterval(timer); offResume(); };
+    return startListPoll({ read: (signal) => refresh(signal, { timeoutMs: PERIODIC_READ_TIMEOUT_MS }) });
   }, [refresh]);
 
   const select = useCallback((id: string) => {
@@ -1863,7 +1952,7 @@ function isScrollbarPointerDown(area: HTMLDivElement, event: PointerEvent<HTMLDi
   return event.clientX >= rect.left + area.clientWidth || event.clientX < rect.left;
 }
 
-function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, composerInsert, onComposerInsertConsumed, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
+function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, onListChanged, onListStreamConnected, composerInsert, onComposerInsertConsumed, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
   project: { key: string; name: string };
   session?: string;
   taskTitle?: string | undefined;
@@ -1885,6 +1974,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   onSubagents?: (sessionId: string, subagents: LiveSubagent[]) => void;
   onTitle?: (title: string) => void;
   onPlanUpdated?: (session: ChatSessionSummary) => void;
+  onListChanged?: ((projectKey?: string) => void) | undefined;
+  onListStreamConnected?: ((connected: boolean) => void) | undefined;
   composerInsert?: { text: string; seq: number; reviewId?: string } | undefined;
   onComposerInsertConsumed?: ((seq: number) => void) | undefined;
   /** Answers a right-click in this conversation; it is given the lookup for this conversation's messages. */
@@ -1894,7 +1985,15 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   headerTabs?: ReactNode;
   headerActions?: ReactNode;
 }) {
-  const [session] = useState(() => new ChatSession(project.key, () => true, sessionId));
+  const onListChangedRef = useRef(onListChanged);
+  onListChangedRef.current = onListChanged;
+  const [session] = useState(() => new ChatSession(
+    project.key,
+    () => true,
+    sessionId,
+    undefined,
+    onListChanged ? (projectKey) => onListChangedRef.current?.(projectKey) : undefined,
+  ));
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const draftKey = `${project.key}\u0000${sessionId}`;
   const state = useSyncExternalStore(session.subscribe, session.getState);
@@ -2260,6 +2359,11 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     if (state.models.length) onModels?.(state.models, state.model, state.effort);
   }, [onModels, state.models, state.model, state.effort]);
   useEffect(() => {
+    if (!onListStreamConnected) return;
+    onListStreamConnected(connected);
+    return () => onListStreamConnected(false);
+  }, [connected, onListStreamConnected]);
+  useEffect(() => {
     onActivity?.(sessionId, state.messages.length, turnId !== null, {
       connected,
       lastAssistantMessageId,
@@ -2584,6 +2688,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
             onClear={() => void clearChat()}
           />
         )}
+        {task?.waitingForTests && <div className="project-chat-status" role="status">Waiting for a test slot. Tests start automatically when one opens.</div>}
         {!readOnly && composerNotice}
         <ChatComposer
           projectName={project.name}

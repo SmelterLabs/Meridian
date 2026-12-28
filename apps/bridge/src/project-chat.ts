@@ -4,7 +4,7 @@ import {
   type AccountFailure,
 } from "./project-chat/account-failure.js";
 import { carryClaudeSession } from "./project-chat/session-carry.js";
-import type { ProcessRunner } from "./bounded-spawn.js";
+import { killProcessTreeAndWait, type ProcessRunner } from "./bounded-spawn.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEarlierSession, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
@@ -199,10 +200,14 @@ type Conversation = {
 };
 type ProjectState = {
   conversation: Conversation | undefined;
-  opening: { folder: string; result: Promise<Conversation> } | undefined;
+  opening: { folder: string; result: Promise<Conversation>; reportsFailure?: boolean } | undefined;
   editing: boolean;
   turn: Turn | null;
   streams: Set<ServerResponse>;
+  /** While the CLI of a chat starts behind its saved conversation: what that conversation was sent as, and
+   *  the streams that hold exactly it. When the CLI is up they are sent what the live conversation adds
+   *  instead of the transcript a second time. Any event that changes what they show ends this. */
+  behind?: { shown: Snapshot; streams: Set<ServerResponse> } | undefined;
   /** Set while this chat's start waits for its CLI to be updated: what the chat shows meanwhile, and the
    *  way to end the wait (Stop, or the Bridge closing). */
   held?: { messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; effort: string | undefined; abort: AbortController } | undefined;
@@ -235,6 +240,87 @@ export interface ChatSessionSummary extends ProjectChatSessionSummary {
   /** Marked done by the person (`false` on newly landed tasks until checked off; `undefined` on legacy landed rows). */
   done?: boolean;
 }
+
+/** Categories of state that populate `ChatSessionSummary`, each tied to its list invalidation path:
+ *  - `"store"`: persisted in `project-chat.json` (`saveStore()` calls `this.listChanged(...)`).
+ *  - `"settings"`: derived from project/review settings or model catalog (`onSettingsChanged` and `PUT /review/settings` call `listChanged`).
+ *  - `"live-turn"`: derived from `ProjectState.turn` or `parallelPlanWorkers` (`send`, turn teardown, and wave start/end call `this.listChanged(key)`).
+ *  - `"live-merging"`: derived from `this.merging` or `turn.merge` (`CountedKeys` on `merging` and `state.turn` call `this.listChanged(key)`).
+ *  - `"live-permission"`: derived from `turn.permission` (`handlePermission`, `clearPermission`, and tool auto-clear call `this.listChanged(key)`).
+ *  - `"live-messages"`: derived from `live.conversation.messages` (`handleMessageDelta`, `flushPendingAutoTitle` and `handleToolCall` invalidate reads directly while `persistConversation` saves the store).
+ *  - `"live-automation"`: derived from `this.automationActivity` (`setAutomationActivity` and `saveAutomationRow` call `this.listChanged(key)`).
+ *  - `"live-review"`: derived from `TaskReviewRunner` (`onReviewChanged` and `onReviewFinished` call `chat.listChanged(projectKey)`).
+ *  - `"capacity-ledger"`: added after the shared read, before response revalidation, from a one-second snapshot.
+ *  - `"worktree-git"`: read from `git status` on each unshared `readSessions` call (and invalidated by any Meridian turn/branch/check POST via `listChanged`).
+ *
+ *  Adding a field to `ProjectChatSessionSummary` or `ChatSessionSummary` fails `pnpm typecheck` until its invalidation
+ *  source is recorded here and covered in `project-chat-list-sharing.test.ts`. */
+export type SummaryFieldEpochSource =
+  | "store"
+  | "settings"
+  | "live-turn"
+  | "live-merging"
+  | "live-permission"
+  | "live-messages"
+  | "live-automation"
+  | "live-review"
+  | "capacity-ledger"
+  | "worktree-git";
+
+export const SUMMARY_FIELD_EPOCH_SOURCES = {
+  defaultTaskModel: "settings",
+  defaultTaskEffort: "settings",
+  defaultProjectChatModel: "settings",
+  defaultProjectChatEffort: "settings",
+  id: "store",
+  title: "store",
+  model: "settings",
+  effort: "settings",
+  provider: "store",
+  kind: "store",
+  branch: "store",
+  folder: "store",
+  running: "live-turn",
+  merging: "live-merging",
+  needsAttention: "live-permission",
+  waitingFor: "live-turn",
+  waitingForTests: "capacity-ledger",
+  commits: "worktree-git",
+  pr: "store",
+  landed: "store",
+  done: "store",
+  draft: "store",
+  quickContext: "store",
+  draftPrompt: "store",
+  draftFiles: "store",
+  draftContext: "store",
+  draftDependency: "store",
+  messageCount: "live-messages",
+  lastAssistantMessageId: "live-messages",
+  lastCommitModel: "store",
+  latestReview: "live-review",
+  reviewLaneOverride: "store",
+  suggestedLane: "worktree-git",
+  automation: "settings",
+  automationPaused: "store",
+  automationStatus: "live-automation",
+  workUnknown: "worktree-git",
+  hasUncommitted: "worktree-git",
+  hasLocalConflicts: "worktree-git",
+  cleanupError: "store",
+  commitFailure: "worktree-git",
+  offBranch: "worktree-git",
+  outsideMerge: "store",
+  plan: "store",
+  createdAt: "store",
+  updatedAt: "store",
+  lastTurnAt: "live-turn",
+  completedAt: "store",
+} as const satisfies Record<keyof Required<ChatSessionSummary>, SummaryFieldEpochSource>;
+
+type ExtraSummaryEpochKey = Exclude<keyof typeof SUMMARY_FIELD_EPOCH_SOURCES, keyof ChatSessionSummary>;
+const _noExtraSummaryEpochKeys: ExtraSummaryEpochKey extends never ? true : never = true;
+void _noExtraSummaryEpochKeys;
 
 const LANDED = "This task's pull request was merged and its copy is deleted. Start a new task to go on.";
 const MERGED_UNLANDED = "This task's pull request was merged. Cleanup retries automatically. Start a new task to go on.";
@@ -458,7 +544,11 @@ export function projectChatBriefing(projectKey: string, folder: string): string 
 }
 
 function verificationInstruction(command: string | undefined): string {
-  return command ? `Use this project verification command in your copy: ${command}` : "";
+  const runner = fileURLToPath(new URL("../../../shared/test-capacity.mjs", import.meta.url));
+  return [
+    command ? `Use this project verification command in your copy: ${command}` : "",
+    `For custom full test commands, run node "${runner}" -- executable args from your copy. Waiting for test capacity is normal; let it finish. Lightweight checks can run directly.`,
+  ].filter(Boolean).join("\n");
 }
 
 /** What a task's CLI session is told ahead of its first message: which project, what it is, where to write
@@ -949,30 +1039,66 @@ function snapshot(state: ProjectState): Snapshot {
 
 /** `only` narrows the event to the streams that asked for its kind (plan step events are opt-in). */
 function publish(state: ProjectState, event: ProjectChatStreamEvent, only?: WeakSet<ServerResponse>): void {
-  if (!state.streams.size) return;
-  // Written once per form, and only for a form some stream takes. Every stream of one state is on the same
-  // conversation, so they share one image address.
-  let whole: string | undefined;
-  let byReference: string | undefined;
-  for (const stream of state.streams) {
-    if (only && !only.has(stream)) continue;
-    const address = referenceStreams.get(stream);
-    let line: string;
-    if (address === undefined) {
-      line = (whole ??= JSON.stringify(event) + "\n");
-    } else if (byReference !== undefined) {
-      line = byReference;
+  // A stream shown the saved conversation holds exactly that until the CLI is up. A turn starting is
+  // followed on it; after any other event to every stream, the whole live conversation is what is sent.
+  if (state.behind && !only) {
+    if (event.type === "turn" && event.state === "running") {
+      state.behind.shown.turnId = event.turnId;
+      state.behind.shown.interrupting = false;
     } else {
-      const referenced = eventByReference(event, address);
-      line = byReference = referenced === event ? (whole ??= JSON.stringify(event) + "\n") : JSON.stringify(referenced) + "\n";
-    }
-    if (stream.destroyed || stream.writableLength + Buffer.byteLength(line) > MAX_HISTORY * 8) {
-      state.streams.delete(stream);
-      stream.destroy();
-    } else {
-      stream.write(line);
+      state.behind = undefined;
     }
   }
+  if (!state.streams.size) return;
+  const line = streamLines([event]);
+  for (const stream of state.streams) {
+    if (!only || only.has(stream)) writeLine(state, stream, line(stream));
+  }
+}
+
+/** Serialize only the forms actually needed. Streams on one conversation share an image address.
+ *  Keep the saved and live snapshots whole for comparison, even when every reader wants references. */
+function streamLines(events: ProjectChatStreamEvent[]): (stream: ServerResponse) => string {
+  let whole: string | undefined;
+  let byReference: string | undefined;
+  const encode = (items: ProjectChatStreamEvent[]) => items.map((item) => JSON.stringify(item) + "\n").join("");
+  return (stream) => {
+    const address = referenceStreams.get(stream);
+    if (address === undefined) return whole ??= encode(events);
+    if (byReference !== undefined) return byReference;
+    const refs = events.map((event) => eventByReference(event, address));
+    return byReference = refs.every((event, i) => event === events[i]) ? (whole ??= encode(events)) : encode(refs);
+  };
+}
+
+/** A stream that is gone, or that reads too slowly to hold what is waiting for it, is cut off. */
+function writeLine(state: ProjectState, stream: ServerResponse, line: string): void {
+  if (stream.destroyed || stream.writableLength + Buffer.byteLength(line) > MAX_HISTORY * 8) {
+    state.streams.delete(stream);
+    stream.destroy();
+  } else {
+    stream.write(line);
+  }
+}
+
+/** What the live conversation adds to the saved one a stream was shown: the lines the start wrote after it,
+ *  and a model, effort or context reading that changed. Null when the two differ in any other way (a
+ *  message that is not the same, another model list, a turn, an approval), so nothing is assumed. */
+function addedByStart(shown: Snapshot, live: Snapshot): { messages: ProjectChatMessage[]; model: boolean; context: boolean } | null {
+  if (shown.turnId !== live.turnId || shown.interrupting !== live.interrupting || shown.permission || live.permission) return null;
+  if (live.messages.length < shown.messages.length) return null;
+  if (!isDeepStrictEqual(shown.models, live.models) || !isDeepStrictEqual(shown.earlier ?? [], live.earlier ?? [])) return null;
+  for (let i = 0; i < shown.messages.length; i++) {
+    if (shown.messages[i] !== live.messages[i] && !isDeepStrictEqual(shown.messages[i], live.messages[i])) return null;
+  }
+  const messages = live.messages.slice(shown.messages.length);
+  const ids = new Set(shown.messages.map(({ id }) => id));
+  if (messages.some(({ id }) => ids.has(id))) return null;
+  return {
+    messages,
+    model: shown.model !== live.model || shown.effort !== live.effort,
+    context: !isDeepStrictEqual(shown.context ?? null, live.context ?? null),
+  };
 }
 
 /** The index of the oldest message that fits when the newest `maxMessages` messages and `maxChars`
@@ -1179,12 +1305,29 @@ function openCodeEnvironment(cwd: string): NodeJS.ProcessEnv {
   };
 }
 
+/** Freezes a shared session-list array and every object inside it so no caller can mutate a shared read. */
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  }
+  return value;
+}
+
 /** A set of task keys in which every key added is reported: the work it stands for has begun. */
 class CountedKeys extends Set<string> {
-  constructor(private readonly began: (key: string) => void) { super(); }
+  constructor(private readonly began: (key: string) => void, private readonly changed?: (key: string) => void) { super(); }
   override add(key: string): this {
     this.began(key);
-    return super.add(key);
+    const existed = this.has(key);
+    super.add(key);
+    if (!existed) this.changed?.(key);
+    return this;
+  }
+  override delete(key: string): boolean {
+    const removed = super.delete(key);
+    if (removed) this.changed?.(key);
+    return removed;
   }
 }
 
@@ -1212,9 +1355,9 @@ export class ProjectChat {
   /** The review a task's chat was last told is running, so several messages during one review say it once. */
   private readonly reviewNoticeSaid = new Map<string, string>();
   /** Tasks being closed: no stream, send or reopen may start on them meanwhile. */
-  private readonly closing = new CountedKeys(this.beginCopyWork);
+  private readonly closing = new CountedKeys(this.beginCopyWork, (key) => { this.listChanged(key); });
   /** Tasks actively shipping/merging (`openPr` with `merge: true` or `landMergedTask`). */
-  private readonly merging = new CountedKeys(this.beginCopyWork);
+  private readonly merging = new CountedKeys(this.beginCopyWork, (key) => { this.listChanged(key); });
   /** Tasks being created: their rows are in the store, marked, and hidden until the create finishes. */
   private readonly creating = new Set<string>();
   /** Marked rows a read is settling right now, so a second read arriving meanwhile leaves them alone. */
@@ -1224,6 +1367,7 @@ export class ProjectChat {
   private readonly counted = new Set<string>();
   /** Every CLI child still alive per chat, including ones already replaced or evicted: a close waits for
    *  all of them, so none can write into the folder after it is checked. */
+  private readonly liveClis = new Set<ChildProcessWithoutNullStreams>();
   private readonly exits = new Map<string, Set<Promise<void>>>();
   /** Per-project promise chain serializing plan worktree changes, PR merges and post-merge cleanup so concurrent Ship & Merge
    *  calls on the same project cannot collide on its shared `.git` directory. */
@@ -1270,6 +1414,8 @@ export class ProjectChat {
   private readonly localModelStreams = new WeakSet<ServerResponse>();
   /** Streams opened with `context=1`: the only ones sent context readings between snapshots. */
   private readonly contextStreams = new WeakSet<ServerResponse>();
+  /** Streams opened with `list=1`: told when a session row changes so hidden tabs can ding without polling fast. */
+  private readonly listStreams = new WeakSet<ServerResponse>();
   /** The window each model was last reported with, for a reading that arrives before its own window. */
   private readonly contextWindows = new KnownContextWindows();
   private contextWindowsSeeded = false;
@@ -1335,6 +1481,7 @@ export class ProjectChat {
     const key = storeKey(projectKey, session);
     if (status) this.automationActivity.set(key, status);
     else this.automationActivity.delete(key);
+    this.listChanged(projectKey);
   }
 
   private automationRow(projectKey: string, session: string): PersistedProject {
@@ -1576,7 +1723,7 @@ export class ProjectChat {
   ): void {
     row.updatedAt = new Date().toISOString();
     try {
-      this.saveStoreOrThrow();
+      this.saveStoreOrThrow(row.project);
     } catch (error) {
       for (const field of ["automation", "automationPaused", "updatedAt"] as const) {
         if (!(field in before)) continue;
@@ -2239,7 +2386,11 @@ export class ProjectChat {
     private readonly dataDir: string,
     private readonly deps: ProjectChatDeps = {},
   ) {
-    this.spawnCli = deps.spawnCli ?? defaultSpawnCli;
+    const spawnCli = deps.spawnCli ?? defaultSpawnCli;
+    this.spawnCli = (req) => {
+      if (this.disposed) throw new ProjectChatError(503, "The Bridge is closing.");
+      return spawnCli(req);
+    };
     this.taskHome = deps.taskHome ?? join(dataDir, "tasks");
     this.chatStore = new ProjectChatStore(dataDir, { log: deps.log });
     this.cliUse = deps.cliUse ?? new CliUseRegistry();
@@ -2291,17 +2442,27 @@ export class ProjectChat {
   private async restingSnapshot(
     project: Project, key: string, state: ProjectState, resting: { provider: ChatProvider; reason: CliHoldReason },
   ): Promise<Snapshot> {
+    const shown = this.savedSnapshot(key, state, state.held?.models ?? await this.buildModels());
+    this.rested.set(key, { project, provider: resting.provider });
+    return {
+      ...shown,
+      messages: [...shown.messages.filter(({ id }) => id !== CLI_HOLD_NOTICE_ID), cliHoldNotice(resting.provider, resting.reason)],
+    };
+  }
+
+  /** A chat with no live CLI, as it was saved: its transcript, the model and effort its next start would
+   *  use, and the turn that is waiting, if one is. `resuming`: its CLI is being started, so the context
+   *  reading saved with the session it will resume is shown, as the live conversation will show it. */
+  private savedSnapshot(key: string, state: ProjectState, models: ProjectChatModel[], resuming = false): Snapshot {
     const held = state.held;
     const row = this.loadStore().get(key);
-    const models = held?.models ?? await this.buildModels();
     const model = held?.model ?? offeredModel(models, row?.model) ?? models[0]?.id ?? "";
     const messages: ProjectChatMessage[] = held?.messages
       ?? this.evictedTranscripts.get(key)?.messages
       ?? this.chatStore.getMessages(key).map(({ imageOrder: _order, ...message }) => message);
-    this.rested.set(key, { project, provider: resting.provider });
     return {
       type: "snapshot",
-      messages: [...messages.filter(({ id }) => id !== CLI_HOLD_NOTICE_ID), cliHoldNotice(resting.provider, resting.reason)],
+      messages,
       models,
       model,
       effort: held ? held.effort : resolveEffort(models, model, undefined, row?.effort),
@@ -2309,8 +2470,66 @@ export class ProjectChat {
       interrupting: state.turn?.interrupting ?? false,
       permission: null,
       ...(row?.earlier?.length ? { earlier: [...row.earlier] } : {}),
-      context: null,
+      context: (resuming && row?.sessionId ? row.context : undefined) ?? null,
     };
+  }
+
+  /** The models to show a saved chat with while its CLI starts behind it, or undefined when the chat must
+   *  wait for its CLI as before. Only a chat that is doing nothing, that has been saved, and whose CLI has
+   *  to be started and has to resume its session before `open()` returns: Claude Code's process starts
+   *  with the first message, so opening a Claude chat never waited. A saved model that is no longer
+   *  offered is left to `open()`, which picks its successor. */
+  private async startsBehind(key: string, state: ProjectState): Promise<ProjectChatModel[] | undefined> {
+    const idle = () => !state.conversation && !state.turn && !state.editing && !state.held && !this.closing.has(key);
+    const row = this.loadStore().get(key);
+    // Decided from the saved row before anything is awaited, so a Claude chat's open does no more than it did.
+    const savedProvider = row && (parseProviderModel(row.model ?? "")?.provider ?? row.provider);
+    if (!savedProvider || savedProvider === "claude" || !idle()) return undefined;
+    const models = await this.buildModels();
+    const model = offeredModel(models, this.loadStore().get(key)?.model);
+    const provider = model ? parseProviderModel(model)?.provider : undefined;
+    return provider && provider !== "claude" && idle() && !this.disposed ? models : undefined;
+  }
+
+  /** Starts the CLI of a chat that is already on screen as it was saved. `open()` publishes the live
+   *  conversation when the CLI is up. One that cannot start is said in the conversation, with what the CLI
+   *  said: the chat stays as shown, and its next message, or Reconnect, starts the CLI again. */
+  private openBehind(project: Project, state: ProjectState): void {
+    // One handler broadcasts to every tab. A start initiated by another path may still need one.
+    if (state.opening?.reportsFailure && state.opening.folder === project.folder) return;
+    const start = this.open(project, state);
+    if (state.opening?.folder === project.folder) state.opening.reportsFailure = true;
+    void start.catch((error: unknown) => {
+      state.behind = undefined;
+      // A turn that was waiting for this start reports the failure itself; a wait for a CLI update that
+      // was stopped, or a Bridge that is stopping, is not a CLI that failed to start.
+      if (this.disposed || state.turn || error instanceof CliHoldAbortedError) return;
+      publish(state, { type: "error", message: error instanceof ProjectChatError ? error.message : UNAVAILABLE });
+    });
+  }
+
+  /** Tells the open streams that the chat is live. A stream that was sent the chat as it was saved is sent
+   *  only what the live conversation adds to that (`addedByStart`), as the events the page already takes
+   *  for a new line, a model change and a context reading: its transcript is not sent a second time. Every
+   *  other stream, and every stream when the two differ in any other way, is sent the whole conversation. */
+  private publishLive(state: ProjectState): void {
+    const live = snapshot(state);
+    const behind = state.behind;
+    state.behind = undefined;
+    const added = behind && addedByStart(behind.shown, live);
+    if (!behind || !added) return publish(state, live);
+    const whole = streamLines([live]);
+    const rest = streamLines([
+      ...added.messages.map((message): ProjectChatStreamEvent => ({ type: "message", message, mode: "replace" })),
+      ...(added.model ? [{ type: "model", model: live.model, effort: live.effort } satisfies ProjectChatStreamEvent] : []),
+      ...(added.context ? [{ type: "context", context: live.context ?? null } satisfies ProjectChatStreamEvent] : []),
+    ]);
+    for (const stream of [...state.streams]) {
+      // A stream that did not ask for context readings learns of a changed one from a snapshot only.
+      const caughtUp = behind.streams.has(stream) && (!added.context || this.contextStreams.has(stream));
+      const line = caughtUp ? rest(stream) : whole(stream);
+      if (line) writeLine(state, stream, line);
+    }
   }
 
   /** Closes the CLI of a chat whose turn is about to start while that CLI is held for an update, the way an
@@ -2343,7 +2562,8 @@ export class ProjectChat {
   }
 
   /** False when the index is over its ceiling or could not be written. */
-  private saveStore(): boolean {
+  private saveStore(keyOrProject?: string): boolean {
+    this.listChanged(keyOrProject);
     return this.chatStore.saveIndex();
   }
 
@@ -2422,13 +2642,13 @@ export class ProjectChat {
   }
 
   /** False when the store did not reach disk, whatever the reason. */
-  private trySave(): boolean {
-    try { return this.saveStore(); } catch { return false; }
+  private trySave(keyOrProject?: string): boolean {
+    try { return this.saveStore(keyOrProject); } catch { return false; }
   }
 
   /** Task list changes must reach disk, or a restart would lose or resurrect a task. */
-  private saveStoreOrThrow(): void {
-    if (!this.trySave()) {
+  private saveStoreOrThrow(keyOrProject?: string): void {
+    if (!this.trySave(keyOrProject)) {
       throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
     }
   }
@@ -2485,7 +2705,7 @@ export class ProjectChat {
     const row = this.loadStore().get(key);
     if (!row) return;
     row.lastTurnAt = at;
-    this.trySave();
+    this.trySave(key);
   }
 
   private persistConversation(projectKey: string, conversation: Conversation, preserveUpdatedAt = false, selecting = false): void {
@@ -2522,15 +2742,15 @@ export class ProjectChat {
     // A switch is acknowledged only after its durable choice and transcript are saved.
     // Write the index first for a switch so a refused choice cannot leave a switch notice.
     if (selecting) {
-      const saved = this.trySave();
+      const saved = this.trySave(projectKey);
       if (saved && this.chatStore.trySaveMessages(projectKey, messages)) return;
       if (previous) store.set(projectKey, previous);
       else store.delete(projectKey);
-      if (saved) this.trySave();
+      if (saved) this.trySave(projectKey);
       throw new ProjectChatError(507, "Could not save the model and reasoning effort.");
     }
     const savedTranscript = this.chatStore.trySaveMessages(projectKey, messages);
-    const savedIndex = this.trySave();
+    const savedIndex = this.trySave(projectKey);
     // A store that cannot be written just now is written by the next save; a turn must still be able to end.
     if (!savedTranscript || !savedIndex) {
       this.deps.log?.("[project-chat] a chat's transcript could not be saved just now; the next save writes it");
@@ -2574,6 +2794,13 @@ export class ProjectChat {
           model.efforts = ["low", "high", "max", "default"];
         }
         models.push(model);
+        // As with context variants, store the full choice everywhere but never send its suffix to the CLI.
+        // Pre-tier inventories have no flag. Only the verified built-in routes get a fallback;
+        // the next inventory refresh records explicit negatives as well as positives.
+        const fast = "fast" in entry ? entry.fast : /^(?:gpt-6\.3-astra|gpt-6\.2-sol|gpt-6\.1-terra|gpt-6-luna)(?:-900k)?$/.test(entry.id);
+        if (provider === "codex" && fast) {
+          models.push({ ...model, id: `${id}@fast`, label: `${model.label} · Fast`, fastOf: id });
+        }
       }
     }
     return { models, fleet };
@@ -3036,7 +3263,7 @@ export class ProjectChat {
           onContext: (reading) => this.handleContext(exitKey, state, conversation, reading),
           onMessageDelta: (replyKey, text, mode, deltaOpts) => this.handleMessageDelta(exitKey, state, conversation, replyKey, text, mode, deltaOpts),
           onToolCall: (toolId, title, status, text, toolOpts) => this.handleToolCall(exitKey, state, conversation, toolId, title, status, text, toolOpts),
-          onPermission: (req) => this.handlePermission(state, conversation, req),
+          onPermission: (req) => this.handlePermission(exitKey, state, conversation, req),
           autoApproves: () => this.autoApproves(parsed.provider),
           onSessionId: (sid) => {
             // A running CLI that renames its session (Claude can, on a resume) is the same session, briefing
@@ -3058,7 +3285,7 @@ export class ProjectChat {
             if (state.conversation !== conversation) return;
             this.cancelIdleDriverTimer(exitKey);
             state.conversation = undefined;
-            if (state.turn?.permission) this.clearPermission(state, null);
+            if (state.turn?.permission) this.clearPermission(exitKey, state, null);
             if (info?.resumeRefused) {
               this.dropCliSession(exitKey, state, conversation);
               // The turn that found this out starts a new session and asks again; it reports its own failure.
@@ -3106,7 +3333,7 @@ export class ProjectChat {
       state.conversation = conversation;
       this.evictedTranscripts.delete(exitKey);
       oldDriver?.close();
-      publish(state, snapshot(state));
+      this.publishLive(state);
       if (!state.turn && !state.editing) {
         this.scheduleIdleDriverEviction(exitKey);
         this.enforceIdleDriverLimit(exitKey);
@@ -3125,7 +3352,11 @@ export class ProjectChat {
 
   /** `recover` is the person pressing Reconnect: a chat whose last turn failed gets its CLI started again
    *  (resuming its session when it still has one) instead of being handed the same process back. */
-  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean; planSteps?: boolean; localModels?: boolean; context?: boolean; imageRefs?: boolean } = {}): Promise<void> {
+  async stream(
+    project: Project,
+    res: ServerResponse,
+    opts: { recover?: boolean; planSteps?: boolean; localModels?: boolean; context?: boolean; list?: boolean; imageRefs?: boolean } = {},
+  ): Promise<void> {
     const state = this.state(project);
     // Set before the stream can be sent anything, so no event reaches it with an image whole.
     const imagesAt = opts.imageRefs ? imageAddress(project.key, project.session) : undefined;
@@ -3143,7 +3374,11 @@ export class ProjectChat {
     // line saying so: opening it must not wait for the update, and must not start the CLI under it.
     const streamKey = storeKey(project.key, project.session);
     const resting = !merged && !draft && !state.conversation ? this.heldProvider(streamKey) : undefined;
-    if (!merged && !draft && !resting) await this.open(project, state);
+    // A saved chat whose CLI must be started and resume its session is shown as it was saved, and its CLI
+    // starts behind it: reading a task does not wait for a process. Reconnect waits for the CLI, as does
+    // every chat this does not cover, so a start that fails there is still the answer to the request.
+    const behind = !merged && !draft && !resting && !opts.recover ? await this.startsBehind(streamKey, state) : undefined;
+    if (!merged && !draft && !resting && !behind) await this.open(project, state);
     if (res.destroyed || this.disposed) return;
     if (state.streams.size >= MAX_STREAMS) throw new ProjectChatError(429, "Too many project chat streams.");
     res.writeHead(200, {
@@ -3155,6 +3390,7 @@ export class ProjectChat {
     res.flushHeaders?.();
     res.once("close", () => {
       state.streams.delete(res);
+      state.behind?.streams.delete(res);
       if (state.streams.size === 0 && state.conversation && !state.turn && !state.editing && !state.opening) {
         this.scheduleIdleDriverEviction(streamKey);
         this.enforceIdleDriverLimit();
@@ -3167,7 +3403,7 @@ export class ProjectChat {
     const rested = resting ? await this.restingSnapshot(project, streamKey, state, resting) : undefined;
     const models = passive ? await this.buildModels() : [];
     const passiveModel = offeredModel(models, passive?.model) ?? models[0]?.id ?? "";
-    const shown: Snapshot = rested ?? (passive ? {
+    const shown: Snapshot = rested ?? (behind && !state.conversation ? this.savedSnapshot(streamKey, state, behind, true) : undefined) ?? (passive ? {
       type: "snapshot",
       messages: merged
         ? this.chatStore.getMessages(storeKey(project.key, project.session)).map(({ imageOrder: _order, ...message }) => message)
@@ -3181,11 +3417,18 @@ export class ProjectChat {
       // No CLI session is open for a draft or a merged task, so there is nothing to read.
       context: null,
     } : snapshot(state));
-    res.write(JSON.stringify(imagesAt === undefined ? shown : eventByReference(shown, imagesAt)) + "\n");
+    res.write(streamLines([shown])(res));
+    // After the saved conversation is written, so nothing the start publishes can come before it.
+    if (behind && !state.conversation) {
+      if (state.behind && isDeepStrictEqual(state.behind.shown, shown)) state.behind.streams.add(res);
+      else state.behind = { shown, streams: new Set([res]) };
+      this.openBehind(project, state);
+    }
     // The hold may have ended while the resting view was being put together.
     if (resting && !this.cliUse.held(resting.provider)) this.reopenRested(resting.provider);
     if (opts.localModels) this.localModelStreams.add(res);
     if (opts.context) this.contextStreams.add(res);
+    if (opts.list) this.listStreams.add(res);
     if (opts.planSteps) {
       // Caught up and subscribed in one go, with nothing awaited between: no step output can fall in a gap.
       const plan = this.loadStore().get(streamKey)?.plan;
@@ -3262,6 +3505,7 @@ export class ProjectChat {
     if (turn.waiting) turn.waiting.id = turn.id;
     state.turn = turn;
     const turnKey = storeKey(project.key, project.session);
+    this.listChanged(turnKey);
     this.beginCopyWork(turnKey);
     // Only a message the person typed: findings sent back, plan steps and Meridian's own turns are not one.
     const fromPerson = !opts.notice && !opts.handoff && !opts.pr && !opts.instruction && opts.planStepIndex === undefined;
@@ -3555,7 +3799,7 @@ export class ProjectChat {
       if (reason) turn.failure = reason;
       publish(state, { type: "error", message: `Could not complete the turn${reason ? `: ${reason}` : "."}` });
     }).finally(async () => {
-      if (turn.permission) this.clearPermission(state, null);
+      if (turn.permission) this.clearPermission(turnKey, state, null);
       try {
         // A follow-up the CLI took may still be running after the turn itself failed. Until every one is
         // answered Stop still reaches the CLI; from then on the turn takes nothing more.
@@ -3918,6 +4162,7 @@ export class ProjectChat {
         if (ownedMerge) this.merging.add(key);
         turn.driver = null;
         state.turn = null;
+        this.listChanged(key);
         // A turn that never got as far as its commit did not finish: the record of an earlier turn that did
         // must not stand in for it.
         const endRow = this.loadStore().get(key);
@@ -4441,7 +4686,7 @@ export class ProjectChat {
     // A turn still waiting for a CLI update stops waiting.
     state.held?.abort.abort();
     turn.driver?.cancel();
-    if (turn.permission) this.clearPermission(state, null);
+    if (turn.permission) this.clearPermission(storeKey(project.key, project.session), state, null);
   }
 
   permission(project: Project, id: string, optionId: string | null): void {
@@ -4451,13 +4696,14 @@ export class ProjectChat {
     if (optionId !== null && !pending.visible.options.some((option) => option.id === optionId)) {
       throw new ProjectChatError(400, "Unknown permission option.");
     }
-    this.clearPermission(state, optionId);
+    this.clearPermission(storeKey(project.key, project.session), state, optionId);
   }
 
-  private clearPermission(state: ProjectState, optionId: string | null): void {
+  private clearPermission(key: string, state: ProjectState, optionId: string | null): void {
     const turn = state.turn!;
     const pending = turn.permission!;
     turn.permission = null;
+    this.listChanged(key);
     pending.respond(optionId);
     publish(state, { type: "permission", permission: null });
   }
@@ -4663,7 +4909,10 @@ export class ProjectChat {
     if (previous?.text === reply.raw) return;
     const message: ProjectChatMessage = { id: reply.id, role: "assistant", text: reply.raw };
     if (previous) previous.text = reply.raw;
-    else conversation.messages.push(message);
+    else {
+      conversation.messages.push(message);
+      this.invalidateListReads();
+    }
     if (trimHistory(conversation)) publish(state, snapshot(state));
     else publish(state, { type: "message", message, mode: "replace" });
     this.mirrorPlanStepRow(auto.key, turn, message, "replace");
@@ -4715,7 +4964,10 @@ export class ProjectChat {
     };
     const appendFrom = mode === "append" && previous && text.startsWith(previous.text) ? previous.text.length : null;
     if (previous) previous.text = text;
-    else conversation.messages.push(message);
+    else {
+      conversation.messages.push(message);
+      this.invalidateListReads();
+    }
     if (trimHistory(conversation)) publish(state, snapshot(state));
     else if (appendFrom !== null) publish(state, { type: "message", message: { ...message, text: text.slice(appendFrom) }, mode: "append" });
     else publish(state, { type: "message", message, mode: "replace" });
@@ -4743,11 +4995,15 @@ export class ProjectChat {
     }
     if (turn.permission?.toolId === toolId && (status === "completed" || status === "failed")) {
       turn.permission = null;
+      this.listChanged(key);
       publish(state, { type: "permission", permission: null });
     }
     const applied = applyToolCall(conversation.tools, conversation.folder, toolId, title, status, text, opts);
     if (!applied) return;
-    if (applied.created) conversation.messages.push(applied.message);
+    if (applied.created) {
+      conversation.messages.push(applied.message);
+      this.invalidateListReads();
+    }
     if (applied.silent) return;
     const shown = applied.appended !== undefined ? { ...applied.message, text: applied.appended } : applied.message;
     const mode = applied.appended !== undefined ? "append" : "replace";
@@ -4771,6 +5027,7 @@ export class ProjectChat {
   }
 
   private handlePermission(
+    key: string,
     state: ProjectState,
     conversation: Conversation,
     req: Parameters<ChatDriverCallbacks["onPermission"]>[0],
@@ -4799,6 +5056,7 @@ export class ProjectChat {
       options: req.options,
     };
     turn.permission = { toolId: req.toolId, visible, respond: req.respond };
+    this.listChanged(key);
     publish(state, { type: "permission", permission: visible });
   }
 
@@ -4887,6 +5145,8 @@ export class ProjectChat {
       // An error is the end only for a child that never started; a started one still closes.
       child.once("error", () => { if (child.pid === undefined) resolve(); });
     });
+    this.liveClis.add(child);
+    void gone.then(() => this.liveClis.delete(child));
     this.trackExit(key, gone);
   }
 
@@ -5054,7 +5314,57 @@ export class ProjectChat {
     return changed;
   }
 
-  async listSessions(projectKey: string): Promise<ChatSessionSummary[]> {
+  /** A new transcript row changes the count or last reply ID, so later readers need fresh rows.
+   *  It cannot change Needs you on its own. Avoid waking hidden tabs for every tool call. */
+  private listEpoch = 0;
+  private invalidateListReads(): void {
+    this.listEpoch++;
+  }
+
+  private listChangedScheduled = false;
+  private pendingListProjects: Set<string> | "all" | null = null;
+  /** Also wake opted-in streams once per microtask burst for changes that may need attention. */
+  listChanged(keyOrProject?: string): void {
+    this.invalidateListReads();
+    if (this.disposed) return;
+    const project = keyOrProject ? keyOrProject.split("\u0000")[0] : undefined;
+    if (!project || this.pendingListProjects === "all") {
+      this.pendingListProjects = "all";
+    } else if (this.pendingListProjects === null) {
+      this.pendingListProjects = new Set([project]);
+    } else {
+      this.pendingListProjects.add(project);
+    }
+    if (this.listChangedScheduled) return;
+    this.listChangedScheduled = true;
+    queueMicrotask(() => {
+      this.listChangedScheduled = false;
+      const pending = this.pendingListProjects;
+      this.pendingListProjects = null;
+      if (this.disposed || !pending) return;
+      const event: ProjectChatStreamEvent = pending !== "all" && pending.size === 1
+        ? { type: "list-changed", project: [...pending][0]! }
+        : { type: "list-changed" };
+      for (const state of this.projects.values()) publish(state, event, this.listStreams);
+    });
+  }
+  private readonly listReads = new Map<string, { epoch: number; rows: Promise<ChatSessionSummary[]> }>();
+
+  /** A project's rows. Callers that ask while a read of the same project is running share that read (several
+   *  tabs, or a poll that overlaps the last one, would otherwise each run the same git reads), unless a task
+   *  changed since it began: an answer never predates a change its caller has already been told of.
+   *  The rows are shared, so a caller does not change them. */
+  listSessions(projectKey: string): Promise<ChatSessionSummary[]> {
+    const running = this.listReads.get(projectKey);
+    if (running && running.epoch === this.listEpoch && !this.disposed) return running.rows;
+    const read = { epoch: this.listEpoch, rows: this.readSessions(projectKey) };
+    this.listReads.set(projectKey, read);
+    const done = () => { if (this.listReads.get(projectKey) === read) this.listReads.delete(projectKey); };
+    read.rows.then(done, done);
+    return read.rows;
+  }
+
+  private async readSessions(projectKey: string): Promise<ChatSessionSummary[]> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     await this.settleInterrupted();
     const store = this.loadStore();
@@ -5091,7 +5401,7 @@ export class ProjectChat {
       if (this.isTask(key, current, projectKey)) tasks.push(this.summary(key, current, row.session!, fallback));
     }
     for (const task of tasks) Object.assign(task, this.taskAutomation(store.get(storeKey(projectKey, task.id)), settings));
-    if (counted) this.trySave();
+    if (counted) this.trySave(projectKey);
     // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
     // exact HEAD and dirty/conflict state together, including commits made outside a turn.
     const prepare = this.prepareSessionReview;
@@ -5149,7 +5459,7 @@ export class ProjectChat {
         }
       };
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, readNext));
-      if (recounted) this.trySave();
+      if (recounted) this.trySave(projectKey);
     }
     projectChats.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
     const orderedAt = (row: ChatSessionSummary) => row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "";
@@ -5175,7 +5485,7 @@ export class ProjectChat {
     const byId = new Map(models.map((model) => [model.id, model]));
     for (const session of sessions) if (!session.landed) session.model = offeredModel(models, session.model) ?? session.model;
     for (const session of sessions) session.effort = chatEffort(byId.get(session.model), session.effort);
-    return sessions;
+    return deepFreeze(sessions) as ChatSessionSummary[];
   }
 
   /** Read-only snapshot of a project's git/worktree health and (when a task session is named) that task's
@@ -5270,7 +5580,7 @@ export class ProjectChat {
             const current = store.get(key);
             if (count !== undefined && current && !current.landed && current.commits !== count) {
               current.commits = count;
-              this.trySave();
+              this.trySave(key);
             }
           }
           if (row.base) {
@@ -6431,7 +6741,7 @@ export class ProjectChat {
         lastTurnAt: now,
       };
       store.set(key, row);
-      if (!this.trySave()) {
+      if (!this.trySave(key)) {
         store.delete(key);
         throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
       }
@@ -6487,7 +6797,7 @@ export class ProjectChat {
         }
       }
       store.set(key, row);
-      if (!this.trySave()) {
+      if (!this.trySave(key)) {
         store.delete(key);
         if (attachments.length) this.chatStore.deleteDraftFiles(key);
         throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
@@ -6537,7 +6847,7 @@ export class ProjectChat {
       ...place, creating: true,
     };
     store.set(key, row);
-    if (!this.trySave()) {
+    if (!this.trySave(key)) {
       // Git has made nothing and nothing is on disk: there is no create to undo, only the row to take back.
       store.delete(key);
       throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
@@ -6547,7 +6857,7 @@ export class ProjectChat {
     try {
       withheld = await this.createTaskCopy(row, place, settings.baseBranch);
       delete row.creating;
-      this.saveStoreOrThrow();
+      this.saveStoreOrThrow(key);
       this.creating.delete(key);
     } catch (error) {
       // Whatever step failed, this is now an unfinished create nothing owns: undone like any other.
@@ -6749,7 +7059,7 @@ export class ProjectChat {
     row.provider = nextProvider;
     row.updatedAt = new Date().toISOString();
     try {
-      this.saveStoreOrThrow();
+      this.saveStoreOrThrow(key);
     } catch (error) {
       if (before.title === undefined) delete row.title; else row.title = before.title;
       if (before.quickTitle) row.quickTitle = true;
@@ -6879,7 +7189,7 @@ export class ProjectChat {
     row.branch = place.branch;
     row.creating = true;
     row.updatedAt = new Date().toISOString();
-    if (!this.trySave()) {
+    if (!this.trySave(key)) {
       delete row.root;
       delete row.folder;
       delete row.branch;
@@ -6903,7 +7213,7 @@ export class ProjectChat {
       delete row.creating;
       row.commits = 0;
       row.updatedAt = new Date().toISOString();
-      this.saveStoreOrThrow();
+      this.saveStoreOrThrow(key);
       this.creating.delete(key);
     } catch (error) {
       this.creating.delete(key);
@@ -6917,7 +7227,7 @@ export class ProjectChat {
       delete row.linked;
       delete row.creating;
       Object.assign(row, before);
-      this.trySave();
+      this.trySave(key);
       throw error;
     }
 
@@ -6942,7 +7252,7 @@ export class ProjectChat {
     row.autoTitled = true;
     row.updatedAt = new Date().toISOString();
     try {
-      this.saveStoreOrThrow();
+      this.saveStoreOrThrow(key);
     } catch (error) {
       if (before.title === undefined) delete row.title; else row.title = before.title;
       if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
@@ -6969,7 +7279,7 @@ export class ProjectChat {
     row.updatedAt = new Date().toISOString();
     if (done) row.doneAt = row.updatedAt; else delete row.doneAt;
     try {
-      this.saveStoreOrThrow();
+      this.saveStoreOrThrow(key);
     } catch (error) {
       if (before.done === undefined) delete row.done; else row.done = before.done;
       if (before.doneAt === undefined) delete row.doneAt; else row.doneAt = before.doneAt;
@@ -6992,7 +7302,7 @@ export class ProjectChat {
     else delete row.reviewLane;
     row.updatedAt = new Date().toISOString();
     try {
-      this.saveStoreOrThrow();
+      this.saveStoreOrThrow(key);
     } catch (error) {
       if (before.reviewLane === undefined) delete row.reviewLane; else row.reviewLane = before.reviewLane;
       if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
@@ -7030,7 +7340,7 @@ export class ProjectChat {
       const messages = this.chatStore.getMessages(key);
       messages.push(notice);
       this.chatStore.trySaveMessages(key, messages);
-      this.trySave();
+      this.trySave(key);
     }
   }
 
@@ -7221,11 +7531,13 @@ export class ProjectChat {
     const subBranch = `${parentBranch}-p${stepNum}-${suffix}`;
     const worker = { stepIndex, folder: subFolder, branch: subBranch, driver: null as ChatDriver | null, cancelled: false };
     let workerMap = this.parallelPlanWorkers.get(key);
+    const firstWorker = !workerMap;
     if (!workerMap) {
       workerMap = new Map();
       this.parallelPlanWorkers.set(key, workerMap);
     }
     workerMap.set(stepIndex, worker);
+    if (firstWorker) this.listChanged(key);
     this.beginCopyWork(key);
 
     let worktreeCreated = false;
@@ -7491,6 +7803,7 @@ export class ProjectChat {
       map?.delete(stepIndex);
       if (map && map.size === 0) {
         this.parallelPlanWorkers.delete(key);
+        this.listChanged(key);
         // The wave is over; the next one, if the plan goes on, marks the row again.
         this.clearRestartResume(key);
       }
@@ -7711,7 +8024,7 @@ export class ProjectChat {
       // A plan the person paused stays paused across a restart, even one that cuts its last step short.
       if (row.resumeOnRestart === "plan") delete row.resumeOnRestart;
       row.updatedAt = new Date().toISOString();
-      this.saveStoreOrThrow();
+      this.saveStoreOrThrow(key);
     }
     return this.summary(key, row, session, row.model);
   }
@@ -7752,7 +8065,7 @@ export class ProjectChat {
     clearPlanStepOutcome(step);
     settlePlanAfterManualStep(plan);
     row.updatedAt = new Date().toISOString();
-    this.saveStoreOrThrow();
+    this.saveStoreOrThrow(key);
     return this.summary(key, row, session, row.model);
   }
 
@@ -7776,7 +8089,7 @@ export class ProjectChat {
     clearPlanStepOutcome(step);
     settlePlanAfterManualStep(plan);
     row.updatedAt = new Date().toISOString();
-    this.saveStoreOrThrow();
+    this.saveStoreOrThrow(key);
     this.appendPlanNotice(key, `Step ${targetIdx + 1}/${plan.steps.length} (${step.title}) was marked done by hand; it was not run again.`);
     return this.summary(key, row, session, row.model);
   }
@@ -7870,6 +8183,7 @@ export class ProjectChat {
       if (!this.chatStore.deleteSession(key)) {
         throw new ProjectChatError(507, "Chat history is too large to save, so the task was not closed. Clear old conversations first.");
       }
+      this.listChanged(key);
       this.taskClosedCleanup(project.key, session);
       const shown = this.projects.get(key);
       this.cancelIdleDriverTimer(key);
@@ -8305,6 +8619,25 @@ export class ProjectChat {
         await removePlanStepWorktree(row.root, stepFolder, branch, git);
       }
     });
+  }
+
+  /** A slow or failed close must not let the next Bridge resume beside a still-running CLI.
+   *  Only target children we spawned, and never a PID whose child has already exited. */
+  async stopRemainingClis(): Promise<void> {
+    this.disposed = true;
+    await Promise.all([...this.liveClis].map(async (child) => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      await killProcessTreeAndWait(child.pid);
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      // Tree termination can time out. Wait for the actual process exit before handing off.
+      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        this.deps.log?.(`[project-chat] could not stop CLI ${child.pid}, waiting for exit before restart`);
+      }
+      await exited;
+    }));
   }
 
   async dispose(): Promise<void> {

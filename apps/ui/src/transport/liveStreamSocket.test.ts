@@ -8,6 +8,7 @@ import {
   SOCKET_RECHECK_DELAYS_MS,
   openLiveStream,
   resetLiveStreamSocket,
+  yieldFallbackOnStall,
   type LiveStreamSocketEnv,
 } from "./liveStreamSocket";
 import { bridgeRefusal, RECONNECT_DELAYS_MS } from "./liveStream";
@@ -187,22 +188,62 @@ describe("a live stream carried over a WebSocket", () => {
       expect(probes()).toHaveLength(1);
     });
 
+    it("gives one connection back only when a list poll and a small read are both stuck", async () => {
+      const e = env();
+      const reader = await fallBack(e);
+      const second = await openLiveStream(URL_, signal(), e);
+      const other = second.body!.getReader();
+      await other.read();
+      const ended = vi.fn();
+      const pending = reader.read().catch(ended);
+
+      // A slow list alone leaves the stream alone.
+      request.mockResolvedValueOnce(new Response("{}"));
+      yieldFallbackOnStall(4_000);
+      await tick(5_000);
+      expect(request.mock.calls.at(-1)![0]).toBe("/health");
+      expect(ended).not.toHaveBeenCalled();
+      const stuck = () => request.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason));
+      }));
+      stuck();
+      const stop = yieldFallbackOnStall(4_000)!;
+      await tick(4_500);
+      stop();
+      await tick(500);
+      expect(ended).not.toHaveBeenCalled();
+      stuck();
+      yieldFallbackOnStall(4_000);
+      await tick(5_000);
+      expect(ended).toHaveBeenCalledWith(expect.any(TypeError));
+      await pending;
+      // The other stream was not interrupted.
+      await other.cancel();
+      expect(yieldFallbackOnStall(4_000)).toBeUndefined();
+    });
+
     it("reconnects chat from a fresh socket snapshot when the probe interrupts a partial event", async () => {
       vi.stubGlobal("performance", { getEntriesByType: () => [{ nextHopProtocol: "http/1.1" }] });
       vi.stubGlobal("WebSocket", FakeSocket);
       const snapshot = { type: "snapshot", messages: [], model: "demo", models: [], turnId: null, interrupting: false, permission: null };
       const cancel = vi.fn();
       request.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
-        start(c) { c.enqueue(new TextEncoder().encode(JSON.stringify(snapshot) + '\n{"type":"mess')); },
+        start(c) { c.enqueue(new TextEncoder().encode(JSON.stringify(snapshot) + '\n{"type":"list-changed","project":"alpha"}\n{"type":"mess')); },
         cancel,
       })));
-      const chat = new ChatSession("demo", () => true);
+      const changed = vi.fn();
+      const chat = new ChatSession("demo", () => true, "main", undefined, changed);
       try {
         chat.connect();
         const first = last();
+        const path = new URL(first.url).searchParams.get("path");
+        expect(path).toContain("list=1");
+        expect(path).toContain("images=ref");
         first.open(); first.end(false); // No status frame, so the stream falls back to fetch.
         await tick(0);
         expect(chat.getState().connection).toBe("connected");
+        expect(request.mock.calls[0]![0]).toBe(path);
+        expect(changed.mock.calls).toEqual([["alpha"]]);
         await tick(SOCKET_RECHECK_DELAYS_MS[0]!);
         const probe = probes()[0]!;
         probe.open(); probe.head(204);
@@ -216,6 +257,9 @@ describe("a live stream carried over a WebSocket", () => {
         last().bytes(JSON.stringify({ ...snapshot, messages }) + "\n");
         await tick(0);
         expect(chat.getState()).toMatchObject({ connection: "connected", messages });
+        last().bytes('{"type":"list-changed","project":"beta"}\n');
+        await tick(0);
+        expect(changed.mock.calls).toEqual([["alpha"], ["beta"]]);
       } finally {
         chat.close();
       }
