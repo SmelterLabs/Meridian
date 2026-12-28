@@ -598,6 +598,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const mergeBtnClass = recommendsMerge || (!mergeBlocked && !checksHold && !mergeWaiting && !recommendation && mergeEarned)
     ? "project-chat-pill-btn project-chat-pr-primary"
     : "project-chat-pill-btn";
+  // The step the task waits for, for the automation line: it says when that step is left to the person.
+  // Nothing is recommended while the task works, reviews or merges, so nothing is claimed then.
+  const automationNext = recommendation && task && !task.running
+    ? { action: recommendation.action, label: recommendation.label, blocked: Boolean(recommendation.blocked), unreviewed: !effectiveReviewSummary }
+    : null;
+  // Committed work no review has looked at. Said among the badges, where "Checks running" alone read as
+  // if nothing were needed. Amber like the row, except on the Fast lane, where a review is optional.
+  const notReviewed = Boolean(isWorktreeTask && task && !task.draft && !isMerged && task.commits > 0 && !effectiveReviewSummary);
   const recSection = recommendation ? recommendationSection(recommendation.action, Boolean(offBranch)) : null;
   const prCollapsed = Boolean(sectionCollapsed.pr);
   const reviewCollapsed = Boolean(sectionCollapsed.review);
@@ -1002,7 +1010,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         <div className="project-chat-details-section-content">
           {status?.task ? (
             <>
-              {isWorktreeTask && (reviewStatus || effectiveLane || checksHold || waitingForChecks) && (
+              {isWorktreeTask && (reviewStatus || notReviewed || effectiveLane || checksHold || waitingForChecks) && (
                 <div className="project-chat-pr-review-row">
                   {/* First, and in its own colour: a failed or unfinished check outranks an approval. */}
                   {checksHold && pr?.url && (
@@ -1049,6 +1057,18 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                         <span className="project-chat-task-spinner" aria-hidden="true" />
                       )}
                       <span>{reviewStatus.pillLabel}</span>
+                    </button>
+                  )}
+                  {notReviewed && (
+                    <button
+                      type="button"
+                      className="project-chat-review-pill"
+                      data-state={effectiveLane === "fast" ? undefined : "unreviewed"}
+                      data-testid="pr-not-reviewed-pill"
+                      title="No review has looked at this work. Jump to Review section"
+                      onClick={focusReviewSection}
+                    >
+                      <span>Not reviewed</span>
                     </button>
                   )}
                   {effectiveLane && (
@@ -1645,6 +1665,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
             automationPaused={task.automationPaused}
             automationStatus={task.automationStatus}
             mergeWhenChecksPass={task.mergeWhenChecksPass}
+            next={automationNext}
             openPr={pr?.state === "open" ? pr.number : undefined}
             checksRerunning={stoppedForChecks === "pending"}
             since={automationSince}

@@ -4,7 +4,7 @@ import type {
   AutomationOverrides, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse, TaskAutomationStatus,
 } from "../../../../shared/contracts/automation";
 import { AutomationControls } from "../automation/AutomationControls";
-import { automationLine, automationRecoveryText, readResolvedAutomation } from "../automation/automationText";
+import { automationLine, automationRecoveryText, readResolvedAutomation, type AutomationNextStep } from "../automation/automationText";
 import { setTaskAutomation, setTaskAutomationPaused } from "./chatClient";
 
 export interface TaskAutomationProps {
@@ -20,6 +20,8 @@ export interface TaskAutomationProps {
   readonly automationStatus?: TaskAutomationStatus | undefined;
   /** A merge the person asked for is waiting for the pull request's checks. */
   readonly mergeWhenChecksPass?: { since: string; head?: string | undefined } | null | undefined;
+  /** The task's recommended next step, so the line can say when that step is left to the person. */
+  readonly next?: AutomationNextStep | null | undefined;
   /** Told after a change the Bridge accepted, so whoever holds the task list can read it again. */
   readonly onChanged?: (() => void) | undefined;
 }
@@ -44,11 +46,12 @@ function knownDefaults(resolved: ResolvedAutomation): Partial<AutomationSettings
 
 /**
  * One line at the top of a task's Details: what is automatic for this task, what automation is doing
- * or waiting for, or why it is not going on. Beside it, Pause or Resume, and a small menu that changes
+ * or waiting for, why it is not going on, or which step it leaves to the person (with what is automatic
+ * under it). Beside it, Pause or Resume, and a small menu that changes
  * the settings for this task only. A change is sent when it is made and the line then shows what the
  * Bridge answered; a refused change leaves the line as it was and says why.
  */
-export function TaskAutomation({ project, session, automation, automationPaused, automationStatus, mergeWhenChecksPass, openPr, checksRerunning, since, onChanged }: TaskAutomationProps) {
+export function TaskAutomation({ project, session, automation, automationPaused, automationStatus, mergeWhenChecksPass, next, openPr, checksRerunning, since, onChanged }: TaskAutomationProps) {
   const [answer, setAnswer] = useState<TaskAutomationResponse | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -63,7 +66,7 @@ export function TaskAutomation({ project, session, automation, automationPaused,
   const resolved = readResolvedAutomation(answer ? answer.automation : automation);
   if (!resolved) return null;
   const paused = answer ? answer.automationPaused : automationPaused ?? null;
-  const line = automationLine({ automation: resolved, automationPaused: paused, automationStatus, mergeWhenChecksPass });
+  const line = automationLine({ automation: resolved, automationPaused: paused, automationStatus, mergeWhenChecksPass, next });
   const anyOn = line.tone !== "off";
   const recovery = automationRecoveryText({ automation: resolved, automationPaused: paused, mergeWhenChecksPass }, openPr);
   const detail = paused?.cause ? recovery : since;
@@ -85,7 +88,7 @@ export function TaskAutomation({ project, session, automation, automationPaused,
   return (
     <div className="task-automation project-chat-details-card" data-testid="task-automation" data-tone={line.tone}>
       <div className="task-automation-head">
-        <span className="task-automation-line" data-testid="task-automation-line" role="status" title={line.reason ?? line.text}>
+        <span className="task-automation-line" data-testid="task-automation-line" role="status" title={line.reason ?? (line.also ? `${line.text}. ${line.also}.` : line.text)}>
           <span className="task-automation-mark" aria-hidden="true" />
           {line.text}
         </span>
@@ -105,6 +108,7 @@ export function TaskAutomation({ project, session, automation, automationPaused,
           {open ? "Done" : "Change"}
         </button>
       </div>
+      {line.also && <p className="task-automation-detail" data-testid="task-automation-also">{line.also}</p>}
       {line.tone === "waiting" && line.reason && <p className="task-automation-detail">Merges once {line.reason === "its checks are still running" ? "its checks have passed" : `${line.reason} is settled`}.</p>}
       {line.tone === "stopped" && detail && (
         <p className="task-automation-detail" data-testid="task-automation-since" role="status">
