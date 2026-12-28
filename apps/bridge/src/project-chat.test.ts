@@ -235,8 +235,12 @@ it("uses the live Codex ladder for both context sizes, including new tiers and e
     },
   });
   try {
-    const rows = (await chat.getAvailableModels()).filter((model) => model.id.startsWith("codex:"));
+    const catalog = (await chat.getAvailableModels()).filter((model) => model.id.startsWith("codex:"));
+    const rows = catalog.filter((row) => !row.fastOf);
     expect(rows.map((row) => row.efforts)).toEqual([live, live, []]);
+    expect(catalog.filter((row) => row.fastOf).map(({ id, fastOf, efforts }) => ({ id, fastOf, efforts }))).toEqual(
+      rows.slice(0, 2).map(({ id }) => ({ id: `${id}@fast`, fastOf: id, efforts: live })),
+    );
     const project = { key: "alpha", folder: alpha };
     const empty = await chat.createSession(project, { model: "codex:other", title: "Other", draft: true });
     expect(empty.effort).toBeUndefined();

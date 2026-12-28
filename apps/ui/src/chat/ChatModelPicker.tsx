@@ -172,7 +172,9 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
   const unavailable = disabled || !rows.length;
   const open = visible && !unavailable;
   const active = models.find((item) => item.id === model);
-  const current = rows.find((row) => row.variants.some((item) => item.id === model));
+  const baseId = active?.fastOf ?? model;
+  const fastChoice = models.find((item) => item.fastOf === baseId);
+  const current = rows.find((row) => row.variants.some((item) => item.id === baseId));
   const level = chatEffort(active, effort);
   const label = formatProviderModelLabel(model, { preferredLabel: active?.label });
   const title = active?.variantEffort ? label.replace(/\s+\([^()]+\)$/, "") : label;
@@ -245,6 +247,7 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
 
   function choose(row: ModelRow, wanted: string | undefined) {
     const choice = rowChoice(row, wanted);
+    if (active?.fastOf === choice.model) choice.model = active.id;
     close();
     if (choice.model !== model || choice.effort !== level) {
       restoreAfterSave.current = true;
@@ -361,7 +364,7 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
           setVisible(!open);
         }}>
         <ProviderIcon model={model} size={16} />
-        <span>{current?.name ?? title}</span>
+        <span>{current?.name ?? title}{active?.fastOf && current ? " · Fast" : ""}</span>
         {/* A local model has no effort to show: the room goes to the word "local", and to a swap while one runs. */}
         {currentView && <span className="model-local-chip" data-testid="model-local-chip">local</span>}
         {currentProgress && currentProgress.phase !== "ready"
@@ -411,6 +414,22 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
               {!pinned.length && <p>Star a model to keep it at the top.</p>}
             </>}
           </div>
+          {fastChoice && <div className="model-effort">
+            <h4>Speed</h4>
+            <div className="model-segments" role="group" aria-label="Model speed">
+              {[baseId, fastChoice.id].map((id, index) => (
+                <button key={id} type="button" data-level={id} data-marked={id === model}
+                  tabIndex={id === model ? 0 : -1} data-nav={id === model ? "" : undefined}
+                  aria-pressed={id === model} onClick={() => {
+                    close();
+                    if (id === model) return;
+                    restoreAfterSave.current = true;
+                    onSelect(id, level);
+                  }}>{index ? "Fast" : "Standard"}</button>
+              ))}
+            </div>
+            <span>Fast uses more quota</span>
+          </div>}
           <div className="model-effort">
             <h4>Effort</h4>
             {current?.levels.length ? levels(current, true) :

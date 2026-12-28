@@ -9,6 +9,7 @@ import type { ModelDefaultsHarness } from "./model-defaults-policy.js";
 
 /** One model a harness CLI reports it can run. */
 export interface InventoryModel {
+  readonly fast?: boolean;
   readonly id: string;
   readonly label: string;
   /** Effort tiers the CLI reports for this model; null when it reports none. */

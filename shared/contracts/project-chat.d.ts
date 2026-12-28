@@ -34,6 +34,8 @@ export interface ProjectChatModel {
   label: string;
   /** Chat driver options, in display order. "default" explicitly restores an opaque provider default. */
   efforts?: readonly string[];
+  /** Priority variant; references its ordinary picker row. */
+  fastOf?: string;
   /** A concrete model variant whose id already selects this effort. */
   variantEffort?: string;
   /**

@@ -496,6 +496,11 @@ function applyFamilyPrefix(name, harness, includeFamilyPrefix) {
  * @returns {string}
  */
 export function formatModelDisplayName(modelsTable, rawId, options = {}) {
+  if (typeof rawId === "string" && rawId.startsWith("codex:") && rawId.endsWith("@fast")) {
+    return formatModelDisplayName(modelsTable, rawId.slice(0, -5), {
+      ...options, preferredLabel: options.preferredLabel?.replace(/ · Fast$/, ""),
+    }) + " · Fast";
+  }
   const raw = typeof rawId === "string" ? rawId.trim() : "";
   if (!raw) return "";
 
