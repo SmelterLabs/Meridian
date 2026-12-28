@@ -105,9 +105,12 @@ export function mountTerminalTile({
   const webgl = tryLoadWebglAddon(term);
   cleanups.push(() => webgl.dispose());
 
+  // From mount until the `pty_start` this tile sends has been answered, the
+  // terminal it claims may not exist yet (see the claim's failure handling).
+  let awaitingOwnStart = browserViewer && !attach && !hasStartedRef.current && !isObservingOnly();
   const { viewerId, runClaim, ackLedger } = connectTerminalOwnership({
     id, reclaimRef, ownershipRef, applyOwnership, demoteOnConflict, blockWithReason,
-    isObservingOnly, cleanups, isDisposed: () => disposed,
+    isObservingOnly, cleanups, isDisposed: () => disposed, isAwaitingOwnStart: () => awaitingOwnStart,
   });
 
   let backendFailureMarked = false;
@@ -129,7 +132,7 @@ export function mountTerminalTile({
   };
   if (attach && serialized) clearSeedParam();
 
-  const { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout, refitFont } =
+  const { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout, refitFont, measureGrid } =
     createTerminalLayout({
       id, host, term, attach, seed, browserViewer, clearSeedParam,
       demoteOnConflict, isReadOnly, isDisposed: () => disposed, hasStartLatchFired: () => startLatchFired,
@@ -174,6 +177,30 @@ export function mountTerminalTile({
   let startLatchFired = false;
   let startLatchTimeoutId: any = null;
 
+  // Text written into this terminal ahead of its program (the line a Restart
+  // under another account announces). xterm parses a write later, so the
+  // start waits for these before it reads the cursor.
+  let aheadWrites: Promise<void> = Promise.resolve();
+  /**
+   * Where this terminal's cursor is as its program starts, 1-based, as xterm
+   * would report it. Sent with `pty_start` so the Runtime can answer the
+   * console's opening cursor question at once with the answer this terminal
+   * would give; the console draws the program's first output from there, so
+   * text already on screen is not drawn over. Null leaves the question to this
+   * terminal: a seeded tile (its seed is written without a completion signal)
+   * and a screen that has scrolled or is not the normal one.
+   */
+  const cursorAtStart = (): { row: number; col: number } | null => {
+    const active = term.buffer?.active;
+    if ((seed && seed.length > 0) || !active || active.type !== "normal" || active.baseY !== 0) return null;
+    const row = active.cursorY + 1;
+    const col = active.cursorX + 1;
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 1 || col < 1 || row > term.rows || col > term.cols) {
+      return null;
+    }
+    return { row, col };
+  };
+
   const fireStartLatch = (gridFromPush?: Grid | null) => {
     if (startLatchFired || disposed || hasStartedRef.current) return;
     startLatchFired = true;
@@ -183,11 +210,25 @@ export function mountTerminalTile({
       startLatchTimeoutId = null;
     }
 
-    const chosenGrid = gridFromPush ?? lastKnownGrid.get() ?? { cols: 80, rows: 24 };
+    // This tile's own frame first; another tile's grid only when this one
+    // cannot be measured yet.
+    const ownGrid = gridFromPush ?? measureGrid();
+    // A later layout at this same grid changes nothing and so records nothing:
+    // record it here for tiles that cannot measure themselves.
+    if (ownGrid) lastKnownGrid.set(ownGrid);
+    const chosenGrid = ownGrid ?? lastKnownGrid.get() ?? { cols: 80, rows: 24 };
 
     (async () => {
       await listenersReady;
+      await aheadWrites;
       if (disposed) return;
+      // The program draws for the grid it is started with, and its output can
+      // arrive before this tile owns the terminal and adopts the size: hold
+      // that grid from the first byte, or wide output wraps in a narrow xterm.
+      if (chosenGrid.cols !== term.cols || chosenGrid.rows !== term.rows) {
+        term.resize(chosenGrid.cols, chosenGrid.rows);
+      }
+      const cursor = cursorAtStart();
       try {
         const startArgs: Record<string, unknown> = {
           id,
@@ -205,11 +246,13 @@ export function mountTerminalTile({
           rows: chosenGrid.rows,
           cols: chosenGrid.cols,
           kickoff: kickoff ?? "",
+          ...(cursor ? { cursorRow: cursor.row, cursorCol: cursor.col } : {}),
         };
         if (terminalKind) {
           startArgs.terminalKind = terminalKind;
         }
         const rawResult = await transport().call("pty_start", startArgs);
+        awaitingOwnStart = false;
         if (disposed) {
           const processId = typeof rawResult === "string" ? rawResult : id;
           onNotice?.(
@@ -231,6 +274,12 @@ export function mountTerminalTile({
         console.error("Failed to start pty", e);
         const message = e instanceof Error && e.message ? e.message : String(e ?? "unknown error");
         term.write(`\r\n\x1b[31m[failed to start ${program}: ${message}]\x1b[0m\r\n`);
+        // No claim follows a start that failed, so ask once more: the answer
+        // shows why the tile is read-only, as the claim at mount used to.
+        if (awaitingOwnStart) {
+          awaitingOwnStart = false;
+          if (!disposed) runClaim(false);
+        }
       }
     })();
   };
@@ -241,7 +290,9 @@ export function mountTerminalTile({
       applyLayout(width, height);
     },
     write: (data: string) => {
-      if (!disposed) term.write(data);
+      if (disposed) return;
+      const parsed = new Promise<void>((resolve) => term.write(data, () => resolve()));
+      aheadWrites = aheadWrites.then(() => parsed);
     },
     flushLayout,
   };

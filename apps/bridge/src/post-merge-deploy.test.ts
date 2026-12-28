@@ -180,6 +180,27 @@ describe("PostMergeDeploy", () => {
     expect(deploy.status().lastError).toMatch(/Bridge build failed/);
   });
 
+  it("leaves the running Bridge alone when a Bridge build fails: neither the launcher nor the script is asked to restart it", async () => {
+    let asked = 0;
+    const launched: string[] = [];
+    const failing = gatedRunner({ "@meridian/bridge": 1 });
+    const deploy = new PostMergeDeploy({
+      git: fakeGit({ "a..b": ["apps/bridge/1.ts"] }),
+      run: failing.run,
+      servedRepo: repo,
+      restartBlocking: () => 0,
+      launcherRestart: () => { asked++; return true; },
+      launchDetached: (command) => launched.push(command),
+    });
+    deploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
+    await failing.releaseAll(deploy);
+    deploy.onChatIdle();
+    expect(deploy.status().lastError).toMatch(/Bridge build failed at b/);
+    expect(deploy.status()).toMatchObject({ pending: { bridge: 0 }, bridgeRestartPending: false });
+    expect(asked).toBe(0);
+    expect(launched).toHaveLength(0);
+  });
+
   it("reports a merge it cannot diff", async () => {
     const deploy = new PostMergeDeploy({ git: fakeGit({}), run: gatedRunner().run, servedRepo: repo });
     deploy.onLanded({ folder: repo, beforeSha: "x", afterSha: "y" });
@@ -523,6 +544,144 @@ describe("PostMergeDeploy", () => {
       });
       deploy.restartBridge();
       expect(order).toEqual(["marks", "launch"]);
+    });
+
+    describe("through the launcher that started the Bridge", () => {
+      const scriptArgs = () => [
+        "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File",
+        join(repo, "scripts", "restart-service.ps1"), "bridge",
+      ];
+
+      it("saves the resume marks, then lets the launcher restart it, and never runs the script", () => {
+        const order: string[] = [];
+        const logs: string[] = [];
+        const deploy = new PostMergeDeploy({
+          servedRepo: repo,
+          restartBlocking: () => 0,
+          prepareRestart: () => { order.push("marks"); return true; },
+          launcherRestart: () => { order.push("launcher"); return true; },
+          launchDetached: () => { order.push("script"); },
+          log: (m) => logs.push(m),
+        });
+        deploy.restartBridge();
+        expect(order).toEqual(["marks", "launcher"]);
+        expect(deploy.status().bridgeRestartPending).toBe(true);
+        expect(logs).toContain("deploy: Bridge is closing for its launcher to start the new build");
+      });
+
+      it("treats a second request while the Bridge is closing as the same restart", async () => {
+        let asked = 0;
+        const launched: string[] = [];
+        const runner = gatedRunner();
+        const deploy = new PostMergeDeploy({
+          git: fakeGit({ "a..b": ["apps/bridge/1.ts"] }),
+          run: runner.run,
+          servedRepo: repo,
+          restartBlocking: () => 0,
+          launcherRestart: () => { asked++; return true; },
+          launchDetached: (command) => launched.push(command),
+        });
+        deploy.restartBridge();
+        deploy.restartBridge();
+        deploy.onChatIdle();
+        // Not even a Bridge build that finishes meanwhile asks again.
+        deploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
+        await runner.releaseAll(deploy);
+        deploy.restartBridge();
+        expect(asked).toBe(1);
+        expect(launched).toHaveLength(0);
+        expect(deploy.status().bridgeRestartPending).toBe(true);
+      });
+
+      it("uses the restart script exactly as before when no launcher is running", () => {
+        const launched: Array<{ command: string; args: readonly string[]; cwd: string }> = [];
+        const deploy = new PostMergeDeploy({
+          servedRepo: repo,
+          launcherRestart: () => false,
+          launchDetached: (command, args, cwd) => launched.push({ command, args, cwd }),
+        });
+        deploy.restartBridge();
+        expect(launched).toHaveLength(1);
+        expect(launched[0]!.command).toMatch(/powershell\.exe$/i);
+        expect(launched[0]!.args).toEqual(scriptArgs());
+        expect(launched[0]!.cwd).toBe(repo);
+        // The script path keeps its own behaviour: asked again, it is handed off again.
+        deploy.restartBridge();
+        expect(launched).toHaveLength(2);
+      });
+
+      it("falls back to the restart script when the launcher path fails", () => {
+        const logs: string[] = [];
+        const launched: Array<readonly string[]> = [];
+        const deploy = new PostMergeDeploy({
+          servedRepo: repo,
+          launcherRestart: () => { throw new Error("lock unreadable"); },
+          launchDetached: (_command, args) => launched.push(args),
+          log: (m) => logs.push(m),
+        });
+        deploy.restartBridge();
+        expect(launched).toEqual([scriptArgs()]);
+        expect(logs.some((l) => l.includes("the launcher could not restart the Bridge (lock unreadable); using restart-service.ps1"))).toBe(true);
+        expect(deploy.status().bridgeRestartPending).toBe(true);
+      });
+
+      it("waits for the work a restart waits for before it asks the launcher", () => {
+        let blocking = 2;
+        let asked = 0;
+        const deploy = new PostMergeDeploy({
+          servedRepo: repo,
+          restartBlocking: () => blocking,
+          launcherRestart: () => { asked++; return true; },
+          launchDetached: () => { throw new Error("the script must not run"); },
+        });
+        deploy.restartBridge();
+        expect(asked).toBe(0);
+        expect(deploy.status().bridgeRestartPending).toBe(true);
+        blocking = 1;
+        deploy.onChatIdle();
+        expect(asked).toBe(0);
+        blocking = 0;
+        deploy.onChatIdle();
+        expect(asked).toBe(1);
+      });
+
+      it("does not ask the launcher when the resume marks cannot be saved", () => {
+        let asked = 0;
+        const deploy = new PostMergeDeploy({
+          servedRepo: repo,
+          restartBlocking: () => 0,
+          prepareRestart: () => false,
+          launcherRestart: () => { asked++; return true; },
+          launchDetached: () => { throw new Error("the script must not run"); },
+        });
+        expect(() => deploy.restartBridge()).toThrowError(expect.objectContaining({ code: "resume_marks_unsaved" }));
+        expect(asked).toBe(0);
+        expect(deploy.status().bridgeRestartPending).toBe(false);
+      });
+
+      it("restarts by itself through the launcher when a Bridge build finishes", async () => {
+        let asked = 0;
+        const runner = gatedRunner();
+        const deploy = new PostMergeDeploy({
+          git: fakeGit({ "a..b": ["apps/bridge/1.ts"] }),
+          run: runner.run,
+          servedRepo: repo,
+          restartBlocking: () => 0,
+          launcherRestart: () => { asked++; return true; },
+          launchDetached: () => { throw new Error("the script must not run"); },
+        });
+        deploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
+        await runner.releaseAll(deploy);
+        expect(asked).toBe(1);
+      });
+
+      it("shows a restart that failed before this Bridge started as the deploy error, until the next restart", () => {
+        const deploy = new PostMergeDeploy({ servedRepo: repo, launchDetached: () => {} });
+        deploy.restartFailed("Bridge restart failed once before the new build started.");
+        expect(deploy.status().lastError).toBe("Bridge restart failed once before the new build started.");
+        deploy.restartBridge();
+        expect(deploy.status().lastError).toBeNull();
+      });
     });
 
     it("does not save marks for a restart that is only queued", () => {

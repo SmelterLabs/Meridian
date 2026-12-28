@@ -54,6 +54,7 @@ fn start_cmd(sup: &PtySupervisor, id: &str) {
         fast: false,
         pass_api_keys: false,
         env: std::collections::HashMap::new(),
+        viewer_cursor: None,
     })
     .expect("start cmd");
 }

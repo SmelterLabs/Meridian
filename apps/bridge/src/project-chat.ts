@@ -4,7 +4,7 @@ import {
   type AccountFailure,
 } from "./project-chat/account-failure.js";
 import { carryClaudeSession } from "./project-chat/session-carry.js";
-import type { ProcessRunner } from "./bounded-spawn.js";
+import { killProcessTreeAndWait, type ProcessRunner } from "./bounded-spawn.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEarlierSession, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
@@ -199,10 +200,14 @@ type Conversation = {
 };
 type ProjectState = {
   conversation: Conversation | undefined;
-  opening: { folder: string; result: Promise<Conversation> } | undefined;
+  opening: { folder: string; result: Promise<Conversation>; reportsFailure?: boolean } | undefined;
   editing: boolean;
   turn: Turn | null;
   streams: Set<ServerResponse>;
+  /** While the CLI of a chat starts behind its saved conversation: what that conversation was sent as, and
+   *  the streams that hold exactly it. When the CLI is up they are sent what the live conversation adds
+   *  instead of the transcript a second time. Any event that changes what they show ends this. */
+  behind?: { shown: Snapshot; streams: Set<ServerResponse> } | undefined;
   /** Set while this chat's start waits for its CLI to be updated: what the chat shows meanwhile, and the
    *  way to end the wait (Stop, or the Bridge closing). */
   held?: { messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; effort: string | undefined; abort: AbortController } | undefined;
@@ -942,30 +947,66 @@ function snapshot(state: ProjectState): Snapshot {
 
 /** `only` narrows the event to the streams that asked for its kind (plan step events are opt-in). */
 function publish(state: ProjectState, event: ProjectChatStreamEvent, only?: WeakSet<ServerResponse>): void {
-  if (!state.streams.size) return;
-  // Written once per form, and only for a form some stream takes. Every stream of one state is on the same
-  // conversation, so they share one image address.
-  let whole: string | undefined;
-  let byReference: string | undefined;
-  for (const stream of state.streams) {
-    if (only && !only.has(stream)) continue;
-    const address = referenceStreams.get(stream);
-    let line: string;
-    if (address === undefined) {
-      line = (whole ??= JSON.stringify(event) + "\n");
-    } else if (byReference !== undefined) {
-      line = byReference;
+  // A stream shown the saved conversation holds exactly that until the CLI is up. A turn starting is
+  // followed on it; after any other event to every stream, the whole live conversation is what is sent.
+  if (state.behind && !only) {
+    if (event.type === "turn" && event.state === "running") {
+      state.behind.shown.turnId = event.turnId;
+      state.behind.shown.interrupting = false;
     } else {
-      const referenced = eventByReference(event, address);
-      line = byReference = referenced === event ? (whole ??= JSON.stringify(event) + "\n") : JSON.stringify(referenced) + "\n";
-    }
-    if (stream.destroyed || stream.writableLength + Buffer.byteLength(line) > MAX_HISTORY * 8) {
-      state.streams.delete(stream);
-      stream.destroy();
-    } else {
-      stream.write(line);
+      state.behind = undefined;
     }
   }
+  if (!state.streams.size) return;
+  const line = streamLines([event]);
+  for (const stream of state.streams) {
+    if (!only || only.has(stream)) writeLine(state, stream, line(stream));
+  }
+}
+
+/** Serialize only the forms actually needed. Streams on one conversation share an image address.
+ *  Keep the saved and live snapshots whole for comparison, even when every reader wants references. */
+function streamLines(events: ProjectChatStreamEvent[]): (stream: ServerResponse) => string {
+  let whole: string | undefined;
+  let byReference: string | undefined;
+  const encode = (items: ProjectChatStreamEvent[]) => items.map((item) => JSON.stringify(item) + "\n").join("");
+  return (stream) => {
+    const address = referenceStreams.get(stream);
+    if (address === undefined) return whole ??= encode(events);
+    if (byReference !== undefined) return byReference;
+    const refs = events.map((event) => eventByReference(event, address));
+    return byReference = refs.every((event, i) => event === events[i]) ? (whole ??= encode(events)) : encode(refs);
+  };
+}
+
+/** A stream that is gone, or that reads too slowly to hold what is waiting for it, is cut off. */
+function writeLine(state: ProjectState, stream: ServerResponse, line: string): void {
+  if (stream.destroyed || stream.writableLength + Buffer.byteLength(line) > MAX_HISTORY * 8) {
+    state.streams.delete(stream);
+    stream.destroy();
+  } else {
+    stream.write(line);
+  }
+}
+
+/** What the live conversation adds to the saved one a stream was shown: the lines the start wrote after it,
+ *  and a model, effort or context reading that changed. Null when the two differ in any other way (a
+ *  message that is not the same, another model list, a turn, an approval), so nothing is assumed. */
+function addedByStart(shown: Snapshot, live: Snapshot): { messages: ProjectChatMessage[]; model: boolean; context: boolean } | null {
+  if (shown.turnId !== live.turnId || shown.interrupting !== live.interrupting || shown.permission || live.permission) return null;
+  if (live.messages.length < shown.messages.length) return null;
+  if (!isDeepStrictEqual(shown.models, live.models) || !isDeepStrictEqual(shown.earlier ?? [], live.earlier ?? [])) return null;
+  for (let i = 0; i < shown.messages.length; i++) {
+    if (shown.messages[i] !== live.messages[i] && !isDeepStrictEqual(shown.messages[i], live.messages[i])) return null;
+  }
+  const messages = live.messages.slice(shown.messages.length);
+  const ids = new Set(shown.messages.map(({ id }) => id));
+  if (messages.some(({ id }) => ids.has(id))) return null;
+  return {
+    messages,
+    model: shown.model !== live.model || shown.effort !== live.effort,
+    context: !isDeepStrictEqual(shown.context ?? null, live.context ?? null),
+  };
 }
 
 /** The index of the oldest message that fits when the newest `maxMessages` messages and `maxChars`
@@ -1217,6 +1258,7 @@ export class ProjectChat {
   private readonly counted = new Set<string>();
   /** Every CLI child still alive per chat, including ones already replaced or evicted: a close waits for
    *  all of them, so none can write into the folder after it is checked. */
+  private readonly liveClis = new Set<ChildProcessWithoutNullStreams>();
   private readonly exits = new Map<string, Set<Promise<void>>>();
   /** Per-project promise chain serializing plan worktree changes, PR merges and post-merge cleanup so concurrent Ship & Merge
    *  calls on the same project cannot collide on its shared `.git` directory. */
@@ -2187,7 +2229,11 @@ export class ProjectChat {
     private readonly dataDir: string,
     private readonly deps: ProjectChatDeps = {},
   ) {
-    this.spawnCli = deps.spawnCli ?? defaultSpawnCli;
+    const spawnCli = deps.spawnCli ?? defaultSpawnCli;
+    this.spawnCli = (req) => {
+      if (this.disposed) throw new ProjectChatError(503, "The Bridge is closing.");
+      return spawnCli(req);
+    };
     this.taskHome = deps.taskHome ?? join(dataDir, "tasks");
     this.chatStore = new ProjectChatStore(dataDir, { log: deps.log });
     this.cliUse = deps.cliUse ?? new CliUseRegistry();
@@ -2239,17 +2285,27 @@ export class ProjectChat {
   private async restingSnapshot(
     project: Project, key: string, state: ProjectState, resting: { provider: ChatProvider; reason: CliHoldReason },
   ): Promise<Snapshot> {
+    const shown = this.savedSnapshot(key, state, state.held?.models ?? await this.buildModels());
+    this.rested.set(key, { project, provider: resting.provider });
+    return {
+      ...shown,
+      messages: [...shown.messages.filter(({ id }) => id !== CLI_HOLD_NOTICE_ID), cliHoldNotice(resting.provider, resting.reason)],
+    };
+  }
+
+  /** A chat with no live CLI, as it was saved: its transcript, the model and effort its next start would
+   *  use, and the turn that is waiting, if one is. `resuming`: its CLI is being started, so the context
+   *  reading saved with the session it will resume is shown, as the live conversation will show it. */
+  private savedSnapshot(key: string, state: ProjectState, models: ProjectChatModel[], resuming = false): Snapshot {
     const held = state.held;
     const row = this.loadStore().get(key);
-    const models = held?.models ?? await this.buildModels();
     const model = held?.model ?? offeredModel(models, row?.model) ?? models[0]?.id ?? "";
     const messages: ProjectChatMessage[] = held?.messages
       ?? this.evictedTranscripts.get(key)?.messages
       ?? this.chatStore.getMessages(key).map(({ imageOrder: _order, ...message }) => message);
-    this.rested.set(key, { project, provider: resting.provider });
     return {
       type: "snapshot",
-      messages: [...messages.filter(({ id }) => id !== CLI_HOLD_NOTICE_ID), cliHoldNotice(resting.provider, resting.reason)],
+      messages,
       models,
       model,
       effort: held ? held.effort : resolveEffort(models, model, undefined, row?.effort),
@@ -2257,8 +2313,66 @@ export class ProjectChat {
       interrupting: state.turn?.interrupting ?? false,
       permission: null,
       ...(row?.earlier?.length ? { earlier: [...row.earlier] } : {}),
-      context: null,
+      context: (resuming && row?.sessionId ? row.context : undefined) ?? null,
     };
+  }
+
+  /** The models to show a saved chat with while its CLI starts behind it, or undefined when the chat must
+   *  wait for its CLI as before. Only a chat that is doing nothing, that has been saved, and whose CLI has
+   *  to be started and has to resume its session before `open()` returns: Claude Code's process starts
+   *  with the first message, so opening a Claude chat never waited. A saved model that is no longer
+   *  offered is left to `open()`, which picks its successor. */
+  private async startsBehind(key: string, state: ProjectState): Promise<ProjectChatModel[] | undefined> {
+    const idle = () => !state.conversation && !state.turn && !state.editing && !state.held && !this.closing.has(key);
+    const row = this.loadStore().get(key);
+    // Decided from the saved row before anything is awaited, so a Claude chat's open does no more than it did.
+    const savedProvider = row && (parseProviderModel(row.model ?? "")?.provider ?? row.provider);
+    if (!savedProvider || savedProvider === "claude" || !idle()) return undefined;
+    const models = await this.buildModels();
+    const model = offeredModel(models, this.loadStore().get(key)?.model);
+    const provider = model ? parseProviderModel(model)?.provider : undefined;
+    return provider && provider !== "claude" && idle() && !this.disposed ? models : undefined;
+  }
+
+  /** Starts the CLI of a chat that is already on screen as it was saved. `open()` publishes the live
+   *  conversation when the CLI is up. One that cannot start is said in the conversation, with what the CLI
+   *  said: the chat stays as shown, and its next message, or Reconnect, starts the CLI again. */
+  private openBehind(project: Project, state: ProjectState): void {
+    // One handler broadcasts to every tab. A start initiated by another path may still need one.
+    if (state.opening?.reportsFailure && state.opening.folder === project.folder) return;
+    const start = this.open(project, state);
+    if (state.opening?.folder === project.folder) state.opening.reportsFailure = true;
+    void start.catch((error: unknown) => {
+      state.behind = undefined;
+      // A turn that was waiting for this start reports the failure itself; a wait for a CLI update that
+      // was stopped, or a Bridge that is stopping, is not a CLI that failed to start.
+      if (this.disposed || state.turn || error instanceof CliHoldAbortedError) return;
+      publish(state, { type: "error", message: error instanceof ProjectChatError ? error.message : UNAVAILABLE });
+    });
+  }
+
+  /** Tells the open streams that the chat is live. A stream that was sent the chat as it was saved is sent
+   *  only what the live conversation adds to that (`addedByStart`), as the events the page already takes
+   *  for a new line, a model change and a context reading: its transcript is not sent a second time. Every
+   *  other stream, and every stream when the two differ in any other way, is sent the whole conversation. */
+  private publishLive(state: ProjectState): void {
+    const live = snapshot(state);
+    const behind = state.behind;
+    state.behind = undefined;
+    const added = behind && addedByStart(behind.shown, live);
+    if (!behind || !added) return publish(state, live);
+    const whole = streamLines([live]);
+    const rest = streamLines([
+      ...added.messages.map((message): ProjectChatStreamEvent => ({ type: "message", message, mode: "replace" })),
+      ...(added.model ? [{ type: "model", model: live.model, effort: live.effort } satisfies ProjectChatStreamEvent] : []),
+      ...(added.context ? [{ type: "context", context: live.context ?? null } satisfies ProjectChatStreamEvent] : []),
+    ]);
+    for (const stream of [...state.streams]) {
+      // A stream that did not ask for context readings learns of a changed one from a snapshot only.
+      const caughtUp = behind.streams.has(stream) && (!added.context || this.contextStreams.has(stream));
+      const line = caughtUp ? rest(stream) : whole(stream);
+      if (line) writeLine(state, stream, line);
+    }
   }
 
   /** Closes the CLI of a chat whose turn is about to start while that CLI is held for an update, the way an
@@ -3054,7 +3168,7 @@ export class ProjectChat {
       state.conversation = conversation;
       this.evictedTranscripts.delete(exitKey);
       oldDriver?.close();
-      publish(state, snapshot(state));
+      this.publishLive(state);
       if (!state.turn && !state.editing) {
         this.scheduleIdleDriverEviction(exitKey);
         this.enforceIdleDriverLimit(exitKey);
@@ -3091,7 +3205,11 @@ export class ProjectChat {
     // line saying so: opening it must not wait for the update, and must not start the CLI under it.
     const streamKey = storeKey(project.key, project.session);
     const resting = !merged && !draft && !state.conversation ? this.heldProvider(streamKey) : undefined;
-    if (!merged && !draft && !resting) await this.open(project, state);
+    // A saved chat whose CLI must be started and resume its session is shown as it was saved, and its CLI
+    // starts behind it: reading a task does not wait for a process. Reconnect waits for the CLI, as does
+    // every chat this does not cover, so a start that fails there is still the answer to the request.
+    const behind = !merged && !draft && !resting && !opts.recover ? await this.startsBehind(streamKey, state) : undefined;
+    if (!merged && !draft && !resting && !behind) await this.open(project, state);
     if (res.destroyed || this.disposed) return;
     if (state.streams.size >= MAX_STREAMS) throw new ProjectChatError(429, "Too many project chat streams.");
     res.writeHead(200, {
@@ -3103,6 +3221,7 @@ export class ProjectChat {
     res.flushHeaders?.();
     res.once("close", () => {
       state.streams.delete(res);
+      state.behind?.streams.delete(res);
       if (state.streams.size === 0 && state.conversation && !state.turn && !state.editing && !state.opening) {
         this.scheduleIdleDriverEviction(streamKey);
         this.enforceIdleDriverLimit();
@@ -3115,7 +3234,7 @@ export class ProjectChat {
     const rested = resting ? await this.restingSnapshot(project, streamKey, state, resting) : undefined;
     const models = passive ? await this.buildModels() : [];
     const passiveModel = offeredModel(models, passive?.model) ?? models[0]?.id ?? "";
-    const shown: Snapshot = rested ?? (passive ? {
+    const shown: Snapshot = rested ?? (behind && !state.conversation ? this.savedSnapshot(streamKey, state, behind, true) : undefined) ?? (passive ? {
       type: "snapshot",
       messages: merged
         ? this.chatStore.getMessages(storeKey(project.key, project.session)).map(({ imageOrder: _order, ...message }) => message)
@@ -3129,7 +3248,13 @@ export class ProjectChat {
       // No CLI session is open for a draft or a merged task, so there is nothing to read.
       context: null,
     } : snapshot(state));
-    res.write(JSON.stringify(imagesAt === undefined ? shown : eventByReference(shown, imagesAt)) + "\n");
+    res.write(streamLines([shown])(res));
+    // After the saved conversation is written, so nothing the start publishes can come before it.
+    if (behind && !state.conversation) {
+      if (state.behind && isDeepStrictEqual(state.behind.shown, shown)) state.behind.streams.add(res);
+      else state.behind = { shown, streams: new Set([res]) };
+      this.openBehind(project, state);
+    }
     // The hold may have ended while the resting view was being put together.
     if (resting && !this.cliUse.held(resting.provider)) this.reopenRested(resting.provider);
     if (opts.localModels) this.localModelStreams.add(res);
@@ -4825,6 +4950,8 @@ export class ProjectChat {
       // An error is the end only for a child that never started; a started one still closes.
       child.once("error", () => { if (child.pid === undefined) resolve(); });
     });
+    this.liveClis.add(child);
+    void gone.then(() => this.liveClis.delete(child));
     this.trackExit(key, gone);
   }
 
@@ -8243,6 +8370,25 @@ export class ProjectChat {
         await removePlanStepWorktree(row.root, stepFolder, branch, git);
       }
     });
+  }
+
+  /** A slow or failed close must not let the next Bridge resume beside a still-running CLI.
+   *  Only target children we spawned, and never a PID whose child has already exited. */
+  async stopRemainingClis(): Promise<void> {
+    this.disposed = true;
+    await Promise.all([...this.liveClis].map(async (child) => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      await killProcessTreeAndWait(child.pid);
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      // Tree termination can time out. Wait for the actual process exit before handing off.
+      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        this.deps.log?.(`[project-chat] could not stop CLI ${child.pid}, waiting for exit before restart`);
+      }
+      await exited;
+    }));
   }
 
   async dispose(): Promise<void> {
