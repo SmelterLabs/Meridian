@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ProjectChat, RESTART_RESUME_PLAN_NOTICE, RESTART_RESUME_PROMPT, RESTART_RESUME_TASK_NOTICE,
 } from "./project-chat.js";
+import { createLauncherRestart, RESTART_EXIT_CODE } from "./launcher-restart.js";
 import { PostMergeDeploy, restartBlockerTotal } from "./post-merge-deploy.js";
 import { parsePersistedMessages, transcriptFileName, TRANSCRIPTS_DIR_NAME } from "./project-chat/store.js";
 import { runGit } from "./sessions/worktree.js";
@@ -38,7 +39,7 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
 
   /** A Bridge's chat. With `hang`, every turn its CLIs are given runs until the Bridge stops. `asked` collects
    *  what each CLI was sent, and `onSpawn` runs as each CLI starts. */
-  function newChat(opts: { hang?: boolean; asked?: string[]; onSpawn?: () => void; delayMs?: number; onChatIdle?: () => void } = {}): ProjectChat {
+  function newChat(opts: { hang?: boolean; asked?: string[]; onSpawn?: () => void; onChild?: (child: ChildProcess) => void; delayMs?: number; onChatIdle?: () => void } = {}): ProjectChat {
     const chat = new ProjectChat(root, {
       ...(opts.onChatIdle ? { onChatIdle: opts.onChatIdle } : {}),
       taskHome: join(root, "tasks"),
@@ -51,6 +52,7 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
           cwd, stdio: ["pipe", "pipe", "pipe"],
           env: { ...process.env, ...env, MERIDIAN_FAKE_CLI_HANG: opts.hang ? "1" : "" },
         });
+        opts.onChild?.(child);
         const write = child.stdin.write.bind(child.stdin) as (...args: unknown[]) => boolean;
         child.stdin.write = ((...args: unknown[]) => {
           opts.asked?.push(String(args[0]));
@@ -62,6 +64,27 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
     chats.push(chat);
     return chat;
   }
+
+  it("stops a hung task CLI before a timed-out close hands off to the launcher", async () => {
+    const children: ChildProcess[] = [];
+    const chat = newChat({ hang: true, onChild: (child) => children.push(child) });
+    const task = await chat.createSession(project(), { title: "Hung task" });
+    chat.send({ ...project(), folder: task.folder!, session: task.id }, "Wait", []);
+    await until("CLI running", () => children.length > 0 && chat.activeTurns === 1);
+    const child = children[0]!;
+    const alive = () => child.exitCode === null && child.signalCode === null;
+    expect(alive()).toBe(true);
+    const exits: boolean[] = [];
+    createLauncherRestart({
+      close: () => new Promise<void>(() => {}),
+      closeLimitMs: 40,
+      stopRemainingClis: () => chat.stopRemainingClis(),
+      exit: () => exits.push(alive()),
+      appendLog: () => {},
+    })();
+    await until("launcher handoff", () => exits.length > 0);
+    expect(exits).toEqual([false]);
+  });
 
   async function until(what: string, check: () => boolean | Promise<boolean>, timeoutMs = 15_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
@@ -200,6 +223,77 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
     expect(marksAtLaunch).toEqual(["task", "plan"]);
     expect(saved(tab.id).resumeOnRestart).toBeUndefined();
   }, 60_000);
+
+  it("restarts through the launcher as it does through the script: waits for Project Chat and pull request turns, cuts a task and a plan off with their marks saved before the exit, and the next Bridge resumes them", async () => {
+    const served = join(root, "served");
+    mkdirSync(join(served, "scripts"), { recursive: true });
+    writeFileSync(join(served, "scripts", "restart-service.ps1"), "");
+    const deployRef: { current?: PostMergeDeploy } = {};
+    const chat = newChat({ hang: true, onChatIdle: () => deployRef.current?.onChatIdle() });
+    const task = await chat.createSession(project(), { title: "Normal task" });
+    const plan = await chat.createSession(project(), {
+      title: "Grouped plan",
+      planSteps: [{ title: "One", prompt: "Do one" }, { title: "Two", prompt: "Do two" }],
+    });
+    const tab = await chat.createSession(project(), { title: "Planning tab", projectChat: true });
+    const shipping = await chat.createSession(project(), { title: "Shipping task" });
+
+    const steps: string[] = [];
+    let marksWhenAsked: (string | undefined)[] = [];
+    let marksAtExit: (string | undefined)[] = [];
+    const exits: number[] = [];
+    const marks = () => [task, plan, tab, shipping].map((row) => saved(row.id).resumeOnRestart);
+    // The launcher path as the server wires it: the Bridge's own close, then the exit code.
+    const throughLauncher = createLauncherRestart({
+      stopRemainingClis: () => chat.stopRemainingClis(),
+      close: () => { steps.push("close"); return chat.dispose(); },
+      exit: (code) => { steps.push("exit"); marksAtExit = marks(); exits.push(code); },
+      appendLog: () => {},
+    });
+    const deploy = new PostMergeDeploy({
+      servedRepo: served,
+      restartBlocking: () => restartBlockerTotal({ ...chat.restartBlockers, reviews: 0 }),
+      prepareRestart: () => { steps.push("marks"); return chat.markWorkForRestart(); },
+      launcherRestart: () => { steps.push("launcher"); marksWhenAsked = marks(); throughLauncher(); return true; },
+      launchDetached: () => { steps.push("script"); },
+    });
+    deployRef.current = deploy;
+
+    chat.send({ key: "alpha", folder: task.folder!, session: task.id }, "Build the thing", []);
+    chat.startPlan(project(), plan.id);
+    chat.send({ key: "alpha", folder: repo, session: tab.id }, "Think about it", []);
+    chat.send({ key: "alpha", folder: shipping.folder!, session: shipping.id }, "Open the pull request", [], { pr: true });
+    await until("four turns in flight", () => chat.activeTurns === 4);
+
+    // A Project Chat turn and a pull request turn are running: the restart is queued, nothing closes.
+    deploy.restartBridge();
+    expect(steps).toEqual([]);
+    const turnId = (id: string) =>
+      (chat as unknown as { projects: Map<string, { turn: { id: string } | null }> }).projects.get(`alpha\u0000${id}`)!.turn!.id;
+    chat.cancel({ key: "alpha", folder: repo, session: tab.id }, turnId(tab.id));
+    await until("the Project Chat turn to end", () => chat.restartBlockers.projectChats === 0);
+    expect(steps).toEqual([]);
+    chat.cancel({ key: "alpha", folder: shipping.folder!, session: shipping.id }, turnId(shipping.id));
+
+    // Both ended: the restart runs while the task's turn and the plan's step are still in flight.
+    await until("the Bridge to exit for its launcher", () => exits.length === 1);
+    expect(exits).toEqual([RESTART_EXIT_CODE]);
+    expect(steps).toEqual(["marks", "launcher", "close", "exit"]);
+    expect(marksWhenAsked).toEqual(["task", "plan", undefined, undefined]);
+    expect(marksAtExit).toEqual(["task", "plan", undefined, undefined]);
+
+    // The next Bridge picks both up, as it does after the script's kill.
+    const next = newChat({ delayMs: 20 });
+    expect(await next.resumeInterruptedTasks()).toBe(2);
+    await until("the plan to complete", async () => {
+      const row = await session(next, plan.id);
+      return row.plan?.state === "completed" && !row.running;
+    });
+    await until("the task's turn to end", async () => !(await session(next, task.id)).running);
+    expect(saved(task.id).resumeOnRestart).toBeUndefined();
+    expect(saved(tab.id).resumeOnRestart).toBeUndefined();
+    expect(saved(shipping.id).resumeOnRestart).toBeUndefined();
+  }, 90_000);
 
   it("holds a restart for the last wave of a plan the person paused, which would not resume", async () => {
     const chat = newChat({ hang: true });

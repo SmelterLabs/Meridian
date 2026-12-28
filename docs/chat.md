@@ -1166,7 +1166,7 @@ empty and nothing holds the restart; a manual restart while something does is qu
 answers 409 while any build runs. What holds it is `restartBlocking`, the total of `restartBlockers`
 (§5.3): Project Chat turns, reviews, pull request turns and task work with no resume mark. Task turns
 and plan steps that are marked do not; `prepareRestart` (`markWorkForRestart`) saves their marks just
-before the hand-off to `restart-service.ps1`, and a failed save holds the restart
+before the hand-off (to the launcher that started the Bridge, otherwise to `restart-service.ps1`), and a failed save holds the restart
 (`resume_marks_unsaved`, retried at the next `onChatIdle`). The script's own wait reads
 `/health.restartBlocking`. `restart-runtime` is explicit (stamped `cargo build --release --target-dir
 target-staging --locked`, then the swap script) because it closes every tile. `bridgeStale` compares
