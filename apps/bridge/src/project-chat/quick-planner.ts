@@ -412,6 +412,7 @@ export async function planQuickTask(input: {
           "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "hooks", "--disable", "apps",
           "--disable", "plugins", "--disable", "multi_agent", "--disable", "multi_agent_v2");
         if (resolved.extended) args.push("-c", "model_context_window=872000");
+        if (resolved.fast) args.push("-c", 'service_tier="fast"', "--enable", "fast_mode");
         if (effort) args.push("-c", "model_reasoning_effort=" + JSON.stringify(effort));
         for (const [index, image] of images.entries()) {
           const path = join(cwd, "image-" + index + "." + image.mediaType.slice(6));

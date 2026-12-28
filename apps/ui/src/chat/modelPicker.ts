@@ -24,6 +24,7 @@ export function levelName(level?: string) {
 export function modelRows(models: readonly ProjectChatModel[]): ModelRow[] {
   const rows = new Map<string, ModelRow>();
   for (const model of models) {
+    if (model.fastOf) continue;
     const provider = model.id.split(":")[0]!;
     const key = model.variantEffort ? model.id.slice(0, -model.variantEffort.length - 1) : model.id;
     let row = rows.get(key);

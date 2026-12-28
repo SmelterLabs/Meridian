@@ -181,9 +181,10 @@ function codexFileList(item: Fields | undefined): string {
 const CODEX_900K_WINDOW = 872_000;
 
 /** Meridian's `-900k` Codex suffix is a launch config flag, never a provider model id (see runtime/src/harness/codex.rs). */
-export function resolveCodexModel(modelId: string): { model: string; extended: boolean } {
-  const extended = /-900k$/i.test(modelId);
-  return { model: extended ? modelId.replace(/-900k$/i, "") : modelId, extended };
+export function resolveCodexModel(modelId: string): { model: string; extended: boolean; fast?: boolean } {
+  const base = modelId.replace(/@fast$/, "");
+  const extended = /-900k$/i.test(base);
+  return { model: base.replace(/-900k$/i, ""), extended, ...(base !== modelId ? { fast: true } : {}) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -874,6 +875,8 @@ export class CodexDriver implements ChatDriver {
     void done.catch(() => {});
     const res = fields(await this.rpc.request("turn/start", {
       threadId: this.threadId, input, model: resolved.model, effort: this.effort,
+      // Never persist a billed tier on the thread. Ordinary turns keep their previous behavior.
+      ...(resolved.fast ? { serviceTierForTurn: "priority" } : {}),
       // No environment is no shell, whatever the thread was opened with.
       ...(this.access === "look" ? { environments: [] } : {}),
     }).catch((error: unknown) => {

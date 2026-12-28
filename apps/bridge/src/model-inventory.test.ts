@@ -59,6 +59,7 @@ function makeCodexResult(
     label?: string;
     efforts?: string[];
     visible?: boolean;
+    fast?: boolean;
   }>,
 ): CodexModelsLoadResult {
   return {
@@ -71,6 +72,7 @@ function makeCodexResult(
         efforts: m.efforts ?? ["low", "medium", "high"],
         defaultEffort: "medium",
         visible: m.visible ?? true,
+        ...(m.fast !== undefined ? { fast: m.fast } : {}),
         accounts: ["codex_personal"],
       })),
     },
@@ -280,7 +282,7 @@ describe("createModelInventoryService", () => {
         codexModels: {
           load: async () =>
             makeCodexResult([
-              { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", efforts },
+              { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", efforts, fast: true },
               { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", efforts },
             ]),
         },
@@ -291,8 +293,8 @@ describe("createModelInventoryService", () => {
     expect(refreshed.harnesses.codex).toEqual({
       source: "live",
       models: [
-        { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", efforts },
-        { id: "gpt-6.3-astra-900k", label: "GPT-6.3-Astra 900K", efforts },
+        { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", efforts, fast: true },
+        { id: "gpt-6.3-astra-900k", label: "GPT-6.3-Astra 900K", efforts, fast: true },
         { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", efforts },
         { id: "gpt-6.2-astra-900k", label: "GPT-6.2-Astra 900K", efforts },
       ],

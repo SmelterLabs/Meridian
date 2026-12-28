@@ -867,14 +867,15 @@ describe("quick task create", () => {
 
   it("uses isolated Codex input, the selected effort and image bytes, and cleans up", async () => {
     let folder = "";
-    await planQuickTask({ provider: "codex", modelId: "gpt-6.2-sol", effort: "high",
+    await planQuickTask({ provider: "codex", modelId: "gpt-6.2-sol-900k@fast", effort: "high",
       env: { CODEX_HOME: "bound-home", MERIDIAN_TOKEN: "unused" }, attachments: [image, file],
       prompt: "Review the screenshot", evidence: "", signal: new AbortController().signal }, async (_, args, options) => {
       folder = options!.cwd!;
       expect(options!.env!.CODEX_HOME).toBe("bound-home");
       expect(options!.env!.MERIDIAN_TOKEN).toBeUndefined();
       expect(args).toEqual(expect.arrayContaining(["--ignore-user-config", "read-only", "shell_tool", "apps", "hooks", "plugins",
-        "multi_agent", "unified_exec", "gpt-6.2-sol", 'model_reasoning_effort="high"']));
+        "multi_agent", "unified_exec", "gpt-6.2-sol", 'model_reasoning_effort="high"',
+        'service_tier="fast"', "fast_mode", "model_context_window=872000"]));
       expect(readFileSync(args[args.indexOf("--image") + 1]!).toString("base64")).toBe(image.base64);
       expect(options!.stdin).toContain("notes");
       return named;
