@@ -1084,7 +1084,7 @@ When a project's settings cannot be read, a task resolves against the defaults, 
 
 `POST /project-chat/automation/pause {project, session, paused, reason?}` sets or clears
 `automationPaused: { reason, at, by? }` on the row (`setTaskAutomationPaused`). `by: "automation"` marks a
-pause automation made itself when it could not go on; a pause from the route, a message or Stop has none. Pausing a paused task keeps
+pause automation made itself when it could not go on; a pause from the route or Stop has none. Pausing a paused task keeps
 the first reason and time. A pause that cannot be read on load is kept as a pause. A stop for failed
 checks or for a pull request that still conflicted also carries
 `cause: { kind: "checks_failed", pr, head, failed[] } | { kind: "conflict", pr, head }`
@@ -1167,7 +1167,7 @@ an approved task whose merge is left to a person (`ready`, or `approved` when `a
 the once-per-commit guard. Before the call it stops, with the reason, when `pr.checksSent` already has
 this head (the task answered without a commit or ended waiting) or has `MAX_AUTOMATIC_CHECK_SENDS`
 consecutive commits; a last turn that failed, was stopped or ended waiting is left to the person, with
-the ordinary stop for failed checks. A refusal `not_fixable` stops with the service's
+the ordinary stop for failed checks. When a person owns the merge, checks with no code failure leave the ready notice, hold or quiet approval intact, including a second read that returns `not_fixable`. At the automatic merge gate that refusal stops with the service's
 sentence; `head_mismatch`, `not_failed`, `busy` and `changed` mean the world moved and the task is read
 again; any other fault pauses with "Could not send the failed checks…". The turn's end brings the task
 back as a new commit, which is reviewed like any other.
@@ -1188,8 +1188,15 @@ and the next turn's outcome replaces it. The task briefing carries
 the instruction for the line (`TASK_WAITING_INSTRUCTION`), and its wording version was raised so
 sessions already at work are told once.
 
-**Pause and resume.** `POST /project-chat/send` without a `reviewId` and `POST /project-chat/cancel`, for
-a task with any setting on, call `pauseAutomationForPerson`. `POST /project-chat/review/start`,
+**Pause and resume.** `POST /project-chat/cancel`, for a task with any setting on, calls
+`pauseAutomationForPerson`. `POST /project-chat/send` without a `reviewId` records nothing: a working
+task is skipped by the executor, and the end of the reply is a settle event that reads it again. A call
+the executor had chosen and that the service refuses with `detail.busy` (`TASK_BUSY`: the task started
+working on a message first) has its once-per-state record released and is not a pause (`stepAside`). `openPr` makes that refusal
+again inside the project's merge lock, before the push and the sync and once more before the merge, so
+a turn that began during the wait for the lock is never pushed, synced or merged under. At
+start, `releaseMessagePauses` clears each `automationPaused` whose reason is "You sent the task a
+message." and that has no `by: "automation"`, before the startup pass reads every task. `POST /project-chat/review/start`,
 `POST /project-chat/send` with a `reviewId`, `POST /project-chat/pr` and
 `POST /project-chat/pr/checks/send` call
 `resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`. Each
@@ -1263,7 +1270,9 @@ before the hand-off (to the launcher that started the Bridge, otherwise to `rest
 (`resume_marks_unsaved`, retried at the next `onChatIdle`). The script's own wait reads
 `/health.restartBlocking`. `restart-runtime` is explicit (stamped `cargo build --release --target-dir
 target-staging --locked`, then the swap script) because it closes every tile. `bridgeStale` compares
-the running build stamp with `apps/bridge/dist/build-info.json`.
+the running build stamp with `apps/bridge/dist/build-info.json`. A build
+that fails leaves `dist` and that stamp as they were (`scripts/staged-build.mjs`), and `lastError` carries
+the compiler's first error line with machine paths removed (`buildFailureLine`).
 
 ## 12. Invariants (check these when changing the code)
 

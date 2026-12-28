@@ -1,5 +1,5 @@
 import type { AutomationPatch, TaskAutomationResponse } from "../../../../shared/contracts/automation";
-import { automationRecoveryText, automationStopReason } from "../automation/automationText";
+import { automationPauseWords, automationRecoveryText, automationStopReason } from "../automation/automationText";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatEarlierSession, ProjectChatFileRef,
   ProjectChatInterrupt,
@@ -871,6 +871,8 @@ export type TaskStatus = {
   severity?: ReviewSeverity;
   /** The label with its reason, for the row's tooltip, where the row itself has no room for it. */
   detail?: string;
+  /** The label says automation is not going on for the task: it stopped itself, or a person paused it. */
+  automation?: "stopped" | "paused";
 };
 
 export function taskReviewState(
@@ -928,6 +930,17 @@ export function taskStatusTone({ kind, review, cleanupFailed, severity }: TaskSt
   return "attention";
 }
 
+/** "3 of 3 in use": how full the shared test slots are, so a waiting task is seen to wait on other runs. */
+function testSlotUsage(slots: ChatSessionSummary["testSlots"]): string {
+  return slots && slots.limit > 0 ? `${slots.inUse} of ${slots.limit} in use` : "";
+}
+
+/** The waiting row's tooltip and the line above the task's message box. */
+export function waitingForTestsText(slots: ChatSessionSummary["testSlots"]): string {
+  const usage = testSlotUsage(slots);
+  return `Waiting for a test slot${usage ? `: ${usage} by other test runs` : ""}. Tests start automatically when one opens.`;
+}
+
 type StatusRow = Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> & Partial<ChatSessionSummary>;
 
 export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskStatus {
@@ -936,7 +949,12 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   const open = pr?.state === "open" ? pr : null;
   if (merging) return { kind: "merging", label: pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…" };
   if (needsAttention) return { kind: "waiting", label: "Needs approval" };
-  if (row.waitingForTests) return { kind: "working", label: "Waiting for a test slot" };
+  // A copy that holds a test slot is testing, even while a second command of its own is in line.
+  if (row.runningTests) return { kind: "working", label: "Running tests" };
+  if (row.waitingForTests) {
+    const usage = testSlotUsage(row.testSlots);
+    return { kind: "working", label: `Waiting for a test slot${usage ? ` (${usage})` : ""}`, detail: waitingForTestsText(row.testSlots) };
+  }
   if (running || (!draft && plan?.state === "running")) return { kind: "working", label: plan?.state === "running" ? "Running plan" : "Working" };
   if (isTaskReviewing(row)) return { kind: "reviewing", label: "Reviewing…" };
   if (draft) return { kind: "draft", label: "Draft" };
@@ -977,7 +995,16 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   const stopped = automationStopReason(row);
   if (stopped) {
     const reason = stopped.replace(/\.$/, "");
-    return { kind: "waiting", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
+    return { kind: "waiting", automation: "stopped", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
+  }
+  // A person paused automation for this task (Stop, or Pause in Details): the row says so, with the reason,
+  // because nothing else on it explains why a task automation was carrying is at rest. The task's own state
+  // keeps its group and colour, and its words move to the tooltip.
+  const paused = automationPauseWords(row);
+  if (paused) {
+    const { automationPaused: _pause, ...unpaused } = row;
+    const under = taskStatus(unpaused, opts);
+    return { ...under, automation: "paused", label: paused.label, detail: `${paused.detail} The task: ${taskStatusText(under, commits)}.` };
   }
   if (open || commits > 0) {
     const lane = row.reviewLaneOverride ?? row.suggestedLane;
@@ -1021,7 +1048,7 @@ function commitLabel(commits: number) {
 }
 
 export function taskStatusText(status: TaskStatus, commits: number): string {
-  return status.kind === "waiting" && status.review === "none" && commits > 0
+  return status.kind === "waiting" && status.review === "none" && commits > 0 && !status.automation
     ? `${status.label} · ${commitLabel(commits)}` : status.label;
 }
 

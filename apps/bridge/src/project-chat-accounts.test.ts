@@ -290,8 +290,32 @@ it("authenticates test capacity and reports waiting tasks without disclosing que
     expect(await (await post(64)).json()).toEqual({ limit: 64, waiting: 2, running: 1 });
     const list = async () => (await h.api("/project-chat/sessions?project=demo")).json();
     expect(await list()).toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining({ id: session.id, waitingForTests: true })]) });
+    // Waiting with no slot of its own: the row says how full the line is, in counts and never in paths.
+    const waitingRow = { id: session.id, waitingForTests: true, testSlots: { inUse: 1, limit: 64 } };
+    const first = await list();
+    expect(first).toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining(waitingRow)]) });
+    expect(JSON.stringify(first)).not.toMatch(/unrelated|runningTests/);
+    const settled = (check: (text: string) => void) =>
+      vi.waitFor(async () => check(JSON.stringify(await list())), { timeout: 3000, interval: 300 });
+    // The copy holds a slot (in a sub-folder) while a second command of its own is in line: it is testing.
+    status.running = ["unrelated", join(session.folder, "apps", "ui")];
+    await settled(text => {
+      expect(text).toContain('"runningTests":true');
+      expect(text).not.toMatch(/waitingForTests|testSlots/);
+    });
+    // A holder with nothing in line reads the same.
     status.waiting = [`${session.folder}-other`];
-    await vi.waitFor(async () => expect(JSON.stringify(await list())).not.toContain("waitingForTests"), { timeout: 3000, interval: 300 });
+    await settled(text => expect(text).toContain('"runningTests":true'));
+    status.running = [`${session.folder}-other`];
+    await settled(text => expect(text).not.toMatch(/runningTests|waitingForTests|testSlots/));
+    // A busy or unreadable ledger still returns the task list, without test state.
+    status.waiting = [session.folder];
+    await settled(text => expect(text).toContain("waitingForTests"));
+    read.mockImplementation(() => { throw new Error("database is locked"); });
+    await settled(text => {
+      expect(text).toContain(session.id);
+      expect(text).not.toMatch(/runningTests|waitingForTests|testSlots/);
+    });
   } finally {
     save.mockRestore();
     read.mockRestore();

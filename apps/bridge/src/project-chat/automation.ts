@@ -307,6 +307,11 @@ function stopKey(head: string, reason: string): string {
   return `stop:${head}:${oneLine(reason).slice(0, 80)}`;
 }
 
+/** A service call refused only because the task is working (`TASK_BUSY`). */
+function refusedAsBusy(error: unknown): boolean {
+  return (error as { detail?: { busy?: unknown } } | null)?.detail?.busy === true;
+}
+
 /** The cause saved with a stop for failed checks, so the stop is lifted once GitHub shows each of them
  *  passed (`automaticStopIsOver`). None when more failed than a pause keeps: then it could not be told that
  *  every one of them passed later. */
@@ -317,6 +322,7 @@ function checksFailedCause(pr: number, head: string, failed: readonly string[] |
 
 /** A task as automation just read it, for `sendFailedChecks`. */
 interface FailedChecksContext {
+  merging: boolean;
   root: { key: string; folder: string };
   /** The commit the task's copy is on. */
   head: string;
@@ -532,15 +538,19 @@ export class TaskAutomation {
     };
     const short = detail.headSha.slice(0, 7);
     /** What sending failed checks back needs to know of the task as it was just read. */
-    const checksFor = (pr: number) => ({ root: task.root, head: detail.headSha, pr, settings, source: sourceOf("autoSendFindings"), lastTurn: task.lastTurn });
+    const checksFor = (pr: number) => ({ root: task.root, head: detail.headSha, pr, merging: choice.kind === "merge", settings, source: sourceOf("autoSendFindings"), lastTurn: task.lastTurn });
 
     if (choice.kind === "ready" || choice.kind === "approved") {
       // Approved and not merged by automation. Its checks can still have failed, and with sending back on
       // that is the task's to fix whoever merges: GitHub is asked once, now, and nothing waits on a timer.
       if (settings.autoSendFindings !== "off" && detail.pr?.state === "open") {
         const checks = await this.chat.taskPullRequestChecks(projectKey, session);
+        // A cancellation cannot block an automatic merge when the merge is already a person's.
         if (checks.state === "failed" && checks.headSha === detail.headSha &&
-            await this.sendFailedChecks(projectKey, session, checksFor(detail.pr.number), checks.failed) !== "no") return;
+            (!checks.details || checks.details.some(check => check.codeFailure))) {
+          if (await this.sendFailedChecks(projectKey, session, checksFor(detail.pr.number), checks.failed) !== "no") return;
+          if (choice.kind === "ready" && choice.held) say({ state: "held", detail: choice.held });
+        }
       }
       if (choice.kind === "ready" && this.chat.claimAutomationAction(projectKey, session, choice.key)) this.chat.automationNotice(projectKey, session, choice.text);
       return;
@@ -561,7 +571,7 @@ export class TaskAutomation {
         : `Automation: started a review of ${short} (${sourceOf("autoReview")}).`);
       say({ state: "reviewing" });
       await this.act(projectKey, session, "start the review", () =>
-        this.reviews.start(projectKey, session, choice.model ? { model: choice.model } : {}));
+        this.reviews.start(projectKey, session, choice.model ? { model: choice.model } : {}), { key: choice.key });
       return;
     }
 
@@ -579,7 +589,7 @@ export class TaskAutomation {
       await this.act(projectKey, session, "send the findings to the task", async () => {
         const folder = await this.chat.sessionFolder(task.root, session);
         await this.chat.sendReviewFindings({ key: projectKey, folder, session }, text, [], run.id);
-      });
+      }, { key: choice.key });
       return;
     }
 
@@ -596,7 +606,7 @@ export class TaskAutomation {
       const folder = await this.chat.sessionFolder(task.root, session);
       // The same call as the Resolve conflicts button.
       await this.chat.openPr({ key: projectKey, folder, session }, { merge: true, resolveConflicts: true });
-    });
+    }, { key: choice.key, resolve: true });
   }
 
   /**
@@ -622,7 +632,7 @@ export class TaskAutomation {
         `Automation: opening a pull request for ${short}. It is merged once its checks have passed (${source}).`);
       this.chat.setAutomationActivity(projectKey, session, { state: "opening_pr" });
       // The same call as the Open PR button.
-      await this.act(projectKey, session, "open the pull request", async () => this.chat.openPr(await project(), { merge: false }));
+      await this.act(projectKey, session, "open the pull request", async () => this.chat.openPr(await project(), { merge: false }), { key: `open-pr:${head}` });
       // Open PR normally starts a turn, whose end brings the task back here. When the branch already had a
       // pull request, opened outside Meridian, the call only adopts it (or lands it, if it was merged) and
       // starts nothing: no turn will end, so the task is looked at again now, to read that pull request’s
@@ -674,6 +684,12 @@ export class TaskAutomation {
         },
       });
     } catch (error) {
+      // The task started working while the merge waited its turn, or in the moment before it was asked for:
+      // a person sent it a message. Nothing was merged, and the end of that reply decides afresh.
+      // That holds for a hold of either kind: a sync that moved the head is not "waiting for checks"
+      // while the task is answering.
+      if ((error instanceof MergeHold || refusedAsBusy(error)) &&
+          this.stepAside(projectKey, session, `merge pull request #${pr}`, { key })) return;
       if (error instanceof MergeHold) {
         // Held back for a change a second time on the same commit: the outside look and the look inside the
         // lock keep disagreeing, and going round again would not settle it.
@@ -712,6 +728,22 @@ export class TaskAutomation {
     // The base moved: every other task of the project is looked at again, so one that now conflicts
     // goes through resolution and a conflict check before it can merge.
     this.notifyAll(projectKey);
+  }
+
+  /**
+   * An action automation had chosen was not taken because the task is working: a message reached it between
+   * the look at the task and the action. That is not a fault and not a state to act on. The claim is taken
+   * back, so the action is not counted as tried, one line says nothing was done, and the end of the reply
+   * brings the task back to be read from the start. False when the task is not working: then the refusal
+   * is something else, and the caller treats it as one.
+   */
+  private stepAside(projectKey: string, session: string, what: string, claim: { key: string; resolve?: boolean }): boolean {
+    if (!this.chat.automationTask(projectKey, session)?.summary.running) return false;
+    this.chat.releaseAutomationAction(projectKey, session, claim.key, claim.resolve ? { resolve: true } : {});
+    this.chat.setAutomationActivity(projectKey, session, null);
+    this.chat.automationNotice(projectKey, session,
+      `Automation: did not ${what}: the task started working on a message first. It is looked at again when that reply ends.`);
+    return true;
   }
 
   /**
@@ -762,7 +794,7 @@ export class TaskAutomation {
       this.chat.setAutomationActivity(projectKey, session, null);
       const code = (error as { detail?: { checksSend?: unknown } } | null)?.detail?.checksSend;
       const message = error instanceof Error ? error.message : String(error);
-      if (code === "not_fixable") return stop(message);
+      if (code === "not_fixable") return ctx.merging ? stop(message) : "no";
       if (code === "already_sent") return stop(`${said} They were sent to the task for this commit and it made no new commit.`);
       // GitHub or the task moved on between the two reads: nothing was sent and nothing is wrong.
       if (typeof code === "string") return "moved";
@@ -772,11 +804,15 @@ export class TaskAutomation {
   }
 
   /** Runs one service call. A refusal is never worked around: it is said in the transcript and the task
-   *  waits for a person. */
-  private async act(projectKey: string, session: string, what: string, call: () => Promise<unknown>): Promise<void> {
+   *  waits for a person. `claim` is the record made for the action, taken back when the call was refused
+   *  only because the task had started working (`stepAside`). */
+  private async act(
+    projectKey: string, session: string, what: string, call: () => Promise<unknown>, claim: { key: string; resolve?: boolean },
+  ): Promise<void> {
     try {
       await call();
     } catch (error) {
+      if (refusedAsBusy(error) && this.stepAside(projectKey, session, what, claim)) return;
       // A push that waits for the person's OK is a question the task's own screen already asks: nothing failed,
       // so automation is not paused over it and says nothing of its own.
       if ((error as { detail?: { needsOk?: unknown } } | null)?.detail?.needsOk === true) return;
