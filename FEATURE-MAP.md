@@ -146,7 +146,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Review engine](docs/chat.md) · [Review UI](apps/ui/src/chat/TaskReviewPanel.tsx) · [Decision rules](shared/review-recommendation.js)
 
-- Set global instructions in Settings → Review. A repository's own review rules come from `.meridian/review-rules.md` on the branch the task goes into. Under Settings → Projects → Review, append project instructions or override the global text.
+- Set global instructions in Settings → Review. A repository's own review rules come from `REVIEW.md` and `.meridian/review-rules.md` on the branch the task goes into, 16 KiB together; lane rules from the second only. The reviewer checks the request's "done when" lines and blocks a test weakened to pass a check (`readRepoReviewGuidance` tests in `apps/bridge/src/project-chat/review.test.ts`). Under Settings → Projects → Review, append project instructions or override the global text.
 
 - Request a review of a committed task diff before or after opening a PR.
 - Open a reviewed task and read its verdict, findings and follow-ups without waiting for the reviewers' transcripts; a round's transcript is read when its toggle is opened, asked again by itself if the connection drops, with a Try again button if it still cannot be read ([rules](TECHNICAL-GUIDE.md#review-verdicts-and-findings), [routes](apps/bridge/src/project-chat/review-transcript.test.ts), [panel](apps/ui/src/chat/TaskReviewTranscript.test.tsx)). Verify: `node scripts/bench-review-open.mjs --bridge apps/bridge --shape largest --net slow --transcript 1`.

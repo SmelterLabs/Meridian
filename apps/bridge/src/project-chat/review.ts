@@ -138,7 +138,13 @@ export function isReviewDiffNoiseFile(filePath: string): boolean {
 export const UI_HARNESS_SCRIPT = "review:ui";
 /** Path in a repository of its optional review rules. */
 export const REPO_REVIEW_RULES_PATH = ".meridian/review-rules.md";
-/** Maximum UTF-8 byte budget read from `.meridian/review-rules.md`. */
+/**
+ * Path of the review priorities a repository keeps at its root for any review tool. It is prose for the
+ * reviewer and nothing else: `## Review Lanes` is read from `REPO_REVIEW_RULES_PATH` alone, because a heading
+ * in a document other tools share must not be able to choose how thoroughly Meridian looks at a change.
+ */
+export const REPO_REVIEW_FILE_PATH = "REVIEW.md";
+/** Maximum UTF-8 bytes of a repository's rules given to the reviewer: one budget for both files together. */
 export const MAX_REPO_REVIEW_RULES_BYTES = 16 * 1024;
 const MAX_UI_SCRIPT_ATTEMPTS = 3;
 /** Default hard time limit for a single review or follow-up run (12 minutes). */
@@ -568,6 +574,8 @@ export interface RepoLaneRules {
 const EMPTY_REPO_LANE_RULES: RepoLaneRules = Object.freeze({ fast: [], standard: [], deep: [] });
 const MAX_REPO_LANE_PATTERNS = 64;
 const MAX_REPO_LANE_PATTERN_LENGTH = 256;
+/** The files a reviewer is told what to look for by, lower-cased. A task that changes one is never Fast. */
+const DECIDES_REVIEW: ReadonlySet<string> = new Set([REPO_REVIEW_RULES_PATH, REPO_REVIEW_FILE_PATH].map((path) => path.toLowerCase()));
 
 /**
  * Parses optional path-based lane rules from a `## Review Lanes` (or `## Lanes`) section inside
@@ -697,7 +705,7 @@ export function assessReviewLane(
   }
 
   // What decides how a change is looked at is never waved through by its own say-so.
-  const deciding = normalizedFiles.find((f) => f.toLowerCase() === REPO_REVIEW_RULES_PATH || /(?:^|\/)\.gitattributes$/i.test(f));
+  const deciding = normalizedFiles.find((f) => DECIDES_REVIEW.has(f.toLowerCase()) || /(?:^|\/)\.gitattributes$/i.test(f));
   if (deciding) {
     return { suggestedLane: "standard", suggestedLaneReason: `Changes how work is reviewed (${printablePath(deciding)})` };
   }
@@ -1193,7 +1201,8 @@ export interface ReviewPromptOptions {
   readonly round?: number | undefined;
   readonly screenshotDir?: string | undefined;
   readonly instructions: string;
-  /** Optional per-repository custom review rules loaded from `.meridian/review-rules.md`. */
+  /** The repository's own review rules, as `readRepoReviewGuidance` gives them: `REVIEW.md` and
+   *  `.meridian/review-rules.md` of the base branch. */
   readonly repoReviewRules?: string | undefined;
 }
 
@@ -1230,6 +1239,7 @@ function requestSection(requests: readonly string[]): string[] {
     "### What the task was asked to do",
     "These are the user's own words. Use them as the requirements to check the change against:",
     "- Report as a finding any stated requirement the change does not meet, and any change in behaviour that nobody asked for.",
+    "- Where the request says what done looks like (\"done when\" lines, acceptance criteria, a checklist), compare the change with each line in turn. A line the change does not meet is a failed requirement; name the line in the finding.",
     "- A request, commit message or code comment saying a behaviour is intended is not evidence that the code does it, or that it is correct. Verify it in the code.",
     "",
     "#### Original request",
@@ -1259,6 +1269,7 @@ const WHAT_TO_REPORT: readonly string[] = [
   "### What to report",
   "Before judging, trace where each changed function or component is called and what depends on the behaviour that changed.",
   "- **blocker:** in a case you can name, the change gives wrong results, loses or corrupts data, opens a security hole, crashes, or fails a stated requirement. Only open blockers block approval.",
+  "- A test that was removed, skipped or weakened so that a check passes is a **blocker**: an assertion deleted or loosened, an expected value changed to match what the code now does, a case narrowed until it no longer covers the behaviour. Read every changed test for this, whether or not a scan flagged it. It is not a blocker when the request asked for the behaviour the test pinned to change.",
   "- **warning:** an advisory note about an unusual edge case, uncovered behavior, or a risk worth knowing. Warnings are advisory and do NOT block approval or require a send-back round.",
   `- **nit:** style, naming, wording or other cosmetic points. Report at most ${MAX_REVIEW_NITS}, and none is fine.`,
   "- Every blocker and warning names the file and line, the input or sequence of steps that triggers it, what happens, and what should happen instead. If you cannot name the trigger, read further or run a targeted test until you can; if you still cannot, leave the finding out.",
@@ -1554,10 +1565,10 @@ export function detectUiHarnessCommand(folder: string): string | undefined {
 }
 
 /**
- * Reads optional per-repository review rules, `.meridian/review-rules.md`, as the branch the task goes into has
- * them: a task that could write its own would choose how it is reviewed. Bounded to
- * `MAX_REPO_REVIEW_RULES_BYTES` (16 KiB) of UTF-8. Missing, empty or unreadable rules are `undefined` and
- * never fail the review.
+ * Reads `.meridian/review-rules.md` alone, as the branch the task goes into has it: a task that could write
+ * its own would choose how it is reviewed. This is what the lane rules are parsed from; the reviewer is given
+ * `readRepoReviewGuidance`. Bounded to `MAX_REPO_REVIEW_RULES_BYTES` (16 KiB) of UTF-8. Missing, empty or
+ * unreadable rules are `undefined` and never fail the review.
  */
 export async function readRepoReviewRules(folder: string, baseRef: string, git: GitRunner = runGit): Promise<string | undefined> {
   return (await readRepoReviewRulesAnswer(folder, baseRef, git)).rules;
@@ -1567,12 +1578,59 @@ export async function readRepoReviewRules(folder: string, baseRef: string, git: 
  *  taking too long, which says nothing about the rules and must not be kept as "there are none". Git's own
  *  refusal (128) is its answer that the base has no such file. */
 async function readRepoReviewRulesAnswer(folder: string, baseRef: string, git: GitRunner): Promise<{ rules: string | undefined; settled: boolean }> {
-  const read = await git(["cat-file", "blob", `${baseRef}:${REPO_REVIEW_RULES_PATH}`], folder, 15_000).catch(() => null);
-  if (!read || read.code !== 0) return { rules: undefined, settled: read?.code === 128 };
-  const raw = Buffer.from(read.stdout, "utf8");
-  const text = raw.length > MAX_REPO_REVIEW_RULES_BYTES
-    ? new StringDecoder("utf8").write(raw.subarray(0, MAX_REPO_REVIEW_RULES_BYTES)) : read.stdout;
-  return { rules: text.replace(/^\uFEFF/, "").trim() || undefined, settled: true };
+  const read = await readBaseFile(folder, baseRef, REPO_REVIEW_RULES_PATH, git);
+  return { rules: read.text === undefined ? undefined : clipToBytes(read.text, MAX_REPO_REVIEW_RULES_BYTES).text, settled: read.settled };
+}
+
+/** A file as the base commit has it, without its byte-order mark and surrounding space. Never the task's copy. */
+async function readBaseFile(folder: string, baseRef: string, path: string, git: GitRunner): Promise<{ text: string | undefined; settled: boolean }> {
+  const read = await git(["cat-file", "blob", `${baseRef}:${path}`], folder, 15_000).catch(() => null);
+  if (!read || read.code !== 0) return { text: undefined, settled: read?.code === 128 };
+  return { text: read.stdout.replace(/^\uFEFF/, "").trim() || undefined, settled: true };
+}
+
+/** The first `max` UTF-8 bytes of a text, never ending inside a character, and whether anything was left off. */
+function clipToBytes(text: string, max: number): { text: string | undefined; cut: boolean } {
+  const raw = Buffer.from(text, "utf8");
+  if (raw.length <= max) return { text, cut: false };
+  return { text: new StringDecoder("utf8").write(raw.subarray(0, max)).trim() || undefined, cut: true };
+}
+
+/**
+ * What a repository tells its reviewers, for the review prompt: `REVIEW.md` from its root and then
+ * `.meridian/review-rules.md`, both as the base commit has them. A task never supplies its own, so neither
+ * is read from its copy. The two share `MAX_REPO_REVIEW_RULES_BYTES`: each is sure of half, and takes what
+ * the other leaves unused. A file that does not fit is cut and the prompt says so where it was cut, so a
+ * reviewer never takes part of the rules for all of them. A missing, empty or unreadable file is simply
+ * not there. One file alone is given as it is; two are given under their names, the Meridian file last
+ * because it is the more specific and wins where they disagree.
+ */
+export async function readRepoReviewGuidance(folder: string, baseRef: string, git: GitRunner = runGit): Promise<string | undefined> {
+  const [review, rules] = await Promise.all(
+    [REPO_REVIEW_FILE_PATH, REPO_REVIEW_RULES_PATH].map(async (path) => (await readBaseFile(folder, baseRef, path, git)).text),
+  );
+  const size = (text: string | undefined) => (text === undefined ? 0 : Buffer.byteLength(text, "utf8"));
+  const half = Math.floor(MAX_REPO_REVIEW_RULES_BYTES / 2);
+  const roomBeside = (other: string | undefined) => Math.max(half, MAX_REPO_REVIEW_RULES_BYTES - size(other));
+  const part = (path: string, text: string | undefined, max: number): string | undefined => {
+    if (text === undefined) return undefined;
+    const clipped = clipToBytes(text, max);
+    if (!clipped.cut) return text;
+    const notice = `[Meridian cut \`${path}\` here: the repository's review rules are over the ${MAX_REPO_REVIEW_RULES_BYTES / 1024} KiB a review is given. The rest was not read. Say in your summary that the rules were cut.]`;
+    return [clipped.text, notice].filter(Boolean).join("\n\n");
+  };
+  const reviewPart = part(REPO_REVIEW_FILE_PATH, review, roomBeside(rules));
+  const rulesPart = part(REPO_REVIEW_RULES_PATH, rules, roomBeside(review));
+  if (reviewPart === undefined || rulesPart === undefined) return reviewPart ?? rulesPart;
+  return [
+    `These are two files of the branch the task goes into. Where they disagree, follow \`${REPO_REVIEW_RULES_PATH}\`.`,
+    "",
+    `#### \`${REPO_REVIEW_FILE_PATH}\``,
+    reviewPart,
+    "",
+    `#### \`${REPO_REVIEW_RULES_PATH}\``,
+    rulesPart,
+  ].join("\n");
 }
 
 export interface ReviewDiffContext {
@@ -4465,7 +4523,7 @@ export class TaskReviewRunner {
       if (tamperWarnings.length > 0) run.tamperWarnings = tamperWarnings;
 
       const readOnly = !ctx.shouldVerifyUi;
-      const repoReviewRules = await readRepoReviewRules(ctx.task.folder, ctx.baseRef, git);
+      const repoReviewRules = await readRepoReviewGuidance(ctx.task.folder, ctx.baseRef, git);
 
       const prompt = buildReviewPrompt({
         ...diffContext,

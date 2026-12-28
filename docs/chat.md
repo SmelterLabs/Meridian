@@ -887,17 +887,25 @@ the existing row. Standard task creation and conversation handoff use their exis
 but listed), the task's requests in the person's words (first ≤4 000 chars, the six latest later ones
 ≤800 each; findings send-backs excluded), the coder's latest reply (≤2 500 chars head+tail), severity
 definitions and the verdict rule, at most `MAX_REVIEW_NITS` (3) nits, the deterministic tamper
-warnings, deep-mode directive when `effort: "deep"`, the global instructions and
-`.meridian/review-rules.md` of the base (≤16 KiB), and the live UI check only when enabled and UI files changed
-(`review:ui` package script if present, else at most three improvised Playwright attempts).
+warnings, deep-mode directive when `effort: "deep"`, the global instructions, the repository's rules, and the live UI
+check only when enabled and UI files changed (`review:ui` package script if present, else at most three
+improvised Playwright attempts). Where the request has "done when" lines the reviewer compares the change
+with each; a test removed, skipped or weakened so that a check passes is a blocker, scan warning or not.
+
+The repository's rules are `readRepoReviewGuidance`: `REVIEW.md` of the root, then
+`.meridian/review-rules.md`, both by `git cat-file blob <base>:<path>` and never from the task's copy.
+Missing, empty or unreadable is not an error. One file is given as it is; two are given under `####`
+headings with their names, the Meridian file last, with a line saying it wins where they disagree. They
+share `MAX_REPO_REVIEW_RULES_BYTES` (16 KiB): each is sure of half and takes what the other leaves. A file
+that does not fit is cut on a character boundary, followed by a line naming the file and the limit.
 
 `assessReviewLane` classifies a task's diff into `fast`, `standard`, or `deep` (with optional path globs
-under `## Review Lanes` in `.meridian/review-rules.md` and per-task override via
+under `## Review Lanes` in `.meridian/review-rules.md`, never from `REVIEW.md`, and per-task override via
 `POST /project-chat/review/lane`): `deep` when any changed path matches a repo deep rule or built-in
 high-risk path (auth, billing, security, migrations, CI/hooks/gates) or changed source lines exceed 800;
 `fast` for non-empty diffs of docs/tests, styles/copy, repo fast rules, or small UI tweaks (≤150 source
-lines, ≤6 files, excluding transport/state/config plumbing); `standard` otherwise, and whenever the review rules,
-`.gitattributes` or a non-media file Git shows no lines for changed. `assessSuggestedEffort`
+lines, ≤6 files, excluding transport/state/config plumbing); `standard` otherwise, and whenever `REVIEW.md`,
+`.meridian/review-rules.md`, `.gitattributes` or a non-media file Git shows no lines for changed. `assessSuggestedEffort`
 still drives the deep-review prompt directive.
 
 On Round 2+, `buildReviewPrompt` emits a scope-locked re-review prompt (`### Re-review scope (locked)`)

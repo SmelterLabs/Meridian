@@ -46,6 +46,7 @@ import {
   parseRepoLaneRules,
   parseReviewVerdictBlock,
   readFullDiffForTamperCheck,
+  readRepoReviewGuidance,
   readRepoReviewRules,
   REVIEWS_DIR_NAME,
   reviewFileName,
@@ -509,6 +510,115 @@ describe("buildReviewPrompt", () => {
     expect(withBoth).toContain("### Repository Review Rules\n- Never mutate shared state.\n- Use strict types.");
     expect(withBoth.indexOf("### Custom Review Instructions")).toBeLessThan(withBoth.indexOf("### Repository Review Rules"));
     expect(withBoth.indexOf("### Repository Review Rules")).toBeLessThan(withBoth.indexOf("### Required Final Output"));
+  });
+});
+
+describe("what the review prompt says about done-when lines and weakened tests", () => {
+  const promptFor = (requests?: string[]) => buildReviewPrompt({
+    baseRef: "origin/main", branch: "task/x", title: "x", verifyUi: false, instructions: "", requests,
+  });
+
+  it("has the reviewer compare the change with each done-when line of the request", () => {
+    const prompt = promptFor(["Add a retry.\n\nDone when:\n- a failed send is retried once"]);
+    expect(prompt).toContain('Where the request says what done looks like ("done when" lines, acceptance criteria, a checklist), compare the change with each line in turn.');
+    expect(prompt).toContain("A line the change does not meet is a failed requirement");
+    // The rule that was already there is what makes it block.
+    expect(prompt).toContain("or fails a stated requirement. Only open blockers block approval.");
+    expect(promptFor()).not.toContain("done when");
+  });
+
+  it("makes a test removed, skipped or weakened to pass a check a blocker, with or without a scan warning", () => {
+    for (const prompt of [promptFor(), promptFor(["Fix it."])]) {
+      expect(prompt).toContain("- A test that was removed, skipped or weakened so that a check passes is a **blocker**");
+      expect(prompt).toContain("Read every changed test for this, whether or not a scan flagged it.");
+      expect(prompt).not.toContain("### Test & Gate Integrity Check");
+    }
+  });
+});
+
+describe("readRepoReviewGuidance", () => {
+  const REVIEW = "cat-file blob base1:REVIEW.md";
+  const RULES = "cat-file blob base1:.meridian/review-rules.md";
+  const baseWith = (files: Record<string, string | null | "fail">, asked: string[] = []): GitRunner => async (args, cwd) => {
+    asked.push(`${cwd} ${args.join(" ")}`);
+    const text = files[args.join(" ")];
+    if (text === "fail") throw new Error("git could not be run");
+    return text === undefined || text === null
+      ? { code: 128, stdout: "", stderr: "fatal: path does not exist" } : { code: 0, stdout: text, stderr: "" };
+  };
+  const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+  const CUT = (path: string) => `[Meridian cut \`${path}\` here: the repository's review rules are over the 16 KiB a review is given. The rest was not read. Say in your summary that the rules were cut.]`;
+
+  it("gives nothing when the base has neither file, an empty one, or git cannot be asked", async () => {
+    expect(await readRepoReviewGuidance(".", "base1", baseWith({}))).toBeUndefined();
+    expect(await readRepoReviewGuidance(".", "base1", baseWith({ [REVIEW]: " \n\t\r\n", [RULES]: "" }))).toBeUndefined();
+    expect(await readRepoReviewGuidance(".", "base1", baseWith({ [REVIEW]: "fail", [RULES]: "fail" }))).toBeUndefined();
+  });
+
+  it("gives REVIEW.md of the base alone as it is, and asks git for the base commit only", async () => {
+    const asked: string[] = [];
+    expect(await readRepoReviewGuidance("/task/copy", "base1", baseWith({ [REVIEW]: "\uFEFF# Review\n- Check migrations are reversible.\n" }, asked)))
+      .toBe("# Review\n- Check migrations are reversible.");
+    expect(asked.sort()).toEqual([`/task/copy ${RULES}`, `/task/copy ${REVIEW}`]);
+  });
+
+  it("gives the Meridian rules alone exactly as before", async () => {
+    expect(await readRepoReviewGuidance(".", "base1", baseWith({ [RULES]: "Always verify SQL parameterization.\n" })))
+      .toBe("Always verify SQL parameterization.");
+    // One unreadable file does not take the other with it.
+    expect(await readRepoReviewGuidance(".", "base1", baseWith({ [REVIEW]: "fail", [RULES]: "Keep it." }))).toBe("Keep it.");
+  });
+
+  it("gives both under their names, the Meridian rules last", async () => {
+    const both = await readRepoReviewGuidance(".", "base1", baseWith({ [REVIEW]: "Check migrations.", [RULES]: "Check SQL." }));
+    expect(both).toBe([
+      "These are two files of the branch the task goes into. Where they disagree, follow `.meridian/review-rules.md`.",
+      "",
+      "#### `REVIEW.md`",
+      "Check migrations.",
+      "",
+      "#### `.meridian/review-rules.md`",
+      "Check SQL.",
+    ].join("\n"));
+    const prompt = buildReviewPrompt({ baseRef: "base1", branch: "task/x", title: "x", verifyUi: false, instructions: "", repoReviewRules: both });
+    expect(prompt).toContain("### Repository Review Rules\nThese are two files");
+    expect(prompt.indexOf("#### `REVIEW.md`")).toBeLessThan(prompt.indexOf("#### `.meridian/review-rules.md`"));
+    expect(prompt.indexOf("Check SQL.")).toBeLessThan(prompt.indexOf("### Required Final Output"));
+  });
+
+  it("gives both whole when together they are exactly the limit", async () => {
+    const review = "r".repeat(MAX_REPO_REVIEW_RULES_BYTES - 100);
+    const rules = "m".repeat(100);
+    const both = (await readRepoReviewGuidance(".", "base1", baseWith({ [REVIEW]: review, [RULES]: rules })))!;
+    expect(both).toContain(`#### \`REVIEW.md\`\n${review}\n\n`);
+    expect(both.endsWith(rules)).toBe(true);
+    expect(both).not.toContain("Meridian cut");
+  });
+
+  it("cuts a file alone at the limit, without splitting a character, and says so", async () => {
+    const alone = await readRepoReviewGuidance(".", "base1", baseWith({ [REVIEW]: "a".repeat(MAX_REPO_REVIEW_RULES_BYTES - 2) + "🚀" + "tail-beyond-limit" }));
+    expect(alone).toBe(`${"a".repeat(MAX_REPO_REVIEW_RULES_BYTES - 2)}\n\n${CUT("REVIEW.md")}`);
+  });
+
+  it("lets a long file use what a short one leaves, and cuts only the long one", async () => {
+    const rules = "m".repeat(1000);
+    const longReview = (await readRepoReviewGuidance(".", "base1", baseWith({ [REVIEW]: "r".repeat(40_000), [RULES]: rules })))!;
+    expect(longReview).toContain(`${"r".repeat(MAX_REPO_REVIEW_RULES_BYTES - 1000)}\n\n${CUT("REVIEW.md")}\n\n#### \`.meridian/review-rules.md\`\n${rules}`);
+    expect(longReview.endsWith(rules)).toBe(true);
+
+    const longRules = (await readRepoReviewGuidance(".", "base1", baseWith({ [REVIEW]: "r".repeat(1000), [RULES]: "m".repeat(40_000) })))!;
+    expect(longRules).toContain(`#### \`REVIEW.md\`\n${"r".repeat(1000)}\n\n`);
+    expect(longRules.endsWith(`${"m".repeat(MAX_REPO_REVIEW_RULES_BYTES - 1000)}\n\n${CUT(".meridian/review-rules.md")}`)).toBe(true);
+  });
+
+  it("gives each of two long files half, says so for both, and never gives more than the limit", async () => {
+    const half = MAX_REPO_REVIEW_RULES_BYTES / 2;
+    const both = (await readRepoReviewGuidance(".", "base1", baseWith({ [REVIEW]: "é".repeat(20_000), [RULES]: "m".repeat(40_000) })))!;
+    expect(both).toContain(`#### \`REVIEW.md\`\n${"é".repeat(half / 2)}\n\n${CUT("REVIEW.md")}`);
+    expect(both.endsWith(`${"m".repeat(half)}\n\n${CUT(".meridian/review-rules.md")}`)).toBe(true);
+    // The files' own text is the two long runs: together exactly the limit, and nothing of either beyond it.
+    const runs = both.match(/é{100,}|m{100,}/g) ?? [];
+    expect(runs.map(bytes)).toEqual([half, half]);
   });
 });
 

@@ -6,6 +6,8 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Added
 
+- **The reviewer reads `REVIEW.md`.** A repository's `REVIEW.md`, the file other review tools read, is now given to Meridian's reviewer together with `.meridian/review-rules.md`. Both come from the branch the task goes into, never from the task's own copy, and a task that changes `REVIEW.md` gets at least a Standard review. Review lanes are still set in `.meridian/review-rules.md` only.
+- **The reviewer checks your "done when" lines and guards the tests.** When your request says what done looks like, the reviewer compares the change with each line. A test that was removed, skipped or weakened to make a check pass is a blocker.
 - **Send failed checks to task.** When a check fails on a task's pull request, the recommended step, on the desktop and in the phone's bar, is one button that hands the failure to the task: the pull request, the commit, the failed checks by name and their run numbers. The task reads the logs, fixes the cause and commits; the fix is reviewed and the merge waits for the new commit's checks. **View failed checks** stays beside it. With **Send findings automatically** on, Meridian presses it for you, for up to two failing commits in a row, and then asks you one question: let the task try again, merge anyway, or leave it. Cancelled, timed-out, still-running and unreadable checks are never sent as failures.
 
 - **Clear chat where you look for it.** The context ring's detail (point at the ring, click it or tap it) now has a **Clear chat** button beside the numbers in a Project Chat. In a task, which cannot be cleared, it says how a task gets a fresh session: change its model.
@@ -19,6 +21,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Changed
 
+- **Review rules that are too long are cut in the open.** A repository's review rules are limited to 16 KiB in all. Rules past the limit used to be dropped without a word; the reviewer is now told which file was cut and asked to say so in its summary.
 - **A failed check is run once more before anyone is asked to fix it.** When a check fails on a pull request Meridian is waiting to merge, it asks GitHub to run the failed jobs again, once per commit, and says so in one line. If it passes, the merge goes ahead and no task turn was used. It applies to GitHub Actions checks of the pull request's own repository.
 - **A check that already fails on the base branch is not blamed on the task.** If the check still fails, Meridian reads the same check on the base branch. When it fails there too, the task is not sent back for it: you are told once, with the check named, and can merge anyway or wait; it carries on by itself when the check passes. The Pull Request section says which checks already fail on the base branch.
 - **Failed checks go back to a task at most twice in a row.** It was three times. After the second try Meridian stops and asks one plain question in place of a technical reason.
