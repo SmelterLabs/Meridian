@@ -2,6 +2,7 @@ import { AUTOMATION_DEFAULTS, AUTOMATION_KEYS, AUTOMATION_SETTING_NAMES, anyAuto
 import type {
   AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationStatus,
 } from "../../../../shared/contracts/automation";
+import type { ReviewNextAction } from "../../../../shared/review-recommendation.js";
 
 /* What a task's automation is, in words. One place, read by the task's Details line, the sidebar row and
  * their tests, so the two can never say different things about the same task. No React here. */
@@ -49,7 +50,7 @@ export function readResolvedAutomation(raw: unknown): ResolvedAutomation | null 
   return raw as ResolvedAutomation;
 }
 
-export type AutomationTone = "off" | "on" | "busy" | "waiting" | "paused" | "stopped" | "held";
+export type AutomationTone = "off" | "on" | "manual" | "busy" | "waiting" | "paused" | "stopped" | "held";
 
 export interface AutomationLine {
   readonly tone: AutomationTone;
@@ -57,6 +58,19 @@ export interface AutomationLine {
   readonly text: string;
   /** A stop's or a pause's reason, in full. */
   readonly reason?: string;
+  /** What is automatic, when the line itself names the step that is left to the person. */
+  readonly also?: string;
+}
+
+/** The task's recommended next step, as the shared rule gave it and as its button is labelled on screen. */
+export interface AutomationNextStep {
+  readonly action: ReviewNextAction;
+  /** The recommended button's own label, e.g. `Run Review`. */
+  readonly label: string;
+  /** The step cannot be taken yet (no reviewer model, conflicts in the copy): the button is another one. */
+  readonly blocked?: boolean | undefined;
+  /** No review has been made of the task at all. */
+  readonly unreviewed?: boolean | undefined;
 }
 
 interface AutomationFacts {
@@ -65,6 +79,9 @@ interface AutomationFacts {
   automationStatus?: TaskAutomationStatus | undefined;
   /** A merge the person asked for is waiting for the pull request's checks. */
   mergeWhenChecksPass?: { since: string; head?: string | undefined } | null | undefined;
+  /** What the shared rule recommends next for the task at rest. Only Details knows it; without it the line
+   *  says what is automatic and nothing about what is not. */
+  next?: AutomationNextStep | null | undefined;
 }
 
 const STATUS_WORDS: Record<TaskAutomationStatus["state"], string> = {
@@ -81,14 +98,36 @@ const SHORT_NAMES: Record<(typeof AUTOMATION_ACTIONS)[number], string> = {
   autoReview: "review", autoSendFindings: "send findings back", autoResolveConflicts: "resolve conflicts", autoMerge: "merge",
 };
 
+/** The steps automation can take, each with the setting that takes it and what the step is called when that
+ *  setting is off. Every other recommendation (decide, check the work, the checks) is never automatic, and
+ *  its own card says so. */
+const MANUAL_STEPS: Partial<Record<ReviewNextAction, { setting: (typeof AUTOMATION_ACTIONS)[number]; words: string }>> = {
+  run_review: { setting: "autoReview", words: "Review is manual" },
+  re_review: { setting: "autoReview", words: "Review is manual" },
+  send_findings: { setting: "autoSendFindings", words: "Sending findings is manual" },
+  resolve_conflicts: { setting: "autoResolveConflicts", words: "Resolving conflicts is manual" },
+  ship_merge: { setting: "autoMerge", words: "Merge is manual" },
+};
+
+/** “Review is manual: press Run Review”, when the recommended step is one the settings leave to the person.
+ *  Null when the step's setting is on in any form (automation may be about to take it, or has a reason of
+ *  its own not to), and when the button to press is not the step's own. */
+function manualStep(values: AutomationSettings, next: AutomationNextStep | null | undefined): string | null {
+  const step = next && !next.blocked ? MANUAL_STEPS[next.action] : undefined;
+  if (!next || !step || !next.label || values[step.setting] !== "off") return null;
+  // An unreviewed Fast-lane task may be shipped by a person, but automatic review reviews it first.
+  if (next.action === "ship_merge" && next.unreviewed && values.autoReview !== "off") return null;
+  return `${step.words}: press ${next.label}`;
+}
+
 /** “You stopped the task.” → “you stopped the task”, to follow “Paused:”. */
 function afterColon(reason: string): string {
   const text = reason.trim().replace(/\.$/, "");
   return /^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 }
 
-/** What is automatic for a task, said in one line: off, what is on, what it is doing or waiting for, or
- *  why it is not going on. */
+/** What is automatic for a task, said in one line: off, what is on, what it is doing or waiting for,
+ *  why it is not going on, or which step is left to the person. */
 export function automationLine(task: AutomationFacts): AutomationLine {
   const resolved = readResolvedAutomation(task.automation);
   const values = resolved?.values ?? AUTOMATION_DEFAULTS;
@@ -110,7 +149,11 @@ export function automationLine(task: AutomationFacts): AutomationLine {
   }
   if (waitsToMerge) return { tone: "waiting", text: STATUS_WORDS.waiting_checks, reason: "its checks are still running" };
   const on = AUTOMATION_ACTIONS.filter((key) => values[key] !== "off").map((key) => SHORT_NAMES[key]);
-  return { tone: "on", text: `Automatic: ${on.join(", ")}` };
+  const automatic = `Automatic: ${on.join(", ")}`;
+  // Something is on, and the step the task waits for is not: say whose move it is before what is automatic,
+  // or the line reads as if Meridian were about to carry on.
+  const manual = on.length ? manualStep(values, task.next) : null;
+  return manual ? { tone: "manual", text: manual, also: automatic } : { tone: "on", text: automatic };
 }
 
 /** Whether automation may act for the task: something is on and nothing has paused or stopped it. */
