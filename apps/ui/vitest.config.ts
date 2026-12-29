@@ -16,13 +16,17 @@ export default mergeConfig(
             exclude: [...configDefaults.exclude, ...windowsTests],
           },
         },
-        {
-          extends: true,
-          test: {
-            name: "windows",
-            include: windowsTests,
-          },
-        },
+        ...(process.platform === "win32"
+          ? [
+              {
+                extends: true,
+                test: {
+                  name: "windows",
+                  include: windowsTests,
+                },
+              },
+            ]
+          : []),
       ],
     },
   }),

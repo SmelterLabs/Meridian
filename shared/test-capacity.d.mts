@@ -21,6 +21,7 @@ export function runSuite(
     env?: Record<string, string>;
     onOutput?: (chunk: string, stream: 'stdout' | 'stderr') => void;
     signal?: AbortSignal;
+    onFallback?: () => void;
   },
 ): Promise<number>;
 export function resolveSshBin(env?: NodeJS.ProcessEnv): string;

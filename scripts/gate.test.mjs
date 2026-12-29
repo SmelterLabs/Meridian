@@ -407,3 +407,58 @@ test('split gate fails and aborts the other side when either local or remote fai
     assert.deepEqual(logs, []);
   }
 });
+
+test('split gate runs unreachable remote fallbacks sequentially after the local part, holding one local slot at a time', async () => {
+  const events = [];
+  const written = [];
+  const logs = [];
+  let fallbackOrder = [];
+
+  const code = await runSplitGate({
+    remoteSteps: [{ name: 'ui' }, { name: 'bridge' }],
+    runLocalPart: async () => {
+      events.push('local-start');
+      await new Promise((r) => setTimeout(r, 30));
+      events.push('local-end');
+      return 0;
+    },
+    runRemoteStep: async (step, { onOutput, onFallback }) => {
+      events.push(`${step.name}-remote-try`);
+      onOutput(`Cannot reach tester@build-box; running here instead.\n`);
+      onFallback();
+      return 0;
+    },
+    runFallbackSteps: async (steps) => {
+      events.push('fallback-start');
+      fallbackOrder = steps.map((s) => s.name);
+      return 0;
+    },
+    write: (text) => written.push(text),
+    log: (line) => logs.push(line),
+  });
+
+  assert.equal(code, 0);
+  assert.deepEqual(fallbackOrder, ['ui', 'bridge']);
+  assert.ok(events.indexOf('local-end') < events.indexOf('fallback-start'), 'Fallbacks must run after the local slot is released');
+  assert.equal(logs.length, 0, 'Fallback steps are timed by runFallbackSteps, not falsely logged as remote passes');
+  assert.equal(written.filter((t) => t.includes('Cannot reach tester@build-box')).length, 2);
+
+  // If the local part fails, unreachable fallbacks must not run at all.
+  let fallbackCalledOnLocalFail = false;
+  const failCode = await runSplitGate({
+    remoteSteps: [{ name: 'ui' }, { name: 'bridge' }],
+    runLocalPart: async () => 4,
+    runRemoteStep: async (_step, { onFallback }) => {
+      onFallback();
+      return 0;
+    },
+    runFallbackSteps: async () => {
+      fallbackCalledOnLocalFail = true;
+      return 0;
+    },
+    write: () => {},
+    log: () => {},
+  });
+  assert.equal(failCode, 4);
+  assert.equal(fallbackCalledOnLocalFail, false);
+});

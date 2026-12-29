@@ -346,7 +346,7 @@ function sshEnv() {
   };
 }
 
-function spawnSsh(host, remoteCmd, { stdinText, signal } = {}) {
+function spawnSsh(host, remoteCmd, { stdinText, keepStdinOpen = false, signal } = {}) {
   const sshBin = resolveSshBin();
   const args = [...SSH_COMMON_ARGS, host, remoteCmd];
   let executable = sshBin;
@@ -356,7 +356,7 @@ function spawnSsh(host, remoteCmd, { stdinText, signal } = {}) {
     spawnArgs = [sshBin, ...args];
   }
   const child = spawn(executable, spawnArgs, {
-    stdio: [stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    stdio: [stdinText !== undefined || keepStdinOpen ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     windowsHide: true,
     env: sshEnv(),
   });
@@ -369,9 +369,11 @@ function spawnSsh(host, remoteCmd, { stdinText, signal } = {}) {
     if (signal.aborted) onAbort();
     else signal.addEventListener('abort', onAbort, { once: true });
   }
-  if (stdinText !== undefined && child.stdin) {
+  if (child.stdin) {
     child.stdin.on('error', () => {});
-    child.stdin.end(toLf(stdinText), 'utf8');
+    if (stdinText !== undefined && !keepStdinOpen) {
+      child.stdin.end(toLf(stdinText), 'utf8');
+    }
   }
   return {
     child,
@@ -433,6 +435,7 @@ export function buildContainerScript({ setupCommands, commandArgv, relCwd, watch
     ].join('\n');
   const cdLine = relCwd ? `cd ${shQuote(`/w/${relCwd}`)} || exit 1` : 'cd /w || exit 1';
   const runLine = commandArgv.map(shQuote).join(' ');
+  const pollSecs = watchdogSecs < 10 ? 1 : 5;
   return toLf([
     'set -u',
     'touch /tmp/meridian-hb',
@@ -440,14 +443,16 @@ export function buildContainerScript({ setupCommands, commandArgv, relCwd, watch
     `WATCHDOG_SECS=${Math.max(1, Math.floor(watchdogSecs))}`,
     '(',
     '  while true; do',
-    '    sleep 5',
+    `    sleep ${pollSecs}`,
     '    now=$(date +%s)',
     '    hb=$(stat -c %Y /tmp/meridian-hb 2>/dev/null || echo 0)',
     '    if [ $((now - hb)) -ge "$WATCHDOG_SECS" ]; then',
     '      echo "Meridian remote watchdog: connection gone for ${WATCHDOG_SECS}s; stopping container." >&2',
+    '      kill -TERM -"$MAIN_PID" 2>/dev/null || true',
     '      kill -TERM "$MAIN_PID" 2>/dev/null || true',
     '      kill -TERM 1 2>/dev/null || true',
     '      sleep 2',
+    '      kill -KILL -"$MAIN_PID" 2>/dev/null || true',
     '      kill -KILL "$MAIN_PID" 2>/dev/null || true',
     '      kill -KILL 1 2>/dev/null || true',
     '      exit 0',
@@ -593,39 +598,109 @@ export function buildRemoteStartScript({
   ].join('\n'));
 }
 
-export function buildRemoteAttachScript({ repoKey, jobId, containerName, imageTag, skipLines, doneNonce }) {
+export function buildRemoteAttachScript({
+  jobId,
+  containerName,
+  skipLines,
+  doneNonce,
+  attachId = randomUUID().replace(/-/g, '').slice(0, 12),
+  hbTimeoutSecs = 45,
+}) {
   const rootExpr = remoteRootExpr();
   return toLf([
     'set -u',
     `ROOT=${rootExpr}`,
-    `REPO="$ROOT/repos/${repoKey}.git"`,
     `JOB_ID=${shQuote(jobId)}`,
     `CONTAINER=${shQuote(containerName)}`,
-    `IMAGE=${shQuote(`meridian-test-runner:${imageTag}`)}`,
     `SKIP_LINES=${Math.max(0, Math.floor(skipLines))}`,
     `DONE_NONCE=${shQuote(doneNonce)}`,
-    'if ! docker inspect "$CONTAINER" >/dev/null 2>&1; then',
+    `ATTACH_ID=${shQuote(attachId)}`,
+    `HB_TIMEOUT=${Math.max(1, Math.floor(hbTimeoutSecs))}`,
+    'ATTACH_LOCK="$ROOT/jobs/$JOB_ID.attach.lock"',
+    'ATTACH_ID_FILE="$ROOT/jobs/$JOB_ID.attach.id"',
+    'ATTACH_PID_FILE="$ROOT/jobs/$JOB_ID.attach.pid"',
+    'LOGS_PID_FILE="$ROOT/jobs/$JOB_ID.attach.$ATTACH_ID.logs.pid"',
+    'PIPE_PID_FILE="$ROOT/jobs/$JOB_ID.attach.$ATTACH_ID.pipe.pid"',
+    'DISCONN_FILE="$ROOT/jobs/$JOB_ID.attach.$ATTACH_ID.disconn"',
+    'mkdir -p "$ROOT/jobs"',
+    'if ! docker inspect "$CONTAINER" </dev/null >/dev/null 2>&1; then',
     '  exit 2',
     'fi',
     '(',
-    '  while sleep 15; do',
-    '    docker exec "$CONTAINER" touch /tmp/meridian-hb >/dev/null 2>&1 || break',
+    '  flock 9',
+    '  if [ -f "$ATTACH_PID_FILE" ]; then',
+    '    OLD_PID=$(cat "$ATTACH_PID_FILE" 2>/dev/null || true)',
+    '    if [ -n "$OLD_PID" ] && [ "$OLD_PID" != "$$" ]; then',
+    '      kill -TERM "$OLD_PID" 2>/dev/null || true',
+    '    fi',
+    '  fi',
+    '  printf \'%s\' "$ATTACH_ID" > "$ATTACH_ID_FILE"',
+    '  printf \'%s\' "$$" > "$ATTACH_PID_FILE"',
+    ') 9>"$ATTACH_LOCK"',
+    'ATTACH_PID=$$',
+    'cleanup_attach() {',
+    '  for pf in "$LOGS_PID_FILE" "$PIPE_PID_FILE"; do',
+    '    if [ -f "$pf" ]; then',
+    '      kill -TERM "$(cat "$pf" 2>/dev/null)" 2>/dev/null || true',
+    '      kill -KILL "$(cat "$pf" 2>/dev/null)" 2>/dev/null || true',
+    '    fi',
     '  done',
-    ') &',
+    '  if [ -n "${HB_PID:-}" ]; then',
+    '    kill -KILL "$HB_PID" 2>/dev/null || true',
+    '  fi',
+    '  rm -f "$LOGS_PID_FILE" "$PIPE_PID_FILE" "$DISCONN_FILE" 2>/dev/null || true',
+    '}',
+    'trap \'cleanup_attach; exit 1\' TERM INT HUP',
+    'trap \'cleanup_attach\' EXIT',
+    // Duplicate fd 0 onto fd 3 before backgrounding: non-interactive bash redirects fd 0 of `&` jobs to /dev/null.
+    'exec 3<&0',
+    // Heartbeat loop reads client heartbeats from fd 3 (the live SSH stdin). On EOF or timeout it
+    // stops refreshing /tmp/meridian-hb and ends this attach without touching the container.
+    '(',
+    '  while true; do',
+    '    if ! IFS= read -r -u 3 -t "$HB_TIMEOUT" _hb; then',
+    '      printf \'1\' > "$DISCONN_FILE"',
+    '      for pf in "$LOGS_PID_FILE" "$PIPE_PID_FILE"; do',
+    '        if [ -f "$pf" ]; then',
+    '          kill -TERM "$(cat "$pf" 2>/dev/null)" 2>/dev/null || true',
+    '          kill -KILL "$(cat "$pf" 2>/dev/null)" 2>/dev/null || true',
+    '        fi',
+    '      done',
+    '      kill -TERM "$ATTACH_PID" 2>/dev/null || true',
+    '      exit 0',
+    '    fi',
+    '    docker exec "$CONTAINER" touch /tmp/meridian-hb </dev/null >/dev/null 2>&1 || true',
+    '  done',
+    ') >/dev/null 2>&1 &',
     'HB_PID=$!',
-    'trap \'kill "$HB_PID" 2>/dev/null || true\' EXIT',
-    'docker exec "$CONTAINER" touch /tmp/meridian-hb >/dev/null 2>&1 || true',
     'if [ "$SKIP_LINES" -gt 0 ]; then',
-    '  docker logs -f "$CONTAINER" 2>&1 | awk -v s="$SKIP_LINES" \'NR > s { print; fflush() }\'',
+    '  (',
+    '    docker logs -f "$CONTAINER" </dev/null 2>&1 &',
+    '    printf \'%s\' "$!" > "$LOGS_PID_FILE"',
+    '    wait "$!" 2>/dev/null || true',
+    '  ) | awk -v s="$SKIP_LINES" \'NR > s { print; fflush() }\' &',
+    '  PIPE_PID=$!',
+    '  printf \'%s\' "$PIPE_PID" > "$PIPE_PID_FILE"',
+    '  wait "$PIPE_PID" 2>/dev/null || true',
     'else',
-    '  docker logs -f "$CONTAINER" 2>&1',
+    '  docker logs -f "$CONTAINER" </dev/null 2>&1 &',
+    '  LOGS_PID=$!',
+    '  printf \'%s\' "$LOGS_PID" > "$LOGS_PID_FILE"',
+    '  wait "$LOGS_PID" 2>/dev/null || true',
     'fi',
-    'docker wait "$CONTAINER" >/dev/null 2>&1 || true',
-    'OOM=$(docker inspect --format "{{.State.OOMKilled}}" "$CONTAINER" 2>/dev/null || echo false)',
-    'RC=$(docker inspect --format "{{.State.ExitCode}}" "$CONTAINER" 2>/dev/null || echo 1)',
-    'docker rm -f "$CONTAINER" >/dev/null 2>&1 || true',
-    'docker run --rm -v "$ROOT/jobs:/j" "$IMAGE" rm -rf "/j/$JOB_ID" >/dev/null 2>&1 || rm -rf "$ROOT/jobs/$JOB_ID" >/dev/null 2>&1 || true',
-    'git -C "$REPO" update-ref -d "refs/meridian-snap/$JOB_ID" >/dev/null 2>&1 || true',
+    'if [ -f "$DISCONN_FILE" ]; then',
+    '  exit 1',
+    'fi',
+    'docker wait "$CONTAINER" </dev/null >/dev/null 2>&1 || true',
+    'if [ -f "$DISCONN_FILE" ]; then',
+    '  exit 1',
+    'fi',
+    'CURRENT_ID=$( ( flock 9; cat "$ATTACH_ID_FILE" 2>/dev/null || true ) 9>"$ATTACH_LOCK" )',
+    'if [ "$CURRENT_ID" != "$ATTACH_ID" ]; then',
+    '  exit 1',
+    'fi',
+    'OOM=$(docker inspect --format "{{.State.OOMKilled}}" "$CONTAINER" </dev/null 2>/dev/null || echo false)',
+    'RC=$(docker inspect --format "{{.State.ExitCode}}" "$CONTAINER" </dev/null 2>/dev/null || echo 1)',
     'printf \'__MERIDIAN_DONE_%s__ %s %s\\n\' "$DONE_NONCE" "$RC" "$OOM"',
     '',
   ].join('\n'));
@@ -640,8 +715,12 @@ export function buildRemoteStopScript({ repoKey, jobId, containerName, imageTag 
     `JOB_ID=${shQuote(jobId)}`,
     `CONTAINER=${shQuote(containerName)}`,
     `IMAGE=${shQuote(`meridian-test-runner:${imageTag}`)}`,
+    'if [ -f "$ROOT/jobs/$JOB_ID.attach.pid" ]; then',
+    '  kill -TERM "$(cat "$ROOT/jobs/$JOB_ID.attach.pid" 2>/dev/null)" 2>/dev/null || true',
+    'fi',
     'docker rm -f "$CONTAINER" >/dev/null 2>&1 || true',
     'docker run --rm -v "$ROOT/jobs:/j" "$IMAGE" rm -rf "/j/$JOB_ID" >/dev/null 2>&1 || rm -rf "$ROOT/jobs/$JOB_ID" >/dev/null 2>&1 || true',
+    'rm -f "$ROOT/jobs/$JOB_ID.attach."* 2>/dev/null || true',
     'git -C "$REPO" update-ref -d "refs/meridian-snap/$JOB_ID" >/dev/null 2>&1 || true',
     '',
   ].join('\n'));
@@ -749,14 +828,30 @@ async function waitAndStartRemote(host, script, { token, cwd, signal }) {
   });
 }
 
-async function attachRemoteOnce(host, script, doneNonce, { signal, onLines }) {
+async function attachRemoteOnce(host, script, doneNonce, { signal, onLines, heartbeatMs = 15_000 }) {
   return new Promise((resolveDone) => {
-    const { child, cleanup } = spawnSsh(host, 'bash -s', { stdinText: script, signal });
+    const b64 = Buffer.from(toLf(script), 'utf8').toString('base64');
+    const remoteCmd = `bash -c 'eval "$(printf %s ${b64} | base64 -d)"'`;
+    const { child, cleanup } = spawnSsh(host, remoteCmd, { keepStdinOpen: true, signal });
     const markerPrefix = `__MERIDIAN_DONE_${doneNonce}__ `;
     let buf = '';
     let stderr = '';
     let done = null;
     let linesEmitted = 0;
+
+    const sendHeartbeat = () => {
+      try {
+        if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+          child.stdin.write('hb\n');
+        }
+      } catch { /* ignore broken pipe */ }
+    };
+    sendHeartbeat();
+    const hbTimer = setInterval(sendHeartbeat, Math.max(200, heartbeatMs));
+    const stopHeartbeat = () => {
+      clearInterval(hbTimer);
+      try { child.stdin?.end(); } catch { /* ignore */ }
+    };
 
     const flushLine = (line, hasNewline) => {
       const stripped = line.replace(/\r$/, '');
@@ -788,10 +883,12 @@ async function attachRemoteOnce(host, script, doneNonce, { signal, onLines }) {
     });
     child.stderr.on('data', chunk => { stderr += chunk.toString('utf8'); });
     child.once('error', error => {
+      stopHeartbeat();
       cleanup();
       resolveDone({ completed: false, error: error.message });
     });
     child.once('close', code => {
+      stopHeartbeat();
       cleanup();
       if (buf.length > 0) flushLine(buf, false);
       if (signal?.aborted) {
@@ -891,18 +988,20 @@ async function runRemoteJob(argv, config, signal) {
 
     let totalLines = 0;
     let dropSince = null;
+    const heartbeatMs = Math.max(200, Number(process.env.MERIDIAN_REMOTE_HEARTBEAT_MS || 15_000));
+    const hbTimeoutSecs = Math.max(3, Math.ceil((heartbeatMs * 3) / 1000));
     for (;;) {
       const attachScript = buildRemoteAttachScript({
-        repoKey: snap.repoKey,
         jobId,
         containerName,
-        imageTag,
         skipLines: totalLines,
         doneNonce,
+        hbTimeoutSecs,
       });
       let baseLines = totalLines;
       const attempt = await attachRemoteOnce(config.host, attachScript, doneNonce, {
         signal,
+        heartbeatMs,
         onLines: n => { totalLines = baseLines + n; },
       });
       if (signal?.aborted || attempt.aborted) {
@@ -913,6 +1012,11 @@ async function runRemoteJob(argv, config, signal) {
         return { fallback: false, exitCode: 1 };
       }
       if (attempt.completed) {
+        // Done marker was delivered to the client; now clean up the exited container, job dir and snapshot ref.
+        await runSshCapture(config.host, 'bash -s', {
+          stdinText: buildRemoteStopScript({ repoKey: snap.repoKey, jobId, containerName, imageTag }),
+          timeoutMs: 15_000,
+        });
         if (attempt.oom) {
           console.error(`Test run stopped on ${config.host}: out of memory (${config.jobMemoryGb} GB limit).`);
           return { fallback: false, exitCode: attempt.exitCode || 137 };
@@ -1070,7 +1174,7 @@ async function superviseLocal([command, ...args], controller) {
 
 // The supervisor, not the requesting shell, owns the slot. IPC closes even on
 // forced termination of the caller. Keep the slot until the tree has stopped.
-async function supervise(argv, { elsewhere = false } = {}) {
+async function supervise(argv, { elsewhere = false, fallbackLocal = true } = {}) {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.once('disconnect', cancel);
@@ -1088,6 +1192,10 @@ async function supervise(argv, { elsewhere = false } = {}) {
       const result = await runRemoteJob(argv, config, controller.signal);
       if (controller.signal.aborted) return 1;
       if (!result.fallback) return result.exitCode;
+      if (!fallbackLocal) {
+        if (process.connected) process.send({ fallback: true }, () => {});
+        return 0;
+      }
     }
   }
   return superviseLocal(argv, controller);
@@ -1098,10 +1206,10 @@ export function insideSuite() {
   return !!token && ledger((_, rows) => rows.some(row => row.active && row.token === token));
 }
 
-export function runSuite(argv, { elsewhere = false, cwd, env, onOutput, signal } = {}) {
+export function runSuite(argv, { elsewhere = false, cwd, env, onOutput, signal, onFallback } = {}) {
   if (signal?.aborted) return Promise.resolve(1);
   const parent = process.ppid;
-  const mode = elsewhere ? '--supervise-elsewhere' : '--supervise';
+  const mode = elsewhere ? (onFallback ? '--supervise-elsewhere-no-local' : '--supervise-elsewhere') : '--supervise';
   const worker = fork(self, [mode, ...argv], {
     execArgv: [],
     stdio: onOutput ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['inherit', 'inherit', 'inherit', 'ipc'],
@@ -1119,7 +1227,10 @@ export function runSuite(argv, { elsewhere = false, cwd, env, onOutput, signal }
   const timer = setInterval(() => { if (process.ppid !== parent || !alive(parent)) stop(); }, 1000);
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   let commandPid;
-  worker.on('message', pid => { commandPid = pid; });
+  worker.on('message', msg => {
+    if (typeof msg === 'number') commandPid = msg;
+    else if (msg && typeof msg === 'object' && msg.fallback) onFallback?.();
+  });
   for (const sig of signals) process.on(sig, stop);
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -1156,8 +1267,11 @@ export function runSuite(argv, { elsewhere = false, cwd, env, onOutput, signal }
 if (process.argv[1] && relative(self, resolve(process.argv[1])) === '') {
   const args = process.argv.slice(2);
   const [first, second, ...rest] = args;
-  if ((first === '--supervise' || first === '--supervise-elsewhere') && process.send) {
-    supervise(args.slice(1), { elsewhere: first === '--supervise-elsewhere' }).then(code => process.exit(code), error => {
+  if ((first === '--supervise' || first === '--supervise-elsewhere' || first === '--supervise-elsewhere-no-local') && process.send) {
+    supervise(args.slice(1), {
+      elsewhere: first !== '--supervise',
+      fallbackLocal: first !== '--supervise-elsewhere-no-local',
+    }).then(code => process.exit(code), error => {
       if (error.name !== 'AbortError') console.error(error);
       process.exit(1);
     });

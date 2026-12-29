@@ -45,16 +45,20 @@ export default defineConfig({
           poolOptions: { forks: { singleFork: true } },
         },
       },
-      {
-        test: {
-          name: "windows",
-          testTimeout: 60_000,
-          hookTimeout: 120_000,
-          environment: "node",
-          globalSetup: "./vitest.home.ts",
-          include: windowsTests,
-        },
-      },
+      ...(process.platform === "win32"
+        ? [
+            {
+              test: {
+                name: "windows",
+                testTimeout: 60_000,
+                hookTimeout: 120_000,
+                environment: "node",
+                globalSetup: "./vitest.home.ts",
+                include: windowsTests,
+              },
+            },
+          ]
+        : []),
     ],
   },
 });

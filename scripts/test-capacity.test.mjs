@@ -14,12 +14,14 @@ const cli = fileURLToPath(modulePath);
 const {
   STANDARD_IMAGE_DOCKERFILE,
   buildContainerScript,
+  buildRemoteAttachScript,
   buildRemoteStartScript,
   capacityStatus,
   isWaiting,
   readTaskSetup,
   readTestComputer,
   remoteStatus,
+  runSuite,
   setCapacity,
   snapshotWorkingCopy,
   standardImageTag,
@@ -91,17 +93,20 @@ const logFile = ${JSON.stringify(logFile)};
 const args = process.argv.slice(2);
 const state = JSON.parse(readFileSync(stateFile, 'utf8'));
 const save = () => writeFileSync(stateFile, JSON.stringify(state));
-const stdin = args.at(-1) === 'bash -s' ? readFileSync(0, 'utf8') : '';
 const remoteCmd = args.at(-1) || '';
+const b64Match = remoteCmd.match(/printf %s ([A-Za-z0-9+/=]+) \| base64 -d/);
+const decodedCmd = b64Match ? Buffer.from(b64Match[1], 'base64').toString('utf8') : '';
+const stdin = remoteCmd === 'bash -s' ? readFileSync(0, 'utf8') : '';
+const scriptText = decodedCmd || stdin;
 
 appendFileSync(logFile, JSON.stringify({
   args,
   remoteCmd,
-  hasCr: stdin.includes('\\r'),
+  hasCr: scriptText.includes('\\r'),
   gitTerminalPrompt: process.env.GIT_TERMINAL_PROMPT,
   sshAskpassRequire: process.env.SSH_ASKPASS_REQUIRE,
-  stdinLen: stdin.length,
-  snippet: stdin.slice(0, 120),
+  stdinLen: scriptText.length,
+  snippet: scriptText.slice(0, 120),
 }) + '\\n');
 
 if (!args.includes('BatchMode=yes')) {
@@ -122,24 +127,24 @@ if (remoteCmd.startsWith('git-receive-pack')) {
   const r = spawnSync('git', ['receive-pack', bare], { stdio: 'inherit' });
   process.exit(r.status ?? 1);
 }
-if (stdin.includes('git init --bare')) {
+if (scriptText.includes('git init --bare')) {
   process.exit(0);
 }
-if (stdin.includes('docker rm -f') && !stdin.includes('docker logs -f')) {
+if (scriptText.includes('docker rm -f') && !scriptText.includes('docker logs -f')) {
   state.stopCalls = (state.stopCalls || 0) + 1;
-  const m = stdin.match(/CONTAINER='([^']+)'/);
+  const m = scriptText.match(/CONTAINER='([^']+)'/);
   state.stoppedContainer = m ? m[1] : null;
   save();
   process.exit(0);
 }
-if (stdin.includes('MERIDIAN_STARTED')) {
+if (scriptText.includes('MERIDIAN_STARTED')) {
   state.startCalls = (state.startCalls || 0) + 1;
   save();
   if (state.startError) {
     process.stdout.write('MERIDIAN_START_ERROR ' + state.startError + '\\n');
     process.exit(1);
   }
-  const m = stdin.match(/CONTAINER='([^']+)'/);
+  const m = scriptText.match(/CONTAINER='([^']+)'/);
   const name = m ? m[1] : 'meridian-test-fake';
   if (state.waitGateFile) {
     process.stdout.write('MERIDIAN_WAIT test memory in use (24576 MB of 24576 MB)\\n');
@@ -155,31 +160,43 @@ if (stdin.includes('MERIDIAN_STARTED')) {
     process.stdout.write('MERIDIAN_STARTED ' + name + '\\n');
     process.exit(0);
   }
-} else if (stdin.includes('docker logs -f')) {
+} else if (scriptText.includes('docker logs -f')) {
   state.attachCalls = (state.attachCalls || 0) + 1;
+  // Verify the client sends heartbeats over the live SSH stdin stream.
+  let seenHb = false;
+  process.stdin.on('data', chunk => {
+    if (chunk.toString('utf8').includes('hb')) {
+      seenHb = true;
+      state.heartbeatsSeen = (state.heartbeatsSeen || 0) + 1;
+      save();
+    }
+  });
   save();
-  const nonce = (stdin.match(/DONE_NONCE='([^']+)'/) || [])[1] || 'n';
-  const skip = Number((stdin.match(/SKIP_LINES=(\\d+)/) || [])[1] || '0');
-  if (state.dropForever) {
-    if (state.attachCalls === 1) process.stdout.write('partial line 1\\n');
-    process.exit(255);
-  }
-  if (state.dropCount && state.attachCalls <= state.dropCount) {
-    if (state.attachCalls === 1) process.stdout.write('line-before-drop\\n');
-    process.exit(255);
-  }
-  if (state.holdFile) {
-    process.stdout.write('holding-remote\\n');
-    writeFileSync(state.holdFile, 'attached');
-    setInterval(() => {}, 1000);
-  } else {
-    const lines = state.outputLines || ['remote-ok-line-1', 'remote-ok-line-2'];
-    for (const line of lines.slice(skip)) process.stdout.write(line + '\\n');
-    const rc = state.exitCode ?? 0;
-    const oom = state.oom ? 'true' : 'false';
-    process.stdout.write('__MERIDIAN_DONE_' + nonce + '__ ' + rc + ' ' + oom + '\\n');
-    process.exit(0);
-  }
+  const nonce = (scriptText.match(/DONE_NONCE='([^']+)'/) || [])[1] || 'n';
+  const skip = Number((scriptText.match(/SKIP_LINES=(\\d+)/) || [])[1] || '0');
+  const finish = () => {
+    if (state.dropForever) {
+      if (state.attachCalls === 1) process.stdout.write('partial line 1\\n');
+      process.exit(255);
+    }
+    if (state.dropCount && state.attachCalls <= state.dropCount) {
+      if (state.attachCalls === 1) process.stdout.write('line-before-drop\\n');
+      process.exit(255);
+    }
+    if (state.holdFile) {
+      process.stdout.write('holding-remote\\n');
+      writeFileSync(state.holdFile, 'attached');
+      setInterval(() => {}, 1000);
+    } else {
+      const lines = state.outputLines || ['remote-ok-line-1', 'remote-ok-line-2'];
+      for (const line of lines.slice(skip)) process.stdout.write(line + '\\n');
+      const rc = state.exitCode ?? 0;
+      const oom = state.oom ? 'true' : 'false';
+      process.stdout.write('__MERIDIAN_DONE_' + nonce + '__ ' + rc + ' ' + oom + '\\n');
+      process.exit(0);
+    }
+  };
+  setTimeout(finish, seenHb ? 0 : 30);
 } else {
   process.exit(0);
 }
@@ -403,9 +420,11 @@ test('remote runner rules: pass, failure, unreachable, start error, room wait, d
     assert.equal(lines[0], 'Running on tester@build-box');
     assert.deepEqual(lines.slice(1), ['alpha', 'beta']);
     const logs = fake.readLogs();
-    assert.ok(logs.length >= 3);
+    assert.ok(logs.length >= 4);
     assert.ok(logs.every(entry => !entry.hasCr));
     assert.ok(logs.every(entry => entry.gitTerminalPrompt === '0' && entry.sshAskpassRequire === 'never'));
+    assert.ok((fake.readState().heartbeatsSeen || 0) >= 1, 'Expected client heartbeats over open SSH stdin');
+    assert.equal(fake.readState().stopCalls, 1, 'Expected post-delivery cleanup after done marker');
   }
 
   // 4. Remote failing test: returns exact exit code and NEVER re-runs locally.
@@ -531,5 +550,205 @@ test('remote runner rules: pass, failure, unreachable, start error, room wait, d
     assert.equal(res.code, 137);
     assert.equal(existsSync(marker), false);
     assert.match(res.stderr, /out of memory/i);
+  }
+
+  // 12. onFallback reports fallback without taking a local slot (so gate can serialize fallbacks in one slot).
+  {
+    const dir = join(root, 's-onfallback');
+    mkdirSync(dir, { recursive: true });
+    const fake = writeFakeSsh(dir, { unreachable: true });
+    const prevCap = process.env.MERIDIAN_CAPACITY_DIR;
+    const prevSsh = process.env.MERIDIAN_SSH_BIN;
+    process.env.MERIDIAN_CAPACITY_DIR = capDir;
+    process.env.MERIDIAN_SSH_BIN = fake.sshBin;
+    let fellBack = false;
+    let out = '';
+    try {
+      const code = await runSuite([process.execPath, '-e', 'console.log("should-not-run-directly")'], {
+        elsewhere: true,
+        cwd: repo,
+        onOutput: (chunk) => { out += chunk; },
+        onFallback: () => { fellBack = true; },
+      });
+      assert.equal(code, 0);
+      assert.equal(fellBack, true);
+      assert.match(out, /Cannot reach tester@build-box; running here instead\./);
+      assert.doesNotMatch(out, /should-not-run-directly/);
+      assert.deepEqual(capacityStatus().running, []);
+    } finally {
+      process.env.MERIDIAN_CAPACITY_DIR = prevCap;
+      if (prevSsh === undefined) delete process.env.MERIDIAN_SSH_BIN;
+      else process.env.MERIDIAN_SSH_BIN = prevSsh;
+    }
+  }
+});
+
+test('real attach script ties heartbeat to stdin EOF/timeout, supersedes earlier attaches, and never removes containers', { timeout: 30000 }, async t => {
+  const bashCandidates = process.platform === 'win32'
+    ? ['C:\\Program Files\\Git\\usr\\bin\\bash.exe', 'C:\\Program Files\\Git\\bin\\bash.exe', 'bash']
+    : ['/bin/bash', 'bash'];
+  const bashBin = bashCandidates.find(p => p === 'bash' || existsSync(p));
+  assert.ok(bashBin, 'Expected bash to be installed');
+
+  const dir = mkdtempSync(join(tmpdir(), 'meridian-attach-real-'));
+  const binDir = join(dir, 'bin');
+  const fakeHome = join(dir, 'home');
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(fakeHome, { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+
+  const hbLog = join(dir, 'hb.log');
+  const rmLog = join(dir, 'rm.log');
+  const doneGate = join(dir, 'container-done');
+  const toPosix = (p) => process.platform === 'win32'
+    ? '/' + p[0].toLowerCase() + p.slice(2).replace(/\\/g, '/')
+    : p;
+
+  // Stand-in docker CLI used by the real buildRemoteAttachScript.
+  writeFileSync(join(binDir, 'docker'), toLf([
+    '#!/usr/bin/env bash',
+    `HB_LOG=${JSON.stringify(toPosix(hbLog))}`,
+    `RM_LOG=${JSON.stringify(toPosix(rmLog))}`,
+    `DONE_GATE=${JSON.stringify(toPosix(doneGate))}`,
+    'sub="${1:-}"',
+    'shift || true',
+    'case "$sub" in',
+    '  inspect)',
+    '    if [ "${1:-}" = "--format" ]; then',
+    '      case "${2:-}" in',
+    '        *OOMKilled*) echo false ;;',
+    '        *ExitCode*) echo 17 ;;',
+    '        *) echo "" ;;',
+    '      esac',
+    '    fi',
+    '    exit 0',
+    '    ;;',
+    '  exec)',
+    '    echo "hb $(date +%s)" >> "$HB_LOG"',
+    '    exit 0',
+    '    ;;',
+    '  logs)',
+    '    echo "stream-line-1"',
+    '    while [ ! -f "$DONE_GATE" ]; do sleep 0.1; done',
+    '    echo "stream-line-2"',
+    '    exit 0',
+    '    ;;',
+    '  wait)',
+    '    while [ ! -f "$DONE_GATE" ]; do sleep 0.1; done',
+    '    exit 0',
+    '    ;;',
+    '  rm)',
+    '    echo "rm $*" >> "$RM_LOG"',
+    '    exit 0',
+    '    ;;',
+    'esac',
+    'exit 0',
+    '',
+  ].join('\n')), { mode: 0o755 });
+
+  // Provide a minimal flock shim on Windows Git Bash where util-linux flock may be absent.
+  if (process.platform === 'win32') {
+    writeFileSync(join(binDir, 'flock'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+  }
+
+  const runAttach = (script) => {
+    const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+    const pathSep = process.platform === 'win32' ? ';' : ':';
+    const bashDir = bashBin.includes('\\') || bashBin.includes('/') ? bashBin.replace(/[\\/][^\\/]+$/, '') : '';
+    const extraPath = [binDir, bashDir].filter(Boolean).join(pathSep);
+    const env = {
+      ...process.env,
+      HOME: toPosix(fakeHome),
+      [pathKey]: `${extraPath}${pathSep}${process.env[pathKey] || ''}`,
+    };
+    const child = spawn(bashBin, ['-c', script], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', d => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', d => { stderr += d.toString('utf8'); });
+    const done = new Promise(resolve => child.once('close', code => resolve({ code: code ?? 1, stdout, stderr })));
+    return { child, done, getStdout: () => stdout, getStderr: () => stderr };
+  };
+
+  // Case A: Heartbeats arrive while stdin is open; closing stdin (EOF) stops heartbeats and exits non-zero without calling docker rm.
+  {
+    const script = buildRemoteAttachScript({
+      jobId: 'job-eof',
+      containerName: 'meridian-test-job-eof',
+      skipLines: 0,
+      doneNonce: 'nonceA',
+      hbTimeoutSecs: 5,
+    });
+    const proc = runAttach(script);
+    proc.child.stdin.write('hb\n');
+    await until(
+      () => existsSync(hbLog) && readFileSync(hbLog, 'utf8').trim().split('\n').length >= 1,
+      5000,
+      () => ({ stdout: proc.getStdout(), stderr: proc.getStderr(), exitCode: proc.child.exitCode, hbExists: existsSync(hbLog) }),
+    );
+    proc.child.stdin.write('hb\n');
+    await until(() => readFileSync(hbLog, 'utf8').trim().split('\n').length >= 2, 5000);
+
+    // Close stdin (simulating SSH disconnect).
+    proc.child.stdin.end();
+    const res = await proc.done;
+    assert.notEqual(res.code, 0, 'Attach must exit non-zero on EOF');
+    assert.doesNotMatch(res.stdout, /__MERIDIAN_DONE_nonceA__/);
+    const countAtClose = readFileSync(hbLog, 'utf8').trim().split('\n').length;
+    await sleep(400);
+    assert.equal(readFileSync(hbLog, 'utf8').trim().split('\n').length, countAtClose, 'Heartbeat must stop immediately after EOF');
+    assert.equal(existsSync(rmLog), false, 'Attach must never remove the container');
+  }
+
+  // Case B: Stalled stdin (open socket, no heartbeats) times out after hbTimeoutSecs and stops refreshing heartbeat.
+  {
+    const script = buildRemoteAttachScript({
+      jobId: 'job-stall',
+      containerName: 'meridian-test-job-stall',
+      skipLines: 0,
+      doneNonce: 'nonceB',
+      hbTimeoutSecs: 1,
+    });
+    const proc = runAttach(script);
+    // Keep stdin open without sending any heartbeat -> must exit after ~1s timeout.
+    const res = await proc.done;
+    assert.notEqual(res.code, 0, 'Attach must exit non-zero when heartbeats stall');
+    assert.doesNotMatch(res.stdout, /__MERIDIAN_DONE_nonceB__/);
+    assert.equal(existsSync(rmLog), false);
+  }
+
+  // Case C: Reconnected attach supersedes earlier attach for the same jobId and delivers the true exit code cleanly.
+  {
+    const first = runAttach(buildRemoteAttachScript({
+      jobId: 'job-own',
+      containerName: 'meridian-test-job-own',
+      skipLines: 0,
+      doneNonce: 'nonceC',
+      attachId: 'att-1',
+      hbTimeoutSecs: 10,
+    }));
+    first.child.stdin.write('hb\n');
+    await until(() => first.getStdout().includes('stream-line-1'), 5000);
+
+    const second = runAttach(buildRemoteAttachScript({
+      jobId: 'job-own',
+      containerName: 'meridian-test-job-own',
+      skipLines: 1,
+      doneNonce: 'nonceC',
+      attachId: 'att-2',
+      hbTimeoutSecs: 10,
+    }));
+    second.child.stdin.write('hb\n');
+    const firstRes = await first.done;
+    assert.notEqual(firstRes.code, 0, 'Earlier attach should be terminated by the new attach');
+    assert.doesNotMatch(firstRes.stdout, /__MERIDIAN_DONE_nonceC__/);
+
+    // Let the container finish -> only attach #2 emits the true exit code (17), and docker rm is never called by attach.
+    writeFileSync(doneGate, 'done');
+    const secondRes = await second.done;
+    assert.equal(secondRes.code, 0, secondRes.stderr);
+    assert.match(secondRes.stdout, /stream-line-2/);
+    assert.match(secondRes.stdout, /__MERIDIAN_DONE_nonceC__ 17 false/);
+    assert.equal(existsSync(rmLog), false, 'Container removal happens only in post-delivery stop script');
   }
 });
