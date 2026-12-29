@@ -104,6 +104,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Read a tool's [whole request](apps/bridge/src/project-chat/approval-prompt.test.ts) before answering it.
 - Stop a turn with Stop or Escape and resume interrupted work explicitly.
 - Tasks and running Grouped Plan Runs cut off by a Bridge restart [resume once on their own](docs/chat.md#53-resume-after-a-bridge-restart); Project Chat, paused plans and pull request turns wait for the person ([tests](apps/bridge/src/project-chat-restart-resume.test.ts)).
+- Follow what Claude does [when a background command it left running ends](TECHNICAL-GUIDE.md#own-turns): the reply is shown, its requests follow your approval setting, a task's edits are committed, and no review or merge starts until it is done ([tests](apps/bridge/src/project-chat-own-turn.test.ts)).
 - Reconnect a failed session and recover from an unusable provider resume.
 - Persist conversation metadata and transcripts; retire idle processes separately.
 

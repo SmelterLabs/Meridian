@@ -82,7 +82,7 @@ import type { LocalModelCatalog } from "./local-models/catalog.js";
 import { isLocalModelId, mergeLocalProviders } from "./local-models/provider.js";
 import {
   CHAT_PROVIDERS, createChatDriver, defaultSpawnCli, parseProviderModel,
-  type ChatDriver, type ChatDriverCallbacks, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
+  type ChatDriver, type ChatDriverCallbacks, type ChatProvider, type ChatSpawnFn, type PreparedAttachment, type TurnOutcome,
 } from "./project-chat/cli-drivers.js";
 import {
   appendRestartNoticeIfMissing, compactLandedMessages, MAX_EARLIER_SESSIONS, MAX_MESSAGE, MAX_PERSISTED_MESSAGES, ProjectChatStore,
@@ -134,6 +134,8 @@ type Turn = {
   /** Ship & Merge: the pull request this turn opens is merged afterwards, once its checks have passed. The
    *  turn itself never merges. */
   merge: boolean;
+  /** Claude started this turn by itself; nobody sent anything (`startOwnTurn`). */
+  own?: boolean;
   /** The turn carries a pull request's failed checks to the task: what it commits is the repair. */
   repair?: boolean;
   /** True when a tool call in this turn invoked `gh` (so we check once at turn end if the agent merged a PR). */
@@ -170,6 +172,12 @@ type Turn = {
 function resumableTurn(turn: Turn): boolean {
   return !turn.pr && !turn.merge && !turn.publishing && !turn.resolvingConflicts;
 }
+/** A turn a CLI started by itself, from the moment it began until a turn of the chat shows it. `passed` is
+ *  what the CLI has said, done and asked for meanwhile, in order. */
+type OwnTurn = { ended: Promise<TurnOutcome>; conversation: Conversation; passed: (() => void)[] };
+/** What another account's session is asked when the account of a turn Claude started itself stops serving it. */
+const OWN_TURN_PROMPT =
+  "[Meridian] Work you had left running in the background ended and you were carrying on from it. Check your worktree state (git status / git diff) and continue where you left off.";
 /** What the transcript shows when a cut-off task or plan is started again after a restart. */
 export const RESTART_RESUME_TASK_NOTICE = "Resuming task automatically after Bridge restart.";
 export const RESTART_RESUME_PLAN_NOTICE = "Resuming plan automatically after Bridge restart.";
@@ -209,6 +217,8 @@ type Conversation = {
   context?: ProjectChatContextUsage | undefined;
   /** Monotonic sequence updated on open/send/edit/turn-end for LRU eviction of idle drivers. */
   lastUsedAt: number;
+  /** A turn the CLI started by itself that no turn of the chat shows yet (`startOwnTurn`). */
+  own?: OwnTurn | undefined;
 };
 type ProjectState = {
   conversation: Conversation | undefined;
@@ -3710,6 +3720,10 @@ export class ProjectChat {
           onMessageDelta: (replyKey, text, mode, deltaOpts) => this.handleMessageDelta(exitKey, state, conversation, replyKey, text, mode, deltaOpts),
           onToolCall: (toolId, title, status, text, toolOpts) => this.handleToolCall(exitKey, state, conversation, toolId, title, status, text, toolOpts),
           onPermission: (req) => this.handlePermission(exitKey, state, conversation, req),
+          onOwnTurn: (ended) => {
+            conversation.own = { ended, conversation, passed: [] };
+            this.startOwnTurn(project, state);
+          },
           autoApproves: () => this.autoApproves(parsed.provider),
           onSessionId: (sid) => {
             // A running CLI that renames its session (Claude can, on a resume) is the same session, briefing
@@ -3895,6 +3909,37 @@ export class ProjectChat {
     });
   }
 
+  /** Claude can begin a turn nobody sent: a command it left in the background has ended, or a mid-turn message
+   *  reached it too late. That is work like any other, so it runs as a turn of the chat: its words are shown
+   *  and saved, its requests follow the approval setting, its edits are committed, and the chat is busy until
+   *  it ends, which is what keeps a review or a merge from starting under it.
+   *
+   *  A chat has one turn at a time. While another holds it (the last one still committing, a message about to
+   *  be sent, a plan between two steps), what the CLI does is kept in order in `own.passed`: the message about
+   *  to be sent takes it over (`passOwnTurn`), or this is called again when the chat is free. */
+  private startOwnTurn(project: Project, state: ProjectState): void {
+    const own = state.conversation?.own;
+    if (!own) return;
+    const key = storeKey(project.key, project.session);
+    const row = this.loadStore().get(key);
+    const ending = this.disposed || this.closing.has(key) || Boolean(row?.landed);
+    if (!ending && (state.turn || state.editing || this.hasParallelPlanWorkers(key) || row?.plan?.state === "running")) return;
+    try {
+      if (!ending) return this.send(project, "", [], { own, notice: true, instruction: OWN_TURN_PROMPT });
+    } catch (error) {
+      this.deps.log?.(`[project-chat] a turn the CLI started by itself could not be followed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // The task is over: there is nothing to show it in, and every request is refused.
+    this.passOwnTurn(own.conversation);
+  }
+
+  /** Hands what the CLI did in a turn of its own to the turn the chat has now, and everything after it directly. */
+  private passOwnTurn(conversation: Conversation): void {
+    const passed = conversation.own?.passed ?? [];
+    conversation.own = undefined;
+    for (const pass of passed) pass();
+  }
+
   /** `instruction` is what the CLI is asked instead of `text`, which is then only what the transcript shows;
    *  `notice` shows `text` as Meridian's own line rather than as the person's message. */
   send(
@@ -3904,6 +3949,8 @@ export class ProjectChat {
       quickContext?: boolean | undefined;
       planned?: { accountId: AccountId | undefined; model: string } | undefined;
       planStepIndex?: number;
+      /** The CLI started this turn itself: nothing is sent and no message is shown, it is only followed. */
+      own?: OwnTurn;
       handoff?: { reviewId: string; resolve: () => void; reject: (error: unknown) => void };
       /** A message Meridian sends for the person that is not review findings (a pull request's failed checks).
        *  Like `handoff`, it is acknowledged when the message is in the conversation and refused when the turn
@@ -3948,14 +3995,16 @@ export class ProjectChat {
       running.steers.add(steer);
       return;
     }
+    const { own } = opts;
     const turn: Turn = {
-      id: randomUUID(), startedAt: new Date().toISOString(), interrupting: false, driver: null, permission: null, replies: new Map(), steers: new Set(),
+      id: randomUUID(), startedAt: new Date().toISOString(), interrupting: false, driver: own?.conversation.driver ?? null, permission: null, replies: new Map(), steers: new Set(),
       pr: Boolean(opts.pr), merge: Boolean(opts.merge),
       ...(opts.resolvingConflicts ? { resolvingConflicts: true, resolveStep: opts.resolveStep ?? "Resolving conflicts…" } : {}),
       ...(opts.planStepIndex !== undefined ? { planStepIndex: opts.planStepIndex } : {}),
       ...(opts.delivery ? { repair: true } : {}),
+      ...(own ? { own: true } : {}),
       // Findings sent back are accepted by their own rules, so they are not shown before they are.
-      ...(opts.handoff || opts.delivery ? {} : { waiting: { id: "", role: opts.notice ? "notice" as const : "user" as const, text } }),
+      ...(own || opts.handoff || opts.delivery ? {} : { waiting: { id: "", role: opts.notice ? "notice" as const : "user" as const, text } }),
     };
     if (turn.waiting) turn.waiting.id = turn.id;
     state.turn = turn;
@@ -3970,6 +4019,7 @@ export class ProjectChat {
     this.cancelIdlePruneTimer(turnKey);
     this.cancelIdleDriverTimer(turnKey);
     publish(state, { type: "turn", turnId: turn.id, state: "running" });
+    if (own) this.passOwnTurn(own.conversation);
 
     let uploadDir: string | undefined;
     let terminal: "finished" | "interrupted" | "failed" = "failed";
@@ -3991,7 +4041,8 @@ export class ProjectChat {
     let handoffError: unknown;
     let mergedPr: TaskPullRequest | undefined;
     const operation = (async () => {
-      await this.waitForPendingPrune(turnKey);
+      // A turn the CLI started is already working: where its copy stands is read before anything slow.
+      if (!own) await this.waitForPendingPrune(turnKey);
       /** Opens the chat's CLI, waiting for an update of it to end. Null: the person stopped the wait. */
       const openHeld = async (): Promise<Conversation | null> => {
         try {
@@ -4010,12 +4061,12 @@ export class ProjectChat {
           throw error;
         }
       };
-      let opened = await openHeld();
+      let opened = own ? own.conversation : await openHeld();
       // A CLI that is waiting to update, or updating, takes no new turn, on a process that is already
       // running either: without this a plan would start its next step the moment the last one ended, and
       // the update would never get its turn. The chat's idle process is closed like any idle chat's, and
       // the turn starts on a new one, resuming the same session, when the update is done.
-      while (opened && this.cliUse.held(opened.provider) && !turn.interrupting && !this.disposed) {
+      while (!own && opened && this.cliUse.held(opened.provider) && !turn.interrupting && !this.disposed) {
         this.detachForUpdate(turnKey, state, opened);
         opened = await openHeld();
       }
@@ -4080,14 +4131,16 @@ export class ProjectChat {
         ...(images.length ? { images } : {}),
         ...(files.length ? { files } : {}),
       };
-      if (images.length) conversation.imageOrder.set(message, this.chatStore.nextImageOrder());
-      // A turn that waited for a CLI update already put its message in the transcript; this is that message, whole.
-      const shownWaiting = conversation.messages.findIndex(({ id }) => id === message.id);
-      if (shownWaiting >= 0) conversation.messages[shownWaiting] = message;
-      else conversation.messages.push(message);
-      const reviewing = fromPerson ? this.reviewRunningNotice(project) : null;
-      if (reviewing) conversation.messages.push(reviewing);
-      publish(state, trimHistory(conversation) || reviewing ? snapshot(state) : { type: "message", message, mode: "replace" });
+      if (!own) {
+        if (images.length) conversation.imageOrder.set(message, this.chatStore.nextImageOrder());
+        // A turn that waited for a CLI update already put its message in the transcript; this is that message, whole.
+        const shownWaiting = conversation.messages.findIndex(({ id }) => id === message.id);
+        if (shownWaiting >= 0) conversation.messages[shownWaiting] = message;
+        else conversation.messages.push(message);
+        const reviewing = fromPerson ? this.reviewRunningNotice(project) : null;
+        if (reviewing) conversation.messages.push(reviewing);
+        publish(state, trimHistory(conversation) || reviewing ? snapshot(state) : { type: "message", message, mode: "replace" });
+      }
       this.persistConversation(storeKey(project.key, project.session), conversation);
       commitHandoff?.(message.id);
       pendingHandoff?.resolve();
@@ -4106,6 +4159,9 @@ export class ProjectChat {
           throw new Error("The Quick Task account or model changed. Restore the selection before sending the request.");
         }
         turn.driver = live.driver;
+        // On the account it began on, a turn the CLI started has been asked for already.
+        if (own && !moved) return own.ended;
+        this.passOwnTurn(live);
         const brief = live.briefed !== mark(live.id);
         const handoffContext = live.needsHandoff && before && project.session
           ? await this.gatherTaskHandoffContext(project.key, project.session, before.task)
@@ -4506,10 +4562,14 @@ export class ProjectChat {
               turnRecorded = true;
               const outcome = turn.interrupting || terminal === "interrupted" ? "stopped"
                 : terminal === "finished" && !cutShort && !turn.failure && !commitFailed ? "finished" : "failed";
+              // Nobody asked for a turn the CLI started, so it settles nothing the turn before it left open: a
+              // question is still the person's to answer, and work that was stopped or failed is not finished.
+              const standing = turn.own && outcome === "finished" ? row.lastTurn : undefined;
+              const waiting = taskWaiting ?? (turn.own ? row.lastTurn?.waiting : undefined);
               row.lastTurn = {
-                outcome,
+                ...(standing ?? { outcome }),
                 at: new Date().toISOString(),
-                ...(taskWaiting ? { waiting: taskWaiting } : {}),
+                ...(waiting ? { waiting } : {}),
                 ...(turn.accountsOut ? { usageLimit: turn.accountsOut.replace(/\s+/g, " ").slice(0, 1000) } : {}),
                 // Why it failed, for a screen that has to say what happened to the work that was asked for.
                 ...(outcome === "failed" && turn.failure ? { failure: turn.failure.replace(/\s+/g, " ").trim().slice(0, 300) } : {}),
@@ -4595,6 +4655,8 @@ export class ProjectChat {
         this.clearRestartResume(key);
         this.stampTurn(key, new Date().toISOString());
         publish(state, { type: "turn", turnId: turn.id, state: terminal });
+        // Before anything that acts on a task at rest. A merged task is cleaned up first, and a plan goes on first.
+        if (!mergedPr && turn.planStepIndex === undefined) this.startOwnTurn(project, state);
         if (uploadDir) await rm(uploadDir, { recursive: true, force: true }).catch(() => {});
         try {
           if (mergedPr && before) {
@@ -4624,6 +4686,7 @@ export class ProjectChat {
             // still ends its log; one already ended above is left as it is.
             this.settlePlanStepLog(key, turn.planStepIndex);
           }
+          this.startOwnTurn(project, state);
           this.notifyWorkEnded();
           // Schedule automatic idle build-cache pruning after a grace period so rapid
           // follow-up turns avoid cold rebuilds and background post-commit autopush hooks
@@ -5526,6 +5589,10 @@ export class ProjectChat {
     mode: "append" | "replace",
     deltaOpts?: { synthetic?: boolean | undefined },
   ): void {
+    if (conversation.own) {
+      conversation.own.passed.push(() => this.handleMessageDelta(key, state, conversation, replyKey, chunk, mode, deltaOpts));
+      return;
+    }
     const turn = state.turn;
     if (state.conversation !== conversation || !turn?.driver) return;
     const bounded = chunk.slice(0, MAX_MESSAGE);
@@ -5585,6 +5652,10 @@ export class ProjectChat {
     text: string,
     opts?: { append?: boolean | undefined; editPath?: string | undefined },
   ): void {
+    if (conversation.own) {
+      conversation.own.passed.push(() => this.handleToolCall(key, state, conversation, toolId, title, status, text, opts));
+      return;
+    }
     const turn = state.turn;
     if (state.conversation !== conversation || !turn?.driver) return;
     if (/\bgh\s+pr\b/i.test(title) || /\bgh\s+pr\b/i.test(text)) turn.sawGh = true;
@@ -5631,6 +5702,10 @@ export class ProjectChat {
     conversation: Conversation,
     req: Parameters<ChatDriverCallbacks["onPermission"]>[0],
   ): void {
+    if (conversation.own) {
+      conversation.own.passed.push(() => this.handlePermission(key, state, conversation, req));
+      return;
+    }
     const turn = state.turn;
     if (state.conversation !== conversation || !turn?.driver || turn.interrupting || turn.permission || !req.options.length) {
       req.respond(null);
@@ -8538,6 +8613,8 @@ export class ProjectChat {
       this.trySave();
       this.settlePlanStepLog(key, stepIndex);
       if (current?.plan === plan && !isTaskMerged(current)) this.onParallelWaveStepSettled(project, key);
+      const chat = this.projects.get(key);
+      if (chat) this.startOwnTurn(project, chat);
       this.notifyWorkEnded();
     }
   }

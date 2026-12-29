@@ -388,7 +388,11 @@ reports through the stream.
   `refused`, publishes "Could not send mid-turn message.", and is awaited before the turn ends.
 * `POST /project-chat/cancel {turnId}` sets `interrupting` and calls the driver's cancel. It is refused
   once the PR push has begun (`publishing`). A reply that finished anyway publishes "The reply finished
-  before it was stopped."
+  before it was stopped." For Claude, Stop also withdraws a steer it had not begun on.
+* A turn Claude starts by itself (a background command ended, a steer that came too late) runs through
+  `send` with `own`: steps 6 and 7 are skipped, because nothing is sent and no message is shown; it streams, commits
+  and settles like any other, and keeps an earlier turn's `waiting`, `stopped` or `failed` on the row
+  ([rules and reasons](../TECHNICAL-GUIDE.md#own-turns)).
 
 ### 5.2 Idle drivers
 
@@ -1391,6 +1395,7 @@ the compiler's first error line with machine paths removed (`buildFailureLine`).
 | Context reading: stream, save, restart, replaced session | [`project-chat-context.test.ts`](../apps/bridge/src/project-chat-context.test.ts); per-CLI extraction in [`usage/context-usage.test.ts`](../apps/bridge/src/usage/context-usage.test.ts) and [`project-chat/cli-drivers-context.test.ts`](../apps/bridge/src/project-chat/cli-drivers-context.test.ts) |
 | Opening a saved chat before its CLI is up: what is shown, going live in place, a message sent at once, Stop and mid-turn messages, a CLI that exits or never answers, ten chats at once, the idle limits, a running turn, Claude unchanged | [`project-chat-open-behind.test.ts`](../apps/bridge/src/project-chat-open-behind.test.ts); an account changed meanwhile in [`project-chat-accounts.test.ts`](../apps/bridge/src/project-chat-accounts.test.ts); measured by [`scripts/bench-chat-open.mjs`](../scripts/bench-chat-open.mjs) |
 | Refused resume, Reconnect | [`project-chat-resume-recovery.test.ts`](../apps/bridge/src/project-chat-resume-recovery.test.ts) |
+| Whose turn a Claude result ends; turns Claude starts by itself | [`project-chat/cli-drivers-turns.test.ts`](../apps/bridge/src/project-chat/cli-drivers-turns.test.ts), [`project-chat-own-turn.test.ts`](../apps/bridge/src/project-chat-own-turn.test.ts) (fake CLI: [`project-chat/fake-claude-turns.mjs`](../apps/bridge/src/project-chat/fake-claude-turns.mjs)) |
 | Resume after a Bridge restart | [`project-chat-restart-resume.test.ts`](../apps/bridge/src/project-chat-restart-resume.test.ts) |
 | List order | [`project-chat-turn-order.test.ts`](../apps/bridge/src/project-chat-turn-order.test.ts) |
 | List revalidation, compression, single-flight sharing, poll timer | [`http-util.test.ts`](../apps/bridge/src/http-util.test.ts), [`project-chat-list-sharing.test.ts`](../apps/bridge/src/project-chat-list-sharing.test.ts), [`chatClient.test.ts`](../apps/ui/src/chat/chatClient.test.ts), [`listPoll.test.ts`](../apps/ui/src/chat/listPoll.test.ts) |
