@@ -4,7 +4,14 @@ Run these from the repository root. Their tests are not part of `pnpm gate`: run
 
 ## Task entry
 
-`python scripts/pm/spawn_task.py --help` lists the supported inputs without creating work. The [task helper](spawn_task.py) resolves a registered project key or folder (`--project`, by default the current folder) and takes `--title` plus `--prompt` or `--prompt-file`. A prompt of `-` reads standard input. Without a model override it uses the project's task default when configured, then its main chat selection.
+`python scripts/pm/spawn_task.py --help` lists the supported inputs without creating work. The [task helper](spawn_task.py) resolves a registered project key or folder (`--project`, by default the current folder) and takes `--title` plus `--prompt` or `--prompt-file`. A prompt of `-` reads standard input.
+
+**Leave the model out unless the user asked for one for this request.** That includes the reasoning effort, and a model chosen for an earlier batch of tasks does not carry over. A model named at creation overrides the project's setting, so the task can run on a different model from the project's other tasks without anyone having chosen that. With no `--model`, the helper uses the first of these that is set:
+
+1. the project's task default (**Settings → Projects**);
+2. the model of the project's main Project Chat.
+
+Create tasks with the helper, not a script of your own that calls the Bridge: a model written into a script is reused for work it was never chosen for. After creating a task, tell the user which model it got; the helper prints it. The helper has no effort option. If the user asked for a specific effort, save the task with `--draft` and tell them to choose the effort on the draft before starting it.
 
 By default it creates a task and submits its first turn. `--draft` saves the prompt without a working copy or CLI process. Repeated `--after` values identify prerequisite task sessions in that project; `--condition` records an extra check for a person and is only for checks that are not a task merge: a draft with one never turns Ready on its own, so merge order uses `--after` alone. Check the returned task in the sidebar. Creation and first delivery are separate operations: inspect the list before repeating a failed request. See [Project Chat and tasks](../../docs/chat.md).
 
