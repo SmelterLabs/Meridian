@@ -86,7 +86,9 @@ export function PhoneNextStepBar({ step, compact = false, onAct, onDetails }: {
     >
       {/* The words are the live region, so a change of state is read out once and the buttons are not. */}
       <p className="phone-next-step-words" role="status" aria-live="polite" data-testid="phone-next-step-words">
-        {step.kind === "quiet"
+        {/* The spinner is for something that is running here. A task that only waits (for its pull request's
+            checks) keeps the dot in its own colour, so it does not look as if the agent is working. */}
+        {step.kind === "quiet" && step.tone === "active"
           ? <span className="project-chat-task-spinner phone-next-step-mark" aria-hidden="true" />
           : <span className="phone-next-step-dot phone-next-step-mark" aria-hidden="true" />}
         <span className="phone-next-step-text">

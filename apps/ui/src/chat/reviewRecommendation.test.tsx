@@ -1775,8 +1775,11 @@ describe("the Pull Request section and the pull request's checks", () => {
     const status = chatClient.taskStatus(task(running));
     expect(status).toMatchObject({ kind: "pr", label: "PR #18 · checks running" });
     expect(chatClient.taskStatusTone(status)).toBe("attention");
-    // On a phone there is no button to press for it: the bar opens Details, at the Pull Request section.
-    expect(phoneNextStep({ row: task(running), details: seen.at(-1)! })).toMatchObject({ kind: "details", label: "Open Details", words: "PR #18 · checks running", section: "pr" });
+    // Nothing is needed from anyone until they finish: the row is in Working, with its own amber words.
+    expect(status.waitsOn).toBe("checks");
+    expect(sidebarState(task(running))).toBe("Working");
+    // On a phone the bar says the same and has no button: there is nothing to press, in Details either.
+    expect(phoneNextStep({ row: task(running), details: seen.at(-1)! })).toEqual({ kind: "quiet", words: "PR #18 · checks running", tone: "attention" });
   });
 
   it("says checks passed and recommends the merge as before", async () => {
@@ -1850,10 +1853,10 @@ describe("the Pull Request section and the pull request's checks", () => {
       const status = chatClient.taskStatus(waitingTask(running));
       expect(status).toMatchObject({ kind: "pr", label: "PR #18 · waiting for checks" });
       expect(chatClient.taskStatusTone(status)).toBe("attention");
-      // The phone's bar says the same and has nothing to press: it opens Details at the Pull Request section.
-      expect(phoneNextStep({ row: waitingTask(running), details: seen.at(-1)! }))
-        .toMatchObject({ kind: "details", label: "Open Details", words: "PR #18 · waiting for checks", section: "pr" });
-      expect(phoneNextStep({ row: waitingTask(running) })).toMatchObject({ kind: "details", words: "PR #18 · waiting for checks", section: "pr" });
+      expect(sidebarState(waitingTask(running))).toBe("Working");
+      // The phone's bar says the same and has nothing to press, before and after Details has read the task.
+      expect(phoneNextStep({ row: waitingTask(running), details: seen.at(-1)! })).toEqual({ kind: "quiet", words: "PR #18 · waiting for checks", tone: "attention" });
+      expect(phoneNextStep({ row: waitingTask(running) })).toEqual({ kind: "quiet", words: "PR #18 · waiting for checks", tone: "attention" });
     });
 
     it("never shows a plain approval before any check has reported", async () => {

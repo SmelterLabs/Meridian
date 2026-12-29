@@ -370,6 +370,18 @@ describe("the bar above the message box", () => {
     expect(onAct).not.toHaveBeenCalled();
   });
 
+  it("shows no spinner and no button for a task that only waits for its checks, and a spinner for one that is running", () => {
+    const marks = () => findAll(byTestId("phone-next-step-words"), (node) => (node.getAttribute("class") ?? "").includes("phone-next-step-mark"))
+      .map((node) => node.getAttribute("class"));
+    mount({ kind: "quiet", words: "PR #18 · checks running", tone: "attention" });
+    expect(marks()).toEqual(["phone-next-step-dot phone-next-step-mark"]);
+    expect(byTestId("phone-next-step").getAttribute("data-tone")).toBe("attention");
+    expect(maybe("phone-next-step-action")).toBeUndefined();
+    expect(maybe("phone-next-step-details")).toBeUndefined();
+    mount({ kind: "quiet", words: "Reviewing…", tone: "active" });
+    expect(marks()).toEqual(["project-chat-task-spinner phone-next-step-mark"]);
+  });
+
   it("has no button while something runs, one button for a step in Details, and is one line with the keyboard up", () => {
     mount({ kind: "quiet", words: "Reviewing…", tone: "active" });
     expect(maybe("phone-next-step-action")).toBeUndefined();

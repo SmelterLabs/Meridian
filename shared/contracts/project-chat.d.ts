@@ -148,6 +148,9 @@ export interface ProjectChatPullRequestChecks {
    *  went stale, could not start or waits for someone is in `failed` and not here: it stops a merge, and it
    *  is not something a task can be asked to fix. */
   fixable?: string[];
+  /** Only with `pending`: the checks of this commit have been unfinished for so long (half an hour) that
+   *  waiting for them is no longer the whole step. The task's row then asks for a person. */
+  overdue?: true;
 }
 /** One hand-over of a pull request's failed checks to its task (POST /project-chat/pr/checks/send). */
 export interface ProjectChatChecksSent {

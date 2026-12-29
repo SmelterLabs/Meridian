@@ -23,7 +23,7 @@ afterEach(() => {
 const URL = "https://github.com/o/r/pull/21";
 const run = (name: string, conclusion: string | null) => ({ __typename: "CheckRun", name, status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion });
 
-async function setUp(opts: { open?: boolean; automation?: Record<string, string> } = {}) {
+async function setUp(opts: { open?: boolean; automation?: Record<string, string>; deps?: Record<string, unknown> } = {}) {
   const root = mkdtempSync(join(tmpdir(), "meridian-pr-checks-"));
   tempDirs.push(root);
   const [dataDir, repo, origin] = [join(root, "data"), join(root, "repo"), join(root, "origin.git")];
@@ -125,7 +125,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return { code: 1, stdout: "", stderr: `unexpected gh ${args.join(" ")}` };
   };
   const start = () => new ProjectChat(dataDir, {
-    spawnCli, gh, mergeRetryDelayMs: 0, findProcessesInFolder: noProcesses, closeRetryDelayMs: 0,
+    spawnCli, gh, mergeRetryDelayMs: 0, findProcessesInFolder: noProcesses, closeRetryDelayMs: 0, ...opts.deps,
     ...(opts.automation ? { projectSettings: async () => ({ automation: opts.automation }) } : {}),
   } as never);
   const chat = start();
@@ -220,6 +220,65 @@ describe("an open pull request's checks, as the status read records them", () =>
       github.rollup = [run("semgrep", "SUCCESS"), run("unit tests", "SUCCESS")];
       expect((await status()).pr?.checks).toEqual({ state: "passed", headSha: head(), failed: [] });
       expect((await row())?.pr?.checks?.state).toBe("passed");
+    } finally {
+      await restarted?.dispose();
+      await chat.dispose();
+    }
+  }, 60_000);
+});
+
+describe("unfinished checks of a task nobody has open", () => {
+  // Only the task list is read here: no Details panel, and no automation, asks about the pull request.
+  it("are asked about again behind the task list, which then shows that they finished", async () => {
+    const { chat, github, row, status, head } = await setUp({ deps: { pendingChecksRecheckMs: 0 } });
+    try {
+      github.rollup = [run("unit tests", null)];
+      expect((await status()).pr?.checks).toEqual({ state: "pending", headSha: head(), failed: [] });
+      github.rollup = [run("unit tests", "SUCCESS")];
+      await until("the list shows the checks passed", async () => (await row())?.pr?.checks?.state === "passed");
+      // Finished checks are not asked about again by the list.
+      await new Promise((r) => setTimeout(r, 100));
+      const asked = github.views.length;
+      for (let i = 0; i < 3; i++) await row();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(github.views.length).toBe(asked);
+    } finally {
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("are asked about at most once in each interval, however often the list is read", async () => {
+    const { chat, github, row, status } = await setUp();
+    try {
+      github.rollup = [run("unit tests", null)];
+      expect((await status()).pr?.checks?.state).toBe("pending");
+      const asked = github.views.length;
+      for (let i = 0; i < 5; i++) {
+        await row();
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      expect(github.views.length).toBe(asked + 1);
+      expect((await row())?.pr?.checks?.state).toBe("pending");
+    } finally {
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("are marked overdue when they never finish, which a restart keeps and a finished run clears", async () => {
+    const { chat, github, row, status, head, start, id } = await setUp({ deps: { pendingChecksRecheckMs: 0, pendingChecksOverdueMs: 0 } });
+    let restarted: ProjectChat | undefined;
+    try {
+      github.rollup = [run("unit tests", null)];
+      // The first reading starts the count: nothing is overdue yet.
+      expect((await status()).pr?.checks).toEqual({ state: "pending", headSha: head(), failed: [] });
+      await until("the list says the checks are overdue", async () => (await row())?.pr?.checks?.overdue === true);
+      expect((await row())?.pr?.checks).toEqual({ state: "pending", headSha: head(), failed: [], overdue: true });
+      restarted = start();
+      expect((await restarted.listSessions("proj")).find((s) => s.id === id)?.pr?.checks).toMatchObject({ state: "pending", overdue: true });
+      await restarted.dispose();
+      restarted = undefined;
+      github.rollup = [run("unit tests", "SUCCESS")];
+      expect((await status()).pr?.checks).toEqual({ state: "passed", headSha: head(), failed: [] });
     } finally {
       await restarted?.dispose();
       await chat.dispose();
