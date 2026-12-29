@@ -1225,7 +1225,18 @@ When `core.hooksPath` is `.githooks`, commits on `main` are refused. The staged-
 
 ## Updates and service boundaries
 
-Stable releases ship as Git checkouts. Keep the root, UI and Bridge package versions, Bridge `SERVICE_VERSION`, and the Runtime package in Cargo.toml and Cargo.lock in sync so the app and service checks report the same release. After the release PR passes the gate and lands, push an annotated `vX.Y.Z` tag on the verified squash commit. Publish that tag as the latest full GitHub Release and verify both the peeled tag and `GET /repos/{owner}/{repo}/releases/latest`. The updater needs both references. Install from a full clone using the [Windows instructions](README.md#start-from-source-on-windows). GitHub’s source archives lack the history needed for updates.
+Stable releases ship as Git checkouts. Keep the root, UI and Bridge package versions, Bridge `SERVICE_VERSION`, and the Runtime package in Cargo.toml and Cargo.lock in sync so the app and service checks report the same release.
+
+**A minor or major release also refreshes the front door, in the release PR.** Audit and bring up to date:
+
+- `README.md`: the product overview, the explanation of how Meridian works and the feature showcase, in a proud, product-forward voice. Changing the version line alone is not a refresh.
+- `CHANGELOG.md`: compare `git log <last tag>..HEAD` with the entries and add what is missing before the heading is dated.
+- `USER-GUIDE.md`: every capability the release adds or changes, and the upgrade line.
+- The GitHub repository description and topics, once the release is published.
+
+Reason: a repository's page is where someone decides whether to install Meridian, and a README that only has its version number changed falls a release further behind what the product does each time. A patch release syncs the versions and the changelog and touches the rest only where it changed.
+
+After the release PR passes the gate and lands, push an annotated `vX.Y.Z` tag on the verified squash commit. Publish that tag as the latest full GitHub Release and verify both the peeled tag and `GET /repos/{owner}/{repo}/releases/latest`. The updater needs both references. Install from a full clone using the [Windows instructions](README.md#start-from-source-on-windows). GitHub’s source archives lack the history needed for updates.
 
 [The updater](apps/bridge/src/app-updater.ts) uses a source checkout and `app-update-settings.json`. Stable defaults to the latest GitHub release, not every tag. A check fetches tags and `origin/main`, compares ancestry, and reports both channels regardless of selection. A missing release response is not evidence that the app is current. The displayed checkout position is distinct from the loaded bundle and running binaries.
 
