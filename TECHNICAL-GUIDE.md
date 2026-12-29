@@ -1228,14 +1228,30 @@ When `core.hooksPath` is `.githooks`, commits on `main` are refused. The staged-
 
 Stable releases ship as Git checkouts. Keep the root, UI and Bridge package versions, Bridge `SERVICE_VERSION`, and the Runtime package in Cargo.toml and Cargo.lock in sync so the app and service checks report the same release.
 
-**A minor or major release also refreshes the front door, in the release PR.** Audit and bring up to date:
+**A minor or major release also brings the front page and the guides up to date, in the release PR.** A patch release syncs the versions and the changelog and touches the rest only where it changed. Check:
 
-- `README.md`: the product overview, the explanation of how Meridian works and the feature showcase, in a proud, product-forward voice. Changing the version line alone is not a refresh.
+- `README.md`: the front page standard below, in a proud, product-forward voice. Changing the version line alone is not enough.
 - `CHANGELOG.md`: compare `git log <last tag>..HEAD` with the entries and add what is missing before the heading is dated.
 - `USER-GUIDE.md`: every capability the release adds or changes, and the upgrade line.
-- The GitHub repository description and topics, once the release is published.
+- The GitHub repository description and topics, once the release is published: keep them in line with the README's pitch and highlights.
 
-Reason: a repository's page is where someone decides whether to install Meridian, and a README that only has its version number changed falls a release further behind what the product does each time. A patch release syncs the versions and the changelog and touches the rest only where it changed.
+**The front page keeps one shape.** `README.md` has these sections, in this order:
+
+1. *Pitch:* what Meridian is, who it is for and why it is different, plus a screenshot (demo data only, nothing private). It stays the same unless the maintainer approves a change.
+2. *How it works,* in plain words. It changes only when the product did.
+3. *Highlights,* grouped by what a person can do. Add and improve; never silently remove.
+4. *What's new.* Replaced each release; older news lives in the changelog and past release notes. Anything new that will still matter later also goes in Highlights.
+5. *Install and first steps.* Check that they are still correct.
+6. *Links to the guides, and the licence.* Long reference detail belongs in the user guide or this one, linked from the page.
+
+The rules that protect the copy:
+
+- Edit within the sections; do not start the page again from nothing.
+- Before publishing, compare the new README with the one at the last release tag (`git show <last tag>:README.md`). Every highlight in the old one must still be there, possibly reworded or merged, unless its feature was removed from the product or the maintainer agreed to drop it.
+- Ask the maintainer only when the pitch would change, in the README or the repository description, or when a highlight would be dropped for any reason other than its feature being removed. Otherwise the page does not hold up the release.
+- Report a short plain-English summary of what was added, reworded and removed.
+
+Reason: the repository's page is where someone decides whether to install Meridian. A README that only has its version number changed falls further behind the product with each release, and one rewritten freely each time can lose an important highlight without anyone noticing. A fixed shape and a comparison with the last release prevent both, and leave the maintainer only the two decisions that need a person.
 
 After the release PR passes the gate and lands, push an annotated `vX.Y.Z` tag on the verified squash commit. Publish that tag as the latest full GitHub Release and verify both the peeled tag and `GET /repos/{owner}/{repo}/releases/latest`. The updater needs both references. Install from a full clone using the [Windows instructions](README.md#start-from-source-on-windows). GitHub’s source archives lack the history needed for updates.
 
