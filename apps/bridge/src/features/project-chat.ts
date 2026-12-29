@@ -1,5 +1,5 @@
 import { isAbsolute, join, relative, sep } from "node:path";
-import { capacityStatus, setCapacity } from "../../../../shared/test-capacity.mjs";
+import { capacityStatus, remoteStatus, setCapacity } from "../../../../shared/test-capacity.mjs";
 import type { AccountPolicyDocument } from "../account-types.js";
 import { readBodyBuffer, sendJson, sendRevalidatedJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
@@ -57,6 +57,7 @@ export function createProjectChatFeature(
     prepare: (projectFolder, taskFolder) => prepareTask({ projectFolder, taskFolder }),
   });
   let capacity: ReturnType<typeof capacityStatus> = { limit: 0, waiting: [], running: [] };
+  let remote: ReturnType<typeof remoteStatus> = { waiting: [], running: [] };
   let refreshAt = 0;
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
     if (!requireAuth(req, res)) return true;
@@ -122,23 +123,26 @@ export function createProjectChatFeature(
           if (Date.now() >= refreshAt) {
             refreshAt = Date.now() + 1000;
             // A busy or unavailable capacity ledger must not hide the task list.
-            try { capacity = capacityStatus(); }
-            catch (error) {
+            try {
+              capacity = capacityStatus();
+              remote = remoteStatus();
+            } catch (error) {
               capacity = { limit: 0, waiting: [], running: [] };
+              remote = { waiting: [], running: [] };
               log(`[test-capacity] Could not read test slots: ${String(error)}`);
             }
           }
           const { limit, waiting, running } = capacity;
           // Never modify a shared list. The test state belongs to this response's ETag.
-          if (waiting.length || running.length) sessions = sessions.map(row => {
+          if (waiting.length || running.length || remote.waiting.length || remote.running.length) sessions = sessions.map(row => {
             const folder = row.folder;
             if (row.kind !== "task" || !folder) return row;
             const inside = (cwd: string) => insideFolder(folder, cwd);
-            // A copy that holds a slot is testing, even while a second command of its own is in line.
-            if (running.some(inside)) return { ...row, runningTests: true };
+            // A copy that holds a slot or runs remotely is testing, even while another command is in line.
+            if (running.some(inside) || remote.running.some(inside)) return { ...row, runningTests: true };
             // Counts only: the holders may be other projects' folders.
-            return waiting.some(inside)
-              ? { ...row, waitingForTests: true, testSlots: { inUse: running.length, limit } } : row;
+            if (waiting.some(inside)) return { ...row, waitingForTests: true, testSlots: { inUse: running.length, limit } };
+            return remote.waiting.some(inside) ? { ...row, waitingForTests: true } : row;
           });
         }
         // Asked every few seconds by every open tab: an unchanged list costs its headers, not its body.
