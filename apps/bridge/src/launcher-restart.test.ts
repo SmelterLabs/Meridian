@@ -15,6 +15,7 @@ import {
   restartLogPath,
   takeLauncherStart,
 } from "./launcher-restart.js";
+import { scriptHostBlocked } from "./tests/script-host.js";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "launcher-restart-")); });
@@ -54,7 +55,9 @@ describe("launcherIsRunning", () => {
     expect(launcherIsRunning(join(dir, "any.lock"), "linux")).toBe(false);
   });
 
-  it.runIf(process.platform === "win32")("is true while a script host holds the file as the launcher does, and false once it is gone", async () => {
+  it.runIf(process.platform === "win32")("is true while a script host holds the file as the launcher does, and false once it is gone", async ({ skip }) => {
+    const blocked = scriptHostBlocked();
+    skip(blocked !== null, blocked ?? "");
     const lock = join(dir, "bridge-launcher.lock");
     const holder = join(dir, "hold.vbs");
     // The same call the launcher makes: opened for appending and kept open.

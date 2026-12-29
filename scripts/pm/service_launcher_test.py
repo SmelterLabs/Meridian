@@ -7,6 +7,9 @@ the copy has its own folder, its own log folder and no ports.
 The second half covers the restart a Bridge asks for by exiting with the launcher's restart code:
 started again at once, a start that fails afterwards written to the restart log and retried on the
 usual wait, and the lock file by which a Bridge can tell its launcher is still running.
+
+Everything here is skipped where Windows Script Host cannot run, as in a sandbox whose restricted
+token is refused its settings.
 """
 import json
 import os
@@ -28,15 +31,59 @@ SYSTEM32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
 STAND_IN_BRIDGE = "require('node:fs').writeFileSync(process.env.MERIDIAN_TEST_MARKER, process.execPath);\n"
 
 
+def script_host_blocked():
+    """What went wrong when cscript ran a one-line script, or None when it printed what it should.
+
+    Always cscript, never wscript: a script host that is refused its settings reports it on the
+    console from cscript, but in a dialog on the desktop from wscript, even with //B.
+    apps/bridge/src/tests/script-host.ts asks the same question for the Bridge's tests.
+    """
+    with tempfile.TemporaryDirectory(prefix="meridian-script-host-", ignore_cleanup_errors=True) as folder:
+        script = os.path.join(folder, "probe.vbs")
+        with open(script, "w", encoding="ascii") as handle:
+            handle.write('WScript.StdOut.Write "script-host-" & (6 * 7)\n')
+        try:
+            proc = subprocess.run([CSCRIPT, "//Nologo", script], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, errors="replace", timeout=15)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return str(error)
+    said = (proc.stdout + proc.stderr).strip()
+    if proc.returncode == 0 and said == "script-host-42":
+        return None
+    return f"exit {proc.returncode}, {said or 'no output'}"
+
+
+def why_skipped():
+    """Why the launcher cannot run here, or None. Only the environment is judged, never the launcher."""
+    if not (os.name == "nt" and CSCRIPT and NODE):
+        return "needs Windows Script Host and Node.js"
+    blocked = script_host_blocked()
+    return blocked and f"Windows Script Host is blocked in this environment (cscript: {blocked})"
+
+
+# Asked once, as this file is loaded.
+WHY_SKIPPED = why_skipped()
+needs_script_host = unittest.skipIf(WHY_SKIPPED, WHY_SKIPPED or "")
+
+
+def remove_folder(path, seconds=10):
+    """Delete a test's folder; a process that was just stopped can hold a file in it a moment longer."""
+    deadline = time.time() + seconds
+    shutil.rmtree(path, ignore_errors=True)
+    while os.path.exists(path) and time.time() < deadline:
+        time.sleep(0.1)
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def same_file(a, b):
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
-@unittest.skipUnless(os.name == "nt" and CSCRIPT and NODE, "needs Windows Script Host and Node.js")
+@needs_script_host
 class LauncherFindsNodeTest(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="meridian-launcher-")
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.addCleanup(remove_folder, self.root)
         os.makedirs(os.path.join(self.root, "scripts"))
         os.makedirs(os.path.join(self.root, "apps", "bridge", "dist"))
         os.makedirs(os.path.join(self.root, "local"))
@@ -169,11 +216,11 @@ else setInterval(() => {}, 1000);
 """
 
 
-@unittest.skipUnless(os.name == "nt" and CSCRIPT and NODE, "needs Windows Script Host and Node.js")
+@needs_script_host
 class LauncherRestartTest(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="meridian-launcher-")
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.addCleanup(remove_folder, self.root)
         os.makedirs(os.path.join(self.root, "scripts"))
         os.makedirs(os.path.join(self.root, "apps", "bridge", "dist"))
         os.makedirs(os.path.join(self.root, "local"))
