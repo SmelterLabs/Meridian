@@ -4,6 +4,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Tasks paused by the 30-minute checks timeout no longer strand.** Pressing **Resume automation** while pull request checks are still running now restarts the wait clock (without resetting rerun limits) and keeps watching until checks finish instead of timing out again immediately and silently stopping. If you do not press Resume, a checks-timeout pause now lifts automatically once all checks pass on the pull request's latest commit (or once a finished reply moves the pull request to a new commit), and finished checks seen by the task-list refresh or background sweep wake unpaused automated tasks to merge.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

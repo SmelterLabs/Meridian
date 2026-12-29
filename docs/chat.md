@@ -1114,10 +1114,12 @@ When a project's settings cannot be read, a task resolves against the defaults, 
 `automationPaused: { reason, at, by? }` on the row (`setTaskAutomationPaused`). `by: "automation"` marks a
 pause automation made itself when it could not go on; a pause from the route or Stop has none. Pausing a paused task keeps
 the first reason and time. A pause that cannot be read on load is kept as a pause. A stop for failed
-checks or for a pull request that still conflicted also carries
-`cause: { kind: "checks_failed", pr, head, failed[] } | { kind: "conflict", pr, head }`
+checks, for checks that timed out waiting (`checks_timeout`), or for a pull request that still conflicted also carries
+`cause: { kind: "checks_failed", pr, head, failed[] } | { kind: "checks_timeout", pr, head } | { kind: "conflict", pr, head }`
 (`readAutomationPauseCause`; any part unreadable drops the cause and keeps the pause). Only a pause with
-a cause can be lifted without a person (§9.9), and a person's pause replaces one. Both task routes answer
+a cause can be lifted without a person (§9.9), and a person's pause replaces one. Resuming a paused task
+(`paused: false`) resets `automationWait`'s clock while preserving its `rerun` history and releases any
+wait-timeout `stopKey` for the current head so running checks get a fresh wait window. Both task routes answer
 `{ ok, overrides, automation, automationPaused }`.
 
 ### 9.9 Automation executor
@@ -1130,8 +1132,8 @@ the review feature and presses a task's recommended button when its setting is o
 
 | Event | Where |
 |---|---|
-| A turn of the task ends; its plan completes; its pull request is first seen conflicted; its automation overrides or pause change | `ProjectChat.emitTaskSettled` → `addTaskSettledListener` |
-| For a task stopped with a saved cause only: what is known of its open pull request changed at a status read (`markPullRequest`); the sweep read that pull request and found it open (`pullRequestReadAgain`) | `ProjectChat.emitTaskSettled` |
+| A turn of the task ends; its plan completes; its pull request is first seen conflicted or its checks finish cleanly on an unpaused task; its automation overrides or pause change | `ProjectChat.emitTaskSettled` → `addTaskSettledListener` |
+| For a task stopped with a saved cause, or an unpaused task waiting on checks or with automation on: what is known of its open pull request changed at a status read (`markPullRequest`); the sweep read that pull request and found it open (`pullRequestReadAgain`) | `ProjectChat.emitTaskSettled` |
 | A review or reviewer question ends | the runner's `onReviewFinished`, which also re-reads every task that was waiting for a review slot |
 | The install's settings are saved (`PUT /review/settings`); a project's are (`PATCH /projects/settings`) | `notifyAll()`, `notifyAll(project)` |
 | The Bridge started | once, after `resumeInterruptedTasks` (`setAfterRestartPass`) |
@@ -1141,7 +1143,7 @@ the review feature and presses a task's recommended button when its setting is o
 pull request must be open, the cause's number, with no refused merge and no conflicts in the copy), then
 `taskPullRequestEvidence` (one `gh pr view` with the checks, asked for this call), and pass both to
 `automaticStopIsOver`. On a no, read the row again and pass its `lastTurn` to `automaticStopIsSuperseded`: yes
-only for a `checks_failed` stop whose `head` is not the copy's, when GitHub has the pull request at the
+only for a `checks_failed` or `checks_timeout` stop whose `head` is not the copy's, when GitHub has the pull request at the
 copy's head and the last turn finished after the stop, without the waiting line, on that very commit
 (`lastTurn.commit`). On a yes from either, read the row again and call `liftAutomaticStop(project, session, pause,
 line)`, which clears the pause only if it is still the one read (same `at`, same `cause`, still
@@ -1154,7 +1156,7 @@ the ordinary look below (which, while a merge waits, acts only for `resolve_conf
 not the remembered one cancels the request; otherwise `merge(..., ship)` reads the checks with
 `judgeChecks` for that head, waits with `recheckLater`, and merges through
 `openPr({ merge: true, beforeMerge })`, whose callback reads the row's request, the head and the pause
-again inside the merge lock. A stop with a saved cause (`checks_failed`) keeps the request and `recover`
+again inside the merge lock. A stop with a saved cause (`checks_failed`, `checks_timeout`) keeps the request and `recover`
 lifts it as for any task; a stop without one cancels the request.
 
 **One evaluation** (`evaluate`), one at a time per task: read the row (`automationTask`); stop if every

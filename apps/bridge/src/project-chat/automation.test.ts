@@ -300,7 +300,7 @@ describe("chooseAutomaticAction: automatic conflict resolution", () => {
 });
 
 /** A task whose state the test moves by hand, behind the calls the executor makes. */
-function world(settings: AutomationSettings) {
+function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) {
   const calls: string[] = [];
   const notices: string[] = [];
   const task = {
@@ -542,7 +542,7 @@ function world(settings: AutomationSettings) {
     get activeRuns() { return task.activeRuns; },
   };
   // The re-read a waiting merge asks for is made by the test, when it moves the clock.
-  const automation = new TaskAutomation(chat as never, reviews as never, { now: () => task.clock, recheckMs: 3_600_000, settleMs: 60_000 });
+  const automation = new TaskAutomation(chat as never, reviews as never, { now: () => task.clock, recheckMs: opts.recheckMs ?? 3_600_000, settleMs: 60_000 });
   const settle = async () => { automation.notify("proj", "task-1"); await automation.idle(); };
   return { task, calls, notices, automation, settle, statusReads, paused: () => task.paused };
 }
@@ -870,7 +870,7 @@ describe("judgeChecks", () => {
 
   it("gives up after thirty minutes of checks that are running, unreadable or of another commit", () => {
     const late = CHECKS_TIMEOUT_MS + 1;
-    expect(judgeChecks(checks("pending"), HEAD, late, 7)).toEqual({ go: false, wait: false, reason: "The checks of pull request #7 had not finished after 30 minutes." });
+    expect(judgeChecks(checks("pending"), HEAD, late, 7)).toEqual({ go: false, wait: false, reason: "The checks of pull request #7 had not finished after 30 minutes.", timedOut: true });
     expect(judgeChecks({ state: "unreadable" }, HEAD, late, 7)).toEqual({ go: false, wait: false, reason: "The checks of pull request #7 could not be read." });
     expect(judgeChecks(checks("passed", { headSha: OLD }), HEAD, late, 7)).toMatchObject({ go: false, wait: false });
     // Checks that passed are still a yes however long they took.
@@ -1194,6 +1194,27 @@ describe("automaticStopIsOver", () => {
     expect(automaticStopIsOver(conflict, seen({ state: "closed" }), HEAD)).toBe(false);
     expect(automaticStopIsOver(conflict, null, HEAD)).toBe(false);
   });
+
+  it("is yes for a checks timeout only when every check has finished and passed on this pull request at this commit", () => {
+    const timeout = { kind: "checks_timeout" as const, pr: 7, head: HEAD };
+    expect(automaticStopIsOver(timeout, seen(), HEAD)).toBe(true);
+    expect(automaticStopIsOver(timeout, seen({ headSha: NEXT, checks: { state: "passed", headSha: NEXT, total: 1, failed: [], succeeded: ["unit tests"] } }), NEXT)).toBe(true);
+    const no: [string, PullRequestSeen | null, string?][] = [
+      ["GitHub did not answer", null],
+      ["checks still pending", seen({ checks: { state: "pending", headSha: HEAD, total: 2, failed: [] } })],
+      ["no checks reported", seen({ checks: { state: "none", headSha: HEAD, total: 0, failed: [] } })],
+      ["checks failed", seen({ checks: { state: "failed", headSha: HEAD, total: 2, failed: ["unit tests"], succeeded: ["lint"] } })],
+      ["checks unreadable", seen({ checks: { state: "unreadable" } })],
+      ["no checks in answer", (() => { const { checks: _checks, ...rest } = seen(); return rest; })()],
+      ["checks of another commit", seen({ checks: { state: "passed", headSha: OLD, total: 2, failed: [], succeeded: ["unit tests"] } })],
+      ["GitHub on another commit than the copy", seen(), NEXT],
+      ["another pull request", seen({ number: 8 })],
+      ["closed pull request", seen({ state: "closed" })],
+      ["merged pull request", seen({ state: "merged" })],
+    ];
+    for (const [name, answer, head] of no) expect(automaticStopIsOver(timeout, answer, head ?? HEAD), name).toBe(false);
+    expect(automaticStopIsOver(timeout, seen(), "")).toBe(false);
+  });
 });
 
 describe("TaskAutomation: a stop whose cause is over", () => {
@@ -1437,17 +1458,110 @@ describe("TaskAutomation: a stop whose cause is over", () => {
     expect(merges(refused)).toEqual([]);
   });
 
+  it("saves a liftable checks_timeout cause when pending checks time out, lifts when they pass, and never leaves a pending task silently stranded", async () => {
+    const w = world(merge);
+    w.task.history = [run()];
+    w.task.detail = detailOf({ pr });
+    w.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
+    await w.settle();
+    w.task.clock += CHECKS_TIMEOUT_MS + 60_000;
+    await w.settle();
+    expect(w.paused()).toMatchObject({
+      reason: "The checks of pull request #7 had not finished after 30 minutes.",
+      by: "automation",
+      cause: { kind: "checks_timeout", pr: 7, head: HEAD },
+    });
+    expect(w.notices.at(-1)).toBe("Automation paused for this task: The checks of pull request #7 had not finished after 30 minutes. It carries on by itself once Meridian sees the checks pass on the pull request's latest commit, or when you resume it.");
+
+    // Still pending, failed, or unreadable: never lifts.
+    for (const checkState of [
+      { state: "pending", headSha: HEAD, total: 2, failed: [] } as PullRequestChecks,
+      failed(),
+      { state: "unreadable" } as PullRequestChecks,
+    ]) {
+      w.task.checks = checkState;
+      await w.settle();
+      expect(w.paused()?.cause).toEqual({ kind: "checks_timeout", pr: 7, head: HEAD });
+      expect(merges(w)).toEqual([]);
+    }
+
+    // Checks pass later without anyone pressing Resume: stop lifts itself and merges.
+    w.task.checks = passed();
+    await w.settle();
+    expect(w.paused()).toBeUndefined();
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+    expect(w.notices).toContain("Automation resumed for this task: the checks on pull request #7 have passed at aaaaaaa.");
+
+    // If a human takes over the timeout pause, passing checks never lift it.
+    const human = world(merge);
+    human.task.history = [run()];
+    human.task.detail = detailOf({ pr });
+    human.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
+    await human.settle();
+    human.task.clock += CHECKS_TIMEOUT_MS + 60_000;
+    await human.settle();
+    human.task.paused = { reason: "Paused by you.", at: new Date(human.task.clock + 1000).toISOString() };
+    human.task.checks = passed();
+    await human.settle();
+    expect(human.paused()?.reason).toBe("Paused by you.");
+    expect(merges(human)).toEqual([]);
+
+    // Defensive non-zombie guard: even if the timeout stopKey is already claimed when checks are still
+    // pending and unpaused, merge keeps watching (waiting_checks + recheckLater) instead of going silent.
+    const zombie = world(merge, { recheckMs: 15 });
+    zombie.task.history = [run()];
+    zombie.task.detail = detailOf({ pr });
+    zombie.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
+    await zombie.settle();
+    zombie.task.clock += CHECKS_TIMEOUT_MS + 60_000;
+    await zombie.settle();
+    expect(zombie.paused()?.cause).toEqual({ kind: "checks_timeout", pr: 7, head: HEAD });
+    // Clear paused WITHOUT clearing wait clock or stopKey (simulating the pre-fix zombie state).
+    zombie.task.paused = undefined;
+    zombie.task.activity = null;
+    zombie.automation.notify("proj", "task-1");
+    await zombie.automation.idle();
+    expect(zombie.task.activity).toEqual({ state: "waiting_checks", detail: "its checks are still running" });
+    // Because recheckLater was scheduled, once checks flip to passed it wakes and merges by itself.
+    zombie.task.checks = passed();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await zombie.automation.idle();
+    expect(merges(zombie)).toEqual(["merge aaaaaaa"]);
+    await zombie.automation.stop();
+  });
+
+  it("also lifts a checks_timeout stop when the task's own finished reply moves the pull request to a new commit", async () => {
+    const w = world(on({ autoReview: "on", autoMerge: "on" }));
+    w.task.history = [run()];
+    w.task.detail = detailOf({ pr });
+    w.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
+    await w.settle();
+    w.task.clock += CHECKS_TIMEOUT_MS + 60_000;
+    await w.settle();
+    expect(w.paused()?.cause).toEqual({ kind: "checks_timeout", pr: 7, head: HEAD });
+
+    w.task.detail = detailOf({ pr, headSha: NEXT });
+    w.task.checks = { state: "pending", headSha: NEXT, total: 2, failed: [] };
+    w.task.lastTurn = { outcome: "finished", at: new Date(w.task.clock + 5_000).toISOString(), commit: NEXT };
+    await w.settle();
+    expect(w.paused()).toBeUndefined();
+    expect(w.notices).toContain(
+      "Automation resumed for this task: it stopped when checks did not finish at aaaaaaa, and the task has since finished a reply that moved pull request #7 to a new commit, ccccccc. That commit is looked at from the start.",
+    );
+    expect(w.calls).toEqual(["review ccccccc"]);
+  });
+
   it("saves no cause for a stop it could not later prove over: other reasons, and more failed checks than it keeps", async () => {
-    const late = world(merge);
-    late.task.history = [run()];
-    late.task.detail = detailOf({ pr });
-    late.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
-    await late.settle();
-    late.task.clock += CHECKS_TIMEOUT_MS + 60_000;
-    await late.settle();
-    expect(late.paused()).toMatchObject({ reason: "The checks of pull request #7 had not finished after 30 minutes.", by: "automation" });
-    expect(late.paused()?.cause).toBeUndefined();
-    expect(late.notices.at(-1)).toBe("Automation paused for this task: The checks of pull request #7 had not finished after 30 minutes. Resume it when you have looked.");
+    const unreadable = world(merge);
+    unreadable.task.history = [run()];
+    unreadable.task.detail = detailOf({ pr });
+    unreadable.task.checks = { state: "unreadable" };
+    await unreadable.settle();
+    unreadable.task.clock += CHECKS_TIMEOUT_MS + 60_000;
+    await unreadable.settle();
+    expect(unreadable.paused()).toMatchObject({ reason: "The checks of pull request #7 could not be read.", by: "automation" });
+    expect(unreadable.paused()?.cause).toBeUndefined();
+    expect(unreadable.notices.at(-1)).toBe("Automation paused for this task: The checks of pull request #7 could not be read. Resume it when you have looked.");
 
     const many = world(merge);
     many.task.history = [run()];

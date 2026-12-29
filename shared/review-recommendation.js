@@ -774,7 +774,7 @@ export function stopStanding(pause, about = {}) {
   const head = typeof about.headSha === "string" ? about.headSha : "";
   // What GitHub's checks say of the commit the task is on, when that is known.
   const checks = pr?.checks && (!head || !pr.checks.headSha || pr.checks.headSha === head) ? pr.checks.state ?? null : null;
-  if (!cause || (cause.kind !== "checks_failed" && cause.kind !== "conflict")) {
+  if (!cause || (cause.kind !== "checks_failed" && cause.kind !== "checks_timeout" && cause.kind !== "conflict")) {
     const aboutChecks = isChecksFailedReason(reason);
     return {
       by: "automation", reason, kind: null,
@@ -1199,11 +1199,13 @@ export function answerNextStep(input) {
   if (pressable(answer)) {
     const happened = stop.kind === "conflict" ? `Meridian asked the task to settle the clash with newer work and it still clashes. ${answer.happened}`
       : stop.kind === "checks_failed" ? checksStopHappened(stop.reason, answer.happened)
+      : stop.kind === "checks_timeout" && answer.step === "ship_merge" ? `${stop.reason} ${answer.happened}`.trim()
       // Said once: the rule's own sentence may already be the stop's.
       : stop.kind === null && !stop.aboutChecks && !answer.happened.includes(firstSentence(stop.reason)) ? `${stop.reason} ${answer.happened}`.trim() : answer.happened;
     // A stop with a saved cause ends by itself when its cause does.
     const after = !carries ? answer.after
-      : stop.kind === "checks_failed" ? `${answer.where === "button" ? `${answer.after} ` : ""}When the checks pass, Meridian carries on by itself.`
+      : stop.kind === "checks_failed" || (stop.kind === "checks_timeout" && answer.step !== "ship_merge")
+        ? `${answer.where === "button" ? `${answer.after} ` : ""}When the checks pass, Meridian carries on by itself.`
       : stop.kind === "conflict" ? `${answer.after} Meridian carries on by itself once the clash is settled.`
       : answer.where === "button" ? `${answer.after} Automation carries on from there.` : answer.after;
     return { ...answer, happened, detail, after: after.trim(), alternatives: carries && !stop.kind && answer.where !== "button" ? [...answer.alternatives, resume] : answer.alternatives };
@@ -1212,6 +1214,16 @@ export function answerNextStep(input) {
   if (stop.kind === "checks_failed" && input.recommendation?.action === "wait_for_checks") {
     return { ...answer, needsYou: false, happened: "The checks that failed are running again.", needed: NOTHING_NEEDED,
       after: "When they pass, Meridian carries on by itself.", detail };
+  }
+  if (stop.kind === "checks_timeout") {
+    return {
+      ...resumeStep(
+        stop.reason,
+        `Press ${RESUME_AUTOMATION_LABEL} to keep watching, or open the pull request to see what the checks are waiting for.`,
+        "Meridian watches for another 30 minutes and also carries on by itself once the checks pass.",
+      ),
+      detail,
+    };
   }
   return { ...resumeStep(stop.kind === "checks_failed" ? "Meridian paused itself when this pull request's checks failed, and they are no longer failing."
     : stop.kind === "conflict" ? "Meridian paused itself over a clash with newer work." : stop.reason,

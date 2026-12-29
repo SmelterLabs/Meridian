@@ -2293,7 +2293,7 @@ describe("every way a task needs you, as a first-time user meets it", () => {
   };
   const ON = settings();
   const at = "2026-12-08T10:20:00Z";
-  const stop = (reason: string, cause?: { kind: "checks_failed"; pr: number; head: string; failed: string[] } | { kind: "conflict"; pr: number; head: string }) =>
+  const stop = (reason: string, cause?: { kind: "checks_failed"; pr: number; head: string; failed: string[] } | { kind: "checks_timeout"; pr: number; head: string } | { kind: "conflict"; pr: number; head: string }) =>
     ({ reason, at, by: "automation" as const, ...(cause ? { cause } : {}) });
   const approved = summaryOf({ headSha: HEAD });
   const approvedSnapshot = () => makeSnapshot(makeRun());
@@ -2351,7 +2351,7 @@ describe("every way a task needs you, as a first-time user meets it", () => {
       task: task({ pr: { ...pending, checks: { ...pending.checks!, overdue: true } }, latestReview: approved }),
       status: withPr({ ...pending, checks: { ...pending.checks!, overdue: true } }), snapshot: approvedSnapshot(), row: "PR #18 · checks still running", press: "View checks" },
     { name: "checks that never finished, where automation stopped waiting",
-      task: task({ pr: pending, latestReview: approved, automation: ON, automationPaused: stop("The checks of pull request #18 had not finished after 30 minutes.") }),
+      task: task({ pr: pending, latestReview: approved, automation: ON, automationPaused: stop("The checks of pull request #18 had not finished after 30 minutes.", { kind: "checks_timeout", pr: 18, head: HEAD }) }),
       status: withPr(pending), snapshot: approvedSnapshot(), row: "Checks did not finish", press: "Resume automation" },
     { name: "a check that failed again after its rerun",
       task: task({ pr: failed, latestReview: approved, automation: settings({ autoSendFindings: "off" }), automationPaused: stop("Checks failed on pull request #18: unit tests.", { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] }) }),

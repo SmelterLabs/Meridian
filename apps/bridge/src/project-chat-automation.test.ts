@@ -8,6 +8,7 @@ import { AUTOMATION_DEFAULTS } from "../../../shared/automation-settings.js";
 import type { AutomationSettings } from "../../../shared/contracts/automation.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
 import { ProjectChat } from "./project-chat.js";
+import { automationStopKey } from "./project-chat/automation.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
 
 /** A task's automation settings: its own overrides, the pause, and what the list and status report. */
@@ -349,6 +350,105 @@ describe("a stop automation made for a cause that can be seen to be over", () =>
       expect((await row(task.id)).automationPaused).toBeUndefined();
       expect(saved(task.id).automationPaused).toBeUndefined();
       expect(chat.liftAutomaticStop("alpha", task.id, again, "Automation resumed for this task: lifted.")).toBe(false);
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it("persists checks_timeout causes, restarts the wait clock while keeping rerun history on Resume, and releases timeout stop keys", async () => {
+    const first = setup();
+    const task = await first.create("Timeout resume");
+    const timeoutReason = "The checks of pull request #7 had not finished after 30 minutes.";
+    const timeoutKey = automationStopKey(HEAD, timeoutReason);
+    const otherStopKey = automationStopKey(HEAD, "The review failed twice.");
+    const mergeKey = `merge:${HEAD}`;
+    const t0 = new Date("2026-12-01T12:00:00.000Z");
+    expect(first.chat.automationWaitSince("alpha", task.id, HEAD, t0)).toBe(t0.toISOString());
+    expect(first.chat.claimAutomationAction("alpha", task.id, timeoutKey)).toBe(true);
+    expect(first.chat.claimAutomationAction("alpha", task.id, otherStopKey)).toBe(true);
+    expect(first.chat.claimAutomationAction("alpha", task.id, mergeKey)).toBe(true);
+    const paused = await first.chat.setTaskAutomationPaused("alpha", task.id, {
+      reason: timeoutReason,
+      by: "automation",
+      cause: { kind: "checks_timeout", pr: 7, head: HEAD },
+    });
+    expect(paused.automationPaused).toMatchObject({
+      by: "automation",
+      reason: timeoutReason,
+      cause: { kind: "checks_timeout", pr: 7, head: HEAD },
+    });
+    await first.chat.dispose();
+
+    // Survives restart, and add a rerun record to verify Resume preserves rerun history while resetting `since`.
+    const path = join(first.dataDir, "project-chat.json");
+    const rows = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, unknown>>;
+    const rerun = { at: "2026-12-01T12:05:00.000Z", runs: 1, checks: ["unit tests"] };
+    rows[`alpha\u0000${task.id}`]!.automationWait = { head: HEAD, since: t0.toISOString(), rerun };
+    writeFileSync(path, JSON.stringify(rows));
+
+    const second = setup(first.dataDir, first.repo);
+    try {
+      expect((await second.row(task.id)).automationPaused).toEqual(paused.automationPaused);
+      // Human resume clears the pause, releases only the timeout stopKey, and resets the wait clock while keeping rerun.
+      await second.chat.setTaskAutomationPaused("alpha", task.id, null);
+      const after = second.chat.automationTask("alpha", task.id)!;
+      expect(after.paused).toBeUndefined();
+      expect(after.acted).not.toContain(timeoutKey);
+      expect(after.acted).toContain(otherStopKey);
+      expect(after.acted).toContain(mergeKey);
+      expect(after.wait?.rerun).toEqual(rerun);
+      // Next automationWaitSince uses its own clock (e.g. a later test clock) and still preserves rerun!
+      const tResume = new Date("2026-12-01T12:35:00.000Z");
+      expect(second.chat.automationWaitSince("alpha", task.id, HEAD, tResume)).toBe(tResume.toISOString());
+      expect(second.chat.automationTask("alpha", task.id)?.wait).toEqual({
+        head: HEAD,
+        since: tResume.toISOString(),
+        rerun,
+      });
+      // When there is no rerun history, Resume removes automationWait cleanly so the next wait starts fresh.
+      const plain = await second.create("Plain timeout");
+      expect(second.chat.automationWaitSince("alpha", plain.id, HEAD, t0)).toBe(t0.toISOString());
+      await second.chat.setTaskAutomationPaused("alpha", plain.id, {
+        reason: timeoutReason,
+        by: "automation",
+        cause: { kind: "checks_timeout", pr: 7, head: HEAD },
+      });
+      await second.chat.setTaskAutomationPaused("alpha", plain.id, null);
+      expect(second.chat.automationTask("alpha", plain.id)?.wait).toBeUndefined();
+      expect(second.chat.automationWaitSince("alpha", plain.id, HEAD, tResume)).toBe(tResume.toISOString());
+    } finally {
+      await second.chat.dispose();
+    }
+  });
+
+  it("wakes unpaused automated or check-waiting tasks on pullRequestReadAgain without waking idle or human-paused ones", async () => {
+    const { chat, levels, create } = setup();
+    try {
+      const heard: string[] = [];
+      chat.addTaskSettledListener((_project, session) => heard.push(session));
+      const idle = await create("Idle");
+      const waiting = await create("Waiting");
+      const automated = await create("Automated");
+      const humanPaused = await create("Human paused");
+      chat.automationWaitSince("alpha", waiting.id, HEAD, new Date("2026-12-01T12:00:00.000Z"));
+      await chat.setTaskAutomation("alpha", automated.id, { autoMerge: "on" });
+      await chat.setTaskAutomation("alpha", humanPaused.id, { autoMerge: "on" });
+      await chat.setTaskAutomationPaused("alpha", humanPaused.id, { reason: "Paused by you." });
+      heard.length = 0;
+
+      chat.pullRequestReadAgain("alpha", idle.id);
+      chat.pullRequestReadAgain("alpha", waiting.id);
+      chat.pullRequestReadAgain("alpha", automated.id);
+      chat.pullRequestReadAgain("alpha", humanPaused.id);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(heard).toEqual([waiting.id, automated.id]);
+
+      // Inherited global automation also wakes an unpaused task on pullRequestReadAgain.
+      heard.length = 0;
+      levels.global = { ...AUTOMATION_DEFAULTS, autoMerge: "on" };
+      chat.pullRequestReadAgain("alpha", idle.id);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(heard).toEqual([idle.id]);
     } finally {
       await chat.dispose();
     }
