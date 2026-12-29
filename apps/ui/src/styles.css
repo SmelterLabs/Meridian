@@ -47,7 +47,6 @@ body {
   padding: 32px;
   background: var(--err-soft);
   color: var(--err);
-  border-left: 4px solid var(--err);
   font-family: var(--font);
 }
 
