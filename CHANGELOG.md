@@ -4,6 +4,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Drafts with `--after` prerequisites now turn Ready to start cleanly.** When a draft had explicit `--after` prerequisites, a natural-language merge note on the first line of its brief was still parsed by the legacy first-line matcher and turned into a permanent `Check:` note, keeping the draft from becoming **Ready to start** and showing a false **Start anyway** warning even after every prerequisite merged. Explicit `--after` prerequisites (and any explicit `--condition`) are now the sole source of truth for those drafts, while legacy drafts without `--after` keep first-line parsing as before.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

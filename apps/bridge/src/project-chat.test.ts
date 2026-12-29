@@ -3749,8 +3749,25 @@ it("passes draft requirements through creation and polling and rejects malformed
   const response = await post("session/create", { ...body, after: ["one", "two"], condition: "Confirm deployment" });
   const { session } = await response.json() as { session: { id: string; draftDependency: string } };
   expect(session.draftDependency).toBe("Cannot find one · Cannot find two · Check: Confirm deployment");
+
+  const firstRes = await post("session/create", {
+    title: "Release 1/2: Tag & publish", model: "grok:grok-4.7", draft: true, prompt: "Cut the release.",
+  });
+  const { session: first } = await firstRes.json() as { session: { id: string } };
+  const followUpRes = await post("session/create", {
+    title: "Release 2/2: Post-release cleanup",
+    model: "grok:grok-4.7",
+    draft: true,
+    prompt: "Wait for the 'Release v0.5.0: Tag & publish' PR to merge to 'main' first.\nThen clean up.",
+    after: [first.id],
+  });
+  const { session: followUp } = await followUpRes.json() as { session: { id: string; draftDependency: string } };
+  expect(followUp.draftDependency).toBe("Waiting for 1/2 to merge");
+
   const poll = await fetch(`${base}/sessions?project=alpha`, { headers });
-  expect(await poll.json()).toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining(session)]) });
+  expect(await poll.json()).toMatchObject({
+    sessions: expect.arrayContaining([expect.objectContaining(session), expect.objectContaining(followUp)]),
+  });
   expect(spawns).toHaveLength(0);
 });
 
