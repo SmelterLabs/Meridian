@@ -1,0 +1,77 @@
+$ node scripts/gate.mjs
+warning: in the working copy of 'apps/runtime/Cargo.lock', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/runtime/Cargo.toml', LF will be replaced by CRLF the next time Git touches it
+gate
+pass  typecheck  1.72s
+pass  classic-compiler  12.59s
+Waiting for test capacity (Meridian). No action needed.
+Waiting for test capacity (Meridian). No action needed.
+Waiting for test capacity (Meridian). No action needed.
+Test capacity available. Starting validation.
+Test capacity available. Starting validation.
+✔ shared capacity, ordered waits, cancellation, crash, restart, nesting and failure (4871.3759ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5007.2115
+pass  test-capacity  5.07s
+$ vitest run
+
+ RUN  v4.1.12 C:/dev/.meridian-tasks/meridian/release-v0-5-0-1-2-versions-read-4d6a67e6/apps/ui
+
+(node:150816) MaxListenersExceededWarning: Possible EventTarget memory leak detected. 11 visibilitychange listeners added to TestDocument. MaxListeners is 10. Use events.setMaxListeners() to increase limit
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:150816) MaxListenersExceededWarning: Possible EventTarget memory leak detected. 11 pageshow listeners added to EventTarget. MaxListeners is 10. Use events.setMaxListeners() to increase limit
+
+ Test Files  205 passed (205)
+      Tests  2737 passed (2737)
+   Start at  12:30:23
+   Duration  94.82s (transform 11.84s, setup 0ms, import 73.08s, tests 66.25s, environment 15ms)
+
+pass  ui  101.17s
+ DEPRECATED  `test.poolOptions` was removed in Vitest 4. All previous `poolOptions` are now top-level options. Please, refer to the migration guide: https://vitest.dev/guide/migration#pool-rework
+
+ RUN  v4.1.12 C:/dev/.meridian-tasks/meridian/release-v0-5-0-1-2-versions-read-4d6a67e6/apps/bridge
+
+warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'b.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'c.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'feature.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'feature.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lint-fix.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'feature.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lint-fix.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'lint-fix-2.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Cargo.lock', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/ui/package-lock.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/ü/yarn.lock', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dist/bundle.min.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dist/styles.min.css', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pnpm-lock.yaml', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'yarn.lock', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'Cargo.lock', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/ui/package-lock.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apps/ü/yarn.lock', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dist/bundle.min.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dist/styles.min.css', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pnpm-lock.yaml', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'yarn.lock', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/big-data.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/feature.test.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/legacy.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app.ts', LF will be replaced by CRLF the next time Git touches it
