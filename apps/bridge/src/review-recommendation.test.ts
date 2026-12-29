@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  ASK_TO_FINISH,
+  ASK_TO_FIX_CONFLICTS,
   CLOSE_TASK_LABEL,
   DEFAULT_MAX_REVIEW_ROUNDS,
   MARK_DONE_LABEL,
@@ -17,6 +19,7 @@ import {
   recommendNextAction,
   recommendationStateForTask,
   stopStanding,
+  type NextStepInput,
   type RecommendationReviewState,
   type RecommendationState,
   type TaskRecommendationInput,
@@ -674,6 +677,45 @@ describe("stopStanding and answerNextStep for a checks_timeout stop", () => {
     expect(passed).toMatchObject({ needsYou: true, step: "ship_merge", label: "Merge PR" });
     expect(passed.happened).not.toContain("30 minutes");
     expect(passed.detail.some((line) => line.includes("30 minutes"))).toBe(true);
+  });
+});
+
+describe("answerNextStep for a step in the conversation", () => {
+  const answerFor = (overrides: Partial<TaskRecommendationInput> = {}, block: NextStepInput["block"] = null) => {
+    const recState = recommendationStateForTask({ commits: 2, ...overrides });
+    return answerNextStep({ state: recState, recommendation: recommendNextAction(recState), block });
+  };
+
+  it("asks the task itself where nobody has to decide anything", () => {
+    const finish = answerFor({ hasUncommitted: true });
+    expect(finish).toMatchObject({ needsYou: true, step: "check_work", where: "send", ...ASK_TO_FINISH });
+    const conflicts = answerFor({ hasLocalConflicts: true });
+    expect(conflicts).toMatchObject({ needsYou: true, step: "resolve_conflicts", where: "send", ...ASK_TO_FIX_CONFLICTS });
+    // The same conflicts, when an unfinished plan holds the recommendation back: the same words.
+    const held = answerFor({}, { kind: "local_conflicts" });
+    for (const part of ["step", "label", "where", "message", "happened", "needed", "after"] as const) expect(held[part]).toEqual(conflicts[part]);
+    for (const answer of [finish, conflicts]) {
+      expect(answer.needed).toBe(`Press ${answer.label}.`);
+      expect(answer.chat).toBeUndefined();
+    }
+  });
+
+  it("leaves what only the person can answer to them, with no message made up for it", () => {
+    for (const [kind, chat] of [["question", "composer"], ["approval", "approval"], ["plan", "plan"]] as const) {
+      const answer = answerFor({ hasUncommitted: true }, { kind });
+      expect(answer).toMatchObject({ where: "chat", chat });
+      expect(answer.message).toBeUndefined();
+    }
+  });
+
+  it("keeps Resume automation beside a message, which does not end a pause", () => {
+    const recState = recommendationStateForTask({ commits: 2, hasUncommitted: true });
+    const answer = answerNextStep({
+      state: recState, recommendation: recommendNextAction(recState), automation: { anyOn: true },
+      pause: { reason: "Paused by you.", at: "2026-12-08T10:00:00Z", by: "person" } as never,
+    });
+    expect(answer).toMatchObject({ where: "send", label: ASK_TO_FINISH.label });
+    expect(answer.alternatives.map((choice) => choice.step)).toEqual(["resume_automation"]);
   });
 });
 

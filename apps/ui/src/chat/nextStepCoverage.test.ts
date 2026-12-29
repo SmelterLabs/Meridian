@@ -127,7 +127,7 @@ function statedStep(task: ChatSessionSummary): string | null {
   // An unfinished plan holds the recommendation line back; the conflict and its button are still there.
   if (open?.conflicted) return "Resolve conflicts";
   if (open?.mergeError) return "Retry the merge";
-  if (task.hasLocalConflicts) return "Resolve conflicts in chat";
+  if (task.hasLocalConflicts) return "Ask the task to fix conflicts";
   return null;
 }
 

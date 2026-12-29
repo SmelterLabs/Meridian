@@ -1603,6 +1603,15 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-weight: 600;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 34%, transparent);
 }
+/* Held down, every button and link of the card looks pressed, in every theme: a stronger fill, an edge in the
+   accent and a pixel of travel. The selector outranks the glass themes' pill and the highlighted button above. */
+:root .project-chat-details .task-answer .project-chat-pill-btn:active:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 38%, var(--panel));
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--text);
+  transform: translateY(1px);
+}
 .task-answer-alt { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
 .task-answer-consequence { color: var(--text-dim); font-size: 11.5px; }
 .task-answer-error { margin-top: 6px !important; color: var(--err-text); }
@@ -1964,6 +1973,21 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat .project-chat-composer-card textarea:focus-visible {
   outline: none;
 }
+
+/* Where a button in Details, or the phone's bar, has just taken the person (`showChatTarget`): the message
+   box, an approval, the plan's controls. The mark is for that press only, never for typing, and it is drawn as an
+   outline because the themes give these places shadows of their own. Its length is `CHAT_TARGET_MARK_MS`. */
+.project-chat [data-pointed-at="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  animation: chat-target-pointed-at 1.8s ease-out both;
+}
+@keyframes chat-target-pointed-at {
+  0% { outline-color: var(--accent); outline-offset: 9px; }
+  18%, 70% { outline-color: var(--accent); outline-offset: 2px; }
+  100% { outline-color: transparent; outline-offset: 2px; }
+}
+@media (prefers-reduced-motion: reduce) { .project-chat [data-pointed-at="true"] { animation: none; } }
 
 .project-chat-attachments {
   display: flex;
@@ -2460,6 +2484,10 @@ a.project-chat-pill-btn { text-decoration: none; }
     color: var(--text);
   }
   .phone-next-step-action:disabled { opacity: 0.5; cursor: default; }
+  .phone-next-step-buttons > button:active:not(:disabled) {
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--text) 45%, transparent);
+    transform: translateY(1px);
+  }
   .phone-next-step-details {
     flex: none;
     min-width: 84px;
