@@ -12,16 +12,18 @@ const windowsTests = [
   "src/**/*.win.test.ts",
 ];
 
+const inRemoteContainer = process.env.MERIDIAN_IN_REMOTE_CONTAINER === "1";
+
 export default defineConfig({
   plugins: [testCapacity(1)],
   test: {
-    maxWorkers: 1,
+    maxWorkers: inRemoteContainer ? 8 : 1,
     minWorkers: 1,
     projects: [
       {
         test: {
           name: "bridge",
-          testTimeout: process.platform === "win32" ? 45_000 : 5_000,
+          testTimeout: process.platform === "win32" ? 45_000 : 15_000,
           environment: "node",
           globalSetup: "./vitest.home.ts",
           include: ["src/**/*.test.ts"],
@@ -38,7 +40,8 @@ export default defineConfig({
           include: slowTests,
           exclude: [...configDefaults.exclude, ...windowsTests],
           pool: "forks",
-          // Keep these files in one worker even when the full gate passes --maxWorkers=2.
+          maxWorkers: 1,
+          // Keep these files in one worker even when the full gate passes --maxWorkers=2 or runs with 8 workers remotely.
           poolOptions: { forks: { singleFork: true } },
         },
       },

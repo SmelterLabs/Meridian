@@ -322,8 +322,18 @@ export function translateCommandForContainer(argv, repoRoot) {
   return { ok: true, argv: translated };
 }
 
+export function resolveSshBin(env = process.env) {
+  if (env.MERIDIAN_SSH_BIN) return env.MERIDIAN_SSH_BIN;
+  if (process.platform === 'win32') {
+    const systemRoot = env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows';
+    const systemSsh = join(systemRoot, 'System32', 'OpenSSH', 'ssh.exe');
+    if (existsSync(systemSsh)) return systemSsh;
+  }
+  return 'ssh';
+}
+
 function sshEnv() {
-  const sshBin = process.env.MERIDIAN_SSH_BIN || 'ssh';
+  const sshBin = resolveSshBin();
   const sshArgs = SSH_COMMON_ARGS.join(' ');
   const gitSshCommand = /\.[cm]?js$/i.test(sshBin)
     ? `${shQuote(process.execPath.replace(/\\/g, '/'))} ${shQuote(sshBin.replace(/\\/g, '/'))} ${sshArgs}`
@@ -337,7 +347,7 @@ function sshEnv() {
 }
 
 function spawnSsh(host, remoteCmd, { stdinText, signal } = {}) {
-  const sshBin = process.env.MERIDIAN_SSH_BIN || 'ssh';
+  const sshBin = resolveSshBin();
   const args = [...SSH_COMMON_ARGS, host, remoteCmd];
   let executable = sshBin;
   let spawnArgs = args;
@@ -447,7 +457,10 @@ export function buildContainerScript({ setupCommands, commandArgv, relCwd, watch
     'WATCHDOG_PID=$!',
     'trap \'kill "$WATCHDOG_PID" 2>/dev/null || true\' EXIT',
     'cd /w || exit 1',
+    '(',
+    '  flock 9',
     installBlock,
+    ') 9>/cache/.install.lock || exit $?',
     cdLine,
     runLine,
     'rc=$?',
@@ -542,6 +555,9 @@ export function buildRemoteStartScript({
     '      -e MERIDIAN_IN_REMOTE_CONTAINER=1 \\',
     '      -e UV_CACHE_DIR=/cache/uv \\',
     '      -e UV_LINK_MODE=copy \\',
+    '      -e XDG_CACHE_HOME=/cache/xdg \\',
+    '      -e pnpm_config_store_dir=/cache/pnpm \\',
+    '      -e pnpm_config_package_import_method=copy \\',
     '      -e npm_config_store_dir=/cache/pnpm \\',
     '      -e npm_config_cache=/cache/npm \\',
     '      -e npm_config_package_import_method=copy \\',
@@ -638,11 +654,14 @@ function buildRemoteInitRepoScript(repoKey) {
     `ROOT=${rootExpr}`,
     `REPO="$ROOT/repos/${repoKey}.git"`,
     'mkdir -p "$ROOT/repos" "$ROOT/jobs" "$ROOT/cache"',
-    'if [ ! -d "$REPO" ]; then',
-    '  git init --bare -q --template=/dev/null "$REPO" || exit 1',
-    'fi',
-    'rm -rf "$REPO/hooks"',
-    'mkdir -p "$REPO/hooks"',
+    '(',
+    '  flock 9',
+    '  if [ ! -d "$REPO" ]; then',
+    '    git init --bare -q --template=/dev/null "$REPO" || exit 1',
+    '  fi',
+    '  rm -rf "$REPO/hooks"',
+    '  mkdir -p "$REPO/hooks"',
+    `) 9>"$ROOT/repos/${repoKey}.lock" || exit 1`,
     '',
   ].join('\n'));
 }
@@ -1079,31 +1098,58 @@ export function insideSuite() {
   return !!token && ledger((_, rows) => rows.some(row => row.active && row.token === token));
 }
 
-export function runSuite(argv, { elsewhere = false, cwd } = {}) {
+export function runSuite(argv, { elsewhere = false, cwd, env, onOutput, signal } = {}) {
+  if (signal?.aborted) return Promise.resolve(1);
   const parent = process.ppid;
   const mode = elsewhere ? '--supervise-elsewhere' : '--supervise';
   const worker = fork(self, [mode, ...argv], {
     execArgv: [],
-    stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+    stdio: onOutput ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['inherit', 'inherit', 'inherit', 'ipc'],
     windowsHide: true,
     detached: elsewhere,
     ...(cwd ? { cwd } : {}),
+    ...(env ? { env: { ...process.env, ...env } } : {}),
   });
+  if (onOutput) {
+    worker.stdout?.on('data', chunk => onOutput(chunk.toString('utf8'), 'stdout'));
+    worker.stderr?.on('data', chunk => onOutput(chunk.toString('utf8'), 'stderr'));
+  }
   const stop = () => { if (worker.connected) worker.disconnect(); };
+  if (signal) signal.addEventListener('abort', stop, { once: true });
   const timer = setInterval(() => { if (process.ppid !== parent || !alive(parent)) stop(); }, 1000);
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   let commandPid;
   worker.on('message', pid => { commandPid = pid; });
-  for (const signal of signals) process.on(signal, stop);
+  for (const sig of signals) process.on(sig, stop);
   return new Promise((resolve, reject) => {
-    worker.once('error', reject);
-    worker.once('close', code => {
+    let settled = false;
+    let drainTimer = null;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      if (drainTimer) clearTimeout(drainTimer);
+      worker.stdout?.destroy();
+      worker.stderr?.destroy();
       if (commandPid && code !== 0) stopTree(commandPid).then(() => resolve(code ?? 1), reject);
       else resolve(code ?? 1);
+    };
+    worker.once('error', (error) => {
+      if (settled) return;
+      settled = true;
+      if (drainTimer) clearTimeout(drainTimer);
+      reject(error);
+    });
+    worker.once('close', (code) => finish(code ?? 1));
+    // On Windows a detached worker's child (e.g. conhost.exe) can hold piped stdio
+    // open after the worker exits, preventing 'close'. Drain briefly after 'exit'.
+    worker.once('exit', (code) => {
+      if (settled) return;
+      drainTimer = setTimeout(() => finish(code ?? 1), 150);
     });
   }).finally(() => {
     clearInterval(timer);
-    for (const signal of signals) process.off(signal, stop);
+    if (signal) signal.removeEventListener('abort', stop);
+    for (const sig of signals) process.off(sig, stop);
   });
 }
 

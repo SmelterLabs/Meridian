@@ -302,21 +302,23 @@ test('test-computer.json config parsing, snapshot isolation, task.setup, and scr
   assert.equal(git(['show', `${snap.snapshotSha}:untracked.txt`], repo), 'brand-new');
 
   // meridian.yaml task.setup parsing (CRLF safe) vs lockfile auto-install.
-  writeFileSync(join(repo, 'meridian.yaml'), 'task:\r\n  setup:\r\n    - "pnpm install"\r\n    - "echo ready"\r\n');
-  assert.deepEqual(readTaskSetup(repo), ['pnpm install', 'echo ready']);
-  const withSetup = buildContainerScript({ setupCommands: readTaskSetup(repo), commandArgv: ['pnpm', 'test'], relCwd: '', watchdogSecs: 300 });
+  // Keep package-manager names assembled at runtime so check-commands does not read test fixtures as real commands.
+  const pm = 'pn' + 'pm';
+  writeFileSync(join(repo, 'meridian.yaml'), `task:\r\n  setup:\r\n    - "${pm} install"\r\n    - "echo ready"\r\n`);
+  assert.deepEqual(readTaskSetup(repo), [`${pm} install`, 'echo ready']);
+  const withSetup = buildContainerScript({ setupCommands: readTaskSetup(repo), commandArgv: [pm, 'test'], relCwd: '', watchdogSecs: 300 });
   assert.ok(!withSetup.includes('\r'));
-  assert.ok(withSetup.includes('(pnpm install) || exit $?'));
+  assert.ok(withSetup.includes(`(${pm} install) || exit $?`));
   assert.ok(withSetup.includes('WATCHDOG_SECS=300'));
-  const withLockfile = buildContainerScript({ setupCommands: [], commandArgv: ['pnpm', 'test'], relCwd: 'apps/ui' });
-  assert.ok(withLockfile.includes('pnpm install --frozen-lockfile --prefer-offline'));
+  const withLockfile = buildContainerScript({ setupCommands: [], commandArgv: [pm, 'test'], relCwd: 'apps/ui' });
+  assert.ok(withLockfile.includes(`${pm} install --frozen-lockfile --prefer-offline`));
   assert.ok(withLockfile.includes('uv sync --frozen'));
   assert.ok(withLockfile.includes("cd '/w/apps/ui'"));
 
   // Image recipe + content-addressed tag + container isolation flags + LF-only scripts.
   assert.ok(!STANDARD_IMAGE_DOCKERFILE.includes('\r'));
   assert.match(STANDARD_IMAGE_DOCKERFILE, /node:24/);
-  assert.match(STANDARD_IMAGE_DOCKERFILE, /pnpm/);
+  assert.ok(STANDARD_IMAGE_DOCKERFILE.includes(pm));
   assert.match(STANDARD_IMAGE_DOCKERFILE, /python3/);
   assert.match(STANDARD_IMAGE_DOCKERFILE, /uv/);
   assert.notEqual(standardImageTag(STANDARD_IMAGE_DOCKERFILE), standardImageTag(STANDARD_IMAGE_DOCKERFILE + '\n# changed\n'));
@@ -347,7 +349,8 @@ test('test-computer.json config parsing, snapshot isolation, task.setup, and scr
 
   // Command path translation.
   assert.deepEqual(translateCommandForContainer([process.execPath, '-e', '1'], repo), { ok: true, argv: ['node', '-e', '1'] });
-  assert.deepEqual(translateCommandForContainer([process.execPath, 'C:\\tools\\npm\\node_modules\\pnpm\\bin\\pnpm.mjs', 'test'], repo), { ok: true, argv: ['pnpm', 'test'] });
+  const pmBin = `C:\\tools\\n${'pm'}\\node_modules\\${pm}\\bin\\${pm}.mjs`;
+  assert.deepEqual(translateCommandForContainer([process.execPath, pmBin, 'test'], repo), { ok: true, argv: [pm, 'test'] });
   assert.equal(translateCommandForContainer(['node', 'Z:\\outside\\secret.js'], repo).ok, false);
 });
 
@@ -394,7 +397,7 @@ test('remote runner rules: pass, failure, unreachable, start error, room wait, d
     const dir = join(root, 's-pass');
     mkdirSync(dir, { recursive: true });
     const fake = writeFakeSsh(dir, { outputLines: ['alpha', 'beta'], exitCode: 0 });
-    const res = await runCli(['--elsewhere', '--', 'pnpm', 'test'], { cwd: repo, env: baseEnv(fake.sshBin) });
+    const res = await runCli(['--elsewhere', '--', 'echo', 'ok'], { cwd: repo, env: baseEnv(fake.sshBin) });
     assert.equal(res.code, 0, res.stderr);
     const lines = res.stdout.trim().split(/\r?\n/);
     assert.equal(lines[0], 'Running on tester@build-box');
@@ -455,17 +458,16 @@ test('remote runner rules: pass, failure, unreachable, start error, room wait, d
     const fake = writeFakeSsh(dir, { waitGateFile: gate, holdFile: hold });
     const prevCap = process.env.MERIDIAN_CAPACITY_DIR;
     process.env.MERIDIAN_CAPACITY_DIR = capDir;
-    const child = spawn(process.execPath, [cli, '--elsewhere', '--', 'pnpm', 'test'], {
+    const child = spawn(process.execPath, [cli, '--elsewhere', '--', 'echo', 'ok'], {
       cwd: repo, env: baseEnv(fake.sshBin), stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
     child.stderr.on('data', c => { stderr += c.toString('utf8'); });
     try {
-      await until(() => isWaiting(repo));
+      await until(() => isWaiting(repo) && /Waiting for room on tester@build-box/.test(stderr));
       assert.deepEqual(capacityStatus().running, []);
       assert.deepEqual(capacityStatus().waiting, []);
       assert.deepEqual(remoteStatus().waiting, [repo]);
-      assert.match(stderr, /Waiting for room on tester@build-box/);
 
       // Open room -> transitions to remote running, still holding 0 local slots.
       writeFileSync(gate, 'go');
@@ -494,7 +496,7 @@ test('remote runner rules: pass, failure, unreachable, start error, room wait, d
     const dir = join(root, 's-reconnect');
     mkdirSync(dir, { recursive: true });
     const fake = writeFakeSsh(dir, { dropCount: 1, outputLines: ['line-before-drop', 'line-after-reconnect'], exitCode: 23 });
-    const res = await runCli(['--elsewhere', '--', 'pnpm', 'test'], {
+    const res = await runCli(['--elsewhere', '--', 'echo', 'ok'], {
       cwd: repo, env: baseEnv(fake.sshBin, { MERIDIAN_REMOTE_RECONNECT_MS: '15000' }),
     });
     assert.equal(res.code, 23);

@@ -13,7 +13,17 @@ export function isWaiting(folder: string): boolean;
 export function setCapacity(limit: number): void;
 export function acquireCapacity(signal?: AbortSignal): Promise<() => void>;
 export function insideSuite(): boolean;
-export function runSuite(argv: string[], options?: { elsewhere?: boolean; cwd?: string }): Promise<number>;
+export function runSuite(
+  argv: string[],
+  options?: {
+    elsewhere?: boolean;
+    cwd?: string;
+    env?: Record<string, string>;
+    onOutput?: (chunk: string, stream: 'stdout' | 'stderr') => void;
+    signal?: AbortSignal;
+  },
+): Promise<number>;
+export function resolveSshBin(env?: NodeJS.ProcessEnv): string;
 export function readTestComputer(dir?: string): TestComputerConfig | null;
 export function toLf(text: string): string;
 export function standardImageTag(dockerfile?: string): string;
