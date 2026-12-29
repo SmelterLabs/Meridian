@@ -1140,7 +1140,10 @@ the review feature and presses a task's recommended button when its setting is o
 `by: "automation"` and a `cause`, at rest, with a setting on: read `projectStatus` (the copy's head; the
 pull request must be open, the cause's number, with no refused merge and no conflicts in the copy), then
 `taskPullRequestEvidence` (one `gh pr view` with the checks, asked for this call), and pass both to
-`automaticStopIsOver`. On a yes, read the row again and call `liftAutomaticStop(project, session, pause,
+`automaticStopIsOver`. On a no, read the row again and pass its `lastTurn` to `automaticStopIsSuperseded`: yes
+only for a `checks_failed` stop whose `head` is not the copy's, when GitHub has the pull request at the
+copy's head and the last turn finished after the stop, without the waiting line, on that very commit
+(`lastTurn.commit`). On a yes from either, read the row again and call `liftAutomaticStop(project, session, pause,
 line)`, which clears the pause only if it is still the one read (same `at`, same `cause`, still
 automation's) and adds the line; then release the stop's `stop:<head>:<reason>` key. Nothing else is done
 there: the evaluation below runs as for any task. Any other pause ends the evaluation as before.

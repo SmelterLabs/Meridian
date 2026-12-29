@@ -997,42 +997,79 @@ describe("a stop whose cause is over, end to end", () => {
     }
   }, 180_000);
 
-  it("carries on after a message that fixed the failing check: the stop is lifted and the new commit is reviewed before it merges", async () => {
-    const s = start(newWorld({ remote: true }), ALL);
+  it("carries on when the task's own finished reply moves the pull request to a new commit: the older commit's stop ends, the new commit is reviewed, and it merges only once its own checks pass", async () => {
+    const world = newWorld({ remote: true });
+    const s = start(world, ALL);
     try {
       await s.configure();
-      let tests = "FAILURE";
-      s.github.control.rollup = () => [check("tests", tests)];
+      const remoteHead = () => execFileSync("git", ["for-each-ref", "--format=%(objectname)", "refs/heads/task/"], { cwd: world.origin!, stdio: "pipe" })
+        .toString().split(/\r?\n/).filter(Boolean)[0] ?? "";
+      // "web" fails the first commit only. "bench" fails every later one until it is put right.
+      let first = "";
+      let bench = "FAILURE";
+      s.github.control.rollup = () => {
+        const head = remoteHead();
+        first ||= head;
+        return head === first ? [check("web", "FAILURE"), check("bench", "SUCCESS")] : [check("web", "SUCCESS"), check("bench", bench)];
+      };
       const id = await s.begin("Change line two. [[two:two from the task]]");
       const stop = await stopped(s, id);
+      expect(stop).toMatchObject({ by: "automation", cause: { kind: "checks_failed", pr: 101, failed: ["web"] } });
       expect(s.reviewsRun()).toBe(1);
-      // The person tells the task to fix it. The message pauses nothing, and it lifts nothing either: the
-      // stop automation made is still the one in force while the check is failing.
-      await s.message(id, "Fix the failing test. [[write:fix.txt]]");
+
+      // A reply that commits and ends with the waiting line lifts nothing: the task said it is not finished.
+      await s.message(id, "Look at the failing check. [[write:note.txt]] [[ask]]");
       await s.settle(id);
       expect((await s.row(id)).commits).toBe(2);
       expect((await s.row(id)).automationPaused).toEqual(stop);
-      expect(s.notices(id).some((text) => text.includes("You sent the task a message"))).toBe(false);
-      expect(s.github.seen.merges).toEqual([]);
       expect(s.reviewsRun()).toBe(1);
-      // The check passes on the new commit, and the pull request is read again.
-      tests = "SUCCESS";
+
+      // The person tells the task to carry on, and its reply ends by itself on a new commit. Nobody resumes
+      // anything: the stop about the first commit ends, and the new commit is taken from the start. It is
+      // reviewed, and its own failed check stops the task again. "web" passing was never what was waited for.
+      await s.message(id, "Bring it up to date. [[write:fix.txt]]");
+      await s.until("a stop for the new commit", async () => {
+        const pause = (await s.row(id)).automationPaused;
+        return Boolean(pause?.cause && pause.cause.head !== stop.cause!.head);
+      });
+      await s.settle(id);
+      const again = (await s.row(id)).automationPaused!;
+      expect(again).toMatchObject({ by: "automation", reason: "Checks failed on pull request #101: bench.", cause: { kind: "checks_failed", pr: 101, head: remoteHead(), failed: ["bench"] } });
+      expect((await s.row(id)).commits).toBe(3);
+      // The reply's own commit is on the row with how the reply ended: that is what ended the older stop.
+      expect(s.saved(id).lastTurn).toMatchObject({ outcome: "finished", commit: again.cause!.head });
+      expect(s.reviewsRun()).toBe(2);
+      expect(s.github.seen.merges).toEqual([]);
+      const carried = `Automation resumed for this task: it stopped for failed checks at ${stop.cause!.head.slice(0, 7)}, and the task has since finished a reply ` +
+        `that moved pull request #101 to a new commit, ${again.cause!.head.slice(0, 7)}. That commit is looked at from the start.`;
+      expect(s.notices(id).filter((text) => text.startsWith("Automation resumed"))).toEqual([carried]);
+      expect(s.notices(id).some((text) => text.includes("You sent the task a message"))).toBe(false);
+
+      // Told again with nothing changed, it stays stopped: nothing goes round.
+      s.feature.automation.notifyAll();
+      s.chat.pullRequestReadAgain("alpha", id);
+      await s.settle(id);
+      expect((await s.row(id)).automationPaused).toEqual(again);
+      expect(s.reviewsRun()).toBe(2);
+
+      // The check passes on that commit, the pull request is read again, and it merges.
+      bench = "SUCCESS";
       await s.chat.projectStatus(s.project, id);
       s.chat.pullRequestReadAgain("alpha", id);
-      // Nobody resumes it: the stop is lifted, the commit they asked for is reviewed, and only then merged.
       const landed = await s.merged(id);
       expect(landed.pr?.state).toBe("merged");
       expect(s.reviewsRun()).toBe(2);
       expect(s.github.seen.merges).toHaveLength(1);
       const said = s.notices(id);
-      const order = ["Automation resumed for this task: the checks that had failed", "Automation: started a review of", "Automation: merging pull request"]
+      const order = [carried, "Automation: started a review of", "Automation paused for this task: Checks failed on pull request #101: bench.",
+        "Automation resumed for this task: the checks that had failed", "Automation: merging pull request"]
         .map((part) => said.map((text) => text.startsWith(part)).lastIndexOf(true));
       expect(order.every((at) => at >= 0)).toBe(true);
       expect([...order].sort((x, y) => x - y)).toEqual(order);
     } finally {
       await s.stop();
     }
-  }, 180_000);
+  }, 240_000);
 
   it("carries on when a pull request that was still conflicted after both attempts is mergeable again", async () => {
     const world = newWorld({ remote: true });
