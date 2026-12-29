@@ -911,6 +911,7 @@ Verify with the [controls, line, settings and row tests](apps/ui/src/automation/
 - *A stop that still stands keeps the recommendation's step.* Failed checks or a conflict are what both are about, so the card says the checks or the conflict and the button that puts it right. A stop that says something the task's state does not (a review that failed twice) leads the card's words, and stays the row's.
 - *Something to settle first outranks the recommendation* (`answerBlock`, in the row's own order): a permission the task waits for, a question it asked, a conflict the rule was held back from (an unfinished plan), a merge GitHub refused, a commit that was held or refused, a copy off its branch, a plan that stopped. Its own button is then the only one marked as the step.
 - *Nothing needed is said.* A task that is working, being reviewed, merging, or waiting for its checks says "Nothing needed from you." and what is happening, and whether the merge that follows is Meridian's or the person's. When automation has saved that it is on the very step the rule recommends, the card says what Meridian is doing and does not ask for that step.
+- *A 0-commit task that finished replying stays in Idle and offers plain completion actions.* A resting task with `commits <= 0`, a finished assistant reply (`lastAssistantMessageId` present), no open pull request, no commit block and no uncommitted edits says "Finished without committing code changes." and "Mark it done or close it if the task is complete, or reply to continue.", with **Mark done** and **Close task** as plain secondary alternatives (`needsYou: false`, no highlight, no Needs-you count or ding, and no phone next-step bar). Both buttons call the same `toggleTaskDone` and `closeTask` handlers as the sidebar (including confirmation and cleanup checks). A task with no assistant reply yet keeps "This task has not committed any work yet." with no buttons; one already marked done drops **Mark done** and keeps **Close task**. Reason: operational, release and research tasks finish without committing code and previously looked stuck in Details with only the sidebar's checkbox or context menu to finish them.
 - *Plain words in the sentences.* No commit id and none of the executor's phrases. The rule's own reason, a stop's reason, what lifts it (`automationRecoveryText`) and the commits are behind **Technical detail**.
 - *Why the row follows the card.* A row that read "Automation stopped: Checks failed…" for a commit the task had left was the same old reason on another surface. A task whose stop is over and that only waits for checks would sit in Working for ever while paused, so it is in Needs you as **Resume automation**.
 - *Every way into Needs you has a card, by name.* The states are listed in one table and each is mounted as a person meets it ([Details tests](apps/ui/src/chat/reviewRecommendation.test.tsx), "every way a task needs you"): not reviewed, findings to send, findings not worked on, a review that failed or was cancelled, the decision after the last round, approved, checks failed (the task's, not the code's, the base branch's too, after a rerun, after two fixes), checks that never finished, a conflict (on the pull request, not settled by automation, in the copy), a refused merge, a commit held or refused, a copy off its branch, a plan not started, paused, failed or blocked, a question, an approval, a pause the person made, no account left, a review that could not run, a reply without a commit, and a stop about an older commit. The test fails when one has no card, a sentence missing or with a commit id in it, a button that cannot be pressed, more or fewer than one highlighted button, a row that says something else, or no button in the phone's bar. Reason: the sweep proves the combinations agree; only a named list shows that each kind of trouble was looked at.
@@ -1227,14 +1228,30 @@ When `core.hooksPath` is `.githooks`, commits on `main` are refused. The staged-
 
 Stable releases ship as Git checkouts. Keep the root, UI and Bridge package versions, Bridge `SERVICE_VERSION`, and the Runtime package in Cargo.toml and Cargo.lock in sync so the app and service checks report the same release.
 
-**A minor or major release also refreshes the front door, in the release PR.** Audit and bring up to date:
+**A minor or major release also brings the front page and the guides up to date, in the release PR.** A patch release syncs the versions and the changelog and touches the rest only where it changed. Check:
 
-- `README.md`: the product overview, the explanation of how Meridian works and the feature showcase, in a proud, product-forward voice. Changing the version line alone is not a refresh.
+- `README.md`: the front page standard below, in a proud, product-forward voice. Changing the version line alone is not enough.
 - `CHANGELOG.md`: compare `git log <last tag>..HEAD` with the entries and add what is missing before the heading is dated.
 - `USER-GUIDE.md`: every capability the release adds or changes, and the upgrade line.
-- The GitHub repository description and topics, once the release is published.
+- The GitHub repository description and topics, once the release is published: keep them in line with the README's pitch and highlights.
 
-Reason: a repository's page is where someone decides whether to install Meridian, and a README that only has its version number changed falls a release further behind what the product does each time. A patch release syncs the versions and the changelog and touches the rest only where it changed.
+**The front page keeps one shape.** `README.md` has these sections, in this order:
+
+1. *Pitch:* what Meridian is, who it is for and why it is different, plus a screenshot (demo data only, nothing private). It stays the same unless the maintainer approves a change.
+2. *How it works,* in plain words. It changes only when the product did.
+3. *Highlights,* grouped by what a person can do. Add and improve; never silently remove.
+4. *What's new.* Replaced each release; older news lives in the changelog and past release notes. Anything new that will still matter later also goes in Highlights.
+5. *Install and first steps.* Check that they are still correct.
+6. *Links to the guides, and the licence.* Long reference detail belongs in the user guide or this one, linked from the page.
+
+The rules that protect the copy:
+
+- Edit within the sections; do not start the page again from nothing.
+- Before publishing, compare the new README with the one at the last release tag (`git show <last tag>:README.md`). Every highlight in the old one must still be there, possibly reworded or merged, unless its feature was removed from the product or the maintainer agreed to drop it.
+- Ask the maintainer only when the pitch would change, in the README or the repository description, or when a highlight would be dropped for any reason other than its feature being removed. Otherwise the page does not hold up the release.
+- Report a short plain-English summary of what was added, reworded and removed.
+
+Reason: the repository's page is where someone decides whether to install Meridian. A README that only has its version number changed falls further behind the product with each release, and one rewritten freely each time can lose an important highlight without anyone noticing. A fixed shape and a comparison with the last release prevent both, and leave the maintainer only the two decisions that need a person.
 
 After the release PR passes the gate and lands, push an annotated `vX.Y.Z` tag on the verified squash commit. Publish that tag as the latest full GitHub Release and verify both the peeled tag and `GET /repos/{owner}/{repo}/releases/latest`. The updater needs both references. Install from a full clone using the [Windows instructions](README.md#start-from-source-on-windows). GitHub’s source archives lack the history needed for updates.
 

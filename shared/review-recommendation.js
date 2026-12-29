@@ -705,6 +705,8 @@ export function recommendationStateForTask(input) {
     behindCount: input.behindCount,
     hasUncommitted: Boolean(input.hasUncommitted),
     repliedAfterSendBack: Boolean(input.repliedAfterSendBack),
+    ...(input.replied ? { replied: true } : {}),
+    ...(input.done ? { done: true } : {}),
     review: review
       ? {
         status: review.status,
@@ -741,6 +743,8 @@ export function recommendationStateForTask(input) {
 export const RESUME_AUTOMATION_LABEL = "Resume automation";
 export const MERGE_ANYWAY_LABEL = "Merge anyway";
 export const NOTHING_NEEDED = "Nothing needed from you.";
+export const MARK_DONE_LABEL = "Mark done";
+export const CLOSE_TASK_LABEL = "Close task";
 
 /** @param {unknown} text */
 function oneSentence(text) {
@@ -1015,9 +1019,9 @@ function recommendedAnswer(input) {
 function restingAnswer(input) {
   const { state } = input;
   const auto = input.automation ?? {};
-  /** @param {string} happened @param {string} after */
-  const nothing = (happened, after) => ({
-    needsYou: false, step: null, label: null, where: "none", happened, needed: NOTHING_NEEDED, after, alternatives: [], detail: [],
+  /** @param {string} happened @param {string} after @param {import("./review-recommendation.js").TaskAnswerAlternative[]} [alternatives] */
+  const nothing = (happened, after, alternatives = []) => ({
+    needsYou: false, step: null, label: null, where: "none", happened, needed: NOTHING_NEEDED, after, alternatives, detail: [],
   });
   if (state.merging) return nothing("Meridian is merging this task.", "The task is finished when the merge is through.");
   if (state.resolvingConflicts) return nothing("The task is resolving the conflicts.", "How it resolved them is checked before anything merges.");
@@ -1028,7 +1032,34 @@ function restingAnswer(input) {
     return nothing("A review of this task is running.", auto.send ? "Meridian sends what it finds back to the task." : "What it finds is shown here when it finishes.");
   }
   if (state.review?.sentBack) return nothing("The review's findings were sent to the task.", "The next move is the task's: its fix is reviewed when it commits one.");
-  if (state.commits <= 0) return nothing("This task has not committed any work yet.", "Tell it what to do in the conversation whenever you like.");
+  if (state.commits <= 0) {
+    if (
+      state.replied &&
+      !state.merged &&
+      state.pr?.state !== "open" &&
+      !state.hasUncommitted &&
+      !state.hasLocalConflicts &&
+      !state.offBranch &&
+      !state.workUnknown
+    ) {
+      if (state.done) {
+        return nothing(
+          "Finished without committing code changes.",
+          "This task is marked done. Close it to remove its copy and branch, or reply to continue.",
+          [alt("close_task", CLOSE_TASK_LABEL, "deletes its copy and branch")],
+        );
+      }
+      return nothing(
+        "Finished without committing code changes.",
+        "Mark it done or close it if the task is complete, or reply to continue.",
+        [
+          alt("mark_done", MARK_DONE_LABEL, "moves the task to Done"),
+          alt("close_task", CLOSE_TASK_LABEL, "deletes its copy and branch"),
+        ],
+      );
+    }
+    return nothing("This task has not committed any work yet.", "Tell it what to do in the conversation whenever you like.");
+  }
   return nothing("This task is at rest.", "Tell it what to do in the conversation whenever you like.");
 }
 

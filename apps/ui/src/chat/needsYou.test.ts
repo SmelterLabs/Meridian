@@ -400,3 +400,38 @@ describe("a task that waits for its base branch", () => {
     expect(sidebarState(moved)).toBe("Needs you");
   });
 });
+
+describe("a 0-commit task that finished replying", () => {
+  it("stays in Idle without Needs you count, ding, or phone bar, while Details offers calm Mark done and Close task actions", () => {
+    const replied = task("release", { commits: 0, messageCount: 2, lastAssistantMessageId: "a-2" });
+    // Viewed (on screen): Idle, out of Needs you, no phone next-step bar.
+    expect(sidebarState(replied, false)).toBe("Idle");
+    expect(needsYouStates(["p"], { p: [replied] }, {}, { projectKey: "p", sessionId: "release" }).get("p\u0000release")).toBe(false);
+    expect(phoneNextStep({ row: replied })).toBeNull();
+    // No ding when the active 0-commit task finishes its turn on screen.
+    const ui = page({ active: { projectKey: "p", sessionId: "release" } });
+    ui.show({ p: [working("release")] });
+    ui.show({ p: [replied] });
+    expect(ui.play).not.toHaveBeenCalled();
+
+    // Details card stays calm (`needsYou: false`) with updated copy and Mark done / Close task choices.
+    expect(taskAnswer(replied)).toMatchObject({
+      needsYou: false,
+      label: null,
+      needed: "Nothing needed from you.",
+      happened: "Finished without committing code changes.",
+      after: "Mark it done or close it if the task is complete, or reply to continue.",
+      alternatives: [
+        { step: "mark_done", label: "Mark done" },
+        { step: "close_task", label: "Close task" },
+      ],
+    });
+
+    // Once marked done, it moves to Done, stays out of Needs you, and drops Mark done.
+    const done = { ...replied, done: true };
+    expect(sidebarState(done)).toBe("Done");
+    expect(needsYouStates(["p"], { p: [done] }, {}, null).get("p\u0000release")).toBe(false);
+    expect(phoneNextStep({ row: done })).toBeNull();
+    expect(taskAnswer(done).alternatives.map((choice) => choice.step)).toEqual(["close_task"]);
+  });
+});

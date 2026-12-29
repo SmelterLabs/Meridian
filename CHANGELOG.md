@@ -4,6 +4,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **Details offers Mark done and Close task for finished 0-commit tasks.** When an operational, release or research task finishes replying without committing code changes, the top card in Details now says **Finished without committing code changes** and offers plain **Mark done** and **Close task** buttons (using the same confirmation and cleanup path as the sidebar), instead of saying it has not committed any work yet with no actions. The task stays calmly in **Idle** (not Needs you), tasks that have not replied yet keep the original wording, and tasks already marked done omit **Mark done**.
+
 ### Fixed
 
 - **Drafts with `--after` prerequisites now turn Ready to start cleanly.** When a draft had explicit `--after` prerequisites, a natural-language merge note on the first line of its brief was still parsed by the legacy first-line matcher and turned into a permanent `Check:` note, keeping the draft from becoming **Ready to start** and showing a false **Start anyway** warning even after every prerequisite merged. Explicit `--after` prerequisites (and any explicit `--condition`) are now the sole source of truth for those drafts, while legacy drafts without `--after` keep first-line parsing as before.
