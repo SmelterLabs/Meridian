@@ -4460,6 +4460,23 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--err);
 }
 
+/* One notice for a project whose base branch has stayed failing: amber, because nothing is lost and one
+   press is offered; never the red of an error. */
+.project-chat-base-trouble {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 8px 0;
+  padding: 7px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+}
+
 .project-chat-sessions-error {
   margin: 6px 8px 0;
   padding: 6px 8px;

@@ -84,6 +84,11 @@ describe("what a task's automation says in one line", () => {
     expect(say("merging").text).toBe("Merging");
     expect(say("waiting_checks", "its checks are still running")).toEqual({ tone: "waiting", text: "Waiting for checks", reason: "its checks are still running" });
     expect(say("held", "UI files changed")).toEqual({ tone: "held", text: "Ready to merge, held: UI files changed", reason: "UI files changed" });
+    // Waiting for the base branch is a wait, with its own second sentence: nothing is asked of the person.
+    expect(say("waiting_base", "main")).toEqual({
+      tone: "waiting", text: "Waiting for main", reason: "the failed check fails there too",
+      detail: "The failed check fails on main too, so it is not this change. Carries on by itself once main passes.",
+    });
     // A state this page does not know is not shown as something else.
     expect(say("something_new").tone).toBe("on");
   });

@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AUTOMATION_DEFAULTS } from "../../../shared/automation-settings.js";
 import type { AutomationSettings } from "../../../shared/contracts/automation.js";
-import { stopStanding } from "../../../shared/review-recommendation.js";
 import { createReviewFeature } from "./features/review.js";
 import { ProjectChat } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
@@ -137,12 +136,14 @@ function fakeGitHub(world: World) {
   const scratch = join(world.scripts, "merge-clone");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
   const prs: { number: number; url: string; branch: string; state: "OPEN" | "MERGED"; mergeCommit?: string; mergedAt?: string }[] = [];
-  const seen = { merges: [] as string[], duringMerge: [] as unknown[] };
-  /** What the checks of a pull request say; a test replaces it. */
+  const seen = { merges: [] as string[], duringMerge: [] as unknown[], reruns: [] as string[] };
+  /** What the checks of a pull request say; a test replaces it. `base`: the base branch's latest commits,
+   *  newest first, each with its checks, or null when that cannot be read. `onRerun`: whether GitHub takes a
+   *  rerun of that run. */
   const control = {
     rollup: (_branch: string): unknown[] => [], onMerge: (): unknown => undefined,
-    /** The checks of main's latest commit. Left out, GitHub does not answer for the base branch. */
-    base: undefined as (() => unknown[]) | undefined,
+    base: (): { oid: string; checks: unknown[] }[] | null => null,
+    onRerun: (_runId: string): boolean => false,
   };
   const tip = (branch: string) => { try { return git(origin, "rev-parse", `refs/heads/${branch}`); } catch { return ""; } };
   const view = (pr: (typeof prs)[number]) => {
@@ -170,10 +171,6 @@ function fakeGitHub(world: World) {
       const branch = args[args.indexOf("--head") + 1];
       return ok(JSON.stringify(prs.filter((pr) => pr.branch === branch).map(view)));
     }
-    if (args[0] === "api" && args[1] === "graphql" && control.base) {
-      const commit = { oid: tip("main"), statusCheckRollup: { contexts: { nodes: control.base() } } };
-      return ok(JSON.stringify({ data: { repository: { ref: { target: { history: { nodes: [commit] } } } } } }));
-    }
     const pr = prs.find((item) => item.url === args[2] || item.branch === args[2]);
     if (args[0] === "pr" && args[1] === "view") {
       return pr ? ok(JSON.stringify(view(pr))) : { code: 1, stdout: "", stderr: "no pull requests found" };
@@ -196,6 +193,16 @@ function fakeGitHub(world: World) {
       pr.mergedAt = new Date().toISOString();
       seen.merges.push(pr.branch);
       return ok("");
+    }
+    if (args[0] === "api" && args[1] === "graphql") {
+      const commits = control.base();
+      if (!commits) return { code: 1, stdout: "", stderr: "gh: could not reach GitHub" };
+      const nodes = commits.map((commit) => ({ oid: commit.oid, statusCheckRollup: { contexts: { nodes: commit.checks } } }));
+      return ok(JSON.stringify({ data: { repository: { ref: { target: { history: { nodes } } } } } }));
+    }
+    if (args[0] === "run" && args[1] === "rerun") {
+      seen.reruns.push(args[2] ?? "");
+      return control.onRerun(args[2] ?? "") ? ok("") : { code: 1, stdout: "", stderr: "this run cannot be rerun" };
     }
     return { code: 1, stdout: "", stderr: `unexpected gh ${args.join(" ")}` };
   };
@@ -222,7 +229,7 @@ function start(world: World, automation: Partial<AutomationSettings>) {
   const feature = createReviewFeature({
     config: { appDataDir: dataDir, maxBodyBytes: 1_000_000 },
     // A waiting merge is read again at once, and "no checks" needs no time to settle.
-    options: { projectChatSpawn: spawnReviewer, registryPath: join(scripts, "projects.json"), automationTiming: { recheckMs: 40, settleMs: 0 } },
+    options: { projectChatSpawn: spawnReviewer, registryPath: join(scripts, "projects.json"), automationTiming: { recheckMs: 40, settleMs: 0, baseRecheckMs: 40 } },
     requireAuth: () => true, isClosing: () => false, log: () => {},
   } as never, chat);
   const project = { key: "alpha", folder: repo };
@@ -666,7 +673,7 @@ describe("a pull request's failed checks, end to end", () => {
     }
   }, 240_000);
 
-  it("a check fails on the task and on main, main is fixed and brought in, and a different check fails on the new commit: nobody is asked again", async () => {
+  it("a check fails on the task and on main, main is fixed and brought in, and a different check fails on the new commit: nobody is asked at all", async () => {
     const world = newWorld({ remote: true });
     const s = start(world, SENT);
     try {
@@ -684,31 +691,28 @@ describe("a pull request's failed checks, end to end", () => {
         if (head === a) return [check("lint", "FAILURE"), check("bench", "SUCCESS")];
         return [check("lint", "SUCCESS"), check("bench", head === b ? "FAILURE" : "SUCCESS")];
       };
-      s.github.control.base = () => [check("lint", mainLint), check("bench", "SUCCESS")];
+      s.github.control.base = () => [{ oid: git(world.origin!, "rev-parse", "refs/heads/main"), checks: [check("lint", mainLint), check("bench", "SUCCESS")] }];
       const id = await s.begin("Change line two. [[two:two from the task]]");
-
-      // 1. The failure is main's: the task is not asked to fix it, and automation stops with one question.
-      await until(s, id, () => Boolean(paused(s, id)), "automation did not stop for the check that fails on main");
-      const first = (await s.row(id)).automationPaused!;
-      expect(first).toMatchObject({
-        by: "automation", cause: { kind: "checks_failed", pr: 101, head: a, failed: ["lint"] },
-        reason: "The check “lint” failed on pull request #101 and already fails on main, so the task was not asked to fix it. Merge anyway, or wait for a fix there?",
+      // 1. The failure is main's: the task is not asked to fix it and nobody is asked anything. It waits.
+      await s.until("the task to wait for main", async () => {
+        const row = await s.row(id);
+        return Boolean(row.pr?.checksOnBase?.waiting) && row.automationStatus?.state === "waiting_base";
       });
-      expect((await s.row(id)).pr?.checksOnBase).toEqual({ headSha: a, base: "main", failed: ["lint"] });
+      const waiting = await s.row(id);
+      expect(waiting.automationPaused ?? null).toBeNull();
+      expect(waiting.pr?.checksOnBase).toMatchObject({ headSha: a, base: "main", failed: ["lint"] });
       expect(handovers(s)).toEqual([]);
-      // What the task's screen is told: the stop is about the commit the task is on, so it is said as it is.
-      expect(stopStanding(first, { headSha: a, pr: (await s.row(id)).pr })).toMatchObject({ stale: false, kind: "checks_failed" });
+      expect(s.github.seen.merges).toEqual([]);
 
-      // 2. Main is fixed, and the person tells the task to bring it in. That is the last thing they do.
+      // 2. Main is fixed by a commit from somewhere else. Nobody presses or says anything.
       writeFileSync(join(world.repo, "lint-fix.txt"), "fixed on main\n", "utf8");
       git(world.repo, "add", "-A");
       git(world.repo, "commit", "-q", "-m", "Fix lint on main");
       git(world.repo, "push", "-q", "origin", "main");
       mainLint = "SUCCESS";
-      await s.message(id, "Main is fixed. Bring it into your branch. [[update]]");
 
-      // 3. Commit B is on the pull request and "bench" fails on it. The stop about A ends by itself, the
-      // failure is the task's own and is sent to it, its fix is reviewed, and the fix merges.
+      // 3. Meridian brings main in, which is commit B, and "bench" fails on it. That failure is the task's
+      // own, so it is sent to the task, its fix is reviewed, and the fix merges.
       const landed = await s.merged(id);
       expect(landed.pr).toMatchObject({ state: "merged", number: 101 });
       expect(b).not.toBe("");
@@ -722,19 +726,17 @@ describe("a pull request's failed checks, end to end", () => {
       expect(sent[0]).not.toContain('"lint"');
       const said = s.notices(id);
       const order = [
-        "Automation paused for this task: The check “lint” failed on pull request #101 and already fails on main",
-        `Automation resumed for this task: it stopped for failed checks at ${a.slice(0, 7)}, and the task has since finished a reply that moved pull request #101 to a new commit, ${b.slice(0, 7)}.`,
+        "the checks of main pass again, so main is being brought into the task's branch",
         `Automation: sent the failed checks of pull request #101 at ${b.slice(0, 7)} back to the task (bench;`,
         "Automation: merging pull request #101",
-      ].map((part) => said.findIndex((text) => text.startsWith(part)));
+      ].map((part) => said.findIndex((text) => text.includes(part)));
       expect(order.every((at) => at >= 0)).toBe(true);
       expect([...order].sort((x, y) => x - y)).toEqual(order);
-      // One stop, about commit A. Nothing about commit B ever waited for a person.
-      expect(said.filter((text) => text.startsWith("Automation paused"))).toHaveLength(1);
-      // Two reviews: commit A, and the fix for "bench". Bringing main in changed nothing of the task's own,
-      // so the approval of A still stood for B; the fix is new work and was reviewed before it merged.
-      expect(s.reviewsRun()).toBe(2);
-      expect(said.filter((text) => text.startsWith("Automation: started a review of")).length).toBe(2);
+      // Nothing about commit A or commit B ever waited for a person.
+      expect(said.filter((text) => text.startsWith("Automation paused"))).toEqual([]);
+      // The fix for "bench" is new work and was reviewed before it merged.
+      expect(said.some((text) => text.startsWith("Automation: started a review of"))).toBe(true);
+      expect(s.reviewsRun()).toBeGreaterThanOrEqual(2);
     } finally {
       await s.stop();
     }
@@ -1216,4 +1218,108 @@ describe("a stop whose cause is over, end to end", () => {
       await second.stop();
     }
   }, 180_000);
+});
+
+describe("an unreliable test and a failing base branch, end to end", () => {
+  const ALL = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on" } as const;
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  /** A check run of this repository's GitHub Actions, which can be run again. */
+  const actions = (name: string, conclusion: string, runId: number) => ({
+    __typename: "CheckRun", name, workflowName: "CI", status: "COMPLETED", conclusion, detailsUrl: `https://example.test/o/r/actions/runs/${runId}/job/1`,
+  });
+  const tip = (world: World, branch: string) => git(world.origin!, "rev-parse", `refs/heads/${branch}`);
+  const said = (s: ReturnType<typeof start>, id: string) => s.transcript(id).filter((message) => message.role === "notice").map((message) => message.text);
+  const handovers = (s: ReturnType<typeof start>) => s.taskPrompts().filter((text) => text.includes(FAILED_CHECKS_SEND_PREFIX));
+
+  it("replays the evening: three approved tasks, a base whose test fails and then passes, and all three merge with nobody asked", async () => {
+    const world = newWorld({ remote: true });
+    const s = start(world, ALL);
+    try {
+      await s.configure();
+      // "test" fails on main, and so on every pull request head that is checked while it does. A commit
+      // keeps the result it got: running it again changes nothing, because main is what is broken.
+      let broken = true;
+      const results = new Map<string, string>();
+      s.github.control.rollup = (branch) => {
+        const head = tip(world, branch);
+        if (!results.has(head)) results.set(head, broken ? "FAILURE" : "SUCCESS");
+        return [actions("test", results.get(head)!, 5001), { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" }];
+      };
+      s.github.control.onRerun = () => true;
+      s.github.control.base = () => [{ oid: tip(world, "main"), checks: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: broken ? "FAILURE" : "SUCCESS" }] }];
+
+      const ids = [
+        await s.begin("Add the first file. [[write:first.txt]]"),
+        await s.begin("Add the second file. [[write:second.txt]]"),
+        await s.begin("Add the third file. [[write:third.txt]]"),
+      ];
+      // Each is reviewed, approved, gets a pull request, fails "test", and comes to wait for main.
+      for (const id of ids) {
+        await s.until(`${id} to wait for main`, async () => {
+          const row = await s.row(id);
+          return Boolean(row.pr?.checksOnBase?.waiting) && row.automationStatus?.state === "waiting_base";
+        });
+      }
+      for (const id of ids) {
+        const row = await s.row(id);
+        // Nothing is asked of anyone, and nothing was merged over the failure.
+        expect(row.automationPaused ?? null).toBeNull();
+        expect(row.pr?.checksOnBase).toMatchObject({ base: "main", failed: ["test"] });
+        expect(said(s, id).filter((text) => text.includes("already fails on main"))).toHaveLength(1);
+      }
+      expect(s.github.seen.merges).toEqual([]);
+      expect(handovers(s)).toEqual([]);
+      // Each failed commit was run again once before the base was asked about.
+      expect(s.github.seen.reruns).toEqual(["5001", "5001", "5001"]);
+
+      // main is repaired by a commit from somewhere else, and its checks pass.
+      writeFileSync(join(world.repo, "repair.txt"), "the test is fixed\n", "utf8");
+      git(world.repo, "add", "-A");
+      git(world.repo, "commit", "-q", "-m", "repair the test");
+      git(world.repo, "push", "-q", "origin", "main");
+      broken = false;
+
+      // Nobody presses anything: every task brings main in, waits for its new commit's checks and merges.
+      const landed = await Promise.all(ids.map((id) => s.merged(id)));
+      expect(landed.map((task) => task.pr?.state)).toEqual(["merged", "merged", "merged"]);
+      expect(s.github.seen.merges).toHaveLength(3);
+      for (const name of ["first.txt", "second.txt", "third.txt"]) expect(s.github.mainFile(name)).toBe("made by the task");
+      for (const id of ids) {
+        const lines = said(s, id);
+        expect(lines.filter((text) => text.includes("the checks of main pass again, so main is being brought into the task's branch"))).toHaveLength(1);
+        expect(lines.some((text) => text.startsWith("Automation paused"))).toBe(false);
+        // What merged is a commit whose own checks passed. A merge can be announced more than once: when
+        // another task merged first, the base is brought in again and the newer commit's checks are waited for.
+        const merging = lines.filter((text) => text.startsWith("Automation: merging pull request"));
+        expect(merging.length).toBeGreaterThan(0);
+        for (const line of merging) expect(line).toMatch(/^Automation: merging pull request #10\d at [0-9a-f]{7}\. The review approved it and its checks passed /);
+      }
+      // No task was ever sent a failure it did not cause, and no commit that failed was merged.
+      expect(handovers(s)).toEqual([]);
+      expect([...results.entries()].filter(([, result]) => result === "FAILURE")).toHaveLength(3);
+    } finally {
+      await s.stop();
+    }
+  }, 300_000);
+
+  it("a check that fails once and passes when run again on the same commit merges, and one line says the test is at fault", async () => {
+    const world = newWorld({ remote: true });
+    const s = start(world, ALL);
+    try {
+      await s.configure();
+      let ranAgain = false;
+      s.github.control.rollup = () => [actions("web", ranAgain ? "SUCCESS" : "FAILURE", 6001)];
+      s.github.control.onRerun = () => { ranAgain = true; return true; };
+      const id = await s.begin("Add the totals. [[write:totals.txt]]");
+      await s.merged(id);
+      expect(s.github.seen.reruns).toEqual(["6001"]);
+      expect(said(s, id).filter((text) => text.includes("unreliable"))).toEqual(["web failed once and passed when run again, so the test is unreliable, not this change."]);
+      expect(said(s, id).some((text) => text.startsWith("Automation paused"))).toBe(false);
+      expect(handovers(s)).toEqual([]);
+      // It is on record for the project, by name.
+      expect(s.chat.knownUnreliableChecks("alpha")).toEqual(["web"]);
+    } finally {
+      await s.stop();
+    }
+  }, 240_000);
 });

@@ -583,12 +583,16 @@ const WALK = [
     words: "PR #301 · checks failed", press: "Send failed checks to task" },
   { slug: "checks-fail-on-main-too", title: "Saved payment methods", review: walkApproved("walk-review-payment"),
     row: {
-      commits: 2, autoBase: AUTOMATION_ALL,
+      commits: 2,
       pr: walkPr(302, { checks: walkChecks("failed", ["lint"], { fixable: ["lint"] }), checksOnBase: { headSha: WALK_HEAD, base: "main", failed: ["lint"] } }),
-      autoPaused: walkStop("The check “lint” failed on pull request #302 and already fails on main, so the task was not asked to fix it. Merge anyway, or wait for a fix there?",
-        { kind: "checks_failed", pr: 302, head: WALK_HEAD, failed: ["lint"] }),
     },
     words: "PR #302 · checks failed", press: "View failed checks" },
+  { slug: "main-passes-again", title: "Wishlist sharing link", review: walkApproved("walk-review-wishlist"),
+    row: {
+      commits: 2,
+      pr: walkPr(312, { checks: walkChecks("failed", ["lint"], { fixable: ["lint"] }), checksOnBase: { headSha: WALK_HEAD, base: "main", failed: ["lint"], basePassed: true } }),
+    },
+    words: "PR #312 · checks failed", press: "Merge PR" },
   { slug: "checks-never-finished", title: "Store locator map", review: walkApproved("walk-review-locator"),
     row: { commits: 2, pr: walkPr(303, { checks: walkChecks("pending", [], { overdue: true }) }) },
     words: "PR #303 · checks still running", press: "View checks" },
@@ -880,7 +884,13 @@ function listedSessions() {
           // The failed check was found failing on the base branch as well: it is not the task's to fix.
           : listed.id === TASK_STEP_CHECKS && stepScene.checksOnBase
             ? { ...listed, pr: { ...listed.pr, checksOnBase: { headSha: REVIEW_RUN.commitSha, base: "main", failed: ["static analysis"] } } }
-            : listed;
+            // The same, with automation watching the base for the task, for longer than the limit.
+            : listed.id === TASK_STEP_CHECKS && stepScene.baseWaiting
+              ? {
+                ...listed, automationStatus: { state: "waiting_base", detail: "main" },
+                pr: { ...listed.pr, checksOnBase: { headSha: REVIEW_RUN.commitSha, base: "main", failed: ["static analysis"], waiting: ago(40), overdue: true } },
+              }
+              : listed;
     if (row.kind !== "task" || row.draft || row.landed) return row;
     const paused = row.id in automationState.paused ? automationState.paused[row.id] : autoPaused;
     return { ...row, automation: resolvedAutomation(row.id, autoBase), ...(paused ? { automationPaused: paused } : {}) };
@@ -1212,7 +1222,7 @@ const ndjson = (events) => ({ body: events.map((event) => JSON.stringify(event))
 /** Every write the page asked for since the last reset, as `path` and the body sent: what a tap really did. */
 const posted = [];
 /** The review of the "Barcode scanner" task: running until a state says it has finished. */
-const stepScene = { reviewFinished: false, conflicted: false, mergeWaiting: false, checksOnBase: false };
+const stepScene = { reviewFinished: false, conflicted: false, mergeWaiting: false, checksOnBase: false, baseWaiting: false };
 /**
  * What `GET /usage` answers. Nothing, unless a state is about the quota strip: then the reading of
  * that state, as the Bridge would send it (the last reading at once, dated when it was taken).
@@ -1253,6 +1263,7 @@ export function resetStepScene() {
   stepScene.mergeWaiting = false;
   stepScene.checksOnBase = false;
   walkScene.on = false;
+  stepScene.baseWaiting = false;
 }
 const finishedStepReview = { ...STEP_REVIEWING_RUN, status: "completed", verdict: "approve", summary: "A scan finds the product, and an unknown code offers to create it.", finishedAt: ago(0) };
 
@@ -3073,6 +3084,54 @@ export const SHOTS = [
       if (!seen.said.includes("Waiting for checks") || !seen.said.includes("Cancel")) throw new Error(`The waiting line reads "${seen.said}".`);
       if (!seen.badges.includes("Waiting for checks")) throw new Error(`The badges read "${seen.badges}".`);
       if (seen.wide) throw new Error("The waiting line makes the page scroll sideways.");
+    },
+  },
+  {
+    // A task whose failed check fails on the base branch too waits for the base: its row is in Working and
+    // says what it waits on, nothing is highlighted, and Merge PR stays for a person who decides otherwise.
+    // The base has failed past the limit, so the project says so once, above the list, with one button.
+    file: "54y-waiting-on-base.png",
+    storage: { "meridian.taskSidebarGroupBy": "status" },
+    async prepare(page) {
+      resetStepScene();
+      stepScene.baseWaiting = true;
+      await openTask(page, "Free shipping bar");
+      await page.waitFor("[data-testid='pr-checks-on-base']");
+      await page.waitFor("[data-testid='base-trouble']");
+      await expectWaitingRow(page, "Free shipping bar", "PR #241 · waiting on main");
+      const seen = await page.evaluate(`(() => ({
+        advice: ${RULE_LINE},
+        card: ["needed", "happened", "after"].map((part) => document.querySelector("[data-testid='task-answer-" + part + "']")?.textContent?.trim() ?? "").join(" "),
+        pill: document.querySelector("[data-testid='pr-checks-pill']")?.textContent?.trim() ?? "",
+        pillState: document.querySelector("[data-testid='pr-checks-pill']")?.getAttribute("data-state") ?? "",
+        line: document.querySelector("[data-testid='pr-checks-line']")?.textContent ?? "",
+        marked: document.querySelectorAll(".project-chat-details [data-recommended='true']").length,
+        send: Boolean(document.querySelector("[data-testid='pr-send-checks-btn']")),
+        merge: Boolean(document.querySelector("[data-testid='pr-merge-btn']")),
+        notices: [...document.querySelectorAll("[data-testid='base-trouble']")].map((el) => el.querySelector("span")?.textContent ?? ""),
+        button: document.querySelector("[data-testid='base-trouble-fix']")?.textContent?.trim() ?? "",
+        wide: document.documentElement.scrollWidth > window.innerWidth + 1,
+      }))()`);
+      const reason = "Checks failed on pull request #241: static analysis. The same failure is on main, so it is not this change. Nothing is needed from you: Meridian watches main and carries on when its checks pass. To merge now, press Merge PR and choose Merge anyway.";
+      if (seen.advice !== `Recommended: Wait for main. ${reason}`) throw new Error(`The recommendation reads "${seen.advice}".`);
+      if (seen.card !== "Nothing needed from you. The check “static analysis” failed on this pull request, and it fails on main as well, so it is not this change. Meridian watches main and carries on by itself when its checks pass.") throw new Error(`The card reads "${seen.card}".`);
+      if (seen.pill !== "Waiting on main" || seen.pillState !== "running") throw new Error(`The badge reads "${seen.pill}" (${seen.pillState}).`);
+      if (!seen.line.includes("Already failing on main: static analysis. Meridian is waiting for main to pass and then carries on; nothing is needed from you.")) throw new Error(`The checks line reads "${seen.line}".`);
+      if (seen.marked !== 0) throw new Error("A button is highlighted while the task waits for the base branch.");
+      if (seen.send) throw new Error("Send failed checks to task is offered for a check that fails on the base branch.");
+      if (!seen.merge) throw new Error("Merge PR is missing: a person can still choose to merge anyway.");
+      // Once for the project, however many tasks wait.
+      if (seen.notices.length !== 1 || seen.notices[0] !== "main is failing in Orchard: the check “static analysis” has failed there for over half an hour. 1 task is waiting for it and carries on by itself when it passes.") throw new Error(`The project's notice reads ${JSON.stringify(seen.notices)}.`);
+      if (seen.button !== "Start a task to fix it") throw new Error(`The notice's button reads "${seen.button}".`);
+      if (seen.wide) throw new Error("The notice makes the page scroll sideways.");
+      await page.snap("54y-waiting-on-base-details");
+      // The button starts nothing: it opens Quick Task with the brief, for the person to read and send.
+      await page.click("[data-testid='base-trouble-fix']");
+      await page.waitFor("textarea.quick-task-input");
+      await page.settle();
+      const brief = await page.evaluate(`document.querySelector("textarea.quick-task-input")?.value ?? ""`);
+      if (!brief.startsWith("On the base branch main of this project, the check “static analysis” keeps failing, and 1 task is waiting for main to pass before merging.")) throw new Error(`The prepared brief reads "${brief.slice(0, 160)}".`);
+      if (postedTo("/project-chat/session/create") !== 0) throw new Error("Pressing the notice's button started a task.");
     },
   },
   {

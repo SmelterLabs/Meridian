@@ -17,6 +17,7 @@ import {
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
 import { useComposerModel } from "./modelPicker";
 import { isSidebarRowUnread, sidebarState, type SidebarState } from "./needsYou";
+import { BASE_FIX_LABEL, baseTroubles, baseTroubleText, type BaseTrouble } from "./baseTrouble";
 import { PlanProgressLabel, StepStatusGlyph, planProgressPillProps, stepStatusLabel } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, usePlanStepSelection } from "./planStepSelection";
 import {
@@ -340,6 +341,7 @@ export function ProjectSidebar({
   onSelectTask,
   onOpenNewTask,
   onOpenQuickTask,
+  onPrepareBaseFix,
   onRenameTask,
   onPreviewTask,
   onCopyTaskBranch,
@@ -374,6 +376,8 @@ export function ProjectSidebar({
   onOpenNewTask: (projectKey: string) => void;
   /** Opens the Quick Task composer for that project, over whatever tab is showing. */
   onOpenQuickTask: (projectKey: string) => void;
+  /** Opens the Quick Task composer of a project whose base branch has stayed failing, with a prepared brief. */
+  onPrepareBaseFix?: ((trouble: BaseTrouble) => void) | undefined;
   onRenameTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   /** Starts the task's preview, as the Preview button in the task's Pull Request section does. */
   onPreviewTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
@@ -779,6 +783,22 @@ export function ProjectSidebar({
           </div>
         </div>
         {error && draftProjectKey === null && <p className="project-chat-sessions-error" role="alert">{error}</p>}
+        {baseTroubles(projects, sessionsByProject).map((trouble) => (
+          <div key={`${trouble.projectKey}\u0000${trouble.base}`} className="project-chat-base-trouble" role="status" data-testid="base-trouble">
+            <span>{baseTroubleText(trouble)}</span>
+            {onPrepareBaseFix && (
+              <button
+                type="button"
+                className="project-chat-pill-btn"
+                data-testid="base-trouble-fix"
+                title="Opens Quick Task with a prepared brief. Nothing starts until you press Go."
+                onClick={() => onPrepareBaseFix(trouble)}
+              >
+                {BASE_FIX_LABEL}
+              </button>
+            )}
+          </div>
+        ))}
         <div className="quick-task-slot" ref={quickDockRef} />
         <div className="project-chat-groups" data-group-by={groupBy}>
           {(() => {

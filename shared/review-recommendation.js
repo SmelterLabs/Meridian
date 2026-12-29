@@ -186,6 +186,53 @@ export function isChecksFailedReason(reason) {
 }
 
 /**
+ * What is said of a task that waits for its base branch: why the failure is not the task's, that nothing is
+ * needed, and the one thing a person may still choose. One wording for the rule, the conversation and the row.
+ * @param {string} base
+ */
+export function baseWaitingReason(base) {
+  const name = String(base || "the base branch").replace(/\s+/g, " ").trim() || "the base branch";
+  return `The same failure is on ${name}, so it is not this change. ${baseWaitingNext(name)}`;
+}
+
+/** What happens next for a task that waits for its base branch, and the one choice a person still has.
+ *  @param {string} base */
+export function baseWaitingNext(base) {
+  const name = String(base || "the base branch").replace(/\s+/g, " ").trim() || "the base branch";
+  return `Nothing is needed from you: Meridian watches ${name} and carries on when its checks pass. To merge now, press Merge PR and choose Merge anyway.`;
+}
+
+/**
+ * How a task's wait for its base branch stands for `headSha`, or `null` when it is not waiting on one.
+ * `waiting`: Meridian is watching the base. `passed`: the base was seen to pass again and the merge is a
+ * person's to press.
+ * @param {{ state?: string, checksOnBase?: { headSha?: unknown, waiting?: unknown, basePassed?: unknown } | null } | null | undefined} pr
+ * @param {string | null | undefined} headSha
+ * @returns {"waiting" | "passed" | null}
+ */
+export function baseWaitFor(pr, headSha) {
+  const found = pr?.state === "open" ? pr.checksOnBase : null;
+  if (!found || !headSha || found.headSha !== headSha) return null;
+  if (found.basePassed === true) return "passed";
+  return typeof found.waiting === "string" && found.waiting ? "waiting" : null;
+}
+
+/**
+ * "web failed once and passed when run again, so the test is unreliable, not this change." The one line said
+ * when a check failed and then passed on the same commit.
+ * @param {readonly string[]} names
+ */
+export function unreliableChecksLine(names) {
+  const plain = names.map((name) => String(name).replace(/\s+/g, " ").trim()).filter(Boolean);
+  if (plain.length <= 1) return `${plain[0] ?? "A check"} failed once and passed when run again, so the test is unreliable, not this change.`;
+  const shown = plain.slice(0, MAX_CHECK_NAMES);
+  const list = plain.length > MAX_CHECK_NAMES
+    ? `${shown.join(", ")} and ${plain.length - MAX_CHECK_NAMES} more`
+    : `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
+  return `${list} failed once and passed when run again, so those tests are unreliable, not this change.`;
+}
+
+/**
  * The names of the checks known to have failed on what would merge, or `null`. Known means GitHub was
  * read, every check had finished, and the commit they ran on is the one the task is on (when the caller
  * knows that commit). Anything else (running, none, unreadable, another commit) is not a known failure.
@@ -283,7 +330,16 @@ export function recommendNextAction(state) {
     }
     // Failing on the base branch too, and nothing else that the task could fix: it was not this task's work.
     if (state.pr?.checksOnBase) {
-      return rec("inspect_checks", `${said} The same failure is on ${state.pr.checksOnBase}, so it is not this task's to fix and was not sent to it. Merge anyway, or merge once ${state.pr.checksOnBase} is fixed and the checks pass here.`);
+      const base = state.pr.checksOnBase;
+      // Meridian is watching the base branch for this task: nothing to press, and not a person's to look at.
+      if (state.pr.baseWait === "waiting") {
+        return { ...rec("wait_for_checks", `${said} ${baseWaitingReason(base)}`), waits: "base" };
+      }
+      // The base passes again and the merge is the person's: one press brings the base in and merges.
+      if (state.pr.baseWait === "passed") {
+        return rec("inspect_checks", `${said} That was while ${base} was failing, and ${base} passes again. Press Merge PR: Meridian brings ${base} in and merges once the checks of the new commit pass.`);
+      }
+      return rec("inspect_checks", `${said} The same failure is on ${base}, so it is not this task's to fix and was not sent to it. Merge anyway, or merge once ${base} is fixed and the checks pass here.`);
     }
     return rec("inspect_checks", `${said} Open the pull request to see why. Merge once they pass: ask the task for a fix, or run them again on GitHub.`);
   }
@@ -617,8 +673,16 @@ export function recommendationStateForTask(input) {
       ? (() => {
         const failedChecks = knownFailedChecks(input.pr, input.headSha);
         const fixableChecks = failedChecks ? fixableFailedChecks(input.pr, input.headSha) : null;
-        const onBase = failedChecks && !fixableChecks ? failedChecksOnBase(input.pr, input.headSha) : null;
         const checks = input.pr.state === "open" ? input.pr.checks : null;
+        // The task list does not know the commit the copy is on. What was found on the base is then held
+        // against the commit the checks ran on: it only ever says "wait" or "look", and sends nothing.
+        const checkedAt = input.headSha || (typeof checks?.headSha === "string" ? checks.headSha : null);
+        const foundOnBase = failedChecks && !fixableChecks ? failedChecksOnBase(input.pr, checkedAt) : null;
+        // Without the task's commit nothing is called fixable above, so here every check that failed the
+        // code has to be one of the base's before the failure is said to be the base's alone.
+        const allOnBase = Boolean(input.headSha) || !Array.isArray(checks?.fixable) ||
+          checks.fixable.every((name) => foundOnBase?.failed.includes(name));
+        const onBase = allOnBase ? foundOnBase : null;
         // Running on the commit that would merge; checks of another commit say nothing about this one.
         const running = !failedChecks && checks?.state === "pending" && typeof checks.headSha === "string" && checks.headSha &&
           (!input.headSha || checks.headSha === input.headSha) ? checksRunningReason(checks.headSha) : null;
@@ -629,6 +693,7 @@ export function recommendationStateForTask(input) {
           ...(fixableChecks ? { fixableChecks } : {}),
           ...(fixableChecks && failedChecksSentFor(input.pr, input.headSha) ? { checksSentHere: true } : {}),
           ...(onBase ? { checksOnBase: onBase.base } : {}),
+          ...(onBase && baseWaitFor(input.pr, checkedAt) ? { baseWait: baseWaitFor(input.pr, checkedAt) } : {}),
           ...(running ? { runningChecks: running } : {}),
           ...(input.mergeWaiting && input.pr.state === "open" ? { mergeWaiting: true } : {}),
         };
@@ -816,6 +881,17 @@ function recommendedAnswer(input) {
       const then = mergesItself
         ? "Once the checks pass here, Meridian merges it."
         : "Once the checks pass here, the merge is yours to press.";
+      if (state.pr?.checksOnBase && state.pr.baseWait === "passed") {
+        // The base branch passes again and the merge is the person's: one press brings it in and merges.
+        const onBase = state.pr.checksOnBase;
+        return answer({
+          step: "ship_merge", where: "merge", label: "Merge PR",
+          happened: `${what} failed on this pull request while ${many ? "they" : "it"} failed on ${onBase} as well, and ${onBase} passes again.`,
+          needed: "Press Merge PR.",
+          after: `Meridian brings ${onBase} into the task's branch and merges once the checks of the new commit pass.`,
+          alternatives: [alt("view_checks", "View failed checks", "opens them on GitHub")],
+        });
+      }
       if (state.pr?.checksOnBase) {
         const onBase = state.pr.checksOnBase;
         return answer({
@@ -851,6 +927,18 @@ function recommendedAnswer(input) {
           needed: "Press View checks to see what they are waiting for.",
           after: "Once they pass, the merge is yours to press.",
           alternatives: [alt("merge_now", "Merge PR", "merges without waiting for the checks")],
+        });
+      }
+      if (recommendation.waits === "base" && state.pr?.checksOnBase) {
+        // The failed check fails on the base branch too, and Meridian is watching that branch for this task.
+        const onBase = state.pr.checksOnBase;
+        const { what, many } = failedInWords(state.pr.failedChecks);
+        return answer({
+          needsYou: false, where: "none", label: null,
+          happened: `${what} failed on this pull request, and ${many ? "they fail" : "it fails"} on ${onBase} as well, so it is not this change.`,
+          needed: NOTHING_NEEDED,
+          after: `Meridian watches ${onBase} and carries on by itself when its checks pass.`,
+          alternatives: [MERGE_ANYWAY],
         });
       }
       return answer({

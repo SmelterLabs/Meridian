@@ -466,7 +466,18 @@ export interface TaskPullRequest {
   /** The failed checks of `headSha` that were found failing on the base branch as well: they were failing
    *  before the task's work, so they are not sent to it. It means something only for that commit, and
    *  checks that pass on the pull request's head clear it. */
-  checksOnBase?: { headSha: string; base: string; failed: string[] };
+  checksOnBase?: {
+    headSha: string; base: string; failed: string[];
+    /** Since when automation has been waiting for the base on this task's behalf (every failure of the code
+     *  is the base's). Absent when it is not waiting. */
+    waiting?: string;
+    /** The base stayed failing past `BASE_BROKEN_LIMIT_MS`: the project says so once for its waiting tasks. */
+    overdue?: true;
+    /** The base was seen to pass again while the merge is a person's. */
+    basePassed?: true;
+    /** The base commit whose failed runs were asked to run once more. */
+    rerunBase?: string;
+  };
   /** When the pull request merged: GitHub's own merge time when it gave one, else when the merge was first
    *  seen. Written once, when the row first records the merge, and never changed after. */
   mergedAt?: string;
@@ -639,18 +650,36 @@ export function pullRequestRepo(prUrl: string): { host: string; owner: string; n
 /** How many of a base branch's latest commits are looked at for one whose checks have finished. */
 export const BASE_CHECKS_COMMITS = 10;
 
-const BASE_CHECKS_QUERY = `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{... on Commit{history(first:${BASE_CHECKS_COMMITS}){nodes{oid statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}}}`;
+const BASE_CHECKS_QUERY = `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{... on Commit{history(first:${BASE_CHECKS_COMMITS}){nodes{oid statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state}}}}}}}}}}}`;
+
+/** What the checks say of a base branch (`baseBranchChecks`). */
+export interface BaseBranchChecks {
+  /** The latest commit of the branch whose checks have all finished. */
+  headSha: string;
+  /** The checks that ran to their end and failed that commit. */
+  failed: string[];
+  succeeded: string[];
+  /** Those of `failed`, with where each ran: what could be run again on the base. */
+  details: FailedCheck[];
+  /** Every check that ran to its end and failed any of the commits looked at, `headSha` included: a check
+   *  that has been failing on the base lately, even if it passes on the latest one. */
+  recent: string[];
+  /** A commit newer than `headSha` has checks that are still running: what the branch's tip will say is
+   *  not known yet. */
+  newerRunning: boolean;
+}
 
 /**
  * What the checks say of a base branch: those of its latest commit whose checks have all finished, read
  * the way a pull request's are (`readChecks`). `failed` names the checks that ran to their end and failed
  * that commit; a check that was cancelled or timed out there is not one. Null when GitHub did not answer,
  * the answer cannot be read, or none of the branch's latest commits has finished checks: unknown is never
- * "fails on the base".
+ * "fails on the base". The older commits are read too, for `recent` only: which checks have been failing on
+ * the branch lately.
  */
 export async function baseBranchChecks(
   root: string, prUrl: string, base: string, gh: GitRunner = runGh,
-): Promise<{ headSha: string; failed: string[]; succeeded: string[] } | null> {
+): Promise<BaseBranchChecks | null> {
   const repo = pullRequestRepo(prUrl);
   // The branch name is GitHub's and goes in as a value (`-f`, never `-F`, which would read a file or a type from it).
   if (!repo || !base || base.length > 250 || /[\s\\^~:?*[\x00-\x1f]/.test(base)) return null;
@@ -663,18 +692,22 @@ export async function baseBranchChecks(
     const data = JSON.parse(seen.stdout) as { data?: { repository?: { ref?: { target?: { history?: { nodes?: unknown } } } } } };
     const commits = data.data?.repository?.ref?.target?.history?.nodes;
     if (!Array.isArray(commits)) return null;
+    let found: BaseBranchChecks | null = null;
+    let running = false;
+    const recent = new Set<string>();
     for (const raw of commits) {
       const commit = raw as { oid?: unknown; statusCheckRollup?: { contexts?: { nodes?: unknown } } | null } | null;
       const checks = readChecks(commit?.oid, commit?.statusCheckRollup?.contexts?.nodes ?? []);
       // Still running, or none reported: an older commit may have the finished answer.
-      if (checks.state !== "passed" && checks.state !== "failed") continue;
-      return {
-        headSha: checks.headSha,
-        failed: (checks.details ?? []).filter((check) => check.codeFailure).map((check) => check.name),
-        succeeded: checks.succeeded ?? [],
-      };
+      if (checks.state !== "passed" && checks.state !== "failed") {
+        if (!found && checks.state === "pending") running = true;
+        continue;
+      }
+      const details = (checks.details ?? []).filter((check) => check.codeFailure);
+      for (const check of details) recent.add(check.name);
+      found ??= { headSha: checks.headSha, failed: details.map((check) => check.name), succeeded: checks.succeeded ?? [], details, recent: [], newerRunning: running };
     }
-    return null;
+    return found ? { ...found, recent: [...recent].slice(0, 100) } : null;
   } catch {
     return null;
   }

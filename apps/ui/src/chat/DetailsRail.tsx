@@ -40,7 +40,7 @@ type TaskAnswerAlternativeStep = TaskAnswer["alternatives"][number]["step"];
 import { reviewFindingCounts } from "./reviewStatus";
 import { TaskAutomation } from "./TaskAutomation";
 import { automationRecoveryText } from "../automation/automationText";
-import { failedChecksOnBase, failedChecksSentFor, SEND_FAILED_CHECKS_LABEL } from "../../../../shared/review-recommendation.js";
+import { baseWaitFor, failedChecksOnBase, failedChecksSentFor, SEND_FAILED_CHECKS_LABEL } from "../../../../shared/review-recommendation.js";
 import { explainMergeRefusal, mergeOverChecksQuestion, pullRequestChecksSaid, WAITING_FOR_CHECKS_LABEL } from "../../../../shared/merge-refusal.js";
 import type { TaskPullRequest } from "./chatClient";
 import {
@@ -594,6 +594,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const checksSentHere = checksHold?.state === "failed" && failedChecksSentFor(pr, pr?.checks?.headSha);
   // Failed checks that fail on the base branch as well: said, because they are why nothing was sent to the task.
   const checksOnBase = checksHold?.state === "failed" ? failedChecksOnBase(pr, pr?.checks?.headSha) : null;
+  // Meridian is watching the base branch for this task: the badge says what is waited for, not "failed".
+  const waitingOnBase = checksOnBase && baseWaitFor(pr, pr?.checks?.headSha) === "waiting" ? checksOnBase.base : null;
   // The person asked for the merge and Meridian is waiting for the checks to make it. Shown as waiting
   // unless a check failed, which has words of its own; never as a plain approval.
   const mergeWaiting = Boolean(task?.mergeWhenChecksPass) && pr?.state === "open" && !isMerged;
@@ -1017,7 +1019,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   {checksHold && pr?.url && (
                     <a
                       className="project-chat-review-pill"
-                      data-state={checksHold.state === "failed" ? "failed" : "running"}
+                      data-state={checksHold.state === "failed" && !waitingOnBase ? "failed" : "running"}
                       data-testid="pr-checks-pill"
                       title={`${checksHold.text} Open the checks on GitHub.`}
                       href={pullRequestChecksUrl(pr.url)}
@@ -1025,7 +1027,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                       rel="noreferrer"
                     >
                       {checksHold.state === "pending" && <span className="project-chat-task-spinner" aria-hidden="true" />}
-                      <span>{waitingForChecks ? WAITING_FOR_CHECKS_LABEL : checksHold.pill}</span>
+                      <span>{waitingOnBase ? `Waiting on ${waitingOnBase}` : waitingForChecks ? WAITING_FOR_CHECKS_LABEL : checksHold.pill}</span>
                     </a>
                   )}
                   {/* Waiting to merge, and no check has reported yet: still not "approved and done". */}
@@ -1153,7 +1155,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 <p className="project-chat-pr-checks" data-state={checksSaid.state} data-testid="pr-checks-line" role="status">
                   {checksSaid.text}
                   {checksSentHere ? " They were sent to the task." : ""}
-                  {checksOnBase ? <span data-testid="pr-checks-on-base">{` Already failing on ${checksOnBase.base}: ${checksOnBase.failed.slice(0, 5).join(", ")}${checksOnBase.failed.length > 5 ? ` and ${checksOnBase.failed.length - 5} more` : ""}.`}</span> : null}
+                  {checksOnBase ? <span data-testid="pr-checks-on-base">{` Already failing on ${checksOnBase.base}: ${checksOnBase.failed.slice(0, 5).join(", ")}${checksOnBase.failed.length > 5 ? ` and ${checksOnBase.failed.length - 5} more` : ""}.`}{waitingOnBase ? ` Meridian is waiting for ${waitingOnBase} to pass and then carries on; nothing is needed from you.` : ""}</span> : null}
                 </p>
               )}
               {mergeWaiting && pr && !resolving && (
@@ -1163,7 +1165,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                       ? `${WAITING_FOR_CHECKS_LABEL}. Meridian merges pull request #${pr.number} when they pass; nothing is needed from you.`
                       : pr.conflicted
                         ? `You asked for pull request #${pr.number} to be merged. It is merged once its conflicts are resolved and its checks have passed.`
-                        : `You asked for pull request #${pr.number} to be merged. It is merged once the failed checks pass.`}
+                        : waitingOnBase
+                          ? `You asked for pull request #${pr.number} to be merged. Meridian brings ${waitingOnBase} in once ${waitingOnBase} passes, and merges when the checks of the new commit have passed.`
+                          : `You asked for pull request #${pr.number} to be merged. It is merged once the failed checks pass.`}
                   </span>
                   <button
                     type="button"
@@ -1569,6 +1573,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   };
   const answerError = answerErrors[sessionKey] ?? null;
   const openPrUrl = pr?.state === "open" && pr.url ? pr.url : null;
+  const canMergeHere = canShip && progress?.action === "merge";
   let answerPrimary: AnswerPress | null = null;
   if (answer?.needsYou) {
     switch (answer.where) {
@@ -1597,11 +1602,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       case "resume":
         answerPrimary = { onPress: resumeAutomation, disabled: resuming };
         break;
+      case "merge":
+        // The step is the merge although the rule's own button is the look at the failed checks.
+        answerPrimary = canMergeHere ? { onPress: () => void act("merge") } : { disabled: true, title: "The merge is not available right now." };
+        break;
       default:
         break;
     }
   }
-  const canMergeHere = canShip && progress?.action === "merge";
   const decisionOff = Boolean(decisionActions?.disabled || decisionActions?.busyAction);
   // Resume automation is offered once: on the card when it is the step, otherwise on the strip under it,
   // beside the words that say automation is paused, where Pause was pressed.

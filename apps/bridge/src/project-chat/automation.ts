@@ -7,12 +7,12 @@ import {
   formatFindingsForTask, previousCompletedRound, reviewDecisionEvidence, summaryFromSnapshot,
 } from "../../../../shared/review-evidence.js";
 import {
-  checksFailedReason, DEFAULT_MAX_REVIEW_ROUNDS, isChecksFailedReason, MAX_AUTOMATIC_CHECK_SENDS, recommendationStateForTask, recommendNextAction,
+  baseWaitingNext, checksFailedReason, DEFAULT_MAX_REVIEW_ROUNDS, isChecksFailedReason, MAX_AUTOMATIC_CHECK_SENDS, recommendationStateForTask, recommendNextAction,
   type RecommendationState, type ReviewRecommendation,
 } from "../../../../shared/review-recommendation.js";
 import type { ProjectChat } from "../project-chat.js";
 import type { PullRequestChecks, PullRequestSeen } from "../sessions/worktree.js";
-import { checksInWords, countedChecksSent, plainCheckText } from "./failed-checks.js";
+import { checksInWords, countedChecksSent, MAX_AUTOMATIC_BASE_UPDATES, MAX_RERUNS_PER_COMMIT, plainCheckText } from "./failed-checks.js";
 import type { TaskReviewRunner } from "./review.js";
 import type { TaskLastTurn } from "./store.js";
 
@@ -44,6 +44,13 @@ export const CHECKS_RECHECK_MS = 60 * 1000;
 /** A commit that has only just reached GitHub shows no checks before its checks are registered. "No checks"
  *  counts as "none configured" only once the commit has been seen that long. */
 export const CHECKS_SETTLE_MS = 60 * 1000;
+/** How often a task that waits for its base branch has the base's checks read again. The half-hourly sweep
+ *  and a merge into the base bring it back as well; this is what notices a base that was repaired some other
+ *  way within a few minutes. One question to GitHub per waiting task, and only while one waits. */
+export const BASE_RECHECK_MS = 5 * 60 * 1000;
+/** How long a base branch may stay failing before the project says so, once for all the tasks that wait on
+ *  it: the half hour an automatic merge waits for checks. */
+export const BASE_BROKEN_LIMIT_MS = 30 * 60 * 1000;
 
 export { AUTOMATION_SETTING_NAMES };
 
@@ -344,6 +351,12 @@ export function automaticStopIsSuperseded(
   return Number.isFinite(stopped) && Number.isFinite(ended) && ended > stopped;
 }
 
+/** The record that the base branch was brought into a task's branch for a commit, because the base passed
+ *  again: once per commit. */
+function baseSyncKey(head: string): string {
+  return `base-sync:${head}`;
+}
+
 /** The record that a stop was made for a commit and a reason, so it is said once per state. */
 function stopKey(head: string, reason: string): string {
   return `stop:${head}:${oneLine(reason).slice(0, 80)}`;
@@ -386,14 +399,15 @@ interface FailedChecksContext {
 
 /** Thrown inside the merge lock when a merge that was about to be made must not be. Nothing was merged. */
 class MergeHold extends Error {
-  constructor(readonly why: "synced" | "changed") { super(why); }
+  constructor(readonly why: "synced" | "changed" | "unmoved") { super(why); }
 }
 
 type Chat = Pick<ProjectChat,
   "automationTask" | "automationTasks" | "automationFor" | "claimAutomationAction" | "releaseAutomationAction" |
   "automationNotice" | "automationWaitSince" | "taskPullRequestChecks" | "setTaskAutomationPaused" | "setAutomationActivity" |
   "taskPullRequestEvidence" | "liftAutomaticStop" | "cancelMergeWhenChecksPass" | "settleMergeWhenChecksPassHead" |
-  "rerunFailedChecks" | "taskBaseChecks" | "recordChecksOnBase" |
+  "rerunFailedChecks" | "taskBaseChecks" | "recordChecksOnBase" | "rerunBaseChecks" | "countBaseUpdate" |
+  "noteUnreliableChecks" | "knownUnreliableChecks" |
   "projectStatus" |
   "sessionFolder" | "sendReviewFindings" | "sendFailedChecks" | "openPr">;
 type Reviews = Pick<TaskReviewRunner, "snapshot" | "start" | "activeRuns">;
@@ -403,6 +417,8 @@ export interface TaskAutomationOptions {
   now?: (() => number) | undefined;
   recheckMs?: number | undefined;
   settleMs?: number | undefined;
+  /** How often a task waiting for its base branch reads the base again (default `BASE_RECHECK_MS`). */
+  baseRecheckMs?: number | undefined;
 }
 
 export class TaskAutomation {
@@ -413,11 +429,14 @@ export class TaskAutomation {
   private readonly waitingForReviewSlot = new Set<string>();
   /** One pending re-read per task that is waiting for its pull request's checks. */
   private readonly rechecks = new Map<string, ReturnType<typeof setTimeout>>();
+  /** When each pending re-read is due, so a sooner one replaces a later one. */
+  private readonly recheckDue = new Map<string, number>();
   private readonly work = new Set<Promise<void>>();
   private readonly log: ((message: string) => void) | undefined;
   private readonly now: () => number;
   private readonly recheckMs: number;
   private readonly settleMs: number;
+  private readonly baseRecheckMs: number;
   private stopped = false;
 
   constructor(private readonly chat: Chat, private readonly reviews: Reviews, options: TaskAutomationOptions | ((message: string) => void) = {}) {
@@ -426,6 +445,7 @@ export class TaskAutomation {
     this.now = opts.now ?? Date.now;
     this.recheckMs = opts.recheckMs ?? CHECKS_RECHECK_MS;
     this.settleMs = opts.settleMs ?? CHECKS_SETTLE_MS;
+    this.baseRecheckMs = opts.baseRecheckMs ?? BASE_RECHECK_MS;
   }
 
   /** Something happened to this task: look at it again. Never throws and never blocks the caller. */
@@ -479,19 +499,30 @@ export class TaskAutomation {
     this.stopped = true;
     for (const timer of this.rechecks.values()) clearTimeout(timer);
     this.rechecks.clear();
+    this.recheckDue.clear();
     await this.idle();
   }
 
-  /** Reads the task again in a while, once. Only a task waiting for its pull request's checks asks. */
+  /** Reads the task again in a while, once. Only a task waiting for its pull request's checks, or for its
+   *  base branch, asks. A re-read asked for sooner than the one pending takes its place. */
   private recheckLater(projectKey: string, session: string, delayMs = this.recheckMs): void {
     const key = `${projectKey}\u0000${session}`;
-    if (this.stopped || this.rechecks.has(key)) return;
+    if (this.stopped) return;
+    const wait = Math.max(0, delayMs);
+    const due = Date.now() + wait;
+    const pending = this.rechecks.get(key);
+    if (pending) {
+      if ((this.recheckDue.get(key) ?? 0) <= due) return;
+      clearTimeout(pending);
+    }
     const timer = setTimeout(() => {
       this.rechecks.delete(key);
+      this.recheckDue.delete(key);
       this.notify(projectKey, session);
-    }, Math.max(0, delayMs));
+    }, wait);
     timer.unref?.();
     this.rechecks.set(key, timer);
+    this.recheckDue.set(key, due);
   }
 
   /** Everything about a task that decides what may be done, read fresh. `duringMerge` is the read made
@@ -577,8 +608,35 @@ export class TaskAutomation {
     if (lifted) this.chat.releaseAutomationAction(projectKey, session, stopKey(cause.head, pause.reason));
   }
 
+  /** A task that was waiting for its base branch, with nothing left that would carry it on: it is paused,
+   *  or every setting is off and no merge was asked for. The wait ends, so the task's screen stops saying that Meridian is
+   *  watching the base, and the failed checks are the person's to look at as before. */
+  private async endUnwatchedBaseWait(projectKey: string, session: string): Promise<void> {
+    const task = this.chat.automationTask(projectKey, session);
+    const record = task?.summary.pr?.state === "open" ? task.summary.pr.checksOnBase : undefined;
+    if (!task || !record?.waiting || this.stopped) return;
+    if (!task.paused) {
+      if (task.ship) return;
+      if (anyAutomationOn((await this.chat.automationFor(projectKey, session)).values)) return;
+    }
+    this.chat.recordChecksOnBase(projectKey, session, record.headSha, record.base, record.failed, "none");
+  }
+
+  /** A check that failed on `head`, was run again and now succeeded there is unreliable: recorded for the
+   *  project and said once, in one line. */
+  private noteUnreliable(projectKey: string, session: string, head: string, checks: PullRequestChecks): void {
+    if (checks.state !== "passed" || checks.headSha !== head) return;
+    const wait = this.chat.automationTask(projectKey, session)?.wait;
+    const rerun = wait?.head === head ? wait.rerun : undefined;
+    if (!rerun?.runs || !rerun.checks?.length) return;
+    const passed = new Set(checks.succeeded ?? []);
+    const unreliable = rerun.checks.filter((name) => passed.has(name));
+    if (unreliable.length) this.chat.noteUnreliableChecks(projectKey, session, head, unreliable);
+  }
+
   private async evaluate(projectKey: string, session: string): Promise<void> {
     await this.recover(projectKey, session);
+    await this.endUnwatchedBaseWait(projectKey, session);
     // A merge a person asked for comes first, and is theirs: while it waits, nothing else is started for the
     // task unasked except the resolution of a conflict that stands in its way.
     const shipped = await this.ship(projectKey, session);
@@ -606,6 +664,7 @@ export class TaskAutomation {
       // that is the task's to fix whoever merges: GitHub is asked once, now, and nothing waits on a timer.
       if (settings.autoSendFindings !== "off" && detail.pr?.state === "open") {
         const checks = await this.chat.taskPullRequestChecks(projectKey, session);
+        this.noteUnreliable(projectKey, session, detail.headSha, checks);
         // A rerun asked for here is followed to its end. Nothing else brings the task back: a rerun that
         // fails again leaves the checks as failed on the same commit as before, which is no news to anyone.
         // It is followed for as long as a merge would wait for it, and then the task is at rest again.
@@ -622,7 +681,9 @@ export class TaskAutomation {
           // Judged first, as before a merge: run once more, then held against the base branch.
           const judged = await this.judgeFailedChecks(projectKey, session, checksFor(detail.pr.number), checks);
           if (judged === "wait" || judged === "moved") { this.recheckLater(projectKey, session); return; }
-          if (judged === "stopped") return;
+          if (judged === "base_wait") { this.recheckLater(projectKey, session, this.baseRecheckMs); return; }
+          // `base_passed` is only answered to a merge: here the base passing again is said and left.
+          if (judged === "stopped" || judged === "base_passed") return;
           if (await this.sendFailedChecks(projectKey, session, checksFor(detail.pr.number), checks.failed, judged) !== "no") return;
           if (choice.kind === "ready" && choice.held) say({ state: "held", detail: choice.held });
         }
@@ -783,6 +844,16 @@ export class TaskAutomation {
     const checks = await this.chat.taskPullRequestChecks(projectKey, session);
     const verdict = judgeChecks(checks, head, waited(), pr, this.settleMs);
     if (!verdict.go) {
+      // An answer that cannot be read is neither a pass nor a failure. A task that waits for its base has
+      // usually waited longer than a wait for checks may last, so the time limit does not end it here:
+      // it goes on waiting for the base and is read again.
+      const open = this.chat.automationTask(projectKey, session)?.summary.pr;
+      const onBase = open?.state === "open" ? open.checksOnBase : undefined;
+      if (!verdict.wait && checks.state === "unreadable" && onBase?.headSha === head && onBase.waiting) {
+        this.chat.setAutomationActivity(projectKey, session, { state: "waiting_base", detail: plainCheckText(onBase.base, 30) || "the base branch" });
+        this.recheckLater(projectKey, session, this.baseRecheckMs);
+        return;
+      }
       if (verdict.wait) {
         this.chat.setAutomationActivity(projectKey, session, { state: "waiting_checks", detail: verdict.why });
         // A commit with no checks reported is only being given time to show some: it is read again when
@@ -806,6 +877,9 @@ export class TaskAutomation {
           return;
         }
         if (judged === "stopped") return;
+        // Waiting for the base branch: nothing is asked of anyone, and the base is read again in a while.
+        if (judged === "base_wait") { this.recheckLater(projectKey, session, this.baseRecheckMs); return; }
+        if (judged === "base_passed") { await this.bringBaseIn(projectKey, session, seen, pr); return; }
         sent = judged === "moved" ? "moved" : await this.sendFailedChecks(projectKey, session, seen.checksFor(pr), checks.failed, judged);
       }
       if (sent === "moved") this.recheckLater(projectKey, session);
@@ -814,6 +888,7 @@ export class TaskAutomation {
       await stop(verdict.reason, checksFailedCause(pr, head, verdict.failed));
       return;
     }
+    this.noteUnreliable(projectKey, session, head, checks);
     // A merge is tried once for a commit. Refused, it is final for that commit.
     if (!this.chat.claimAutomationAction(projectKey, session, key)) return;
     const because = verdict.none ? "no checks are configured for it" : "its checks passed";
@@ -914,26 +989,33 @@ export class TaskAutomation {
 
   /**
    * Judges failed checks before anyone is troubled with them, for an automatic merge and for a merge a
-   * person asked for alike. Two things can show that a failure is not the task's work, and each is tried
-   * once per commit:
+   * person asked for alike. A failure is the task's to fix only when nothing shows it to be something else,
+   * and each thing that can show it is tried a bounded number of times:
    *
    * 1. The failed runs are run once more on GitHub (`rerunFailedChecks`). A check that failed for no reason
    *    of the code's passes the second time, the merge goes ahead, and no turn was spent. The rerun is on the
    *    row with the wait it restarts, so a restart neither asks again nor forgets it.
    * 2. A check that still fails is read on the base branch (`taskBaseChecks`). One that fails there too was
-   *    failing before this task: it is not sent to the task. When that is all that failed, the task is
-   *    stopped once, with a reason that says so and the cause that lifts the stop when the checks pass.
+   *    failing before this task: it is not sent to the task. When that is all that failed, the task waits for
+   *    the base (`waitOnBase`): nothing is asked of the task or of a person, and the base is read again.
+   * 3. When the base's latest finished checks pass again, a merge carries on (`base_passed`, then
+   *    `bringBaseIn`); where the merge is a person's, the task's screen says the base passes and that is all.
+   * 4. A check that is not failing on the base now, and is known in this project to be unreliable or has
+   *    been failing on the base lately, is run one more time before it is called the task's fault.
    *
    * - `wait`: the checks are running again, or about to show as running. The caller reads the task again.
-   * - `stopped`: every failure of the code is the base branch's. Said, with the stop.
+   * - `base_wait`: every failure of the code is the base branch's. The caller reads the task again later.
+   * - `base_passed`: the task was waiting for the base and the base passes. Only answered to a merge.
+   * - `stopped`: said, and nothing more is done here.
    * - `moved`: GitHub answered differently a moment later.
    * - otherwise what is the task's own (`JudgedFailure`), for `sendFailedChecks`. A base that cannot be read
-   *   blames nothing on the base: the failure is the task's. Checks that were cancelled or timed out are not
-   *   failures of the code; they are never run again here, never looked up on the base and never sent.
+   *   blames nothing on the base, and clears nothing either: a task already waiting for the base keeps
+   *   waiting. Checks that were cancelled or timed out are not failures of the code; they are never run
+   *   again here, never looked up on the base and never sent.
    */
   private async judgeFailedChecks(
     projectKey: string, session: string, ctx: FailedChecksContext, checks: Extract<PullRequestChecks, { state: "failed" }> | PullRequestChecks,
-  ): Promise<"wait" | "stopped" | "moved" | JudgedFailure> {
+  ): Promise<"wait" | "stopped" | "moved" | "base_wait" | "base_passed" | JudgedFailure> {
     const { head, pr } = ctx;
     if (checks.state !== "failed") return "moved";
     // Without the details of what failed, every failed check is taken for one that failed the code.
@@ -942,7 +1024,14 @@ export class TaskAutomation {
     const task = this.chat.automationTask(projectKey, session);
     if (!task || task.paused || task.summary.running || task.summary.merging || this.stopped) return "moved";
     const lead = ctx.ship ? "Merge when checks pass" : "Automation";
+    const short = head.slice(0, 7);
     const running = () => this.chat.setAutomationActivity(projectKey, session, { state: "waiting_checks", detail: "its failed checks are running once more" });
+    const openPr = task.summary.pr?.state === "open" ? task.summary.pr : undefined;
+    /** What was found failing on the base for this very commit, if anything. */
+    const record = openPr?.checksOnBase?.headSha === head ? openPr.checksOnBase : undefined;
+    // The base passed again and the merge is a person's: that was said, and this commit is left to them.
+    if (record?.basePassed && !ctx.merging) return "stopped";
+    const watching = Boolean(record?.waiting || record?.basePassed);
     const rerun = task.wait?.head === head ? task.wait.rerun : undefined;
     if (!rerun) {
       const asked = await this.chat.rerunFailedChecks(projectKey, session, head, new Date(this.now()));
@@ -950,7 +1039,7 @@ export class TaskAutomation {
       if (asked.outcome === "rerun") {
         const { what, many } = checksInWords(asked.checks);
         this.chat.automationNotice(projectKey, session,
-          `${lead}: ${what} failed on pull request #${pr} at ${head.slice(0, 7)}. Running ${many ? "them" : "it"} once more on GitHub before anything else is done.`);
+          `${lead}: ${what} failed on pull request #${pr} at ${short}. Running ${many ? "them" : "it"} once more on GitHub before anything else is done.`);
         running();
         return "wait";
       }
@@ -961,19 +1050,176 @@ export class TaskAutomation {
       return "wait";
     }
     const base = await this.chat.taskBaseChecks(projectKey, session);
-    const onBase = base ? code.filter((name) => base.failed.includes(name)) : [];
-    if (!base || !onBase.length) return { own: code };
-    this.chat.recordChecksOnBase(projectKey, session, head, base.base, onBase);
-    const own = code.filter((name) => !onBase.includes(name));
-    if (own.length) return { own, onBase: { base: base.base, failed: onBase } };
-    const { what, many } = checksInWords(onBase);
+    // An answer that cannot be read is neither a pass nor a failure: a task that waits for the base goes
+    // on waiting, and one that does not is judged as it was before the base could be asked about.
+    if (!base) return record && watching ? this.waitOnBase(projectKey, session, ctx, record.base, record.failed, null) : { own: code };
     const branch = plainCheckText(base.base, 30) || "the base branch";
-    this.chat.setAutomationActivity(projectKey, session, null);
-    await this.stopOnce(projectKey, session, head,
-      `${what} failed on pull request #${pr} and already ${many ? "fail" : "fails"} on ${branch}, so the task was not asked to fix ${many ? "them" : "it"}. Merge anyway, or wait for a fix there?`,
-      checksFailedCause(pr, head, checks.failed),
-      `To merge anyway, press Merge PR and choose Merge anyway. Otherwise nothing is needed: it carries on by itself once Meridian sees ${many ? "those checks" : "that check"} pass on the pull request's latest commit.`);
-    return "stopped";
+    /**
+     * Runs the failed checks one more time when some of `names` are suspect: known in this project to be
+     * unreliable, or failing on the base lately. True when GitHub took the rerun. Never more than
+     * `MAX_RERUNS_PER_COMMIT` for a commit, and not at all when nothing could be run again the first time.
+     */
+    const again = async (names: readonly string[]): Promise<boolean> => {
+      const known = new Set(this.chat.knownUnreliableChecks(projectKey));
+      const lately = new Set([...(base.recent ?? []), ...(record?.failed ?? [])]);
+      const suspect = names.filter((name) => known.has(name) || lately.has(name));
+      const made = this.chat.automationTask(projectKey, session)?.wait;
+      const last = made?.head === head ? made.rerun : undefined;
+      if (!suspect.length || !last?.runs || (last.times ?? 1) >= MAX_RERUNS_PER_COMMIT) return false;
+      const asked = await this.chat.rerunFailedChecks(projectKey, session, head, new Date(this.now()), { again: true });
+      if (asked.outcome !== "rerun") return false;
+      const { what, many } = checksInWords(suspect);
+      const why = suspect.every((name) => known.has(name))
+        ? `${many ? "are" : "is"} known to be unreliable in this project`
+        : `${many ? "have" : "has"} been failing on ${branch} too`;
+      this.chat.automationNotice(projectKey, session,
+        `${lead}: ${what} still ${many ? "fail" : "fails"} on pull request #${pr} at ${short} and ${why}, so ${many ? "they are" : "it is"} being run a second time before the task is asked to fix ${many ? "them" : "it"}.`);
+      running();
+      return true;
+    };
+    const onBase = code.filter((name) => base.failed.includes(name));
+    if (onBase.length) {
+      const own = code.filter((name) => !onBase.includes(name));
+      // Every failure of the code is the base's: the task waits for the base, and nobody is asked anything.
+      if (!own.length) return this.waitOnBase(projectKey, session, ctx, base.base, onBase, base);
+      if (await again(own)) return "wait";
+      this.chat.recordChecksOnBase(projectKey, session, head, base.base, onBase);
+      return { own, onBase: { base: base.base, failed: onBase } };
+    }
+    if (record && watching) {
+      // A newer commit of the base is still being checked: what the branch will say is not known yet.
+      if (base.newerRunning) return this.waitOnBase(projectKey, session, ctx, record.base, record.failed, null);
+      if (!task.acted.includes(baseSyncKey(head))) {
+        if (ctx.merging) return "base_passed";
+        // The merge is a person's: their one press brings the base in, and the screen now says so.
+        this.chat.recordChecksOnBase(projectKey, session, head, record.base, record.failed, "passed");
+        this.chat.setAutomationActivity(projectKey, session, null);
+        if (this.chat.claimAutomationAction(projectKey, session, `base-passed:${head}`)) {
+          this.chat.automationNotice(projectKey, session,
+            `Automation: the checks of ${branch} pass again. Press Merge PR for pull request #${pr}: ${branch} is brought into the task's branch and the pull request merges once the checks of the new commit pass.`);
+        }
+        return "stopped";
+      }
+      // The base was brought in for this commit, or the branch already had it, and the check still fails
+      // here while it passes there: the failure is this commit's, and is judged as one.
+      this.chat.recordChecksOnBase(projectKey, session, head, record.base, []);
+    }
+    if (await again(code)) return "wait";
+    return { own: code };
+  }
+
+  /**
+   * A task whose failed checks all fail on its base branch too waits for the base. Nothing is asked of the
+   * task, and nothing of a person: the wait is on the pull request's record (`checksOnBase.waiting`), where
+   * the task's screen reads it, and the base is read again by the caller's re-read, by the sweep that
+   * follows pull requests and whenever something merges into the base.
+   *
+   * Said once per commit, in one line. The base's own failed runs are asked to run once more, once per base
+   * commit for the whole project (`rerunBaseChecks`): a base that failed for no reason of the code's cannot
+   * otherwise recover, because nothing merges into it while it fails. A wait that has outlasted
+   * `BASE_BROKEN_LIMIT_MS` is marked, which is what makes the project say so, once for all its tasks.
+   * `seen` is the base as it was just read; null when it could not be, or its tip is still being checked.
+   */
+  private async waitOnBase(
+    projectKey: string, session: string, ctx: FailedChecksContext, base: string, failed: readonly string[],
+    seen: { headSha: string; newerRunning?: boolean | undefined } | null,
+  ): Promise<"base_wait"> {
+    const { head, pr } = ctx;
+    const now = this.now();
+    const before = this.chat.automationTask(projectKey, session)?.summary.pr;
+    const record = before?.state === "open" && before.checksOnBase?.headSha === head ? before.checksOnBase : undefined;
+    const overdue = Boolean(record?.waiting && now - Date.parse(record.waiting) >= BASE_BROKEN_LIMIT_MS);
+    this.chat.recordChecksOnBase(projectKey, session, head, base, failed, "waiting", { now: new Date(now), overdue });
+    const branch = plainCheckText(base, 30) || "the base branch";
+    const lead = ctx.ship ? "Merge when checks pass" : "Automation";
+    const { what, many } = checksInWords(failed);
+    if (this.chat.claimAutomationAction(projectKey, session, `base-wait:${head}`)) {
+      this.chat.automationNotice(projectKey, session,
+        `${lead}: ${what} failed on pull request #${pr} and already ${many ? "fail" : "fails"} on ${branch}, so the task was not asked to fix ${many ? "them" : "it"}. ${baseWaitingNext(branch)}`);
+    }
+    // Once per base commit: this task asks only when its record does not name that commit already.
+    if (seen && !seen.newerRunning && record?.rerunBase !== seen.headSha) {
+      const asked = await this.chat.rerunBaseChecks(projectKey, session);
+      if (asked.outcome === "rerun") {
+        const ran = checksInWords(asked.checks);
+        this.chat.automationNotice(projectKey, session,
+          `${lead}: asked GitHub to run ${ran.what.charAt(0).toLowerCase()}${ran.what.slice(1)} once more on ${branch}, in case ${ran.many ? "they" : "it"} failed there for no reason of the code's.`);
+      }
+    }
+    this.chat.setAutomationActivity(projectKey, session, { state: "waiting_base", detail: branch });
+    return "base_wait";
+  }
+
+  /**
+   * The base branch a task was waiting for passes again: the base is brought into the task's branch, by the
+   * Merge PR button's own call, which pushes the branch and syncs it with the base under the project's
+   * merge lock. Nothing is merged here: the guard holds the merge back whatever the sync did, because the
+   * checks on record for this commit failed. The new commit's checks are waited for and the merge is made
+   * by the ordinary path, with the review rules a new commit always has.
+   *
+   * Once per commit, and at most `MAX_AUTOMATIC_BASE_UPDATES` times for a pull request (counted on the row,
+   * across restarts): a check that keeps failing with a base that keeps passing is a person's to look at.
+   * When the branch already had the base's latest commit nothing moves, and the failure is judged again as
+   * this commit's own.
+   */
+  private async bringBaseIn(
+    projectKey: string, session: string,
+    seen: { root: { key: string; folder: string }; head: string; ship?: boolean; checksFor: (pr: number) => FailedChecksContext }, pr: number,
+  ): Promise<void> {
+    const { head } = seen;
+    const ship = Boolean(seen.ship);
+    const lead = ship ? "Merge when checks pass" : "Automation";
+    const key = baseSyncKey(head);
+    const on = this.chat.automationTask(projectKey, session)?.summary.pr;
+    const record = on?.state === "open" && on.checksOnBase?.headSha === head ? on.checksOnBase : undefined;
+    const branch = plainCheckText(record?.base, 30) || "the base branch";
+    if (!this.chat.claimAutomationAction(projectKey, session, key)) return;
+    if (!this.chat.countBaseUpdate(projectKey, session)) {
+      const { what, many } = checksInWords(record?.failed ?? []);
+      this.chat.setAutomationActivity(projectKey, session, null);
+      await this.stopOnce(projectKey, session, head,
+        `${what} still ${many ? "fail" : "fails"} on pull request #${pr} after ${branch} was brought in ${times(MAX_AUTOMATIC_BASE_UPDATES)}, although ${branch} passes. Look at the check, then merge anyway or tell the task what to do.`,
+        checksFailedCause(pr, head, record?.failed),
+        "To merge anyway, press Merge PR and choose Merge anyway. It also carries on by itself once Meridian sees those checks pass on the pull request's latest commit.");
+      return;
+    }
+    this.chat.automationNotice(projectKey, session,
+      `${lead}: the checks of ${branch} pass again, so ${branch} is being brought into the task's branch. Pull request #${pr} is merged once the checks of the new commit have passed.`);
+    this.chat.setAutomationActivity(projectKey, session, { state: "waiting_checks", detail: `${branch} is being brought in` });
+    try {
+      await this.chat.openPr({ key: projectKey, folder: await this.chat.sessionFolder(seen.root, session), session }, {
+        merge: true,
+        expectedHead: head,
+        // Never a merge: this commit's checks failed. Only the sync before this guard is wanted.
+        beforeMerge: async ({ headMoved }) => { throw new MergeHold(headMoved ? "synced" : "unmoved"); },
+      });
+    } catch (error) {
+      if ((error instanceof MergeHold || refusedAsBusy(error)) && this.stepAside(projectKey, session, `bring ${branch} into pull request #${pr}`, { key }, lead)) return;
+      if (error instanceof MergeHold && error.why === "synced") {
+        this.chat.setAutomationActivity(projectKey, session, { state: "waiting_checks", detail: "the checks of the new commit" });
+        this.recheckLater(projectKey, session);
+        return;
+      }
+      this.chat.setAutomationActivity(projectKey, session, null);
+      if (error instanceof MergeHold) {
+        this.chat.automationNotice(projectKey, session,
+          `${lead}: the task's branch already has the latest commit of ${branch}, so the failed check is looked at again as this commit's own.`);
+        this.recheckLater(projectKey, session, 0);
+        return;
+      }
+      // A conflict with the base goes through resolution like any other, when that is on.
+      if (this.chat.automationTask(projectKey, session)?.summary.pr?.conflicted) {
+        this.chat.automationNotice(projectKey, session, `${lead}: pull request #${pr} conflicts with ${branch}, so ${branch} could not be brought in.`);
+        this.notify(projectKey, session);
+        return;
+      }
+      // The push waits for the person's OK: the task's own screen asks, and nothing failed.
+      if ((error as { detail?: { needsOk?: unknown } } | null)?.detail?.needsOk === true) return;
+      const said = oneLine(error instanceof Error ? error.message : String(error));
+      const reason = `Could not bring ${branch} into pull request #${pr}: ${said}`;
+      if (ship) this.chat.cancelMergeWhenChecksPass(projectKey, session, `${reason} Press Merge PR when you have looked.`, "failed");
+      else await this.stopOnce(projectKey, session, head, reason);
+    }
   }
 
   /**

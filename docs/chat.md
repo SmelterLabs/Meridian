@@ -1206,14 +1206,23 @@ approved task whose merge is left to a person (`ready`, or `approved` when `auto
 `autoSendFindings` not `off`), are first judged by `judgeFailedChecks`:
 
 1. No `automationWait.rerun` for this head: `ProjectChat.rerunFailedChecks(project, session, head)`. It reads
-   the pull request again, writes `automationWait = { head, since, rerun: { at, runs } }` and runs
+   the pull request again, writes `automationWait = { head, since, rerun: { at, runs, times, checks } }`, counts
+   it in `automationRetries.reruns` (`MAX_AUTOMATIC_RERUNS` for a pull request) and runs
    `gh run rerun <id> --failed --repo <host/owner/repo>` for each run of `rerunnableRuns`. `rerun` says one
    line, sets `waiting_checks` and ends the look with a recheck; `none` and `refused` go on; `moved` reads
    the task again.
 2. A rerun with `runs > 0` asked less than `settleMs` ago: wait.
 3. `ProjectChat.taskBaseChecks` (`baseBranchChecks`: `gh api graphql`, values passed with `-f`). Names that
-   failed the code on both sides are saved with `recordChecksOnBase` (`pr.checksOnBase`). All of them: a
-   stop with the `checks_failed` cause. Some: they are passed to the send as `onBase`. Unreadable: none.
+   failed the code on both sides are saved with `recordChecksOnBase` (`pr.checksOnBase`). All of them:
+   `waitOnBase` (the record gets `waiting`, later `overdue`; one line per head; `rerunBaseChecks` once per
+   base commit for the project; activity `waiting_base`; a re-read after `baseRecheckMs`). Some: they are
+   passed to the send as `onBase`. Unreadable: none, and a task already waiting keeps waiting.
+4. A waiting record whose checks no longer fail on the base, with no newer base commit running: for a merge,
+   `bringBaseIn` (claim `base-sync:<head>`, `countBaseUpdate` up to `MAX_AUTOMATIC_BASE_UPDATES`, then `openPr`
+   with a guard that always holds the merge); for a merge left to a person, the record is marked `basePassed`
+   and one line says so.
+5. Names that are on the project's unreliable list, in the base's `recent` failures or in the waiting record
+   get one more `rerunFailedChecks(..., { again: true })`, up to `MAX_RERUNS_PER_COMMIT` for the head.
 
 What is left is the task's own. With `autoSendFindings` not `off` it calls
 `sendFailedChecks` (§7.4a) with `by: "automation"` and the head it judged. The service's record is

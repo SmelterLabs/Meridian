@@ -3,7 +3,7 @@ import { AUTOMATION_DEFAULTS } from "../../../../shared/automation-settings.js";
 import type { AutomationSettings, ResolvedAutomation, TaskAutomationPause } from "../../../../shared/contracts/automation.js";
 import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewFinding, TaskReviewRun, TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
-import { MAX_AUTOMATIC_CHECK_SENDS, recommendationStateForTask, recommendNextAction } from "../../../../shared/review-recommendation.js";
+import { MAX_AUTOMATIC_CHECK_SENDS, recommendationStateForTask, recommendNextAction, unreliableChecksLine } from "../../../../shared/review-recommendation.js";
 import type { PullRequestChecks, PullRequestSeen } from "../sessions/worktree.js";
 import {
   automaticStopIsOver, automaticStopIsSuperseded, automationRecommendationInput, CHECKS_TIMEOUT_MS, chooseAutomaticAction, judgeChecks, MAX_AUTOMATIC_RESOLVES,
@@ -310,13 +310,23 @@ function world(settings: AutomationSettings) {
     /** A person's message reaches the task after automation looked at it and before its next call. */
     messageFirst: false,
     checks: { state: "passed", headSha: HEAD, total: 2, failed: [] } as PullRequestChecks,
-    wait: undefined as { head: string; since: string; rerun?: { at: string; runs: number } } | undefined,
+    wait: undefined as { head: string; since: string; rerun?: { at: string; runs: number; times?: number; checks?: string[] } } | undefined,
     /** What GitHub does when asked to run failed checks again: nothing can be run again, it takes the
      *  rerun, or it refuses. */
     rerun: "none" as "none" | "accept" | "refuse",
     /** What the checks say of the base branch; null when that cannot be read. */
-    base: null as { base: string; headSha: string; failed: string[] } | null,
+    base: null as { base: string; headSha: string; failed: string[]; recent?: string[]; newerRunning?: boolean } | null,
     baseReads: 0,
+    /** What GitHub does when asked to run the base's failed checks again. */
+    baseRerun: "none" as "none" | "accept",
+    /** Times the base was brought into this pull request because the base passed again. */
+    baseUpdates: 0,
+    /** Reruns GitHub took for this pull request, over all its commits. */
+    rerunsTaken: 0,
+    /** The checks this project is known to have seen fail and then pass on one commit. */
+    knownUnreliable: [] as string[],
+    /** What was recorded as unreliable here. */
+    unreliable: [] as string[],
     clock: Date.parse("2026-12-01T12:00:00.000Z"),
     /** Heads whose approval a clean sync carried over. */
     synced: [] as string[],
@@ -383,20 +393,63 @@ function world(settings: AutomationSettings) {
     },
     taskPullRequestChecks: async () => task.checks,
     // As the service does: once per commit, recorded with the wait, which a rerun GitHub took starts again.
-    rerunFailedChecks: async (_p: string, _s: string, head: string, now: Date) => {
-      if (task.wait?.head === head && task.wait.rerun) return { outcome: "done" as const };
+    rerunFailedChecks: async (_p: string, _s: string, head: string, now: Date, opts: { again?: boolean } = {}) => {
+      const asked = task.wait?.head === head && task.wait.rerun ? task.wait.rerun.times ?? 1 : 0;
+      if (asked >= (opts.again ? 2 : 1)) return { outcome: "done" as const };
       if (task.checks.state !== "failed" || task.checks.headSha !== head) return { outcome: "moved" as const };
       const at = now.toISOString();
-      const runs = task.rerun === "accept" ? 1 : 0;
-      task.wait = { head, since: runs || task.wait?.head !== head ? at : task.wait.since, rerun: { at, runs } };
-      if (task.rerun !== "none") calls.push(`rerun ${head.slice(0, 7)}`);
-      if (task.rerun === "accept") return { outcome: "rerun" as const, checks: [...task.checks.failed], runs };
-      return { outcome: task.rerun === "refuse" ? "refused" as const : "none" as const };
+      // As the service does: past the pull request's limit nothing is run again.
+      const mode = task.rerunsTaken >= 6 ? "none" : task.rerun;
+      const runs = mode === "accept" ? 1 : 0;
+      task.wait = {
+        head, since: runs || task.wait?.head !== head ? at : task.wait.since,
+        rerun: { at, runs, ...(asked ? { times: asked + 1 } : {}), ...(runs ? { checks: [...task.checks.failed] } : {}) },
+      };
+      if (mode !== "none") calls.push(`rerun ${head.slice(0, 7)}`);
+      if (mode === "accept") { task.rerunsTaken += 1; return { outcome: "rerun" as const, checks: [...task.checks.failed], runs }; }
+      return { outcome: mode === "refuse" ? "refused" as const : "none" as const };
     },
     taskBaseChecks: async () => { task.baseReads += 1; return task.base; },
-    recordChecksOnBase: (_p: string, _s: string, head: string, base: string, failed: readonly string[]) => {
-      task.detail = { ...task.detail, pr: { ...task.detail.pr!, checksOnBase: { headSha: head, base, failed: [...failed] } } };
+    // As the service does: the wait keeps the time it began, a mark that it is overdue stays, and an empty
+    // list removes the record.
+    recordChecksOnBase: (_p: string, _s: string, head: string, base: string, failed: readonly string[], wait: "waiting" | "passed" | "none" = "none", opts: { now?: Date; overdue?: boolean } = {}) => {
+      const pr = task.detail.pr!;
+      const before = pr.checksOnBase?.headSha === head ? pr.checksOnBase : undefined;
+      const { checksOnBase: _old, ...rest } = pr;
+      task.detail = { ...task.detail, pr: {
+        ...rest,
+        ...(failed.length ? { checksOnBase: {
+          headSha: head, base, failed: [...failed],
+          ...(wait === "waiting" ? { waiting: before?.waiting ?? (opts.now ?? new Date(task.clock)).toISOString() } : {}),
+          ...(wait === "waiting" && (opts.overdue || before?.overdue) ? { overdue: true as const } : {}),
+          ...(wait === "passed" ? { basePassed: true as const } : {}),
+          ...(before?.rerunBase ? { rerunBase: before.rerunBase } : {}),
+        } } : {}),
+      } };
     },
+    // Once per base commit, written on the record before GitHub is asked.
+    rerunBaseChecks: async () => {
+      const pr = task.detail.pr;
+      if (!pr?.checksOnBase?.waiting || !task.base) return { outcome: "moved" as const };
+      if (pr.checksOnBase.rerunBase === task.base.headSha) return { outcome: "done" as const };
+      task.detail = { ...task.detail, pr: { ...pr, checksOnBase: { ...pr.checksOnBase, rerunBase: task.base.headSha } } };
+      if (task.baseRerun !== "accept") return { outcome: "none" as const };
+      calls.push(`rerun base ${task.base.headSha}`);
+      return { outcome: "rerun" as const, checks: [...pr.checksOnBase.failed] };
+    },
+    countBaseUpdate: () => {
+      if (task.baseUpdates >= 3) return false;
+      task.baseUpdates += 1;
+      return true;
+    },
+    noteUnreliableChecks: (_p: string, _s: string, head: string, names: readonly string[]) => {
+      if (task.acted.includes(`unreliable:${head}`)) return false;
+      task.acted.push(`unreliable:${head}`);
+      task.unreliable.push(...names);
+      notices.push(unreliableChecksLine(names));
+      return true;
+    },
+    knownUnreliableChecks: () => task.knownUnreliable,
     automationNotice: (_p: string, _s: string, text: string) => { notices.push(text); },
     setAutomationActivity: (_p: string, _s: string, status: { state: string; detail?: string } | null) => { task.activity = status; if (status) task.said.push(status.state); },
     setTaskAutomationPaused: async (_p: string, _s: string, pause: { reason?: unknown; by?: "person" | "automation"; cause?: TaskAutomationPause["cause"] } | null) => {
@@ -2003,7 +2056,7 @@ describe("TaskAutomation: a failed check is judged before it is sent back", () =
     w.task.rerun = "accept";
     await w.settle();
     expect(reruns(w)).toHaveLength(1);
-    expect(w.task.wait).toEqual({ head: HEAD, since: new Date(w.task.clock).toISOString(), rerun: { at: new Date(w.task.clock).toISOString(), runs: 1 } });
+    expect(w.task.wait).toEqual({ head: HEAD, since: new Date(w.task.clock).toISOString(), rerun: { at: new Date(w.task.clock).toISOString(), runs: 1, checks: ["unit tests"] } });
     // Twenty-nine minutes into the rerun it is still waited for...
     w.task.checks = { state: "pending", headSha: HEAD, total: 3, failed: [] };
     w.task.clock += minutes(29);
@@ -2056,41 +2109,29 @@ describe("TaskAutomation: a failed check is judged before it is sent back", () =
     }
   });
 
-  it("does not blame the task for a check that already fails on the base branch: one stop, no turn, and it lifts itself", async () => {
+  it("does not blame the task for a check that already fails on the base branch: it waits for the base and asks nobody", async () => {
     const w = world(settings);
     failing(w);
     w.task.base = { base: "main", headSha: "base1", failed: ["unit tests", "something else"] };
     await w.settle();
     await w.settle();
+    // No turn, no pause, no question: one line, said once.
     expect(w.calls).toEqual([]);
-    expect(w.task.pauses).toBe(1);
-    expect(w.paused()).toMatchObject({
-      by: "automation",
-      reason: "The check “unit tests” failed on pull request #7 and already fails on main, so the task was not asked to fix it. Merge anyway, or wait for a fix there?",
-      cause: { kind: "checks_failed", pr: 7, head: HEAD, failed: ["unit tests"] },
-    });
+    expect(w.task.pauses).toBe(0);
+    expect(w.paused()).toBeUndefined();
     expect(w.notices).toEqual([
-      "Automation paused for this task: The check “unit tests” failed on pull request #7 and already fails on main, so the task was not asked to fix it. Merge anyway, or wait for a fix there? " +
-      "To merge anyway, press Merge PR and choose Merge anyway. Otherwise nothing is needed: it carries on by itself once Meridian sees that check pass on the pull request's latest commit.",
+      "Automation: The check “unit tests” failed on pull request #7 and already fails on main, so the task was not asked to fix it. " +
+      "Nothing is needed from you: Meridian watches main and carries on when its checks pass. To merge now, press Merge PR and choose Merge anyway.",
     ]);
-    // The task's screen is told which checks, so it does not advise sending them to the task.
-    expect(w.task.detail.pr?.checksOnBase).toEqual({ headSha: HEAD, base: "main", failed: ["unit tests"] });
-    // Told once: resumed with nothing changed, nothing is said or sent.
-    w.task.paused = undefined;
-    await w.settle();
-    expect(w.task.pauses).toBe(1);
-    expect(w.calls).toEqual([]);
+    // The task's screen is told which checks, and that the base is being watched for it.
+    expect(w.task.detail.pr?.checksOnBase).toEqual({ headSha: HEAD, base: "main", failed: ["unit tests"], waiting: "2026-12-01T12:00:00.000Z", rerunBase: "base1" });
+    expect(w.task.activity).toEqual({ state: "waiting_base", detail: "main" });
 
-    // Stopped again, the stop is lifted when the check passes for the task's commit, and the merge goes on.
-    const lifted = world(settings);
-    failing(lifted);
-    lifted.task.base = { base: "main", headSha: "base1", failed: ["unit tests"] };
-    await lifted.settle();
-    expect(lifted.paused()?.cause).toBeDefined();
-    lifted.task.checks = { state: "passed", headSha: HEAD, total: 3, failed: [], succeeded: ["unit tests"] };
-    await lifted.settle();
-    expect(lifted.paused()).toBeUndefined();
-    expect(lifted.calls).toEqual(["merge aaaaaaa"]);
+    // The check passing for the task's commit ends the wait like any other pass, and the merge goes on.
+    w.task.checks = { state: "passed", headSha: HEAD, total: 3, failed: [], succeeded: ["unit tests"] };
+    await w.settle();
+    expect(w.paused()).toBeUndefined();
+    expect(w.calls).toEqual(["merge aaaaaaa"]);
   });
 
   it("sends the task only what is its own when another failed check fails on the base branch too", async () => {
@@ -2127,7 +2168,9 @@ describe("TaskAutomation: a failed check is judged before it is sent back", () =
     failing(onBase);
     onBase.task.base = { base: "main", headSha: "base1", failed: ["unit tests"] };
     await onBase.settle();
-    expect(onBase.paused()?.reason).toContain("already fails on main");
+    expect(onBase.paused()).toBeUndefined();
+    expect(onBase.task.detail.pr?.checksOnBase).toMatchObject({ base: "main", failed: ["unit tests"], waiting: expect.any(String) });
+    expect(onBase.notices.at(-1)).toContain("already fails on main");
 
     // The task's own, with sending back off: reported, with the cause that lifts it, and nothing is sent.
     const own = world(off);
@@ -2206,6 +2249,367 @@ describe("TaskAutomation: a failed check is judged before it is sent back", () =
     base.task.base = { base: "main", headSha: "base1", failed: ["unit tests"] };
     await base.settle();
     expect(base.calls).toEqual([]);
-    expect(base.paused()?.reason).toContain("already fails on main");
+    expect(base.paused()).toBeUndefined();
+    expect(base.task.detail.pr?.checksOnBase).toMatchObject({ base: "main", failed: ["unit tests"], waiting: expect.any(String) });
+    expect(base.task.activity).toEqual({ state: "waiting_base", detail: "main" });
+  });
+});
+
+describe("TaskAutomation: an unreliable test or a failing base branch needs no person", () => {
+  const NEXT = "ccccccc3333333333333333333333333333333333";
+  const settings = on({ autoMerge: "on", autoSendFindings: "blockers" });
+  const PR = { number: 7, url: "https://example.test/pull/7", state: "open" as const, base: "main" };
+  const failure = (name: string) => ({ name, conclusion: "failure", codeFailure: true });
+  const failedOn = (headSha: string, ...names: string[]): PullRequestChecks =>
+    ({ state: "failed", headSha, total: 3, failed: names, details: names.map((name) => failure(name)) });
+  const passedOn = (headSha: string, ...names: string[]): PullRequestChecks => ({ state: "passed", headSha, total: 3, failed: [], succeeded: names });
+  const failing = (w: ReturnType<typeof world>, ...names: string[]) => {
+    w.task.history = [run()];
+    w.task.detail = detailOf({ pr: PR });
+    w.task.checks = failedOn(HEAD, ...(names.length ? names : ["test"]));
+  };
+  const redBase = (...failed: string[]) => ({ base: "main", headSha: "base1", failed });
+  const greenBase = (sha = "base2") => ({ base: "main", headSha: sha, failed: [] as string[] });
+  const minutes = (count: number) => count * 60_000;
+  /** What the task's row would advise a person, from the same rule the cockpit uses. */
+  const advice = (w: ReturnType<typeof world>) => recommendNextAction(recommendationStateForTask({
+    commits: 2, headSha: w.task.detail.headSha, review: { status: "completed", verdict: "approve", findingCount: 0, stale: false },
+    pr: { ...w.task.detail.pr!, checks: w.task.checks.state === "unreadable" ? undefined : { ...w.task.checks, fixable: w.task.checks.failed } },
+  } as never));
+  /** Waiting on a base that fails "test". */
+  const waiting = async (s = settings) => {
+    const w = world(s);
+    failing(w);
+    w.task.base = redBase("test");
+    await w.settle();
+    expect(w.task.detail.pr?.checksOnBase?.waiting).toBeDefined();
+    return w;
+  };
+
+  it("1: a failure the base has too makes the task wait, not ask, and Merge anyway stays a choice", async () => {
+    const w = await waiting();
+    expect(w.paused()).toBeUndefined();
+    expect(w.task.pauses).toBe(0);
+    expect(w.calls).toEqual([]);
+    expect(w.task.activity).toEqual({ state: "waiting_base", detail: "main" });
+    // The shared rule says it is waiting on the base: nothing to press, so the row is not in Needs you.
+    const said = advice(w);
+    expect(said).toMatchObject({ action: "wait_for_checks", waits: "base" });
+    expect(said?.reason).toBe(
+      "Checks failed on pull request #7: test. The same failure is on main, so it is not this change. " +
+      "Nothing is needed from you: Meridian watches main and carries on when its checks pass. To merge now, press Merge PR and choose Merge anyway.");
+    // However often it is looked at while the base still fails: one line, no pause, nothing sent.
+    for (let look = 0; look < 3; look++) { w.task.clock += minutes(5); await w.settle(); }
+    expect(w.notices).toHaveLength(1);
+    expect(w.paused()).toBeUndefined();
+    expect(w.calls).toEqual([]);
+  });
+
+  it("1: is the same for a merge left to a person, and for every other failing check that is the task's own", async () => {
+    const mine = world(settings);
+    failing(mine, "test", "lint");
+    mine.task.base = redBase("test");
+    await mine.settle();
+    // Only what is not the base's goes to the task; nothing waits.
+    expect(mine.calls).toEqual(["send checks aaaaaaa by automation without test (fails on main)"]);
+    expect(mine.task.detail.pr?.checksOnBase?.waiting).toBeUndefined();
+  });
+
+  it("2: carries on by itself when the base passes: brings the base in, waits for the new commit's checks and merges", async () => {
+    const w = await waiting();
+    w.task.clock += minutes(5);
+    w.task.base = greenBase();
+    w.task.syncTo = NEXT;
+    await w.settle();
+    // The Merge PR call synced the branch and was held back: nothing merged over the failed check.
+    expect(w.calls).toEqual([]);
+    expect(w.task.detail.headSha).toBe(NEXT);
+    expect(w.task.baseUpdates).toBe(1);
+    expect(w.notices.at(-1)).toBe("Automation: the checks of main pass again, so main is being brought into the task's branch. Pull request #7 is merged once the checks of the new commit have passed.");
+    expect(w.task.activity).toEqual({ state: "waiting_checks", detail: "the checks of the new commit" });
+    // The new commit is not merged before its own checks have passed.
+    w.task.clock += minutes(1);
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.task.activity).toEqual({ state: "waiting_checks", detail: "its checks are still running" });
+    w.task.checks = passedOn(NEXT, "test");
+    w.task.clock += minutes(1);
+    await w.settle();
+    expect(w.calls).toEqual(["merge ccccccc"]);
+    expect(w.paused()).toBeUndefined();
+    expect(w.task.pauses).toBe(0);
+  });
+
+  it("2: a new commit brought in from the base is reviewed again when the sync was not a clean one", async () => {
+    const w = await waiting(on({ autoMerge: "on", autoSendFindings: "blockers", autoReview: "on" }));
+    w.task.base = greenBase();
+    w.task.syncTo = NEXT;
+    await w.settle();
+    // The approval does not carry to a commit the sync could not vouch for: it is reviewed, not merged.
+    w.task.synced = [];
+    w.task.checks = passedOn(NEXT, "test");
+    await w.settle();
+    expect(w.calls).toEqual(["review ccccccc"]);
+  });
+
+  it("2: an answer about the base that cannot be read, or a newer base commit still being checked, is neither pass nor fail", async () => {
+    const unreadable = await waiting();
+    unreadable.task.base = null;
+    unreadable.task.clock += minutes(5);
+    await unreadable.settle();
+    expect(unreadable.calls).toEqual([]);
+    expect(unreadable.task.detail.pr?.checksOnBase?.waiting).toBeDefined();
+    expect(unreadable.task.activity).toEqual({ state: "waiting_base", detail: "main" });
+
+    const running = await waiting();
+    running.task.base = { ...greenBase("base0"), newerRunning: true };
+    running.task.syncTo = NEXT;
+    await running.settle();
+    expect(running.task.detail.headSha).toBe(HEAD);
+    expect(running.task.detail.pr?.checksOnBase?.waiting).toBeDefined();
+  });
+
+  it("2: a person's Pause wins over a base that passes", async () => {
+    const w = await waiting();
+    w.task.paused = { reason: "Paused by you.", at: "t" };
+    w.task.base = greenBase();
+    w.task.syncTo = NEXT;
+    await w.settle();
+    expect(w.task.detail.headSha).toBe(HEAD);
+    expect(w.calls).toEqual([]);
+    expect(w.task.baseUpdates).toBe(0);
+  });
+
+  it("2: where the merge is a person's, the base passing again is said once and the branch is not touched", async () => {
+    const w = await waiting(on({ autoReview: "on", autoSendFindings: "blockers" }));
+    w.task.base = greenBase();
+    w.task.syncTo = NEXT;
+    await w.settle();
+    await w.settle();
+    expect(w.task.detail.headSha).toBe(HEAD);
+    expect(w.calls).toEqual([]);
+    expect(w.task.detail.pr?.checksOnBase).toMatchObject({ basePassed: true });
+    expect(w.task.detail.pr?.checksOnBase?.waiting).toBeUndefined();
+    expect(w.notices.filter((text) => text.includes("pass again"))).toEqual([
+      "Automation: the checks of main pass again. Press Merge PR for pull request #7: main is brought into the task's branch and the pull request merges once the checks of the new commit pass.",
+    ]);
+    // It is the person's now, with the one press named.
+    expect(advice(w)).toMatchObject({ action: "inspect_checks" });
+    expect(advice(w)?.reason).toContain("Press Merge PR: Meridian brings main in and merges once the checks of the new commit pass.");
+  });
+
+  it("2 and 4: a branch that already has the passing base is judged as the commit's own, and a real failure reaches the task", async () => {
+    const w = world(settings);
+    failing(w);
+    w.task.rerun = "accept";
+    await w.settle();
+    w.task.clock += minutes(2);
+    w.task.base = redBase("test");
+    await w.settle();
+    expect(w.task.detail.pr?.checksOnBase?.waiting).toBeDefined();
+    // The base passes and there is nothing to bring in: the check failed here with a passing base.
+    w.task.base = greenBase();
+    await w.settle();
+    await w.settle();
+    expect(w.task.detail.headSha).toBe(HEAD);
+    expect(w.task.detail.pr?.checksOnBase).toBeUndefined();
+    // It had been failing on the base, so it is run a second time before anyone is blamed...
+    expect(w.calls).toEqual(["rerun aaaaaaa", "rerun aaaaaaa"]);
+    expect(w.notices.at(-1)).toBe("Automation: The check “test” still fails on pull request #7 at aaaaaaa and has been failing on main too, so it is being run a second time before the task is asked to fix it.");
+    // ...and when it fails again it is the task's, and is never merged over.
+    w.task.clock += minutes(2);
+    await w.settle();
+    expect(w.calls).toEqual(["rerun aaaaaaa", "rerun aaaaaaa", "send checks aaaaaaa by automation"]);
+    expect(w.calls.some((call) => call.startsWith("merge"))).toBe(false);
+  });
+
+  it("2: brings the base in at most three times for one pull request, then stops with what to do", async () => {
+    const w = await waiting();
+    w.task.baseUpdates = 3;
+    w.task.base = greenBase();
+    w.task.syncTo = NEXT;
+    await w.settle();
+    expect(w.task.detail.headSha).toBe(HEAD);
+    expect(w.paused()).toMatchObject({
+      by: "automation",
+      reason: "The check “test” still fails on pull request #7 after main was brought in 3 times, although main passes. Look at the check, then merge anyway or tell the task what to do.",
+      cause: { kind: "checks_failed", pr: 7, head: HEAD, failed: ["test"] },
+    });
+  });
+
+  it("3: a check that fails and then passes on the same commit is recorded as unreliable, said in one line, and the merge goes ahead", async () => {
+    const w = world(settings);
+    failing(w, "web");
+    w.task.rerun = "accept";
+    await w.settle();
+    expect(w.calls).toEqual(["rerun aaaaaaa"]);
+    w.task.clock += minutes(3);
+    w.task.checks = passedOn(HEAD, "web", "lint");
+    await w.settle();
+    await w.settle();
+    expect(w.task.unreliable).toEqual(["web"]);
+    expect(w.notices.filter((text) => text.includes("unreliable"))).toEqual(["web failed once and passed when run again, so the test is unreliable, not this change."]);
+    expect(w.calls).toEqual(["rerun aaaaaaa", "merge aaaaaaa"]);
+    expect(w.paused()).toBeUndefined();
+  });
+
+  it("3: says the same for a task whose merge is left to a person, and nothing when the check is not there again as passed", async () => {
+    const mine = world(on({ autoReview: "on", autoSendFindings: "blockers" }));
+    failing(mine, "web");
+    mine.task.rerun = "accept";
+    await mine.settle();
+    mine.task.clock += minutes(3);
+    mine.task.checks = passedOn(HEAD, "web");
+    await mine.settle();
+    expect(mine.task.unreliable).toEqual(["web"]);
+    expect(mine.notices).toContain("web failed once and passed when run again, so the test is unreliable, not this change.");
+
+    // Skipped the second time: that is not a pass, and proves nothing about the test.
+    const skipped = world(settings);
+    failing(skipped, "web");
+    skipped.task.rerun = "accept";
+    await skipped.settle();
+    skipped.task.clock += minutes(3);
+    skipped.task.checks = passedOn(HEAD, "lint");
+    await skipped.settle();
+    expect(skipped.task.unreliable).toEqual([]);
+  });
+
+  it("4: a check known to be unreliable is run a second time before it is sent, and a real failure still reaches the task", async () => {
+    const w = world(settings);
+    failing(w, "web");
+    w.task.rerun = "accept";
+    w.task.knownUnreliable = ["web"];
+    w.task.base = greenBase();
+    await w.settle();
+    w.task.clock += minutes(2);
+    await w.settle();
+    // Failed twice: not sent yet, run once more.
+    expect(w.calls).toEqual(["rerun aaaaaaa", "rerun aaaaaaa"]);
+    expect(w.notices.at(-1)).toBe("Automation: The check “web” still fails on pull request #7 at aaaaaaa and is known to be unreliable in this project, so it is being run a second time before the task is asked to fix it.");
+    expect(w.task.wait?.rerun).toMatchObject({ times: 2 });
+    // Failed a third time: it is real, and goes to the task. Never a third rerun, never a merge.
+    w.task.clock += minutes(2);
+    await w.settle();
+    w.task.running = false;
+    await w.settle();
+    expect(w.calls).toEqual(["rerun aaaaaaa", "rerun aaaaaaa", "send checks aaaaaaa by automation"]);
+  });
+
+  it("4: the second run is also for a check that failed on a recent base commit, and not for any other check", async () => {
+    const lately = world(settings);
+    failing(lately, "web");
+    lately.task.rerun = "accept";
+    lately.task.base = { ...greenBase(), recent: ["web"] };
+    await lately.settle();
+    lately.task.clock += minutes(2);
+    await lately.settle();
+    expect(lately.calls).toEqual(["rerun aaaaaaa", "rerun aaaaaaa"]);
+
+    const plain = world(settings);
+    failing(plain, "web");
+    plain.task.rerun = "accept";
+    plain.task.knownUnreliable = ["another check"];
+    plain.task.base = { ...greenBase(), recent: ["another check"] };
+    await plain.settle();
+    plain.task.clock += minutes(2);
+    await plain.settle();
+    expect(plain.calls).toEqual(["rerun aaaaaaa", "send checks aaaaaaa by automation"]);
+  });
+
+  it("4: one pull request gets six reruns in all, however many commits it has", async () => {
+    const w = world(settings);
+    failing(w, "web");
+    w.task.rerun = "accept";
+    w.task.rerunsTaken = 6;
+    await w.settle();
+    // Judged as it stands, in the same look: nothing is run again.
+    expect(w.calls).toEqual(["send checks aaaaaaa by automation"]);
+  });
+
+  it("5: a base that stays broken is marked once it has outlasted the limit, and its failed run is asked to run again once", async () => {
+    const w = world(settings);
+    failing(w);
+    w.task.base = redBase("test");
+    w.task.baseRerun = "accept";
+    await w.settle();
+    expect(w.calls).toEqual(["rerun base base1"]);
+    expect(w.notices.at(-1)).toBe("Automation: asked GitHub to run the check “test” once more on main, in case it failed there for no reason of the code's.");
+    expect(w.task.detail.pr?.checksOnBase?.overdue).toBeUndefined();
+    w.task.clock += minutes(29);
+    await w.settle();
+    expect(w.task.detail.pr?.checksOnBase?.overdue).toBeUndefined();
+    w.task.clock += minutes(2);
+    await w.settle();
+    expect(w.task.detail.pr?.checksOnBase).toMatchObject({ overdue: true, waiting: "2026-12-01T12:00:00.000Z" });
+    // Still one rerun of that base commit, still no pause and no word to the task.
+    expect(w.calls).toEqual(["rerun base base1"]);
+    expect(w.paused()).toBeUndefined();
+    // A newer base commit that fails too is run again once as well.
+    w.task.base = { base: "main", headSha: "base2", failed: ["test"] };
+    w.task.clock += minutes(5);
+    await w.settle();
+    await w.settle();
+    expect(w.calls).toEqual(["rerun base base1", "rerun base base2"]);
+  });
+
+  it("ends the wait when nothing would carry the task on: every setting switched off", async () => {
+    const w = await waiting();
+    w.task.settings = AUTOMATION_DEFAULTS;
+    await w.settle();
+    expect(w.task.detail.pr?.checksOnBase).toEqual({ headSha: HEAD, base: "main", failed: ["test"], rerunBase: "base1" });
+    expect(advice(w)).toMatchObject({ action: "inspect_checks" });
+  });
+
+  it("an answer about the pull request that cannot be read, long into a wait for the base, is neither a pass nor a failure", async () => {
+    for (const s of [settings, on({ autoSendFindings: "blockers" })]) {
+      const w = await waiting(s);
+      // Longer than a wait for checks may last: the time limit is not what ends a wait for the base.
+      w.task.clock += CHECKS_TIMEOUT_MS + minutes(15);
+      w.task.checks = { state: "unreadable" };
+      await w.settle();
+      expect(w.paused()).toBeUndefined();
+      expect(w.task.pauses).toBe(0);
+      expect(w.calls).toEqual([]);
+      expect(w.task.detail.pr?.checksOnBase?.waiting).toBeDefined();
+      expect(w.notices.some((text) => text.includes("could not be read"))).toBe(false);
+    }
+    // The next answer that can be read is acted on: the base passes, so the work carries on.
+    const w = await waiting();
+    w.task.clock += CHECKS_TIMEOUT_MS + minutes(15);
+    w.task.checks = { state: "unreadable" };
+    await w.settle();
+    expect(w.task.activity).toEqual({ state: "waiting_base", detail: "main" });
+    w.task.clock += minutes(5);
+    w.task.checks = failedOn(HEAD, "test");
+    w.task.base = greenBase();
+    w.task.syncTo = NEXT;
+    await w.settle();
+    expect(w.task.detail.headSha).toBe(NEXT);
+    expect(w.paused()).toBeUndefined();
+  });
+
+  it("a paused task found waiting for the base stops saying so, and keeps where the check fails", async () => {
+    const w = await waiting();
+    w.task.paused = { reason: "Paused by you.", at: new Date(w.task.clock).toISOString() };
+    w.task.clock += minutes(5);
+    await w.settle();
+    const record = w.task.detail.pr?.checksOnBase;
+    expect(record).toMatchObject({ headSha: HEAD, base: "main", failed: ["test"] });
+    expect(record?.waiting).toBeUndefined();
+    expect(record?.overdue).toBeUndefined();
+    // The row no longer waits on anything: the failed check is the person's to look at.
+    expect(advice(w)).toMatchObject({ action: "inspect_checks" });
+    expect(advice(w)?.waits).toBeUndefined();
+    expect(w.calls).toEqual([]);
+    // Resumed while the base still fails, the wait is taken up again, with nothing said twice.
+    const said = w.notices.length;
+    w.task.paused = undefined;
+    w.task.clock += minutes(5);
+    await w.settle();
+    expect(w.task.detail.pr?.checksOnBase?.waiting).toBeDefined();
+    expect(advice(w)).toMatchObject({ action: "wait_for_checks", waits: "base" });
+    expect(w.notices).toHaveLength(said);
+    expect(w.calls).toEqual([]);
   });
 });

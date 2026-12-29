@@ -198,6 +198,16 @@ export interface ProjectChatChecksOnBase {
   /** The base branch they also fail on. */
   base: string;
   failed: string[];
+  /** Since when (ISO) Meridian has been waiting for the base branch on this task's behalf: every failure of
+   *  the code is the base's, so nothing is asked of the task or of a person. Absent when it is not waiting. */
+  waiting?: string;
+  /** With `waiting`: the base has stayed failing past the limit, so the project says so, once for all its
+   *  waiting tasks. */
+  overdue?: true;
+  /** The base was seen to pass again and the merge is a person's: Merge PR brings the base in. */
+  basePassed?: true;
+  /** The base commit whose failed runs Meridian asked GitHub to run once more. */
+  rerunBase?: string;
 }
 /** The task's copy has something other than the task's own branch checked out. */
 export interface TaskOffBranch {
