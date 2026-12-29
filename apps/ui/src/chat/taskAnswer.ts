@@ -72,15 +72,17 @@ function planSaid(row: Row): string {
   const failed = plan?.steps.find((step) => step.status === "failed");
   if (failed?.blocked) return `The plan stopped at “${failed.title}”: ${failed.error ?? "the step could not be done from here"}`;
   if (failed || plan?.state === "failed") return failed ? `The plan's step “${failed.title}” failed.` : "A step of this task's plan failed.";
-  if (plan?.state === "paused") return "This task's plan is paused before its last step.";
+  if (plan?.state === "paused") return "This task's plan is paused, with steps left to run.";
   if (plan?.state === "idle") return "This task's plan has not been started.";
   return "This task's plan has steps left to run.";
 }
 
 /** What has to be settled before the recommendation means anything, in the order the task's row uses. */
 export function answerBlock(row: Row, recommendation: ShownRecommendation | null, details?: Pick<AnswerDetails, "planAction">): NextStepInput["block"] {
-  if (row.merging || row.running) return null;
+  if (row.merging) return null;
+  // The task's turn is still open while it waits for permission: the approval is asked before "working" is said.
   if (row.needsAttention) return { kind: "approval" };
+  if (row.running) return null;
   if (row.latestReview?.status === "running") return null;
   if (typeof row.waitingFor === "string" && row.waitingFor.trim()) return { kind: "question", said: row.waitingFor.trim() };
   const open = row.pr?.state === "open" ? row.pr : null;

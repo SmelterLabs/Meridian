@@ -193,8 +193,17 @@ describe("the sidebar row", () => {
   it("puts a task automation stopped for in Needs you, with the reason", () => {
     const stopped = { ...row, automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" as const } };
     const status = taskStatus(stopped);
-    expect(status).toMatchObject({ kind: "waiting", label: "Automation stopped: The review failed twice" });
+    // The row has room for a few words: a long reason is named in short, and said whole in the tooltip.
+    expect(status).toMatchObject({ kind: "waiting", label: "Automation stopped" });
     expect(status.detail).toContain("The review failed twice.");
+    const says = (reason: string) => taskStatus({ ...stopped, automationPaused: { reason, at: "t", by: "automation" as const } }).label;
+    expect(says("It ran out.")).toBe("Automation stopped: It ran out");
+    expect(says("No account is left for this request. The first account reached its usage limit. Fix one in Settings → Accounts, or change the model.")).toBe("No account left");
+    expect(says("The review could not run: no account is left for this request.")).toBe("Review could not run");
+    expect(says("The review was cancelled before it finished.")).toBe("Review cancelled");
+    expect(says("The checks of pull request #7 had not finished after 30 minutes.")).toBe("Checks did not finish");
+    expect(says("The checks of pull request #7 could not be read.")).toBe("Checks could not be read");
+    expect(says("The task answered the findings without a new commit.")).toBe("Task replied · no new commit");
     expect(taskStatusTone(status)).toBe("attention");
     expect(sidebarState(stopped as never)).toBe("Needs you");
   });
@@ -226,9 +235,9 @@ describe("the sidebar row", () => {
     // With every setting off there is nothing for a pause to hold, and the row says nothing of it.
     expect(taskStatus({ ...row, automation: resolved(), automationPaused: pause }).label).toBe(taskStatus(row).label);
     expect(taskStatus({ ...row, automationPaused: pause }).label).toBe(taskStatus(row).label);
-    // On a phone the row keeps the pause, or the stop, in place of "Waiting for your answer".
-    expect(taskStatus({ ...paused, waitingFor: "Which currency?" }).automation).toBe("paused");
-    expect(taskStatus({ ...row, waitingFor: "Which currency?" }).automation).toBeUndefined();
+    // A question the task asked comes first, paused or not: answering it is the step, as the card says.
+    expect(taskStatus({ ...paused, waitingFor: "Which currency?" })).toEqual({ kind: "waiting", label: "Waiting for your answer", detail: "Which currency?" });
+    expect(taskStatus({ ...row, waitingFor: "Which currency?" }).label).toBe("Waiting for your answer");
     expect(taskStatus({ ...row, automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" } }).automation).toBe("stopped");
     // Work in flight, and trouble that is named more exactly, come first.
     expect(taskStatus({ ...row, running: true, automationPaused: { reason: "x", at: "t", by: "automation" } }).label).toBe("Working");

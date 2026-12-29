@@ -149,9 +149,9 @@ describe("a step that is in the conversation", () => {
     const step = phoneNextStep({ row, details: details(row) });
     expect(step).toMatchObject({ kind: "chat", words: "Waiting for your answer", detail: "Which carrier's rates should the estimate use?", label: "Reply", target: "composer" });
     expect(phoneOpenDestination(row)).toEqual({ pane: "chat" });
-    // One rule for the bar and the row, whatever else the row's status says.
+    // One rule for the bar and the row, on every width: the row says it too, with the question as its tooltip.
     expect(waitingForAnswer(row)).toBe("Which carrier's rates should the estimate use?");
-    expect(taskStatus(row).label).toBe("Not reviewed");
+    expect(taskStatus(row)).toEqual({ kind: "waiting", label: "Waiting for your answer", detail: "Which carrier's rates should the estimate use?" });
     // Something running, an approval prompt, a draft and a finished task come first.
     for (const busy of [
       { running: true }, { merging: true }, { running: true, needsAttention: true }, { draft: true }, { done: true },
@@ -160,8 +160,9 @@ describe("a step that is in the conversation", () => {
       expect(waitingForAnswer({ ...row, ...busy })).toBeNull();
     }
     expect(waitingForAnswer(task({ waitingFor: "   " }))).toBeNull();
-    // With no commits either: the row alone would read Idle.
+    // With no commits either: the task is waiting for the person, not idle.
     expect(phoneNextStep({ row: task({ commits: 0, waitingFor: "Which one?" }) })?.kind).toBe("chat");
+    expect(taskStatus(task({ commits: 0, waitingFor: "Which one?" })).label).toBe("Waiting for your answer");
   });
 
   it("a plan that failed, is blocked, is paused or was not started is settled with the plan's own controls", () => {

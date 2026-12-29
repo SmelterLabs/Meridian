@@ -199,6 +199,7 @@ async function mountRail(opts: {
       onRevertCompleted={opts.onRevertCompleted}
       runRecommendedRef={opts.runRecommendedRef}
       onNextStep={opts.onNextStep}
+      onFocusChat={(target) => { pressed.push(`chat:${target}`); }}
       onClose={() => {}}
     />
   );
@@ -652,7 +653,7 @@ describe("recommended next action in the task rail", () => {
     const sent = makeRun({ verdict: "changes_requested", findings: [blocker], sentBackAt: "2026-12-08T10:10:00Z", sentBackMessageId: "handoff" });
     const snapshot = makeSnapshot(sent, { repliedAfterSendBack: true });
     const rail = await mountRail({ task: makeTask(), snapshot });
-    const advice = "Review updates. The task answered without a new commit.";
+    const advice = "Review updates. The task answered the findings without a new commit.";
     expect(lines()[0]?.textContent).toContain(advice);
     await rail.show({ task: makeTask({ running: true }) });
     expect(lines()).toHaveLength(0);
@@ -2271,5 +2272,173 @@ describe("one plain answer at the top of a task that needs you", () => {
       .map((file) => readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")).join("\n");
     expect(css).not.toMatch(/\[data-recommended[^\]]*\][^{},]*[,{][^}]*(border-color|box-shadow|font-weight)/);
     expect(css).not.toMatch(/data-primary|task-review-decision-btn-primary/);
+  });
+});
+
+/*
+ * Every way a task can be in "Needs you", by name. Each is mounted as a person meets it: the row in the list
+ * and Details open. The test fails when one of them has no card, a card with a sentence missing or with a
+ * commit id or the executor's own phrases in it, no button to press, or more than one highlighted button,
+ * and when the row and the card name different things. A new way into "Needs you" belongs in this table.
+ */
+describe("every way a task needs you, as a first-time user meets it", () => {
+  const url = "https://example.test/o/r/pull/18";
+  const OLD = "1111111aaaaaaaaa";
+  const open: ProjectChatPullRequest = { number: 18, url, state: "open", base: "main", mergeableHead: HEAD };
+  const pending: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
+  const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["unit tests"], fixable: ["unit tests"] } };
+  const settings = (values: Record<string, string> = {}) => {
+    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off", ...values };
+    return { values: all, sources: Object.fromEntries(Object.keys(all).map((key) => [key, "global"])) };
+  };
+  const ON = settings();
+  const at = "2026-12-08T10:20:00Z";
+  const stop = (reason: string, cause?: { kind: "checks_failed"; pr: number; head: string; failed: string[] } | { kind: "conflict"; pr: number; head: string }) =>
+    ({ reason, at, by: "automation" as const, ...(cause ? { cause } : {}) });
+  const approved = summaryOf({ headSha: HEAD });
+  const approvedSnapshot = () => makeSnapshot(makeRun());
+  const findings = summaryOf({ headSha: HEAD, verdict: "changes_requested", findingCount: 1, blockerCount: 1 });
+  const findingsRun = (extra: Partial<TaskReviewRun> = {}) => makeRun({ verdict: "changes_requested", findings: [blocker], ...extra });
+  const planStep = (index: number, title: string, status: TaskPlanStep["status"], extra: Partial<TaskPlanStep> = {}): TaskPlanStep => ({ index, title, prompt: "Do it.", status, ...extra } as TaskPlanStep);
+  const plan = (state: TaskPlanRun["state"], second: Partial<TaskPlanStep> = {}): TaskPlanRun => ({
+    state, currentStepIndex: 1, steps: [planStep(0, "Schema", "done"), planStep(1, "Endpoints", state === "failed" ? "failed" : "pending", second)],
+  } as TaskPlanRun);
+  /** A task row as the Bridge sends it; the automation settings above are plain strings, as on the wire. */
+  const task = (extra: Record<string, unknown>) => makeTask(extra as Partial<chatClient.ChatSessionSummary>);
+
+  /** Three rounds, each sent back, and the third still has a blocker: the rule stops sending and asks. */
+  const rounds = [3, 2, 1].map((round) => findingsRun({
+    id: `r${round}`, round, commitSha: round === 3 ? HEAD : `${round}`.repeat(7) + "aaaaaaa",
+    ...(round < 3 ? { sentBackAt: at, sentBackMessageId: `handoff-${round}` } : { coderReply: "Both findings are fixed and committed." }),
+  }));
+  const decision = makeSnapshot(rounds[0]!, { history: rounds });
+
+  interface State {
+    name: string;
+    task: chatClient.ChatSessionSummary;
+    status?: ProjectChatStatus;
+    snapshot?: TaskReviewSnapshot;
+    /** The row's words, and the label of the one highlighted button. */
+    row: string;
+    press: string;
+    /** What is needed is said without the button's name. */
+    unnamed?: true;
+  }
+  const withPr = (pr: ProjectChatPullRequest, extra: Partial<NonNullable<ProjectChatStatus["task"]>> = {}) => makeStatus({ headSha: HEAD, pr, ...extra });
+  const STATES: State[] = [
+    { name: "not reviewed", task: task({}), row: "Not reviewed · 2 commits", press: "Run Review" },
+    { name: "findings to send", task: task({ latestReview: findings }), snapshot: makeSnapshot(findingsRun()), row: "Changes requested", press: "Send findings to task" },
+    { name: "findings sent, and the task stopped before working on them",
+      task: task({ latestReview: { ...findings, sentBackAt: at, sentBackCommit: HEAD, sendBack: { state: "stopped", at, how: "failed" } } }),
+      snapshot: makeSnapshot(findingsRun({ sentBackAt: at, sentBackMessageId: "handoff", sentBackCommit: HEAD }), { sendBack: { state: "stopped", at, how: "failed" } }), row: "Stopped · 1 blocker · send again", press: "Send findings again" },
+    { name: "review failed", task: task({ latestReview: summaryOf({ status: "failed", verdict: null }) }),
+      snapshot: makeSnapshot(makeRun({ status: "failed", verdict: null, error: "The reviewer stopped before it gave a verdict." })), row: "Review failed", press: "Re-review" },
+    { name: "review cancelled", task: task({ latestReview: summaryOf({ status: "canceled", verdict: null }) }),
+      snapshot: makeSnapshot(makeRun({ status: "canceled", verdict: null })), row: "Review canceled · retry", press: "Re-review" },
+    { name: "decision after the last round", task: task({ latestReview: summaryFromSnapshot(decision) }), snapshot: decision, row: "Blocker · decide", press: "One more targeted fix" },
+    { name: "approved and not merged", task: task({ latestReview: approved }), snapshot: approvedSnapshot(), row: "Approved · ready to merge", press: "Ship & Merge" },
+    { name: "checks failed on the task", task: task({ pr: failed, latestReview: approved }), status: withPr(failed), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "Send failed checks to task" },
+    { name: "checks failed that are not the code's to fix",
+      task: task({ pr: { ...failed, checks: { state: "failed", headSha: HEAD, failed: ["deploy preview"], fixable: [] } }, latestReview: approved }),
+      status: withPr({ ...failed, checks: { state: "failed", headSha: HEAD, failed: ["deploy preview"], fixable: [] } }), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "View failed checks" },
+    { name: "checks failing on the base branch too",
+      task: task({ pr: { ...failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["unit tests"] } }, latestReview: approved }),
+      status: withPr({ ...failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["unit tests"] } }), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "View failed checks" },
+    { name: "checks failing on the base branch too, where automation stopped",
+      task: task({
+        pr: { ...failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["unit tests"] } }, latestReview: approved, automation: ON,
+        automationPaused: stop("The check “unit tests” failed on pull request #18 and already fails on main, so the task was not asked to fix it. Merge anyway, or wait for a fix there?", { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] }),
+      }),
+      status: withPr({ ...failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["unit tests"] } }), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "View failed checks" },
+    { name: "checks that never finished",
+      task: task({ pr: { ...pending, checks: { ...pending.checks!, overdue: true } }, latestReview: approved }),
+      status: withPr({ ...pending, checks: { ...pending.checks!, overdue: true } }), snapshot: approvedSnapshot(), row: "PR #18 · checks still running", press: "View checks" },
+    { name: "checks that never finished, where automation stopped waiting",
+      task: task({ pr: pending, latestReview: approved, automation: ON, automationPaused: stop("The checks of pull request #18 had not finished after 30 minutes.") }),
+      status: withPr(pending), snapshot: approvedSnapshot(), row: "Checks did not finish", press: "Resume automation" },
+    { name: "a check that failed again after its rerun",
+      task: task({ pr: failed, latestReview: approved, automation: settings({ autoSendFindings: "off" }), automationPaused: stop("Checks failed on pull request #18: unit tests.", { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] }) }),
+      status: withPr(failed), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "Send failed checks to task" },
+    { name: "checks that still fail after the task tried twice",
+      task: task({ pr: failed, latestReview: approved, automation: ON,
+        automationPaused: stop("The check “unit tests” still fails on pull request #18 after the task tried to fix it twice. Let it try again, merge anyway, or leave it?", { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] }) }),
+      status: withPr(failed), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "Send failed checks to task" },
+    { name: "conflict", task: task({ pr: { ...open, conflicted: true }, latestReview: approved }), status: withPr({ ...open, conflicted: true }, { conflictingFiles: ["src/a.ts"] }), snapshot: approvedSnapshot(), row: "PR #18 · conflict", press: "Resolve conflicts" },
+    { name: "conflict that automation could not settle",
+      task: task({ pr: { ...open, conflicted: true }, latestReview: approved, automation: ON,
+        automationPaused: stop("The pull request still conflicts after 2 automatic attempts to resolve it.", { kind: "conflict", pr: 18, head: HEAD }) }),
+      status: withPr({ ...open, conflicted: true }, { conflictingFiles: ["src/a.ts"] }), snapshot: approvedSnapshot(), row: "PR #18 · conflict", press: "Resolve conflicts" },
+    { name: "conflict left in the task's copy", task: task({ hasLocalConflicts: true }), status: makeStatus({ headSha: HEAD, conflictingFiles: ["src/a.ts"] }), row: "Merge conflict", press: "Reply" },
+    { name: "refused merge",
+      task: task({ pr: { ...open, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." }, latestReview: approved }),
+      status: withPr({ ...open, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." }), snapshot: approvedSnapshot(), row: "PR #18 · blocked by a branch rule", press: "View PR", unnamed: true },
+    { name: "commit needing an OK", task: task({ commitFailure: { at, step: "checks-changed", reason: "Waiting for your OK", files: 1, output: "pre-push -> scripts/gate.mjs", checks: { files: ["scripts/gate.mjs"], lines: ["pre-push -> scripts/gate.mjs"], stamp: "s1" } } } as never),
+      status: makeStatus({ headSha: HEAD, commitFailure: { at, step: "checks-changed", reason: "Waiting for your OK", files: 1, output: "pre-push -> scripts/gate.mjs", checks: { files: ["scripts/gate.mjs"], lines: ["pre-push -> scripts/gate.mjs"], stamp: "s1" } } } as never), row: "Needs your OK", press: "Allow and commit" },
+    { name: "commit refused", task: task({ commitFailure: { at, step: "pre-commit", reason: "The commit check refused it.", files: 2 } } as never),
+      status: makeStatus({ headSha: HEAD, commitFailure: { at, step: "pre-commit", reason: "The commit check refused it.", files: 2 } } as never), row: "Commit blocked", press: "Send to task" },
+    { name: "copy off its branch", task: task({ offBranch: { on: "main" } }), status: makeStatus({ headSha: HEAD, offBranch: { on: "main" } } as never), row: "Copy off its branch", press: "Return to task branch" },
+    { name: "plan not started", task: task({ plan: plan("idle") }), row: "Start plan", press: "Start plan" },
+    { name: "plan paused", task: task({ plan: plan("paused") }), row: "Plan paused · resume", press: "Resume" },
+    { name: "plan step failed", task: task({ plan: plan("failed", { error: "The step's tests failed." }) }), row: "Plan step failed", press: "Retry step" },
+    { name: "plan step blocked", task: task({ plan: plan("failed", { blocked: true, error: "It waits for an API key." }) }), row: "Plan step blocked", press: "Retry step" },
+    { name: "an agent's question", task: task({ waitingFor: "Which carrier's rates should the estimate use?" }), row: "Waiting for your answer", press: "Reply" },
+    { name: "an agent's question before any work", task: task({ commits: 0, waitingFor: "Which carrier's rates should the estimate use?" }), status: makeStatus({ commits: [] }), row: "Waiting for your answer", press: "Reply" },
+    { name: "an agent waiting for approval", task: task({ needsAttention: true, running: true }), row: "Needs approval", press: "Answer" },
+    { name: "no account left before any work", task: task({ commits: 0, automation: ON, automationPaused: stop("No account is left for this request. Every account that can run this model has reached its limit.") }), status: makeStatus({ commits: [] }), row: "No account left", press: "Resume automation" },
+    { name: "paused by the person", task: task({ automation: ON, automationPaused: { reason: "Paused by you.", at } }), row: "Paused by you", press: "Run Review" },
+    { name: "no account left",
+      task: task({ latestReview: approved, automation: ON, automationPaused: stop("No account is left for this request. Every account that can run this model has reached its limit.") }),
+      snapshot: approvedSnapshot(), row: "No account left", press: "Ship & Merge" },
+    { name: "the review could not run", task: task({ automation: ON, automationPaused: stop("The review could not run: no account is left for this request.") }), row: "Review could not run", press: "Run Review" },
+    { name: "the task answered the findings without a new commit",
+      task: task({ latestReview: { ...findings, sentBackAt: at, sentBackCommit: HEAD, repliedAfterSendBack: true, sendBack: { state: "answered", at } }, automation: ON, automationPaused: stop("The task answered the findings without a new commit.") }),
+      snapshot: makeSnapshot(findingsRun({ sentBackAt: at, sentBackMessageId: "handoff", sentBackCommit: HEAD }), { sendBack: { state: "answered", at }, repliedAfterSendBack: true } as never), row: "Task replied · no new commit", press: "Review updates" },
+    { name: "a stop about an older commit, with a step of the task's own",
+      task: task({ commits: 3, pr: pending, automation: ON, lastTurnAt: "2026-12-08T10:30:00Z", latestReview: summaryOf({ commitSha: OLD, headSha: HEAD, stale: true }),
+        automationPaused: stop("Checks failed on pull request #18: unit tests.", { kind: "checks_failed", pr: 18, head: OLD, failed: ["unit tests"] }) }),
+      status: withPr(pending), snapshot: makeSnapshot(makeRun({ commitSha: OLD }), { headSha: HEAD, stale: true }), row: "PR #18 · review out of date · re-review", press: "Review updates" },
+    { name: "a stop about an older commit, with nothing else to press",
+      task: task({ commits: 3, pr: pending, automation: ON, latestReview: approved, automationPaused: stop("Checks failed on pull request #18: unit tests.", { kind: "checks_failed", pr: 18, head: OLD, failed: ["unit tests"] }) }),
+      status: withPr(pending), snapshot: approvedSnapshot(), row: "Resume automation", press: "Resume automation" },
+    { name: "work that could not be read", task: task({ workUnknown: true }), status: makeStatus({ headSha: null } as never), row: "Check task changes", press: "Refresh details" },
+  ];
+
+  it("has one card, three plain sentences and exactly one highlighted button in every state", async () => {
+    const steps = new Set<string>();
+    for (const state of STATES) {
+      const where = (what: string) => `${state.name}: ${what}`;
+      // The row: in "Needs you", in words that are not the grey of a task with nothing to do.
+      const status = chatClient.taskStatus(state.task);
+      expect([where("group"), sidebarState(state.task)]).toEqual([where("group"), "Needs you"]);
+      expect([where("row"), chatClient.taskStatusText(status, state.task.commits)]).toEqual([where("row"), state.row]);
+      expect([where("row colour"), chatClient.taskStatusTone(status) === "rest"]).toEqual([where("row colour"), false]);
+
+      await mountRail({ task: state.task, status: state.status ?? makeStatus({ headSha: HEAD }), ...(state.snapshot ? { snapshot: state.snapshot } : {}) });
+      // One card, and it asks for something.
+      expect([where("cards"), findAll(container, (n) => n.getAttribute("data-testid") === "task-answer").length]).toEqual([where("cards"), 1]);
+      expect([where("needs you"), card()!.getAttribute("data-needs-you")]).toEqual([where("needs you"), "true"]);
+      // Three whole sentences, in plain words: no commit id, and none of the executor's own phrases.
+      for (const part of ["happened", "needed", "after"] as const) {
+        const said = cardText(part) ?? "";
+        expect([where(part), /^[A-Z“].{6,}[.?!]$/.test(said)]).toEqual([where(part), true]);
+        expect([where(part), /\b[0-9a-f]{7,40}\b|Automation resumes once|confirms that|\bhead\b|\bSHA\b|undefined|null/.test(said)]).toEqual([where(part), false]);
+      }
+      // Exactly one highlighted button: the card's own, with the step's name, and it can be pressed.
+      expect([where("highlighted"), drawnAsPrimary().map((n) => [n.getAttribute("data-testid"), n.textContent])]).toEqual([where("highlighted"), [["task-answer-primary", state.press]]]);
+      expect([where("can be pressed"), Boolean(cardPrimary()!.disabled)]).toEqual([where("can be pressed"), false]);
+      // What is needed names that button, except where GitHub's own refusal says what to do in its place.
+      if (!state.unnamed) expect([where("names its button"), cardText("needed")!.includes(state.press)]).toEqual([where("names its button"), true]);
+      // The phone's bar has a button too: never only words.
+      const bar = phoneNextStep({ row: state.task });
+      expect([where("phone bar"), bar !== null && bar.kind !== "quiet"]).toEqual([where("phone bar"), true]);
+      steps.add(card()!.getAttribute("data-step") ?? "");
+      await act(async () => root?.unmount());
+      root = null;
+    }
+    // Every kind of step a person can be asked for is in the table above.
+    expect([...steps].sort()).toEqual([
+      "allow_commit", "answer", "check_work", "commit_refused", "decide", "inspect_checks", "merge_refused", "plan", "re_review", "reply",
+      "resolve_conflicts", "resume_automation", "run_review", "send_failed_checks", "send_findings", "ship_merge", "view_checks",
+    ]);
   });
 });

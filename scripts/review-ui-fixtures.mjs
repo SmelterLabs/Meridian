@@ -544,6 +544,138 @@ const SESSIONS = [
   }),
 ];
 
+/*
+ * The walk through "Needs you": one task for every way a task can need a person, shown together in place of
+ * the usual list (`walkScene.on`). Each is opened in turn and looked at as someone who has never seen the
+ * product would: what happened, what do I press, what happens next. `row` is what the task's row carries,
+ * `review` its latest review, `status` what Details reads beyond the row; `words` is what the row must say
+ * and `press` the one highlighted button. An entry with `base` is one of the usual tasks, kept as it is.
+ */
+const walkScene = { on: false };
+const WALK_HEAD = REVIEW_RUN.commitSha;
+const WALK_OLD = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
+const walkPr = (number, extra = {}) => ({ number, url: `https://example.com/orchard/pull/${number}`, state: "open", base: "main", mergeableHead: WALK_HEAD, ...extra });
+const walkChecks = (state, failed = [], extra = {}) => ({ state, headSha: WALK_HEAD, failed, ...extra });
+const walkStop = (reason, cause) => ({ reason, at: ago(20), by: "automation", ...(cause ? { cause } : {}) });
+const walkApproved = (id) => ({ ...STEP_APPROVED_RUN, id, summary: "The change does what was asked and its tests cover the new cases." });
+const walkFindings = (id, extra = {}) => ({ ...STEP_UNWORKED_RUN, id, sentBackAt: undefined, sentBackMessageId: undefined, ...extra });
+const walkSummary = (run, extra = {}) => ({
+  ...stepSummary(run), round: run.round ?? 1,
+  findingCount: run.findings.length, blockerCount: run.findings.filter((finding) => finding.severity === "blocker").length, ...extra,
+});
+const WALK_AUTO = { autoReview: "on", autoMerge: "on" };
+const WALK_NO_ACCOUNT = "No account is left for this request. Claude (work) reached its usage limit. Claude (spare) is not signed in on this computer. Fix one in Settings → Accounts, or change the model.";
+const walkDecision = [REVIEW_RUN, REVIEW_ROUND_1, REVIEW_ROUND_0].map((run) => ({ ...run, id: `walk-${run.id}` }));
+const WALK = [
+  { slug: "not-reviewed", title: "Product zoom on hover", row: { commits: 2 }, words: "Not reviewed · 2 commits", press: "Run Review" },
+  { slug: "findings-to-send", title: "Promo code field", review: walkFindings("walk-review-promo"), row: { commits: 2 }, words: "Changes requested", press: "Send findings to task" },
+  { slug: "findings-not-worked-on", title: "Gift receipt option",
+    review: walkFindings("walk-review-receipt", { sentBackAt: STEP_UNWORKED_STANDING.at, sentBackMessageId: "walk-handoff" }), sendBack: STEP_UNWORKED_STANDING,
+    row: { commits: 2 }, summary: { sentBackAt: STEP_UNWORKED_STANDING.at, sentBackCommit: WALK_HEAD, sendBack: STEP_UNWORKED_STANDING },
+    words: "Stopped · 1 blocker · send again", press: "Send findings again" },
+  { slug: "review-failed", title: "Stock count on product pages",
+    review: { ...walkApproved("walk-review-stock"), status: "failed", verdict: null, summary: "", error: "The reviewer stopped before it gave a verdict." },
+    row: { commits: 2 }, words: "Review failed", press: "Re-review" },
+  { slug: "decision", title: "Cart API for the mobile app", review: walkDecision[0], history: walkDecision, row: { commits: 3 }, words: "Blocker · decide", press: "One more targeted fix" },
+  { slug: "approved", title: "Order tracking page", review: walkApproved("walk-review-tracking"), row: { commits: 2 }, words: "Approved · ready to merge", press: "Ship & Merge" },
+  { slug: "checks-failed", title: "Shipping cost preview", review: walkApproved("walk-review-shipping"),
+    row: { commits: 2, pr: walkPr(301, { checks: walkChecks("failed", ["unit tests"], { fixable: ["unit tests"] }) }) },
+    words: "PR #301 · checks failed", press: "Send failed checks to task" },
+  { slug: "checks-fail-on-main-too", title: "Saved payment methods", review: walkApproved("walk-review-payment"),
+    row: {
+      commits: 2, autoBase: AUTOMATION_ALL,
+      pr: walkPr(302, { checks: walkChecks("failed", ["lint"], { fixable: ["lint"] }), checksOnBase: { headSha: WALK_HEAD, base: "main", failed: ["lint"] } }),
+      autoPaused: walkStop("The check “lint” failed on pull request #302 and already fails on main, so the task was not asked to fix it. Merge anyway, or wait for a fix there?",
+        { kind: "checks_failed", pr: 302, head: WALK_HEAD, failed: ["lint"] }),
+    },
+    words: "PR #302 · checks failed", press: "View failed checks" },
+  { slug: "checks-never-finished", title: "Store locator map", review: walkApproved("walk-review-locator"),
+    row: { commits: 2, pr: walkPr(303, { checks: walkChecks("pending", [], { overdue: true }) }) },
+    words: "PR #303 · checks still running", press: "View checks" },
+  { slug: "checks-wait-ran-out", title: "Bulk discount rules", review: walkApproved("walk-review-bulk"),
+    row: { commits: 2, autoBase: AUTOMATION_ALL, pr: walkPr(304, { checks: walkChecks("pending") }), autoPaused: walkStop("The checks of pull request #304 had not finished after 30 minutes.") },
+    words: "Checks did not finish", press: "Resume automation" },
+  { slug: "check-failed-again-after-rerun", title: "Abandoned basket email", review: walkApproved("walk-review-basket"),
+    row: {
+      commits: 2, autoBase: WALK_AUTO, pr: walkPr(305, { checks: walkChecks("failed", ["unit tests"], { fixable: ["unit tests"] }) }),
+      autoPaused: walkStop("Checks failed on pull request #305: unit tests.", { kind: "checks_failed", pr: 305, head: WALK_HEAD, failed: ["unit tests"] }),
+    },
+    words: "PR #305 · checks failed", press: "Send failed checks to task" },
+  { slug: "checks-fail-after-two-fixes", title: "Returns portal", review: walkApproved("walk-review-returns"),
+    row: {
+      commits: 4, autoBase: AUTOMATION_ALL, pr: walkPr(306, { checks: walkChecks("failed", ["end-to-end tests"], { fixable: ["end-to-end tests"] }) }),
+      autoPaused: walkStop("The check “end-to-end tests” still fails on pull request #306 after the task tried to fix it twice. Let it try again, merge anyway, or leave it?",
+        { kind: "checks_failed", pr: 306, head: WALK_HEAD, failed: ["end-to-end tests"] }),
+    },
+    words: "PR #306 · checks failed", press: "Send failed checks to task" },
+  { slug: "conflict", title: "Tax-inclusive prices", review: walkApproved("walk-review-tax"), row: { commits: 3, pr: walkPr(307, { conflicted: true }) }, words: "PR #307 · conflict", press: "Resolve conflicts" },
+  { slug: "conflict-not-settled", title: "Subscription orders", review: walkApproved("walk-review-subscriptions"),
+    row: {
+      commits: 3, autoBase: AUTOMATION_ALL, pr: walkPr(308, { conflicted: true }),
+      autoPaused: walkStop("The pull request still conflicts after 2 automatic attempts to resolve it.", { kind: "conflict", pr: 308, head: WALK_HEAD }),
+    },
+    words: "PR #308 · conflict", press: "Resolve conflicts" },
+  { slug: "conflict-in-the-copy", title: "Basket in the header", row: { commits: 2, hasLocalConflicts: true }, status: { conflictingFiles: ["src/header/Basket.tsx"] }, words: "Merge conflict", press: "Reply" },
+  { slug: "merge-refused", title: "Guest checkout", review: walkApproved("walk-review-guest"),
+    row: { commits: 2, pr: walkPr(309, { checks: walkChecks("passed"), mergeError: "Pull request #309 is not mergeable: the base branch policy prohibits the merge." }) },
+    words: "PR #309 · blocked by a branch rule", press: "View PR" },
+  { slug: "commit-needs-ok", base: TASK_CHECKS_CHANGED, title: "Faster gate before a push", words: "Needs your OK", press: "Allow and commit" },
+  { slug: "commit-refused", base: TASK_COMMIT_BLOCKED, title: "Loyalty points at checkout", words: "Commit blocked", press: "Send to task" },
+  { slug: "off-its-branch", title: "Gift message on the slip", row: { commits: 3, offBranch: { on: "main" } }, words: "Copy off its branch", press: "Return to task branch" },
+  { slug: "plan-paused", title: "Product reviews", row: { commits: 1, plan: { ...plan("paused", ["Review model", "Review form", "Star summary"], 1), state: "paused" } }, words: "Plan paused · resume", press: "Resume" },
+  { slug: "plan-step-failed", title: "Size charts",
+    row: { commits: 2, plan: { state: "failed", currentStepIndex: 1, steps: [
+      { id: "step-1", title: "Chart data", prompt: "Chart data.", status: "done" },
+      { id: "step-2", title: "Chart on product pages", prompt: "Chart on product pages.", status: "failed", error: "The step's reply failed before it finished." },
+      { id: "step-3", title: "Unit switch", prompt: "Unit switch.", status: "pending" },
+    ] } },
+    words: "Plan step failed", press: "Retry step" },
+  { slug: "plan-step-blocked", title: "Spring sale launch",
+    row: { commits: 3, plan: { state: "failed", currentStepIndex: 2, steps: [
+      { id: "step-1", title: "Sale prices", prompt: "Sale prices.", status: "done" },
+      { id: "step-2", title: "Sale banner", prompt: "Sale banner.", status: "done" },
+      { id: "step-3", title: "Publish the release", prompt: "Publish the release.", status: "failed", blocked: true, error: "A release needs this plan's branch merged first." },
+    ] } },
+    words: "Plan step blocked", press: "Retry step" },
+  { slug: "question", title: "Delivery estimates", row: { commits: 1, waitingFor: "Which carrier's rates should the estimate use?" }, words: "Waiting for your answer", press: "Reply" },
+  { slug: "question-before-any-work", title: "Currency rounding", row: { commits: 0, waitingFor: "Should totals round to the nearest cent or the nearest five?" }, status: { commits: [], changedFiles: [] }, words: "Waiting for your answer", press: "Reply" },
+  { slug: "approval", base: TASK_UI, title: "Order summary panel", row: { title: "Order summary panel", running: true, needsAttention: true }, permission: true, words: "Needs approval", press: "Answer" },
+  { slug: "paused-by-you", title: "Search filters", row: { commits: 2, autoBase: AUTOMATION_ALL, autoPaused: { reason: "Paused by you.", at: ago(12) } }, words: "Paused by you", press: "Run Review" },
+  { slug: "no-account-left", title: "Order confirmation page", row: { commits: 2, autoBase: AUTOMATION_ALL, autoPaused: walkStop(WALK_NO_ACCOUNT) },
+    words: "No account left", press: "Run Review" },
+  { slug: "no-account-left-before-any-work", title: "Wishlist reminders", row: { commits: 0, autoBase: AUTOMATION_ALL, autoPaused: walkStop(WALK_NO_ACCOUNT) }, status: { commits: [], changedFiles: [] },
+    words: "No account left", press: "Resume automation" },
+  { slug: "answered-without-a-commit", title: "Coupon stacking",
+    review: walkFindings("walk-review-stacking", { sentBackAt: ago(30), sentBackMessageId: "walk-handoff-2" }), sendBack: { state: "answered", at: ago(30) }, replied: true,
+    summary: { sentBackAt: ago(30), sentBackCommit: WALK_HEAD, sendBack: { state: "answered", at: ago(30) }, repliedAfterSendBack: true },
+    row: { commits: 2, autoBase: AUTOMATION_ALL, autoPaused: walkStop("The task answered the findings without a new commit.") },
+    words: "Task replied · no new commit", press: "Review updates" },
+  { slug: "older-stop-review-owed", title: "Price history chart", review: { ...walkApproved("walk-review-history"), commitSha: WALK_OLD }, stale: true,
+    summary: { headSha: WALK_HEAD, stale: true },
+    row: {
+      commits: 3, autoBase: AUTOMATION_ALL, lastTurnAt: ago(5), pr: walkPr(310, { checks: walkChecks("pending") }),
+      autoPaused: walkStop("Checks failed on pull request #310: unit tests.", { kind: "checks_failed", pr: 310, head: WALK_OLD, failed: ["unit tests"] }),
+    },
+    words: "PR #310 · review out of date · re-review", press: "Review updates" },
+  { slug: "older-stop-nothing-else", title: "Recently ordered list", review: walkApproved("walk-review-recent"),
+    row: {
+      commits: 3, autoBase: AUTOMATION_ALL, pr: walkPr(311, { checks: walkChecks("pending") }),
+      autoPaused: walkStop("Checks failed on pull request #311: unit tests.", { kind: "checks_failed", pr: 311, head: WALK_OLD, failed: ["unit tests"] }),
+    },
+    words: "Resume automation", press: "Resume automation" },
+].map((entry) => ({ ...entry, id: entry.base ?? `walk-${entry.slug}` }));
+const WALK_BY_ID = Object.fromEntries(WALK.map((entry) => [entry.id, entry]));
+/** The walk's tasks as rows: the usual ones as they are, the others made from the table. */
+function walkRows() {
+  return WALK.map((entry) => entry.base ? { ...SESSIONS.find((row) => row.id === entry.base), ...entry.row }
+    : session(entry.id, entry.title, {
+      // The task's last reply came before anything automation stopped for.
+      lastCommitModel: MODELS[0].id, lastTurnAt: ago(45),
+      ...(entry.review ? { latestReview: walkSummary(entry.review, entry.summary) } : {}),
+      ...entry.row,
+    }));
+}
+
 /** A long run of reads and searches with one failure in the middle: more rows than the activity window shows at once. */
 const UI_SURVEY = [
   ["Read", "/work/orchard/src/checkout/Checkout.tsx", 320],
@@ -726,6 +858,7 @@ function taskStatus(id) {
       ...(row.offBranch ? { offBranch: row.offBranch } : {}),
       ...(row.outsideMerge ? { outsideMerge: row.outsideMerge } : {}),
       ...(row.mergeWhenChecksPass ? { mergeWhenChecksPass: row.mergeWhenChecksPass } : {}),
+      ...(walkScene.on ? WALK_BY_ID[id]?.status : {}),
     },
   };
 }
@@ -737,7 +870,7 @@ const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TAS
 
 /** The task list as the Bridge sends it: each task with its resolved automation and its pause. */
 function listedSessions() {
-  return SESSIONS.map(({ autoBase, autoPaused, ...listed }) => {
+  return (walkScene.on ? [SESSIONS[0], ...walkRows()] : SESSIONS).map(({ autoBase, autoPaused, ...listed }) => {
     const row = listed.id === TASK_STEP_REVIEWING && stepScene.reviewFinished ? { ...listed, latestReview: stepSummary(finishedStepReview) }
       : listed.id === TASK_STEP_APPROVED && stepScene.conflicted
         ? { ...listed, pr: { number: 244, url: "https://example.com/orchard/pull/244", state: "open", base: "main", conflicted: true } }
@@ -764,6 +897,15 @@ function reviewAnswer(id, query) {
 }
 
 function reviewSnapshot(id) {
+  const walk = walkScene.on && !WALK_BY_ID[id]?.base ? WALK_BY_ID[id] : null;
+  if (walk) {
+    return {
+      latest: walk.review ?? null, history: walk.history ?? (walk.review ? [walk.review] : []),
+      ...(walk.sendBack ? { sendBack: walk.sendBack } : {}), ...(walk.replied ? { repliedAfterSendBack: true } : {}),
+      suggestedModel: MODELS[1].id, authorModel: MODELS[0].id, headSha: WALK_HEAD, uiFilesTouched: false, stale: Boolean(walk.stale),
+      suggestedEffort: "standard", suggestedEffortReason: null, suggestedLane: "standard", suggestedLaneReason: null, laneOverride: null, lane: "standard",
+    };
+  }
   const reviewed = id === TASK_REVIEWED;
   const ui = id === TASK_UI;
   return {
@@ -1110,6 +1252,7 @@ export function resetStepScene() {
   stepScene.conflicted = false;
   stepScene.mergeWaiting = false;
   stepScene.checksOnBase = false;
+  walkScene.on = false;
 }
 const finishedStepReview = { ...STEP_REVIEWING_RUN, status: "completed", verdict: "approve", summary: "A scan finds the product, and an unknown code offers to create it.", finishedAt: ago(0) };
 
@@ -2072,6 +2215,44 @@ async function openTerminals(page) {
   await page.waitFor("[data-testid='mc-usage-strip']");
 }
 
+/**
+ * What is wrong, if anything, with a task of the walk through "Needs you" as it is shown: its card asks for
+ * one thing in three sentences, exactly one button in Details is highlighted and it is the card's, the row
+ * says the words it should, and none of it is cut short, off the screen or under something else.
+ * An expression for the page.
+ */
+const walkFault = (entry) => `(() => {
+  const want = ${JSON.stringify({ title: entry.title, words: entry.words, press: entry.press })};
+  const seen = ${ANSWER_SEEN};
+  if (seen.needsYou !== "true") return "the card does not ask for anything (" + seen.needed + ")";
+  for (const part of ["happened", "needed", "after"]) if (!/[.?!]$/.test(seen[part])) return "the card's '" + part + "' reads '" + seen[part] + "'";
+  if (seen.primary !== want.press) return "the card's button reads '" + seen.primary + "'";
+  if (seen.highlighted !== want.press) return "highlighted in Details: '" + seen.highlighted + "'";
+  const card = document.querySelector("[data-testid='task-answer']");
+  const parts = [...card.querySelectorAll("[data-testid^='task-answer-']")].filter((el) => el.getClientRects().length && !el.closest("details:not([open])"));
+  for (const el of parts) {
+    const box = el.getBoundingClientRect();
+    const name = "'" + el.textContent.trim().slice(0, 40) + "'";
+    if (box.left < 0 || box.right > innerWidth + 1) return name + " is off the screen";
+    if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== "visible") return name + " is cut short";
+  }
+  if (card.scrollHeight > card.clientHeight + 1) return "the card scrolls inside itself";
+  if (document.documentElement.scrollWidth > innerWidth + 1) return "the page scrolls sideways";
+  const row = [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === want.title);
+  const stand = row?.querySelector(".project-chat-task-stand");
+  if (!stand) return "the task has no row";
+  if (stand.textContent.trim() !== want.words) return "the row reads '" + stand.textContent.trim() + "'";
+  if (row.closest("[data-group]") && row.closest("[data-group]").getAttribute("data-group") !== "Needs you") return "the row is not under Needs you";
+  if (stand.getClientRects().length && (stand.scrollWidth > stand.clientWidth + 1 || stand.scrollHeight > stand.clientHeight + 1)) return "the row's words are cut short: '" + stand.textContent.trim() + "'";
+  return "";
+})()`;
+const walkStart = (entry) => () => {
+  walkScene.on = true;
+  if (entry.permission) setPhoneScene({ permission: true });
+};
+const showWalkRow = (page, title) => page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
+  .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)})?.scrollIntoView({ block: "center" })`);
+
 export const SHOTS = [
   {
     file: "01-task-with-visual-proof.png",
@@ -3009,8 +3190,8 @@ export const SHOTS = [
       await tapPhoneTab(page, "Tasks");
       await page.waitFor(".project-chat-session");
       const row = await page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
-        .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Shipping estimates")?.querySelector(".project-chat-task-stand .phone-only")?.getClientRects().length ?? 0`);
-      if (!row) throw new Error("The waiting task's row does not say it is waiting for an answer.");
+        .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Shipping estimates")?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? ""`);
+      if (row !== "Waiting for your answer") throw new Error(`The waiting task's row reads "${row}".`);
       await tapPhoneTab(page, "Chat");
       if (await page.evaluate(`Boolean(document.querySelector("[data-testid='phone-badge-details']"))`)) throw new Error("Details has a badge for a step that is in the conversation.");
       await page.tap("[data-testid='phone-next-step-action']");
@@ -3398,7 +3579,7 @@ export const SHOTS = [
     // What the card at the top of Details says for each, the strip under it, the one highlighted button, and the row.
     ["30-automation-reviewing.png", "Gift notes at checkout", "busy", "Nothing needed from you. A review of this task is running. Meridian sends what it finds back to the task.", "", "Reviewing…"],
     ["31-automation-waiting-checks.png", "Loyalty tiers", "waiting", "Nothing needed from you. Waiting for this pull request's checks. When they pass, Meridian merges it.", "", "PR #231 · checks running"],
-    ["32-automation-paused.png", "Size guide on product pages", "paused", "This task has finished work that nobody has reviewed yet. Press Run Review. A reviewer model checks the work as it is now and says what it found.", "Run Review", "Paused: you stopped the task"],
+    ["32-automation-paused.png", "Size guide on product pages", "paused", "You paused automation for this task. This task has finished work that nobody has reviewed yet. Press Run Review. A reviewer model checks the work as it is now and says what it found.", "Run Review", "Paused: you stopped the task"],
     ["33-automation-stopped.png", "Delivery slots", "stopped", "The check “unit tests” failed on this pull request. Press View failed checks to see why. Then ask the task for a fix, or run it again on GitHub. Once the checks pass here, the merge is yours to press.", "View failed checks", "PR #233 · checks failed"],
     ["34-automation-held.png", "Wishlist badge in the header", "held", "The review approved and the branch is up to date with main. Meridian left the merge to you: UI files changed. Press Ship & Merge. Meridian opens a pull request and merges it into main once its checks pass.", "Ship & Merge", "Approved · ready to merge"],
   ].map(([file, title, tone, said, highlighted, row]) => ({
@@ -4512,6 +4693,83 @@ export const SHOTS = [
       if (seen.states.some((state) => state !== "stale")) throw new Error(`The chips read ${seen.states.join(", ")}, not stale.`);
     },
   },
+  // The walk through "Needs you": every way a task can need a person, opened one after another in a wide
+  // window and on a phone. Each picture has to answer, by itself, what happened, what to press and what
+  // happens next; the run fails when a card asks for nothing, more or fewer than one button is highlighted,
+  // the row says something else, or any of it is cut short.
+  ...WALK.flatMap((entry, index) => {
+    const n = String(index + 1).padStart(2, "0");
+    return [
+      {
+        file: `70-needs-you-${n}-${entry.slug}.png`,
+        wideOnly: true,
+        storage: { "meridian.taskSidebarGroupBy": "status" },
+        scene: walkStart(entry),
+        async prepare(page) {
+          resetAutomation();
+          await openTask(page, entry.title);
+          await page.waitFor("[data-testid='task-answer-primary']");
+          await page.settle();
+          await showWalkRow(page, entry.title);
+          await page.settle();
+          const fault = await page.evaluate(walkFault(entry));
+          if (fault) throw new Error(`“${entry.title}” in Needs you: ${fault}.`);
+        },
+      },
+      {
+        file: `71-phone-needs-you-${n}-${entry.slug}.png`,
+        ...PHONE,
+        storage: { ...STEP_STORAGE, "meridian.taskSidebarGroupBy": "status" },
+        scene: walkStart(entry),
+        async prepare(page) {
+          resetAutomation();
+          await page.waitFor(".project-chat-transcript");
+          await tapTask(page, entry.title);
+          // Above the message box the bar names the same thing, with a button.
+          await tapPhoneTab(page, "Chat");
+          const bar = await stepBar(page);
+          if (!bar || !bar.label) throw new Error(`“${entry.title}” on a phone: the bar above the message box has no button.`);
+          if (bar.faults.length) throw new Error(`“${entry.title}” on a phone: the bar: ${bar.faults.join("; ")}.`);
+          await tapPhoneTab(page, "Details");
+          await page.waitFor("[data-testid='task-answer-primary']");
+          await page.settle();
+          await page.evaluate(`document.querySelector("[data-testid='task-answer']").scrollIntoView({ block: "start" })`);
+          await page.settle();
+          const fault = await page.evaluate(walkFault(entry));
+          if (fault) throw new Error(`“${entry.title}” in Needs you, on a phone: ${fault}.`);
+        },
+      },
+    ];
+  }),
+  // The same tasks as rows of the list, on a phone: every row's words are whole.
+  ...[0, 1, 2, 3].map((screen) => ({
+    file: `72-phone-needs-you-rows-${screen + 1}.png`,
+    ...PHONE,
+    storage: { ...STEP_STORAGE, "meridian.taskSidebarGroupBy": "status" },
+    scene() { walkScene.on = true; },
+    async prepare(page) {
+      resetAutomation();
+      await page.waitFor(".project-chat-transcript");
+      await tapPhoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await page.settle();
+      const fault = await page.evaluate(`(() => {
+        const rows = [...document.querySelectorAll(".project-chat-session")].filter((el) => el.querySelector(".project-chat-task-stand"));
+        if (rows.length < ${WALK.length}) return "only " + rows.length + " task rows are listed";
+        const first = rows[Math.floor(rows.length * ${screen} / 4)];
+        first.scrollIntoView({ block: "start" });
+        for (const row of rows) {
+          const stand = row.querySelector(".project-chat-task-stand");
+          const title = row.querySelector(".project-chat-session-title");
+          if (stand.scrollWidth > stand.clientWidth + 1 || stand.scrollHeight > stand.clientHeight + 1) return "the row '" + title.textContent.trim() + "' cuts its words short: '" + stand.textContent.trim() + "'";
+          const box = row.getBoundingClientRect();
+          if (box.left < 0 || box.right > innerWidth + 1) return "the row '" + title.textContent.trim() + "' is wider than the screen";
+        }
+        return "";
+      })()`);
+      if (fault) throw new Error(`The Needs you rows on a phone: ${fault}.`);
+    },
+  })),
   // The sidebar at its narrowest, in every theme, grouped by status so each group a row can sit in is on
   // screen. The run fails when two things on a row share a spot: see `checkSidebarRows`.
   ...["celestial", "night-circuit", "dusk"].map((theme) => ({

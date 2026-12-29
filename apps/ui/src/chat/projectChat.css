@@ -4002,15 +4002,26 @@ a.project-chat-pill-btn { text-decoration: none; }
   .project-chat-details-disclosure > svg { transition: none; }
 }
 
+/* The row's words come first: the badges beside them give way before a word of the state is lost. Words
+   that still do not fit go on to a second line, inside the row. */
+/* The factor is this large on purpose: a share of the shortfall of even a hundredth of a pixel would
+   leave the words one line too narrow, and they would break with room still beside them. */
+.project-chat-row-line2 > .project-chat-project-badge,
+.project-chat-row-line2 > .project-chat-session-meta { flex-shrink: 1000000; }
+
 .project-chat-task-stand {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   max-width: 100%;
   min-width: 0;
   font-size: 11px;
   color: var(--text-dim);
+  /* Two lines at most. Its width is still that of its words on one line, so the badges shrink first and
+     it only breaks when they have nothing left to give. */
+  max-height: 2.6em;
+  line-height: 1.3;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .project-chat-task-stand[data-kind="draft"],

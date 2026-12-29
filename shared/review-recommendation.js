@@ -488,7 +488,7 @@ function nextAction(state) {
       return reviewRec("re_review", "The task changed its work after the findings were sent back, and the new version has not been checked.");
     }
     if (state.repliedAfterSendBack) {
-      return reviewRec("re_review", "The task answered without a new commit. Check its reply against the open findings.");
+      return reviewRec("re_review", "The task answered the findings without a new commit. Check its reply against the open findings.");
     }
     // How the hand-off stands is a recorded fact the Bridge reads from the sent message and the way its
     // turn ended (`TaskSendBackStanding`). Nothing here is guessed from prose or from how long it has been.
@@ -795,7 +795,7 @@ function recommendedAnswer(input) {
         return answer({
           where: "chat", label: "Reply", chat: "composer",
           happened: "The task's copy of the project has merge conflicts that are not resolved yet.",
-          needed: "Ask the task in the conversation to finish resolving them.",
+          needed: "Press Reply and ask the task to finish resolving them.",
           after: "Once they are resolved and committed, the work can be reviewed and merged.",
         });
       }
@@ -972,7 +972,7 @@ function blockAnswer(block) {
     case "commit_refused":
       return { ...base, step: "commit_refused", label: block.label || "Send to task", where: block.label ? "button" : "section",
         happened: said || "One of the project's own checks refused the task's last commit, so its work is not committed.",
-        needed: "Send what the check said to the task, so it can fix the cause.",
+        needed: `Press ${block.label || "Send to task"}: it sends what the check said to the task, so it can fix the cause.`,
         after: "The task fixes it and commits again; nothing can be reviewed or merged until then." };
     case "off_branch":
       return { ...base, step: "check_work", label: block.label || "Return to task branch", where: "button",
@@ -993,19 +993,44 @@ function blockAnswer(block) {
     case "local_conflicts":
       return { ...base, step: "resolve_conflicts", label: "Reply", where: "chat", chat: "composer",
         happened: "The task's copy of the project has merge conflicts that are not resolved yet.",
-        needed: "Ask the task in the conversation to finish resolving them.",
+        needed: "Press Reply and ask the task to finish resolving them.",
         after: "Once they are resolved and committed, the work can be reviewed and merged." };
     case "plan":
       return { ...base, step: "plan", label: block.label || "Show plan", where: block.label ? "button" : "chat", chat: "plan",
-        happened: said || "This task's plan has stopped before its last step.",
+        happened: said || "This task's plan has steps left to run.",
         needed: block.label ? `Press ${block.label}.` : "Use the plan's own controls above the conversation.",
-        after: "The plan carries on from the step it stopped at." };
+        after: /^start/i.test(block.label ?? "") ? "The plan runs its steps one after another, each on the work of the one before."
+          : /^retry/i.test(block.label ?? "") ? "The step runs again, and the plan carries on from there."
+          : "The plan carries on from the step it stopped at." };
     default:
       return { ...base, step: null, label: null, where: "none", happened: said, needed: oneSentence(block.next), after: "" };
   }
 }
 
 /** Whether an answer names a step the person presses in Meridian for the task's own state. */
+/** A text's first sentence, with its full stop. */
+function firstSentence(text) {
+  const said = String(text ?? "").trim();
+  const end = said.search(/[.?!](\s|$)/);
+  return end < 0 ? said : said.slice(0, end + 1);
+}
+
+/**
+ * What happened, for a stop over failed checks that still stands. The stop's reason says what the task's
+ * state alone does not: that the task already tried, was stopped, or is waiting for the person. The plain
+ * sentence about the checks stays the rule's; what the reason adds follows it. A reason that is one whole
+ * account of its own (the task tried twice) is said as it is. One about the base branch adds nothing to
+ * the rule's sentence, which says the same from the pull request's own record.
+ */
+function checksStopHappened(reason, happened) {
+  const said = String(reason ?? "").trim();
+  if (!said || /\balready fails? on\b/.test(said)) return happened;
+  const plain = /^Checks? failed on pull request #\d+: [^\n]*?\.(?=\s|$)/.exec(said);
+  if (!plain) return said;
+  const more = said.slice(plain[0].length).trim();
+  return more ? `${happened} ${more}` : happened;
+}
+
 function pressable(answer) {
   return answer.needsYou && Boolean(answer.label) && answer.where !== "none";
 }
@@ -1051,7 +1076,9 @@ export function answerNextStep(input) {
   if (stop.by === "person") {
     detail.push(`You paused automation for this task: ${stop.reason}`);
     if (pressable(answer) || busy || !carries) {
-      return { ...answer, detail, alternatives: carries && !busy ? [...answer.alternatives, resume] : answer.alternatives };
+      // The step is still theirs to press. The card says first why Meridian is not pressing it for them.
+      const told = carries && !busy && pressable(answer) ? { happened: `You paused automation for this task. ${answer.happened}`.trim() } : {};
+      return { ...answer, ...told, detail, alternatives: carries && !busy ? [...answer.alternatives, resume] : answer.alternatives };
     }
     // Their pause is their choice, not something owed: the card says where things stand and offers the way on.
     return {
@@ -1083,10 +1110,12 @@ export function answerNextStep(input) {
   if (input.block) return { ...answer, detail };
   if (pressable(answer)) {
     const happened = stop.kind === "conflict" ? `Meridian asked the task to settle the clash with newer work and it still clashes. ${answer.happened}`
-      : stop.kind === null && !stop.aboutChecks ? `${stop.reason} ${answer.happened}`.trim() : answer.happened;
+      : stop.kind === "checks_failed" ? checksStopHappened(stop.reason, answer.happened)
+      // Said once: the rule's own sentence may already be the stop's.
+      : stop.kind === null && !stop.aboutChecks && !answer.happened.includes(firstSentence(stop.reason)) ? `${stop.reason} ${answer.happened}`.trim() : answer.happened;
     // A stop with a saved cause ends by itself when its cause does.
     const after = !carries ? answer.after
-      : stop.kind === "checks_failed" ? "When the checks pass, Meridian carries on by itself."
+      : stop.kind === "checks_failed" ? `${answer.where === "button" ? `${answer.after} ` : ""}When the checks pass, Meridian carries on by itself.`
       : stop.kind === "conflict" ? `${answer.after} Meridian carries on by itself once the clash is settled.`
       : answer.where === "button" ? `${answer.after} Automation carries on from there.` : answer.after;
     return { ...answer, happened, detail, after: after.trim(), alternatives: carries && !stop.kind && answer.where !== "button" ? [...answer.alternatives, resume] : answer.alternatives };
@@ -1098,6 +1127,6 @@ export function answerNextStep(input) {
   }
   return { ...resumeStep(stop.kind === "checks_failed" ? "Meridian paused itself when this pull request's checks failed, and they are no longer failing."
     : stop.kind === "conflict" ? "Meridian paused itself over a clash with newer work." : stop.reason,
-    stop.kind ? `Press ${RESUME_AUTOMATION_LABEL}.` : `Look at what it says, then press ${RESUME_AUTOMATION_LABEL}.`,
+    stop.kind ? `Press ${RESUME_AUTOMATION_LABEL}.` : `When that is put right, press ${RESUME_AUTOMATION_LABEL}.`,
     "Meridian carries on with what is automatic for this task."), detail };
 }

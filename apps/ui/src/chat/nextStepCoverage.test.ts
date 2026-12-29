@@ -271,6 +271,41 @@ describe("the card, the row and the phone's bar say the same thing", () => {
     expect([...holes].map(([key, { count, example }]) => `${key} ×${count} e.g. ${JSON.stringify(example)}`)).toEqual([]);
   });
 
+  it("agrees too when the task asked something, waits for an approval, or its work cannot reach its branch", () => {
+    const at = "2026-12-08T10:06:00Z";
+    const OVER: Record<string, Partial<ChatSessionSummary>> = {
+      question: { waitingFor: "Which currency should totals use?" },
+      // The task's turn is still open while it waits for permission.
+      approval: { needsAttention: true, running: true },
+      "commit waits for an OK": { commitFailure: { at, step: "checks-changed", reason: "Waiting for your OK", files: 1 } },
+      "commit refused": { commitFailure: { at, step: "pre-commit", reason: "The commit check refused it.", files: 1 } },
+      "off its branch": { offBranch: { on: "main" } },
+    };
+    const holes = new Map<string, { count: number; example: unknown }>();
+    let checked = 0;
+    for (const facts of everyCombination()) for (const [name, over] of Object.entries(OVER)) {
+      // A task whose own turn is running (findings being worked on) is at work; an approval is the exception.
+      if (facts.sent === "working" && name !== "approval") continue;
+      const task = { ...row(facts), ...over } as ChatSessionSummary;
+      const answer = taskAnswer(task);
+      const state = sidebarState(task);
+      const words = taskStatusText(taskStatus(task), task.commits);
+      checked += 1;
+      const hole = state !== "Needs you" && answer.needsYou ? `the row is ${state} and the card asks for “${answer.label}”`
+        : state === "Needs you" && !answer.needsYou ? "the row needs you and the card says nothing is needed"
+        : state === "Needs you" && !answer.label ? "the card names no button"
+        : state === "Needs you" && phoneNextStep({ row: task })?.kind === "quiet" ? "the phone's bar has no button"
+        : null;
+      if (!hole) continue;
+      const key = `${name} · ${words}: ${hole}`;
+      const seen = holes.get(key);
+      if (seen) seen.count += 1;
+      else holes.set(key, { count: 1, example: facts });
+    }
+    expect(checked).toBeGreaterThan(3000);
+    expect([...holes].map(([key, { count, example }]) => `${key} ×${count} e.g. ${JSON.stringify(example)}`)).toEqual([]);
+  });
+
   it("puts a task whose stop is over, and that nothing else will carry on, in Needs you with Resume automation", () => {
     const facts: Facts = { review: "approved", sent: "not_sent", newCommit: false, uncommitted: false, pr: "open", localConflict: false, plan: "none", fast: false, commits: 2 };
     const waiting = withPause(row(facts), "none");

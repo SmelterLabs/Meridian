@@ -1,5 +1,5 @@
 import type { AutomationPatch, TaskAutomationResponse } from "../../../../shared/contracts/automation";
-import { automationPauseWords, automationRecoveryText, automationStopReason } from "../automation/automationText";
+import { automationPauseWords, automationRecoveryText, automationStopReason, automationStopRowLabel } from "../automation/automationText";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatEarlierSession, ProjectChatFileRef,
   ProjectChatInterrupt,
@@ -946,6 +946,9 @@ export function waitingForTestsText(slots: ChatSessionSummary["testSlots"]): str
   return `Waiting for a test slot${usage ? `: ${usage} by other test runs` : ""}. Tests start automatically when one opens.`;
 }
 
+/** What a task's row, the phone's bar and the card say when its last reply asked the person something. */
+export const WAITING_FOR_ANSWER = "Waiting for your answer";
+
 /** What a row says once its pull request's checks have been unfinished for half an hour. */
 export const CHECKS_OVERDUE_LABEL = "checks still running";
 const CHECKS_OVERDUE_DETAIL = "They have not finished in half an hour: open the pull request to see what they are waiting for.";
@@ -973,6 +976,10 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   }
   if (done) return { kind: "done", label: "Done" };
   if (isProjectChatSession({ id, kind })) return opts?.unread ? { kind: "replied", label: "Replied" } : { kind: "idle", label: "Idle" };
+  // The task's last reply asked the person something: answering is the step, before anything else the task's
+  // own state would name. The card in Details says the same (`answerBlock`), on every width.
+  const asked = typeof row.waitingFor === "string" ? row.waitingFor.trim() : "";
+  if (asked) return { kind: "waiting", label: WAITING_FOR_ANSWER, detail: asked };
   const recovery = automationRecoveryText(row, open?.number);
   if (open?.conflicted) return { kind: "pr", label: `PR #${open.number} · conflict`, ...(recovery ? { detail: recovery } : {}) };
   if (row.hasLocalConflicts) return { kind: "failed", label: "Merge conflict" };
@@ -1016,8 +1023,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
     const leads = Boolean(standing && !stale && standing.kind === null && !standing.aboutChecks);
     if (answer.step === "resume_automation" || leads) {
       if (stale) return { kind: "waiting", automation: "stopped", label: RESUME_AUTOMATION_LABEL, detail: said };
-      const reason = stopped.replace(/\.$/, "");
-      return { kind: "waiting", automation: "stopped", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
+      return { kind: "waiting", automation: "stopped", label: automationStopRowLabel(stopped), detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
     }
     const { automationPaused: _stop, ...unstopped } = row;
     const under = taskStatus(unstopped, opts);

@@ -285,7 +285,7 @@ describe("a task whose only next step is its pull request's checks finishing", (
     {
       name: "automation stopped itself",
       row: waiting("stopped", { automationPaused: { reason: "The checks of pull request #7 had not finished after 30 minutes.", at: "t", by: "automation" } } as Partial<ChatSessionSummary>),
-      says: "Automation stopped: The checks of pull request #7 had not finished after 30 minutes",
+      says: "Checks did not finish",
     },
     { name: "the pull request conflicts", row: waiting("conflict", { pr: pr(running, { conflicted: true }) }), says: "PR #7 · conflict" },
     {

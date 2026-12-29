@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AUTOMATION_DEFAULTS } from "../../../shared/automation-settings.js";
 import type { AutomationSettings } from "../../../shared/contracts/automation.js";
+import { stopStanding } from "../../../shared/review-recommendation.js";
 import { createReviewFeature } from "./features/review.js";
 import { ProjectChat } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
@@ -27,7 +28,8 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-/** The task's CLI: `[[write:NAME]]` writes a file, `[[ask]]` ends the reply with the waiting line,
+/** The task's CLI: `[[write:NAME]]` writes a file, `[[update]]` merges the remote's main into the task's
+ *  branch, `[[ask]]` ends the reply with the waiting line,
  *  `[[hold]]` keeps the reply back until the test releases it (`releaseTask`), and a
  *  message that hands back review findings is answered with a fix (a new file). A message that hands back a
  *  pull request's failed checks is answered as the file FAKE_CHECKS_MODE holds says: `fix` (a new file, the
@@ -53,6 +55,12 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   const two = /\\[\\[two:([a-zA-Z ]+)\\]\\]/.exec(text);
   if (two) writeFileSync(join(process.cwd(), "shared.txt"), "one\\n" + two[1] + "\\nthree\\n");
   let reply = "Done.";
+  // [[update]] brings the base branch's newer work into the task's branch, as a merge commit of its own.
+  if (text.includes("[[update]]")) {
+    execFileSync("git", ["fetch", "-q", "origin"], { cwd: process.cwd(), stdio: "pipe" });
+    execFileSync("git", ["merge", "--no-edit", "origin/main"], { cwd: process.cwd(), stdio: "pipe" });
+    reply = "Merged the newer main into this branch.";
+  }
   if (text.includes("pull request has merge conflicts with")) {
     const git = (...args) => execFileSync("git", args, { cwd: process.cwd(), stdio: "pipe" });
     git("fetch", "-q", "origin");
@@ -131,7 +139,11 @@ function fakeGitHub(world: World) {
   const prs: { number: number; url: string; branch: string; state: "OPEN" | "MERGED"; mergeCommit?: string; mergedAt?: string }[] = [];
   const seen = { merges: [] as string[], duringMerge: [] as unknown[] };
   /** What the checks of a pull request say; a test replaces it. */
-  const control = { rollup: (_branch: string): unknown[] => [], onMerge: (): unknown => undefined };
+  const control = {
+    rollup: (_branch: string): unknown[] => [], onMerge: (): unknown => undefined,
+    /** The checks of main's latest commit. Left out, GitHub does not answer for the base branch. */
+    base: undefined as (() => unknown[]) | undefined,
+  };
   const tip = (branch: string) => { try { return git(origin, "rev-parse", `refs/heads/${branch}`); } catch { return ""; } };
   const view = (pr: (typeof prs)[number]) => {
     let mergeable = "UNKNOWN";
@@ -157,6 +169,10 @@ function fakeGitHub(world: World) {
     if (args[0] === "pr" && args[1] === "list") {
       const branch = args[args.indexOf("--head") + 1];
       return ok(JSON.stringify(prs.filter((pr) => pr.branch === branch).map(view)));
+    }
+    if (args[0] === "api" && args[1] === "graphql" && control.base) {
+      const commit = { oid: tip("main"), statusCheckRollup: { contexts: { nodes: control.base() } } };
+      return ok(JSON.stringify({ data: { repository: { ref: { target: { history: { nodes: [commit] } } } } } }));
     }
     const pr = prs.find((item) => item.url === args[2] || item.branch === args[2]);
     if (args[0] === "pr" && args[1] === "view") {
@@ -649,6 +665,80 @@ describe("a pull request's failed checks, end to end", () => {
       await s.stop();
     }
   }, 240_000);
+
+  it("a check fails on the task and on main, main is fixed and brought in, and a different check fails on the new commit: nobody is asked again", async () => {
+    const world = newWorld({ remote: true });
+    const s = start(world, SENT);
+    try {
+      await s.configure();
+      const check = (name: string, conclusion: string) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion });
+      // Commit A: "lint" fails, as it does on main. Commit B (main brought in): "lint" passes and "bench"
+      // fails, which passes on main. Any later commit passes both.
+      let a = "";
+      let b = "";
+      let mainLint = "FAILURE";
+      s.github.control.rollup = () => {
+        const head = remoteHead(world);
+        a ||= head;
+        if (head !== a) b ||= head;
+        if (head === a) return [check("lint", "FAILURE"), check("bench", "SUCCESS")];
+        return [check("lint", "SUCCESS"), check("bench", head === b ? "FAILURE" : "SUCCESS")];
+      };
+      s.github.control.base = () => [check("lint", mainLint), check("bench", "SUCCESS")];
+      const id = await s.begin("Change line two. [[two:two from the task]]");
+
+      // 1. The failure is main's: the task is not asked to fix it, and automation stops with one question.
+      await until(s, id, () => Boolean(paused(s, id)), "automation did not stop for the check that fails on main");
+      const first = (await s.row(id)).automationPaused!;
+      expect(first).toMatchObject({
+        by: "automation", cause: { kind: "checks_failed", pr: 101, head: a, failed: ["lint"] },
+        reason: "The check “lint” failed on pull request #101 and already fails on main, so the task was not asked to fix it. Merge anyway, or wait for a fix there?",
+      });
+      expect((await s.row(id)).pr?.checksOnBase).toEqual({ headSha: a, base: "main", failed: ["lint"] });
+      expect(handovers(s)).toEqual([]);
+      // What the task's screen is told: the stop is about the commit the task is on, so it is said as it is.
+      expect(stopStanding(first, { headSha: a, pr: (await s.row(id)).pr })).toMatchObject({ stale: false, kind: "checks_failed" });
+
+      // 2. Main is fixed, and the person tells the task to bring it in. That is the last thing they do.
+      writeFileSync(join(world.repo, "lint-fix.txt"), "fixed on main\n", "utf8");
+      git(world.repo, "add", "-A");
+      git(world.repo, "commit", "-q", "-m", "Fix lint on main");
+      git(world.repo, "push", "-q", "origin", "main");
+      mainLint = "SUCCESS";
+      await s.message(id, "Main is fixed. Bring it into your branch. [[update]]");
+
+      // 3. Commit B is on the pull request and "bench" fails on it. The stop about A ends by itself, the
+      // failure is the task's own and is sent to it, its fix is reviewed, and the fix merges.
+      const landed = await s.merged(id);
+      expect(landed.pr).toMatchObject({ state: "merged", number: 101 });
+      expect(b).not.toBe("");
+      expect(b).not.toBe(a);
+      expect(s.github.seen.merges).toHaveLength(1);
+      expect(s.github.mainFile("lint-fix.txt")).toBe("fixed on main");
+      const sent = handovers(s);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain(`at commit ${b}, which is the commit your copy is on.`);
+      expect(sent[0]).toContain('"bench"');
+      expect(sent[0]).not.toContain('"lint"');
+      const said = s.notices(id);
+      const order = [
+        "Automation paused for this task: The check “lint” failed on pull request #101 and already fails on main",
+        `Automation resumed for this task: it stopped for failed checks at ${a.slice(0, 7)}, and the task has since finished a reply that moved pull request #101 to a new commit, ${b.slice(0, 7)}.`,
+        `Automation: sent the failed checks of pull request #101 at ${b.slice(0, 7)} back to the task (bench;`,
+        "Automation: merging pull request #101",
+      ].map((part) => said.findIndex((text) => text.startsWith(part)));
+      expect(order.every((at) => at >= 0)).toBe(true);
+      expect([...order].sort((x, y) => x - y)).toEqual(order);
+      // One stop, about commit A. Nothing about commit B ever waited for a person.
+      expect(said.filter((text) => text.startsWith("Automation paused"))).toHaveLength(1);
+      // Two reviews: commit A, and the fix for "bench". Bringing main in changed nothing of the task's own,
+      // so the approval of A still stood for B; the fix is new work and was reviewed before it merged.
+      expect(s.reviewsRun()).toBe(2);
+      expect(said.filter((text) => text.startsWith("Automation: started a review of")).length).toBe(2);
+    } finally {
+      await s.stop();
+    }
+  }, 300_000);
 
   it("is a person's when sending back is off, is not sent over a pause, and goes when they resume", async () => {
     // Opted out: the failure is reported and the task waits, exactly as before.

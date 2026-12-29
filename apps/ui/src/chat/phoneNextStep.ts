@@ -1,6 +1,6 @@
 import { RESUME_AUTOMATION_LABEL, type ReviewNextAction } from "../../../../shared/review-recommendation.js";
 import {
-  isProjectChatSession, isTaskDone, taskStatus, taskStatusText, taskStatusTone,
+  isProjectChatSession, isTaskDone, taskStatus, taskStatusText, taskStatusTone, WAITING_FOR_ANSWER,
   type ChatSessionSummary, type RowTone, type TaskStatus,
 } from "./chatClient";
 import { recommendationSection, recommendForTask } from "./reviewRecommendation";
@@ -55,8 +55,7 @@ export type PhoneNextStep =
 /** The recommended actions whose button does the whole step. The others need a choice made in Details. */
 const ONE_TAP: ReadonlySet<ReviewNextAction> = new Set(["run_review", "re_review", "send_findings", "ship_merge", "resolve_conflicts", "inspect_checks", "send_failed_checks"]);
 
-/** What the bar and the task's row say when its last reply asked the person something. */
-export const WAITING_FOR_ANSWER = "Waiting for your answer";
+export { WAITING_FOR_ANSWER };
 
 /**
  * The question a task is waiting on, when answering it is the next step; otherwise `null`. One rule for the

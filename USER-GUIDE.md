@@ -170,6 +170,34 @@ Open **Details** and expand the sections you need. The section that holds the re
 - A recommendation suggests a next step from the current review, commits and conflicts. It is advice, not an action. It may disappear while work runs or there is nothing to decide.
 - A review's colour is how serious its open findings are: **red** for a blocker, **amber** for warnings, green when nothing is open. The Review badge, the task's row and the decision card all use it, and a blocker is named (**1 blocker**, **Blocker · decide**). When a review needs your decision, the card's first line is the latest round and its top finding; earlier rounds and the task's reply to them follow in smaller text. In the findings list each finding is tagged **new this round**, **still open** or **fixed** against the round before, with open blockers first. **Fixed** means the reviewer did not raise it again; it is not a separate check.
 
+## When a task needs you
+
+A task is under **Needs you** in the task list only when there is something for you to do. Open it, and the card at the top of **Details** answers three questions in plain words: what happened, what to press, and what happens after you press. Exactly one button on the card is highlighted. The task's row says the same thing in a few words, and on a phone the bar above the message box has the same button.
+
+| The row says | What happened | The button |
+| --- | --- | --- |
+| **Not reviewed** | The task finished work nobody has reviewed. | **Run Review** |
+| **Changes requested**, **1 blocker** | A review found something to fix. | **Send findings to task** |
+| **Stopped · … · send again** | The findings were sent, and the task stopped before working on them. | **Send findings again** |
+| **Review failed**, **Review canceled · retry** | The last review did not finish. | **Re-review** |
+| **Blocker · decide** | A finding is still open after the last round. | **One more targeted fix**, with the other choices beside it |
+| **Approved · ready to merge** | The review approved the work. | **Ship & Merge** |
+| **PR #n · checks failed** | A check failed on the pull request. | **Send failed checks to task**, or **View failed checks** when the failure is not the task's to fix (it fails on the base branch too, or was cancelled) |
+| **PR #n · checks still running** | The checks have not finished in half an hour. | **View checks** |
+| **PR #n · conflict**, **Merge conflict** | The task's changes clash with newer work. | **Resolve conflicts**, or **Reply** when the clash is in the task's own copy |
+| **PR #n · blocked by a branch rule** and the like | GitHub refused the merge. | **View PR** |
+| **Needs your OK** | The task changed a script that runs when it commits. | **Allow and commit** |
+| **Commit blocked** | One of the project's checks refused the task's commit. | **Send to task** |
+| **Copy off its branch** | The task's copy was switched to another branch. | **Return to task branch** |
+| **Plan paused · resume**, **Plan step failed**, **Plan step blocked** | The task's plan stopped before its last step. | **Resume** or **Retry step** |
+| **Waiting for your answer** | The task's last reply asked you something. | **Reply** |
+| **Needs approval** | The task is waiting for permission to run something. | **Answer** |
+| **Paused by you** | You paused automation; the step is yours meanwhile. | The step's own button, with **Resume automation** as the other choice |
+| **No account left**, **Review could not run**, **Checks did not finish**, **Automation stopped** | Automation stopped itself for a reason the task's state does not show. The card gives the reason in full. | The step for the work as it is, or **Resume automation** once the cause is put right |
+| **Resume automation** | Automation stopped over something that has since changed, and nothing else will carry the task on. | **Resume automation** |
+
+A row whose words do not fit on one line continues on a second; the whole sentence is also the row's tooltip. A task that is only waiting (for its checks, for a review that is running, for the task's own reply) is not in Needs you, and its card says **Nothing needed from you** and what is happening.
+
 ## Review a change
 
 Once the task has a commit and is idle, open **Review** in Details. You can review locally before creating a GitHub pull request. A review does not run on every PR automatically.
@@ -219,7 +247,7 @@ Automation runs reviews and task replies on your own accounts, and they count ag
 
 **Pausing it.** **Pause** on the strip stops automation for the one task, and **Resume automation** starts it again. Pressing **Stop** pauses it too (`Paused: you stopped the task`), because that is you taking the task over. Pressing one of the task's own buttons yourself (**Run Review**, **Send findings to task**, a pull request button) also resumes it. Sending the task a message does not pause it: automation waits while the task answers and carries on when the reply ends. A task whose automation you paused says so on its row in the task list, with the reason (**Paused: you stopped the task**), and its own state is in the row's tooltip. Every button stays available whether or not automation is on, and works as it always has.
 
-**When it stops and asks.** Automation then pauses for the task and the task moves to **Needs you**. The card at the top of Details says what is wrong now and which button to press, and the strip under it reads **Automation paused** with **Resume automation**. The row says the same thing as the card: the failed checks or the conflict in its usual words, or **Automation stopped:** with the reason when the reason is something the task's own state does not say. A stop is about the work as it was when it was made. Once the task has moved on (a new commit, checks that have since passed, a conflict that is gone), the card no longer says that reason as the problem: it names the step for the work as it is now, or **Resume automation** when nothing else will carry the task on, and keeps the old reason under **Technical detail**.
+**When it stops and asks.** Automation then pauses for the task and the task moves to **Needs you**. The card at the top of Details says what is wrong now and which button to press, and the strip under it reads **Automation paused** with **Resume automation**. The row says the same thing as the card: the failed checks or the conflict in its usual words, or the trouble in a few words (**No account left**, **Review could not run**, **Checks did not finish**, or **Automation stopped**) when the reason is something the task's own state does not say; the card gives that reason in full. A stop is about the work as it was when it was made. Once the task has moved on (a new commit, checks that have since passed, a conflict that is gone), the card no longer says that reason as the problem: it names the step for the work as it is now, or **Resume automation** when nothing else will carry the task on, and keeps the old reason under **Technical detail**.
 
 | What happened | What you see |
 | --- | --- |
@@ -485,7 +513,7 @@ On a phone every button is finger-sized and nothing waits for a mouse:
 
 - **The button is the button in Details.** It asks the same questions first and is off for the same reasons, which the bar then says. **Details** beside it opens the rest: the findings, the reviewer model, the lane.
 - **A step with a choice opens Details where the choice is.** A decision after the third review, a commit that needs your OK, a failed review and a copy off its branch are not one tap, so the button takes you to that section.
-- **A task that is waiting for your answer says so.** The button is **Reply** (the cursor goes to the message box), **Answer** for an approval prompt, or **Retry step**, **Resume** or **Start plan** for a stalled plan. Open **Details** for the other plan actions.
+- **A task that is waiting for your answer says so**, on its row (**Waiting for your answer**, on every screen size) and in the bar. The button is **Reply** (the cursor goes to the message box), **Answer** for an approval prompt, or **Retry step**, **Resume** or **Start plan** for a stalled plan. Open **Details** for the other plan actions.
 - **While a review, a merge or a conflict fix runs** the bar says so quietly and has no button. A task that is only waiting for its pull request's checks says so in amber, also without a button: there is nothing to press until they finish. When nothing is needed there is no bar. Red is only for a blocker or a real failure.
 - **With the keyboard up** the bar is one line, so the last message and the message box keep their room.
 

@@ -5433,12 +5433,12 @@ describe("a phone opens the pane the next step is in", () => {
   it("counts Needs you on the Tasks tab and marks Details when the open task's step is there", async () => {
     const chat = await workspace({ phone: true, selected: "unreviewed" });
     const badge = (id: string) => chat.find((node) => node.attributes.get("data-testid") === `phone-badge-${id}`);
-    // The unreviewed task needs the person; the reviewing, idle and (read) waiting ones are not in Needs you.
-    expect(badge("tasks")?.textContent).toBe("1");
+    // The unreviewed task and the one that asked a question need the person; the reviewing and idle ones do not.
+    expect(badge("tasks")?.textContent).toBe("2");
     expect(badge("details")).toBeDefined();
     await chat.open("Nothing to do");
     expect(badge("details")).toBeUndefined();
-    expect(badge("tasks")?.textContent).toBe("1");
+    expect(badge("tasks")?.textContent).toBe("2");
   });
 
   it("switches to Details when a review finishes on the conversation in view, once", async () => {
