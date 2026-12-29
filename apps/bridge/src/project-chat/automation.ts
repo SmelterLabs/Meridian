@@ -272,7 +272,15 @@ function withoutChecks<T extends { checks?: unknown }>(pr: T): Omit<T, "checks">
 export type ChecksVerdict =
   | { go: true; none: boolean }
   | { go: false; wait: true; why: string }
-  | { go: false; wait: false; reason: string; /** The checks that finished and did not succeed, when that is the reason. */ failed?: string[] };
+  | {
+      go: false;
+      wait: false;
+      reason: string;
+      /** The checks that finished and did not succeed, when that is the reason. */
+      failed?: string[];
+      /** The checks were still running when `CHECKS_TIMEOUT_MS` elapsed. */
+      timedOut?: true;
+    };
 
 /**
  * Whether a pull request's checks allow a merge of `head`. Fails closed: only checks that have all
@@ -297,7 +305,7 @@ export function judgeChecks(checks: PullRequestChecks, head: string, waitedMs: n
   }
   if (checks.state === "pending") {
     return late
-      ? { go: false, wait: false, reason: `The checks of pull request #${pr} had not finished after ${Math.round(CHECKS_TIMEOUT_MS / 60000)} minutes.` }
+      ? { go: false, wait: false, reason: `The checks of pull request #${pr} had not finished after ${Math.round(CHECKS_TIMEOUT_MS / 60000)} minutes.`, timedOut: true }
       : { go: false, wait: true, why: "its checks are still running" };
   }
   if (checks.state === "none" && waitedMs < settleMs) return { go: false, wait: true, why: "its checks have not been reported yet" };
@@ -309,6 +317,7 @@ export function judgeChecks(checks: PullRequestChecks, head: string, waitedMs: n
  * answer has to be about the same pull request, still open, at exactly the commit the task's copy is on.
  *
  * - A conflict is over only when GitHub says the pull request is mergeable. "Unknown" is not an answer.
+ * - A checks timeout is over only when every check has finished and passed at `head`, with none failed.
  * - Failed checks are over only when every check has finished, none failed, and each check that had failed
  *   is there again by name and succeeded. A check that is now missing, skipped, neutral or still running
  *   proves nothing, and neither do checks of another commit or an answer that could not be read.
@@ -318,18 +327,20 @@ export function automaticStopIsOver(cause: TaskAutomationPauseCause, seen: PullR
   if (cause.kind === "conflict") return seen.mergeable === "MERGEABLE";
   const checks = seen.checks;
   if (!checks || checks.state !== "passed" || checks.headSha !== head || checks.failed.length > 0) return false;
+  if (cause.kind === "checks_timeout") return true;
   const succeeded = new Set(checks.succeeded ?? []);
   return cause.failed.length > 0 && cause.failed.every((name) => succeeded.has(name));
 }
 
 /**
- * Whether a stop automation made for failed checks is about a commit the task's own work has since gone
- * past, so that nothing it said is about what would merge now. Fails closed, and every part has to hold:
+ * Whether a stop automation made for failed or timed-out checks is about a commit the task's own work has
+ * since gone past, so that nothing it said is about what would merge now. Fails closed, and every part has
+ * to hold:
  *
- * - the stop is one for failed checks, with its commit saved. A conflict stop is not lifted this way: a
- *   conflict is a fact about whichever commit the pull request is on, which GitHub answers in one read
- *   (`automaticStopIsOver`), and a new commit that still conflicts would only be stopped again at once,
- *   because the attempts to resolve it are spent;
+ * - the stop is one for failed or timed-out checks, with its commit saved. A conflict stop is not lifted
+ *   this way: a conflict is a fact about whichever commit the pull request is on, which GitHub answers in
+ *   one read (`automaticStopIsOver`), and a new commit that still conflicts would only be stopped again at
+ *   once, because the attempts to resolve it are spent;
  * - the task's last turn ended by itself, after the stop was made, without the waiting line and without
  *   running out of accounts, and that turn itself left the copy on a new commit (`lastTurn.commit`). A
  *   commit made any other way (by hand in the copy, by a sync) lifts nothing;
@@ -343,7 +354,7 @@ export function automaticStopIsSuperseded(
   pause: Pick<TaskAutomationPause, "at" | "by" | "cause">, seen: PullRequestSeen | null, head: string, lastTurn: TaskLastTurn | undefined,
 ): boolean {
   const cause = pause.by === "automation" ? pause.cause : undefined;
-  if (cause?.kind !== "checks_failed" || !head || head === cause.head) return false;
+  if ((cause?.kind !== "checks_failed" && cause?.kind !== "checks_timeout") || !head || head === cause.head) return false;
   if (!seen || seen.state !== "open" || seen.number !== cause.pr || seen.headSha !== head) return false;
   if (!lastTurn || lastTurn.outcome !== "finished" || lastTurn.waiting || lastTurn.usageLimit || lastTurn.commit !== head) return false;
   const stopped = Date.parse(pause.at);
@@ -358,8 +369,12 @@ function baseSyncKey(head: string): string {
 }
 
 /** The record that a stop was made for a commit and a reason, so it is said once per state. */
-function stopKey(head: string, reason: string): string {
+export function automationStopKey(head: string, reason: string): string {
   return `stop:${head}:${oneLine(reason).slice(0, 80)}`;
+}
+
+function stopKey(head: string, reason: string): string {
+  return automationStopKey(head, reason);
 }
 
 /** A service call refused only because the task is working (`TASK_BUSY`). */
@@ -600,9 +615,11 @@ export class TaskAutomation {
     if (!over && !automaticStopIsSuperseded(pause, seen, head, task.lastTurn)) return;
     const short = head.slice(0, 7);
     const lifted = this.chat.liftAutomaticStop(projectKey, session, pause, !over
-      ? `Automation resumed for this task: it stopped for failed checks at ${cause.head.slice(0, 7)}, and the task has since finished a reply that moved pull request #${cause.pr} to a new commit, ${short}. That commit is looked at from the start.`
+      ? `Automation resumed for this task: it stopped ${cause.kind === "checks_timeout" ? "when checks did not finish" : "for failed checks"} at ${cause.head.slice(0, 7)}, and the task has since finished a reply that moved pull request #${cause.pr} to a new commit, ${short}. That commit is looked at from the start.`
       : cause.kind === "conflict"
       ? `Automation resumed for this task: GitHub now reports that pull request #${cause.pr} has no conflicts with its base at ${short}.`
+      : cause.kind === "checks_timeout"
+      ? `Automation resumed for this task: the checks on pull request #${cause.pr} have passed at ${short}.`
       : `Automation resumed for this task: the checks that had failed on pull request #${cause.pr} have passed at ${short}.`);
     // The same state coming back is a new stop, said again.
     if (lifted) this.chat.releaseAutomationAction(projectKey, session, stopKey(cause.head, pause.reason));
@@ -885,7 +902,15 @@ export class TaskAutomation {
       if (sent === "moved") this.recheckLater(projectKey, session);
       if (sent !== "no") return;
       // Anything else that failed is reported, here and in the pause.
-      await stop(verdict.reason, checksFailedCause(pr, head, verdict.failed));
+      const cause = checksFailedCause(pr, head, verdict.failed) ?? (verdict.timedOut ? { kind: "checks_timeout" as const, pr, head } : undefined);
+      await stop(verdict.reason, cause);
+      // Never leave an unpaused task with pending checks silently idle (for example if its stop key was
+      // already claimed or saving the pause failed): keep watching so checks finishing later can still merge.
+      const after = verdict.timedOut ? this.chat.automationTask(projectKey, session) : null;
+      if (after && !after.paused && (!ship || after.ship)) {
+        this.chat.setAutomationActivity(projectKey, session, { state: "waiting_checks", detail: "its checks are still running" });
+        this.recheckLater(projectKey, session);
+      }
       return;
     }
     this.noteUnreliable(projectKey, session, head, checks);
@@ -1323,9 +1348,11 @@ export class TaskAutomation {
         // What is left for the person is said as it is: nothing, if GitHub comes to show the cause gone.
         const next = ask ? ask : answer.automationPaused.cause?.kind === "checks_failed"
           ? "It carries on by itself once Meridian sees those checks pass on the pull request's latest commit, or when you resume it."
-          : answer.automationPaused.cause?.kind === "conflict"
-            ? "It carries on by itself once Meridian sees GitHub report the pull request free of conflicts at its latest commit, or when you resume it."
-            : "Resume it when you have looked.";
+          : answer.automationPaused.cause?.kind === "checks_timeout"
+            ? "It carries on by itself once Meridian sees the checks pass on the pull request's latest commit, or when you resume it."
+            : answer.automationPaused.cause?.kind === "conflict"
+              ? "It carries on by itself once Meridian sees GitHub report the pull request free of conflicts at its latest commit, or when you resume it."
+              : "Resume it when you have looked.";
         this.chat.automationNotice(projectKey, session, `Automation paused for this task: ${line} ${next}`, "failed");
       }
     } catch (error) {

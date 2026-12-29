@@ -6,6 +6,7 @@ import {
   automationInputError,
   isAutomationValue,
   readAutomationPause,
+  readAutomationPauseCause,
   readGlobalAutomation,
   readStoredAutomation,
   resolveAutomation,
@@ -127,5 +128,30 @@ describe("automation settings: a saved pause", () => {
     for (const raw of [undefined, null, true, "paused", { reason: "x" }, { reason: "x", at: "soon" }]) {
       expect(readAutomationPause(raw)).toBeUndefined();
     }
+  });
+
+  it("reads checks_timeout causes strictly and keeps them only on automation stops", () => {
+    const head = "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90";
+    expect(readAutomationPauseCause({ kind: "checks_timeout", pr: 12, head, extra: "ignored" }))
+      .toEqual({ kind: "checks_timeout", pr: 12, head });
+    expect(readAutomationPauseCause({ kind: "checks_timeout", pr: 0, head })).toBeUndefined();
+    expect(readAutomationPauseCause({ kind: "checks_timeout", pr: 12, head: "not-a-sha" })).toBeUndefined();
+    expect(readAutomationPause({
+      reason: "The checks of pull request #12 had not finished after 30 minutes.",
+      at: "2026-12-01T10:00:00.000Z",
+      by: "automation",
+      cause: { kind: "checks_timeout", pr: 12, head },
+    })).toEqual({
+      reason: "The checks of pull request #12 had not finished after 30 minutes.",
+      at: "2026-12-01T10:00:00.000Z",
+      by: "automation",
+      cause: { kind: "checks_timeout", pr: 12, head },
+    });
+    // A person's pause never carries a liftable cause.
+    expect(readAutomationPause({
+      reason: "Paused by you.",
+      at: "2026-12-01T10:00:00.000Z",
+      cause: { kind: "checks_timeout", pr: 12, head },
+    })).toEqual({ reason: "Paused by you.", at: "2026-12-01T10:00:00.000Z" });
   });
 });

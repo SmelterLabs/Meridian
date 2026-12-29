@@ -14,7 +14,9 @@ const savedStarterAnswers: boolean[] = [];
 const PROJECTS_FOLDER = "D:\\Work\\Projects";
 import { setAppearance } from "../theme/appearance";
 import { ProjectChat } from "./ProjectChat";
+import { ASK_TO_FINISH } from "../../../../shared/review-recommendation.js";
 import { PHONE_QUERY } from "../smallScreen";
+import { CHAT_TARGET_MARK } from "./chatTarget";
 import type { ChatSession } from "./chatClient";
 import { drafts, SESSION_KEY_PREFIX as SAVED_SESSION_KEY_PREFIX } from "./chatShared";
 import { dingForTests, playDing, setDingEnabled } from "../sound/ding";
@@ -1223,6 +1225,7 @@ async function mountMainWorkspace(opts: {
   cloneError?: string;
   onPrRequest?: (body: unknown) => Promise<Response> | Response;
   onDoneRequest?: (body: unknown) => Promise<Response> | Response;
+  onSendRequest?: (body: unknown) => Promise<Response> | Response;
   onSessionsRequest?: (projectKey: string, headers: Headers) => Promise<Response> | Response;
   reviewSnapshot?: Record<string, unknown>;
   /** A phone-width window: the query that asks for one matches. */
@@ -1492,6 +1495,7 @@ async function mountMainWorkspace(opts: {
       return Response.json({ ok: true });
     }
     if (url.endsWith("/project-chat/send")) {
+      if (opts.onSendRequest) return await opts.onSendRequest(body);
       return Response.json({ ok: true });
     }
     return Response.json({ ok: true });
@@ -6054,5 +6058,159 @@ describe("mounted task-list polling across projects", () => {
     expect(sessionCalls()).toHaveLength(2);
     expect(seenIfNoneMatch).toEqual(['W/"da-1"', 'W/"db-1"']);
     expect(chat.text()).toContain("Alpha kept");
+  });
+});
+
+it("wires Mark done and Close task on the Details card to the same sidebar handlers for a 0-commit replied task", async () => {
+  const releaseTask = {
+    id: "t-release", title: "Publish v0.5.0 release", model: "codex:gpt", provider: "codex", kind: "task",
+    branch: "task/publish-v0-5-0", folder: "C:/Tasks/project-a/t-release",
+    running: false, commits: 0, pr: null, landed: false, done: false,
+    messageCount: 2, lastAssistantMessageId: "a-2",
+    createdAt: "2026-12-08T10:00:00.000Z", updatedAt: "2026-12-08T10:05:00.000Z", lastTurnAt: "2026-12-08T10:05:00.000Z",
+  };
+  const chat = await mountMainWorkspace({
+    initialStorage: {
+      "meridian.selectedTask": JSON.stringify({ projectKey: "project-a", sessionId: "t-release" }),
+      "meridian.taskDetailsOpen": "1",
+    },
+    projects: [{ key: "project-a", name: "Alpha", folder: "C:/Projects/Alpha" }],
+    tasks: [releaseTask],
+    status: {
+      project: { key: "project-a", folder: "C:/Projects/Alpha", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] },
+      task: {
+        id: "t-release", title: "Publish v0.5.0 release", branch: "task/publish-v0-5-0",
+        folder: "C:/Tasks/project-a/t-release", landed: false, pr: null, headSha: "abcdef1234567890",
+        commits: [], changedFiles: [], uncommitted: [], behindCount: 0,
+      },
+    },
+    reviewSnapshot: {
+      latest: null, history: [], suggestedModel: "codex:gpt", authorModel: "codex:gpt",
+      headSha: "abcdef1234567890", uiFilesTouched: false, stale: false,
+    },
+  });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+  const card = () => chat.find((node) => node.attributes.get("data-testid") === "task-answer");
+  const choice = (step: string) => chat.find((node) => node.attributes.get("data-testid") === "task-answer-alt" && node.attributes.get("data-step") === step);
+
+  expect(card()?.attributes.get("data-needs-you")).toBe("false");
+  expect(card()?.textContent).toContain("Finished without committing code changes.");
+  expect(card()?.textContent).toContain("Mark it done or close it if the task is complete, or reply to continue.");
+  expect(choice("mark_done")?.textContent).toBe("Mark done");
+  expect(choice("close_task")?.textContent).toBe("Close task");
+
+  // Click Mark done: calls the same /project-chat/session/done endpoint and hides Mark done once marked done.
+  await chat.click(choice("mark_done")!);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(chat.requests.filter((r) => r.url.endsWith("/project-chat/session/done")).map((r) => r.body))
+    .toEqual([{ project: "project-a", session: "t-release", done: true }]);
+  expect(choice("mark_done")).toBeUndefined();
+  expect(choice("close_task")?.textContent).toBe("Close task");
+
+  // Click Close task: opens the standard confirmation dialog, and confirming calls /project-chat/session/close.
+  await chat.click(choice("close_task")!);
+  await act(async () => { await Promise.resolve(); });
+  const confirmDialog = chat.find((node) => node.attributes.get("role") === "alertdialog");
+  expect(confirmDialog?.textContent).toContain("Close “Publish v0.5.0 release”?");
+  expect(confirmDialog?.textContent).toContain("Its copy of the project and its branch are deleted.");
+  const confirmBtn = confirmDialog!.find((node) => node.nodeName === "BUTTON" && node.textContent === "Close task")!;
+  await chat.click(confirmBtn);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(chat.requests.filter((r) => r.url.endsWith("/project-chat/session/close")).map((r) => r.body))
+    .toEqual([{ project: "project-a", session: "t-release" }]);
+});
+
+describe("the answer card's button for a step in the conversation", () => {
+  const looseTask = (extra: object = {}) => ({
+    id: "task-loose", title: "Loose edits", model: "codex:gpt", provider: "codex", kind: "task",
+    branch: "task/l", folder: "C:/Tasks/project-a/l", running: false, commits: 1, pr: null, landed: false, hasUncommitted: true,
+    createdAt: "2026-12-06T00:00:00.000Z", updatedAt: "2026-12-06T00:01:00.000Z", ...extra,
+  });
+  const byTestId = (id: string) => (node: TestNode) => node.attributes.get("data-testid") === id;
+  async function openTask(extra: object = {}, uncommitted: string[] = [" M app.ts"], onSendRequest?: (body: unknown) => Promise<Response> | Response) {
+    const task = looseTask(extra);
+    drafts.delete(`project-a\u0000${task.id}`);
+    const chat = await mountMainWorkspace({
+      tasks: [task],
+      reviewSnapshot: { latest: null, history: [], suggestedModel: null, authorModel: "codex:gpt", headSha: "abc1234", uiFilesTouched: false, stale: false, lane: "standard", suggestedLane: "standard" },
+      status: {
+        project: { key: "project-a", folder: "C:/Projects/A", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] },
+        task: { id: task.id, title: task.title, branch: task.branch, folder: task.folder, landed: false, pr: null, headSha: "abc1234", behindCount: 0,
+          commits: [{ sha: "abc1234", subject: "Start" }], changedFiles: [], uncommitted },
+      },
+      ...(onSendRequest ? { onSendRequest } : {}),
+    });
+    await chat.click(chat.find((node) => node.attributes.get("class") === "project-chat-session" && node.textContent.includes(task.title))!);
+    await chat.click(chat.find(byLabel("Show task details"))!);
+    const connect = () => chat.emitTask({ ...snapshot, turnId: null, permission: null, messages: [], models: [{ id: "codex:gpt", label: "Codex · GPT" }], model: "codex:gpt" });
+    const sends = () => chat.requests.filter((request) => request.url.endsWith("/project-chat/send"));
+    const card = () => chat.find(byTestId("task-answer"))!;
+    const primary = () => chat.find(byTestId("task-answer-primary"));
+    // The message box as it is drawn, whose text is what the person has typed.
+    const box = () => chat.find((node) => node.nodeName === "TEXTAREA" && node.attributes.get("aria-label") === "Message")!;
+    const typed = () => (box() as unknown as { value?: string }).value ?? "";
+    return { chat, connect, sends, card, primary, box, typed };
+  }
+
+  it("sends the message once through the conversation's own send, and leaves the draft as it is typed", async () => {
+    let answer!: (response: Response) => void;
+    const { chat, connect, sends, card, primary, box, typed } = await openTask({}, undefined, () => new Promise<Response>((resolve) => { answer = resolve; }));
+    await connect();
+    await chat.fire(box(), "onChange", { target: { value: "Half a thought about the" } });
+    expect(primary()!.textContent).toBe("Ask the task to finish");
+    const button = primary()!;
+    // Twice in a row, on the button as it was drawn before the first press.
+    const click = Object.keys(button).find((name) => name.startsWith("__reactProps$"))!;
+    const pressIt = (button as unknown as Record<string, { onClick: () => void }>)[click]!.onClick;
+    await act(async () => { pressIt(); pressIt(); });
+    expect(sends().map((request) => request.body)).toEqual([{ project: "project-a", session: "task-loose", text: ASK_TO_FINISH.message, attachments: [] }]);
+    expect(card().textContent).toContain("Asking the task to finish…");
+    await act(async () => { answer(Response.json({ ok: true })); });
+    await chat.emitTask({ type: "message", mode: "replace", message: { id: "u1", role: "user", text: ASK_TO_FINISH.message } });
+    await chat.emitTask({ type: "turn", state: "running", turnId: "turn-1" });
+    expect(chat.find((node) => node.attributes.get("data-role") === "user")!.textContent).toContain(ASK_TO_FINISH.message);
+    expect(typed()).toBe("Half a thought about the");
+    expect(drafts.get("project-a\u0000task-loose")).toBe("Half a thought about the");
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("says why nothing was sent: not connected, a task already working, and the Bridge's own refusal", async () => {
+    const { chat, connect, sends, card, primary, box, typed } = await openTask({}, undefined, () => Response.json({ error: "This task is closing." }, { status: 409 }));
+    await chat.click(primary()!);
+    expect(card().textContent).toContain("The conversation is not connected right now, so nothing was sent.");
+    expect(sends()).toHaveLength(0);
+
+    await connect();
+    await chat.fire(box(), "onChange", { target: { value: "My own words" } });
+    await chat.click(primary()!);
+    expect(sends()).toHaveLength(1);
+    expect(card().textContent).toContain("This task is closing.");
+    expect(primary()!.textContent).toBe("Ask the task to finish");
+    // The refused message is not put into the box, over what is there or otherwise.
+    expect(typed()).toBe("My own words");
+
+    // A turn the list has not shown yet: the message is not added to it.
+    await chat.emitTask({ type: "turn", state: "running", turnId: "turn-9" });
+    await chat.click(primary()!);
+    expect(card().textContent).toContain("The task is already working. Nothing was sent.");
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("moves the focus into the message box for a real question, and marks the box", async () => {
+    const { chat, connect, sends, primary, box, typed } = await openTask({ hasUncommitted: false, waitingFor: "Which carrier's rates?" }, []);
+    await connect();
+    const workspace = chat.find((node) => (node.attributes.get("class") ?? "").split(" ").includes("project-chat-workspace"))!;
+    const cardNode = chat.find(byClass("project-chat-composer-card"))!;
+    Object.assign(workspace, { querySelector: (selector: string) => selector.includes("composer-card") ? cardNode : null });
+    Object.assign(cardNode, { querySelector: (selector: string) => selector === "textarea" ? box() : null });
+    expect(primary()!.textContent).toBe("Reply");
+    await chat.click(primary()!);
+    expect((chat.document as { activeElement?: TestNode }).activeElement).toBe(box());
+    expect(cardNode.attributes.get(CHAT_TARGET_MARK)).toBe("true");
+    expect(typed()).toBe("");
+    expect(sends()).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(cardNode.attributes.get(CHAT_TARGET_MARK)).toBeUndefined();
   });
 });

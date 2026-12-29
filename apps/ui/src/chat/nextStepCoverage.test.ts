@@ -127,7 +127,7 @@ function statedStep(task: ChatSessionSummary): string | null {
   // An unfinished plan holds the recommendation line back; the conflict and its button are still there.
   if (open?.conflicted) return "Resolve conflicts";
   if (open?.mergeError) return "Retry the merge";
-  if (task.hasLocalConflicts) return "Resolve conflicts in chat";
+  if (task.hasLocalConflicts) return "Ask the task to fix conflicts";
   return null;
 }
 
@@ -325,5 +325,43 @@ describe("the card, the row and the phone's bar say the same thing", () => {
       alternatives: expect.arrayContaining([{ step: "resume_automation", label: "Resume automation", consequence: "Meridian carries on with what is automatic" }]),
     });
     expect(sidebarState(paused)).toBe("Working");
+  });
+
+  it("keeps a resting 0-commit replied task in Idle with calm Mark done and Close task alternatives and no phone bar", () => {
+    const base: Facts = { review: "none", sent: "not_sent", newCommit: false, uncommitted: false, pr: "none", localConflict: false, plan: "none", fast: false, commits: 0 };
+    const idleUnreplied = row(base);
+    expect(sidebarState(idleUnreplied)).toBe("Idle");
+    expect(phoneNextStep({ row: idleUnreplied })).toBeNull();
+    expect(taskAnswer(idleUnreplied)).toMatchObject({
+      needsYou: false,
+      needed: "Nothing needed from you.",
+      happened: "This task has not committed any work yet.",
+      alternatives: [],
+    });
+
+    const replied: ChatSessionSummary = { ...idleUnreplied, messageCount: 2, lastAssistantMessageId: "a-2" };
+    expect(sidebarState(replied)).toBe("Idle");
+    expect(phoneNextStep({ row: replied })).toBeNull();
+    expect(taskAnswer(replied)).toMatchObject({
+      needsYou: false,
+      label: null,
+      needed: "Nothing needed from you.",
+      happened: "Finished without committing code changes.",
+      after: "Mark it done or close it if the task is complete, or reply to continue.",
+      alternatives: [
+        { step: "mark_done", label: "Mark done" },
+        { step: "close_task", label: "Close task" },
+      ],
+    });
+    expect(/\b[0-9a-f]{7,40}\b|Automation resumes once|confirms that/.test(sentences(replied))).toBe(false);
+
+    const markedDone: ChatSessionSummary = { ...replied, done: true };
+    expect(sidebarState(markedDone)).toBe("Done");
+    expect(phoneNextStep({ row: markedDone })).toBeNull();
+    expect(taskAnswer(markedDone)).toMatchObject({
+      needsYou: false,
+      needed: "Nothing needed from you.",
+      alternatives: [{ step: "close_task", label: "Close task" }],
+    });
   });
 });

@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  ASK_TO_FINISH,
+  ASK_TO_FIX_CONFLICTS,
+  CLOSE_TASK_LABEL,
   DEFAULT_MAX_REVIEW_ROUNDS,
+  MARK_DONE_LABEL,
+  NOTHING_NEEDED,
+  RESUME_AUTOMATION_LABEL,
   REVIEW_NEXT_ACTIONS,
+  answerNextStep,
   checksFailedReason,
   failedChecksSentFor,
   fixableFailedChecks,
@@ -11,6 +18,8 @@ import {
   SEND_FAILED_CHECKS_LABEL,
   recommendNextAction,
   recommendationStateForTask,
+  stopStanding,
+  type NextStepInput,
   type RecommendationReviewState,
   type RecommendationState,
   type TaskRecommendationInput,
@@ -600,5 +609,194 @@ describe("failed checks a task can be asked to fix", () => {
     expect(recommendNextAction(built({ checks: failed }, null))?.action).toBe("inspect_checks");
     expect(recommendNextAction(built({ checks: failed }, "bbb2222"))?.action).toBe("ship_merge");
     expect(recommendNextAction(built({ checks: { ...failed, state: "passed", failed: [], fixable: [] } }))?.action).toBe("ship_merge");
+  });
+});
+
+describe("stopStanding and answerNextStep for a checks_timeout stop", () => {
+  const HEAD = "aaaaaaa1111111111111111111111111111111111";
+  const NEXT = "bbbbbbb2222222222222222222222222222222222";
+  const pause = {
+    reason: "The checks of pull request #7 had not finished after 30 minutes.",
+    at: "2026-12-01T12:30:00.000Z",
+    by: "automation" as const,
+    cause: { kind: "checks_timeout" as const, pr: 7, head: HEAD },
+  };
+  const approvedReview = { id: "r", commitSha: HEAD, headSha: HEAD, model: "m", status: "completed" as const, verdict: "approve" as const, findingCount: 0, stale: false, finishedAt: "2026-12-01T12:00:00.000Z" };
+
+  it("stays active while checks are pending or failed on the same commit, and turns stale when they pass or the commit moves", () => {
+    expect(stopStanding(pause, { headSha: HEAD, pr: { state: "open", number: 7, checks: { state: "pending", headSha: HEAD } } }))
+      .toEqual({ by: "automation", reason: pause.reason, kind: "checks_timeout", aboutChecks: true, stale: false, commit: HEAD });
+    expect(stopStanding(pause, { headSha: HEAD, pr: { state: "open", number: 7, checks: { state: "failed", headSha: HEAD } } })?.stale).toBe(false);
+    expect(stopStanding(pause, { headSha: HEAD, pr: { state: "open", number: 7, checks: { state: "passed", headSha: HEAD } } })?.stale).toBe(true);
+    expect(stopStanding(pause, { headSha: NEXT, pr: { state: "open", number: 7, checks: { state: "pending", headSha: NEXT } } })?.stale).toBe(true);
+    expect(stopStanding(pause, { headSha: HEAD, pr: { state: "open", number: 8, checks: { state: "pending", headSha: HEAD } } })?.stale).toBe(true);
+    expect(stopStanding(pause, { headSha: HEAD, pr: { state: "closed", number: 7 } })?.stale).toBe(true);
+    // A human pause is never stale.
+    expect(stopStanding({ reason: "Paused by you.", at: pause.at }, { headSha: HEAD, pr: { state: "open", number: 7, checks: { state: "passed", headSha: HEAD } } }))
+      .toEqual({ by: "person", reason: "Paused by you.", kind: null, stale: false });
+  });
+
+  it("guides the person cleanly while pending, overdue, failed, or already passed", () => {
+    const build = (checks: { state: "pending" | "failed" | "passed"; headSha: string; failed: string[]; fixable?: string[] }, opts: { overdue?: boolean } = {}) => {
+      const pr = { state: "open" as const, number: 7, checks };
+      const state = recommendationStateForTask({ commits: 1, headSha: HEAD, pr, review: approvedReview });
+      const recommendation = recommendNextAction(state);
+      return answerNextStep({
+        state,
+        recommendation,
+        label: recommendation?.action === "send_failed_checks" ? SEND_FAILED_CHECKS_LABEL : recommendation?.action === "ship_merge" ? "Merge PR" : null,
+        pause,
+        headSha: HEAD,
+        pr,
+        checksOverdue: Boolean(opts.overdue),
+        automation: { anyOn: true, merge: false },
+      });
+    };
+
+    const pending = build({ state: "pending", headSha: HEAD, failed: [] });
+    expect(pending).toMatchObject({
+      needsYou: true,
+      step: "resume_automation",
+      label: RESUME_AUTOMATION_LABEL,
+      where: "resume",
+      happened: pause.reason,
+    });
+    expect(pending.needed).toContain(RESUME_AUTOMATION_LABEL);
+    expect(pending.after).toContain("carries on by itself once the checks pass");
+
+    const overdue = build({ state: "pending", headSha: HEAD, failed: [] }, { overdue: true });
+    expect(overdue).toMatchObject({ needsYou: true, step: "view_checks", label: "View checks", where: "link" });
+    expect(overdue.after).toBe("When the checks pass, Meridian carries on by itself.");
+
+    const failed = build({ state: "failed", headSha: HEAD, failed: ["unit tests"], fixable: ["unit tests"] });
+    expect(failed).toMatchObject({ needsYou: true, step: "send_failed_checks", label: SEND_FAILED_CHECKS_LABEL });
+    expect(failed.happened).toContain("unit tests");
+    expect(failed.after).toContain("When the checks pass, Meridian carries on by itself.");
+
+    const passed = build({ state: "passed", headSha: HEAD, failed: [] });
+    expect(passed).toMatchObject({ needsYou: true, step: "ship_merge", label: "Merge PR" });
+    expect(passed.happened).not.toContain("30 minutes");
+    expect(passed.detail.some((line) => line.includes("30 minutes"))).toBe(true);
+  });
+});
+
+describe("answerNextStep for a step in the conversation", () => {
+  const answerFor = (overrides: Partial<TaskRecommendationInput> = {}, block: NextStepInput["block"] = null) => {
+    const recState = recommendationStateForTask({ commits: 2, ...overrides });
+    return answerNextStep({ state: recState, recommendation: recommendNextAction(recState), block });
+  };
+
+  it("asks the task itself where nobody has to decide anything", () => {
+    const finish = answerFor({ hasUncommitted: true });
+    expect(finish).toMatchObject({ needsYou: true, step: "check_work", where: "send", ...ASK_TO_FINISH });
+    const conflicts = answerFor({ hasLocalConflicts: true });
+    expect(conflicts).toMatchObject({ needsYou: true, step: "resolve_conflicts", where: "send", ...ASK_TO_FIX_CONFLICTS });
+    // The same conflicts, when an unfinished plan holds the recommendation back: the same words.
+    const held = answerFor({}, { kind: "local_conflicts" });
+    for (const part of ["step", "label", "where", "message", "happened", "needed", "after"] as const) expect(held[part]).toEqual(conflicts[part]);
+    for (const answer of [finish, conflicts]) {
+      expect(answer.needed).toBe(`Press ${answer.label}.`);
+      expect(answer.chat).toBeUndefined();
+    }
+  });
+
+  it("leaves what only the person can answer to them, with no message made up for it", () => {
+    for (const [kind, chat] of [["question", "composer"], ["approval", "approval"], ["plan", "plan"]] as const) {
+      const answer = answerFor({ hasUncommitted: true }, { kind });
+      expect(answer).toMatchObject({ where: "chat", chat });
+      expect(answer.message).toBeUndefined();
+    }
+  });
+
+  it("keeps Resume automation beside a message, which does not end a pause", () => {
+    const recState = recommendationStateForTask({ commits: 2, hasUncommitted: true });
+    const answer = answerNextStep({
+      state: recState, recommendation: recommendNextAction(recState), automation: { anyOn: true },
+      pause: { reason: "Paused by you.", at: "2026-12-08T10:00:00Z", by: "person" } as never,
+    });
+    expect(answer).toMatchObject({ where: "send", label: ASK_TO_FINISH.label });
+    expect(answer.alternatives.map((choice) => choice.step)).toEqual(["resume_automation"]);
+  });
+});
+
+describe("answerNextStep for 0-commit tasks", () => {
+  const answerFor = (overrides: Partial<TaskRecommendationInput> = {}) => {
+    const recState = recommendationStateForTask({ commits: 0, ...overrides });
+    return answerNextStep({
+      state: recState,
+      recommendation: recommendNextAction(recState),
+    });
+  };
+
+  it("explains a finished 0-commit reply and offers Mark done and Close task while staying out of Needs you", () => {
+    const answer = answerFor({ replied: true });
+    expect(answer).toMatchObject({
+      needsYou: false,
+      step: null,
+      label: null,
+      where: "none",
+      needed: NOTHING_NEEDED,
+      happened: "Finished without committing code changes.",
+      after: "Mark it done or close it if the task is complete, or reply to continue.",
+      alternatives: [
+        { step: "mark_done", label: MARK_DONE_LABEL, consequence: "moves the task to Done" },
+        { step: "close_task", label: CLOSE_TASK_LABEL, consequence: "deletes its copy and branch" },
+      ],
+    });
+  });
+
+  it("keeps the original copy when a 0-commit task has not replied yet", () => {
+    for (const overrides of [{}, { replied: false }]) {
+      const answer = answerFor(overrides);
+      expect(answer).toMatchObject({
+        needsYou: false,
+        needed: NOTHING_NEEDED,
+        happened: "This task has not committed any work yet.",
+        after: "Tell it what to do in the conversation whenever you like.",
+        alternatives: [],
+      });
+    }
+  });
+
+  it("does not offer Mark done again when the task is already marked done", () => {
+    const answer = answerFor({ replied: true, done: true });
+    expect(answer).toMatchObject({
+      needsYou: false,
+      needed: NOTHING_NEEDED,
+      happened: "Finished without committing code changes.",
+      after: "This task is marked done. Close it to remove its copy and branch, or reply to continue.",
+      alternatives: [
+        { step: "close_task", label: CLOSE_TASK_LABEL, consequence: "deletes its copy and branch" },
+      ],
+    });
+  });
+
+  it("leaves running, uncommitted, open-PR, merged, and committed tasks unchanged", () => {
+    expect(answerFor({ replied: true, taskRunning: true })).toMatchObject({
+      needsYou: false,
+      happened: "The task is working.",
+      alternatives: [],
+    });
+    expect(answerFor({ replied: true, hasUncommitted: true })).toMatchObject({
+      needsYou: false,
+      happened: "This task has not committed any work yet.",
+      alternatives: [],
+    });
+    expect(answerFor({ replied: true, pr: { state: "open", number: 4 } })).toMatchObject({
+      needsYou: true,
+      step: "check_work",
+      label: "View PR",
+      alternatives: [],
+    });
+    expect(answerFor({ replied: true, merged: true })).toMatchObject({
+      needsYou: false,
+      happened: "This task has not committed any work yet.",
+      alternatives: [],
+    });
+    expect(answerFor({ commits: 2, replied: true })).toMatchObject({
+      needsYou: true,
+      step: "run_review",
+      alternatives: [],
+    });
   });
 });

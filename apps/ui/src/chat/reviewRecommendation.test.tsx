@@ -4,11 +4,13 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatStatus, TaskPlanRun, TaskPlanStep } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewRun, TaskReviewSnapshot, TaskReviewSummary } from "../../../../shared/contracts/review";
+import { ASK_TO_FINISH, ASK_TO_FIX_CONFLICTS } from "../../../../shared/review-recommendation.js";
 import * as httpTransport from "../transport/http";
 import * as modelFleetTransport from "../transport/modelFleet";
 import * as previewTransport from "../transport/preview";
 import * as reviewTransport from "../transport/review";
 import * as visualProofTransport from "../transport/visualProof";
+import { ASK_SETTLE_MS } from "./askTask";
 import * as chatClient from "./chatClient";
 import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer } from "./DetailsRail";
 import { sidebarState } from "./needsYou";
@@ -158,6 +160,10 @@ async function mountRail(opts: {
   onCancelMerge?: () => Promise<void>;
   onNextStep?: (facts: DetailsStepFacts) => void;
   onRevertCompleted?: (result: ProjectChatPrRevertResponse) => void;
+  onMarkTaskDone?: () => void;
+  onCloseTask?: () => void;
+  onSendMessage?: (text: string) => Promise<string | null>;
+  taskActionBusy?: boolean;
   runRecommendedRef?: { current: (() => boolean) | null };
 }) {
   let status = opts.status ?? makeStatus();
@@ -197,9 +203,13 @@ async function mountRail(opts: {
       signalKey={`signal-${signal}`}
       onInsertComposerText={opts.onInsertComposerText ?? (() => {})}
       onRevertCompleted={opts.onRevertCompleted}
+      onMarkTaskDone={opts.onMarkTaskDone}
+      onCloseTask={opts.onCloseTask}
+      taskActionBusy={opts.taskActionBusy}
       runRecommendedRef={opts.runRecommendedRef}
       onNextStep={opts.onNextStep}
       onFocusChat={(target) => { pressed.push(`chat:${target}`); }}
+      onSendMessage={opts.onSendMessage ?? (async () => null)}
       onClose={() => {}}
     />
   );
@@ -386,7 +396,7 @@ describe("recommended next action in the task rail", () => {
     expect(lines()).toHaveLength(1);
     expect(lines()[0]!.getAttribute("data-action")).toBe("resolve_conflicts");
     expect(lines()[0]!.getAttribute("data-blocked")).toBe("true");
-    expect(lines()[0]!.textContent).toContain("Recommended: Resolve conflicts in chat.");
+    expect(lines()[0]!.textContent).toContain("Recommended: Ask the task to fix conflicts.");
     expect(byTestId(container, "pr-ship-btn").getAttribute("data-recommended")).toBeNull();
     expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn");
     expect(recommended()).toHaveLength(0);
@@ -2273,6 +2283,89 @@ describe("one plain answer at the top of a task that needs you", () => {
     expect(css).not.toMatch(/\[data-recommended[^\]]*\][^{},]*[,{][^}]*(border-color|box-shadow|font-weight)/);
     expect(css).not.toMatch(/data-primary|task-review-decision-btn-primary/);
   });
+
+  it("explains a finished 0-commit reply and offers plain Mark done and Close task actions on the card", async () => {
+    const onMarkTaskDone = vi.fn();
+    const onCloseTask = vi.fn();
+    const replied = makeTask({ commits: 0, lastAssistantMessageId: "a-1", messageCount: 2 });
+    const rail = await mountRail({
+      task: replied,
+      status: makeStatus({ commits: [] }),
+      onMarkTaskDone,
+      onCloseTask,
+    });
+
+    expect(card()!.getAttribute("data-needs-you")).toBe("false");
+    expect(drawnAsPrimary()).toEqual([]);
+    expect(optional("task-answer-primary")).toBeUndefined();
+    expect([cardText("needed"), cardText("happened"), cardText("after")]).toEqual([
+      "Nothing needed from you.",
+      "Finished without committing code changes.",
+      "Mark it done or close it if the task is complete, or reply to continue.",
+    ]);
+    const markDone = cardChoice("mark_done")!;
+    const closeTask = cardChoice("close_task")!;
+    expect([markDone.textContent, markDone.getAttribute("class"), markDone.disabled]).toEqual([
+      "Mark done", "project-chat-pill-btn task-answer-alt-btn", false,
+    ]);
+    expect([closeTask.textContent, closeTask.getAttribute("class"), closeTask.disabled]).toEqual([
+      "Close task", "project-chat-pill-btn task-answer-alt-btn", false,
+    ]);
+
+    await press(markDone);
+    expect(onMarkTaskDone).toHaveBeenCalledTimes(1);
+    await press(closeTask);
+    expect(onCloseTask).toHaveBeenCalledTimes(1);
+
+    // Already marked done: do not offer Mark done again, keep Close task.
+    await rail.show({ task: { ...replied, done: true }, status: makeStatus({ commits: [] }) });
+    expect(card()!.getAttribute("data-needs-you")).toBe("false");
+    expect(cardText("happened")).toBe("Finished without committing code changes.");
+    expect(cardText("after")).toBe("This task is marked done. Close it to remove its copy and branch, or reply to continue.");
+    expect(cardChoice("mark_done")).toBeUndefined();
+    expect(cardChoice("close_task")?.textContent).toBe("Close task");
+
+    // No reply yet: keeps the original copy with no completion actions.
+    await rail.show({ task: makeTask({ commits: 0, lastAssistantMessageId: null }), status: makeStatus({ commits: [] }) });
+    expect([cardText("needed"), cardText("happened"), cardText("after")]).toEqual([
+      "Nothing needed from you.",
+      "This task has not committed any work yet.",
+      "Tell it what to do in the conversation whenever you like.",
+    ]);
+    expect(cardChoice("mark_done")).toBeUndefined();
+    expect(cardChoice("close_task")).toBeUndefined();
+
+    // Uncommitted edits in copy: does not claim finished without code changes or offer Mark done / Close task.
+    await rail.show({ task: replied, status: makeStatus({ commits: [], uncommitted: [" M notes.md"] }) });
+    expect(cardText("happened")).toBe("This task has not committed any work yet.");
+    expect(cardChoice("mark_done")).toBeUndefined();
+    expect(cardChoice("close_task")).toBeUndefined();
+
+    // Running turn: stays in working state with no completion actions.
+    await rail.show({ task: { ...replied, running: true }, status: makeStatus({ commits: [] }) });
+    expect(cardText("happened")).toBe("The task is working.");
+    expect(cardChoice("mark_done")).toBeUndefined();
+    expect(cardChoice("close_task")).toBeUndefined();
+
+    // Task with commits: normal review recommendation, no Mark done / Close task on the card.
+    await rail.show({ task: { ...replied, commits: 2 }, status: makeStatus() });
+    expect(card()!.getAttribute("data-needs-you")).toBe("true");
+    expect(cardPrimary()?.textContent).toBe("Run Review");
+    expect(cardChoice("mark_done")).toBeUndefined();
+    expect(cardChoice("close_task")).toBeUndefined();
+  });
+
+  it("disables Mark done and Close task on the card while a task action is busy", async () => {
+    await mountRail({
+      task: makeTask({ commits: 0, lastAssistantMessageId: "a-1", messageCount: 2 }),
+      status: makeStatus({ commits: [] }),
+      onMarkTaskDone: () => {},
+      onCloseTask: () => {},
+      taskActionBusy: true,
+    });
+    expect(cardChoice("mark_done")?.disabled).toBe(true);
+    expect(cardChoice("close_task")?.disabled).toBe(true);
+  });
 });
 
 /*
@@ -2293,7 +2386,7 @@ describe("every way a task needs you, as a first-time user meets it", () => {
   };
   const ON = settings();
   const at = "2026-12-08T10:20:00Z";
-  const stop = (reason: string, cause?: { kind: "checks_failed"; pr: number; head: string; failed: string[] } | { kind: "conflict"; pr: number; head: string }) =>
+  const stop = (reason: string, cause?: { kind: "checks_failed"; pr: number; head: string; failed: string[] } | { kind: "checks_timeout"; pr: number; head: string } | { kind: "conflict"; pr: number; head: string }) =>
     ({ reason, at, by: "automation" as const, ...(cause ? { cause } : {}) });
   const approved = summaryOf({ headSha: HEAD });
   const approvedSnapshot = () => makeSnapshot(makeRun());
@@ -2351,7 +2444,7 @@ describe("every way a task needs you, as a first-time user meets it", () => {
       task: task({ pr: { ...pending, checks: { ...pending.checks!, overdue: true } }, latestReview: approved }),
       status: withPr({ ...pending, checks: { ...pending.checks!, overdue: true } }), snapshot: approvedSnapshot(), row: "PR #18 · checks still running", press: "View checks" },
     { name: "checks that never finished, where automation stopped waiting",
-      task: task({ pr: pending, latestReview: approved, automation: ON, automationPaused: stop("The checks of pull request #18 had not finished after 30 minutes.") }),
+      task: task({ pr: pending, latestReview: approved, automation: ON, automationPaused: stop("The checks of pull request #18 had not finished after 30 minutes.", { kind: "checks_timeout", pr: 18, head: HEAD }) }),
       status: withPr(pending), snapshot: approvedSnapshot(), row: "Checks did not finish", press: "Resume automation" },
     { name: "a check that failed again after its rerun",
       task: task({ pr: failed, latestReview: approved, automation: settings({ autoSendFindings: "off" }), automationPaused: stop("Checks failed on pull request #18: unit tests.", { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] }) }),
@@ -2365,7 +2458,8 @@ describe("every way a task needs you, as a first-time user meets it", () => {
       task: task({ pr: { ...open, conflicted: true }, latestReview: approved, automation: ON,
         automationPaused: stop("The pull request still conflicts after 2 automatic attempts to resolve it.", { kind: "conflict", pr: 18, head: HEAD }) }),
       status: withPr({ ...open, conflicted: true }, { conflictingFiles: ["src/a.ts"] }), snapshot: approvedSnapshot(), row: "PR #18 · conflict", press: "Resolve conflicts" },
-    { name: "conflict left in the task's copy", task: task({ hasLocalConflicts: true }), status: makeStatus({ headSha: HEAD, conflictingFiles: ["src/a.ts"] }), row: "Merge conflict", press: "Reply" },
+    { name: "conflict left in the task's copy", task: task({ hasLocalConflicts: true }), status: makeStatus({ headSha: HEAD, conflictingFiles: ["src/a.ts"] }), row: "Merge conflict", press: "Ask the task to fix conflicts" },
+    { name: "edits the task has not committed", task: task({ hasUncommitted: true }), status: makeStatus({ headSha: HEAD, uncommitted: [" M src/a.ts"] }), row: "Uncommitted edits · ask to finish", press: "Ask the task to finish" },
     { name: "refused merge",
       task: task({ pr: { ...open, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." }, latestReview: approved }),
       status: withPr({ ...open, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." }), snapshot: approvedSnapshot(), row: "PR #18 · blocked by a branch rule", press: "View PR", unnamed: true },
@@ -2437,5 +2531,108 @@ describe("every way a task needs you, as a first-time user meets it", () => {
       "allow_commit", "answer", "check_work", "commit_refused", "decide", "inspect_checks", "merge_refused", "plan", "re_review", "reply",
       "resolve_conflicts", "resume_automation", "run_review", "send_failed_checks", "send_findings", "ship_merge", "view_checks",
     ]);
+  });
+});
+
+describe("a step that is one message to the task", () => {
+  const dirty = () => ({ task: makeTask({ hasUncommitted: true }), status: makeStatus({ headSha: HEAD, uncommitted: [" M src/a.ts"] }) });
+  const press = (node = cardPrimary()!) => act(async () => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });
+  /** A send that is answered when the test says so. */
+  const held = () => {
+    const sent: string[] = [];
+    let answer!: (refused: string | null) => void;
+    return { sent, answer: (refused: string | null) => act(async () => { answer(refused); }), send: (text: string) => { sent.push(text); return new Promise<string | null>((resolve) => { answer = resolve; }); } };
+  };
+  const cardError = () => findAll(card()!, (n) => n.getAttribute("role") === "alert")[0]?.textContent;
+
+  it("sends the message in one press, changes the card at once, and waits for the task to be seen working", async () => {
+    const wire = held();
+    const rail = await mountRail({ ...dirty(), onSendMessage: wire.send });
+    expect(cardSays()).toBe("The task has edits it has not committed, and a review only checks committed work. Press Ask the task to finish. "
+      + "The task gets a message asking it to finish, then commit or discard its edits. The work can then be reviewed.");
+    await press();
+    expect(wire.sent).toEqual([ASK_TO_FINISH.message]);
+    // The card has changed before the send is answered, and the message box was not visited.
+    expect(cardSays()).toBe("Asking the task to finish… Nothing needed from you.");
+    expect(cardPrimary()).toBeUndefined();
+    expect(rail.pressed()).toEqual([]);
+    // Sent, and the row does not say so yet: the button is not offered again in between.
+    await wire.answer(null);
+    expect(cardPrimary()).toBeUndefined();
+    await rail.show({ task: { ...dirty().task, running: true } });
+    expect(cardSays()).toContain("The task is working.");
+    // The turn is over and edits are still loose: the step is there again, and can be pressed again.
+    await rail.show({ task: { ...dirty().task, lastTurnAt: "2026-12-08T11:00:00Z" } });
+    expect(cardPrimary()!.textContent).toBe("Ask the task to finish");
+    await press();
+    expect(wire.sent).toHaveLength(2);
+  });
+
+  it("sends once for a double press, also when nothing was drawn between the two", async () => {
+    const wire = held();
+    const runRef: { current: (() => boolean) | null } = { current: null };
+    await mountRail({ ...dirty(), onSendMessage: wire.send, runRecommendedRef: runRef });
+    const button = cardPrimary()!;
+    await act(async () => {
+      button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+      button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+      runRef.current!();
+    });
+    expect(wire.sent).toHaveLength(1);
+  });
+
+  it("says why nothing was sent, on the card and to the phone's bar, and can be pressed again", async () => {
+    const wire = held();
+    const facts: DetailsStepFacts[] = [];
+    const rail = await mountRail({ ...dirty(), onSendMessage: wire.send, onNextStep: (next) => { facts.push(next); } });
+    expect(facts.at(-1)!.ask).toEqual({ label: "Ask the task to finish" });
+    await press();
+    expect(facts.at(-1)!.busy).toBe("Asking the task to finish…");
+    await wire.answer("This task is closing.");
+    expect(cardError()).toBe("This task is closing.");
+    expect(facts.at(-1)).toMatchObject({ busy: null, ask: { label: "Ask the task to finish", error: "This task is closing." } });
+    expect(cardPrimary()!.disabled).toBe(false);
+    // The next press takes the old reason away, and so does the task moving on.
+    await press();
+    expect(cardError()).toBeUndefined();
+    await wire.answer("Couldn’t send the message. Try again.");
+    await rail.show({ task: makeTask(), status: makeStatus({ headSha: HEAD }) });
+    expect(cardError()).toBeUndefined();
+    expect(wire.sent).toHaveLength(2);
+  });
+
+  it("presses the same from the phone's bar, for conflicts left in the task's copy too", async () => {
+    const wire = held();
+    const runRef: { current: (() => boolean) | null } = { current: null };
+    await mountRail({ task: makeTask({ hasLocalConflicts: true }), status: makeStatus({ headSha: HEAD, conflictingFiles: ["src/a.ts"] }), onSendMessage: wire.send, runRecommendedRef: runRef });
+    let pressed = false;
+    await act(async () => { pressed = runRef.current!(); });
+    expect(pressed).toBe(true);
+    expect(wire.sent).toEqual([ASK_TO_FIX_CONFLICTS.message]);
+    expect(cardText("happened")).toBe("Asking the task to fix conflicts…");
+  });
+
+  it("offers the button again when nothing is seen to come of a sent message", async () => {
+    const rail = await mountRail({ ...dirty() });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await press();
+      expect(cardPrimary()).toBeUndefined();
+      await act(async () => { await vi.advanceTimersByTimeAsync(ASK_SETTLE_MS); });
+    } finally {
+      vi.useRealTimers();
+    }
+    await flush();
+    expect(cardPrimary()!.textContent).toBe("Ask the task to finish");
+    expect(rail.pressed()).toEqual([]);
+  });
+
+  it("takes the person to the message box for a question, and sends nothing", async () => {
+    const wire = held();
+    const rail = await mountRail({ task: makeTask({ waitingFor: "Which carrier?" }), onSendMessage: wire.send });
+    expect(cardPrimary()!.textContent).toBe("Reply");
+    await press();
+    expect(rail.pressed()).toEqual(["chat:composer"]);
+    expect(wire.sent).toEqual([]);
   });
 });

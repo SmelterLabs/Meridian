@@ -183,6 +183,10 @@ export interface RecommendationState {
   hasUncommitted?: boolean;
   /** The task finished a turn after the findings were sent back. */
   repliedAfterSendBack?: boolean;
+  /** The task has received at least one assistant reply. */
+  replied?: boolean;
+  /** The task is already marked done. */
+  done?: boolean;
   /** The latest review round, or none. */
   review?: RecommendationReviewState | null;
 }
@@ -243,6 +247,8 @@ export interface TaskRecommendationInput {
   readonly behindCount?: number | undefined;
   readonly hasUncommitted?: boolean | undefined;
   readonly repliedAfterSendBack?: boolean | undefined;
+  readonly replied?: boolean | undefined;
+  readonly done?: boolean | undefined;
   readonly review?: import("./contracts/review.js").TaskReviewSummary | null | undefined;
 }
 
@@ -257,6 +263,11 @@ export declare function recommendationStateForTask(input: TaskRecommendationInpu
 export declare const RESUME_AUTOMATION_LABEL: string;
 export declare const MERGE_ANYWAY_LABEL: string;
 export declare const NOTHING_NEEDED: string;
+/** What the card asks the task for in one press: the button's name, and the message it sends. */
+export declare const ASK_TO_FINISH: { readonly label: string; readonly message: string };
+export declare const ASK_TO_FIX_CONFLICTS: { readonly label: string; readonly message: string };
+export declare const MARK_DONE_LABEL: string;
+export declare const CLOSE_TASK_LABEL: string;
 
 /** How a pause of a task's automation stands against the task as it is now (`stopStanding`). */
 export interface StopStanding {
@@ -264,12 +275,12 @@ export interface StopStanding {
   /** The pause's reason, as one sentence. */
   reason: string;
   /** What automation stopped for, when it saved a cause. */
-  kind: "checks_failed" | "conflict" | null;
+  kind: "checks_failed" | "checks_timeout" | "conflict" | null;
   /** The reason is about work that has moved on: it is never shown as the present problem. */
   stale: boolean;
   /** The stop is about the pull request's checks: its saved cause says so, or (an older stop) its reason does. */
   aboutChecks?: boolean;
-  /** The commit a stop for failed checks was made for. */
+  /** The commit a stop for checks was made for. */
   commit?: string;
 }
 
@@ -296,7 +307,7 @@ export type TaskAnswerStep = ReviewNextAction | "resume_automation" | "view_chec
 
 /** A real second choice, with what it comes to in a few words. */
 export interface TaskAnswerAlternative {
-  step: "merge_anyway" | "merge_now" | "cancel_merge" | "resume_automation" | "view_checks" | "switch_model" | "ship_anyway" | "stop_rethink" | "undo_commit_change";
+  step: "merge_anyway" | "merge_now" | "cancel_merge" | "resume_automation" | "view_checks" | "switch_model" | "ship_anyway" | "stop_rethink" | "undo_commit_change" | "mark_done" | "close_task";
   label: string;
   consequence: string;
 }
@@ -308,9 +319,12 @@ export interface TaskAnswer {
   step: TaskAnswerStep | null;
   /** The one highlighted button, or `null` when there is nothing to press. */
   label: string | null;
-  /** Where the step is taken: a task's own button, the conversation, a link, the card itself. */
-  where: "button" | "chat" | "link" | "refresh" | "section" | "resume" | "decision" | "merge" | "none";
+  /** Where the step is taken: a task's own button, the conversation, a link, the card itself. `send` puts
+   *  `message` in the conversation at the press; `chat` takes the person there to write or answer. */
+  where: "button" | "send" | "chat" | "link" | "refresh" | "section" | "resume" | "decision" | "merge" | "none";
   chat?: "composer" | "approval" | "plan";
+  /** With `where: "send"`: what the press sends to the task. */
+  message?: string;
   link?: "checks" | "pr";
   /** What happened, in plain words: no commit ids. */
   happened: string;

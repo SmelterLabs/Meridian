@@ -28,4 +28,4 @@ export declare const MAX_PAUSE_CAUSE_CHECKS: number;
 export declare function readAutomationPauseCause(raw: unknown): TaskAutomationPauseCause | undefined;
 export declare function automationPauseReason(raw: unknown): string;
 /** Whether any setting is on that could make Meridian act for a task. */
-export declare function anyAutomationOn(settings: AutomationSettings): boolean;
+export declare function anyAutomationOn(settings: AutomationOverrides): boolean;

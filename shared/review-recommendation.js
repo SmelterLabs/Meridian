@@ -705,6 +705,8 @@ export function recommendationStateForTask(input) {
     behindCount: input.behindCount,
     hasUncommitted: Boolean(input.hasUncommitted),
     repliedAfterSendBack: Boolean(input.repliedAfterSendBack),
+    ...(input.replied ? { replied: true } : {}),
+    ...(input.done ? { done: true } : {}),
     review: review
       ? {
         status: review.status,
@@ -741,6 +743,30 @@ export function recommendationStateForTask(input) {
 export const RESUME_AUTOMATION_LABEL = "Resume automation";
 export const MERGE_ANYWAY_LABEL = "Merge anyway";
 export const NOTHING_NEEDED = "Nothing needed from you.";
+export const MARK_DONE_LABEL = "Mark done";
+export const CLOSE_TASK_LABEL = "Close task";
+
+/**
+ * What the card can ask the task for in one press, because nobody has to decide anything first: the button's
+ * name and the message it sends as if the person had typed it. A question the task asked is never one of
+ * these: only the person knows the answer.
+ */
+export const ASK_TO_FINISH = Object.freeze({
+  label: "Ask the task to finish",
+  message: "Your copy of the project has edits that are not committed, and a review only checks committed work. Finish the work those edits belong to, then commit them. Discard any edit that should not be kept. When you are done, no uncommitted edits should be left.",
+});
+export const ASK_TO_FIX_CONFLICTS = Object.freeze({
+  label: "Ask the task to fix conflicts",
+  message: "Your copy of the project has merge conflicts that are not resolved yet. Finish resolving them, keeping what both sides were for, run the checks that cover the files you touched, and commit the result.",
+});
+
+/** The answer for merge conflicts left in the task's own copy. */
+const LOCAL_CONFLICTS = Object.freeze({
+  label: ASK_TO_FIX_CONFLICTS.label, where: "send", message: ASK_TO_FIX_CONFLICTS.message,
+  happened: "The task's copy of the project has merge conflicts that are not resolved yet.",
+  needed: `Press ${ASK_TO_FIX_CONFLICTS.label}.`,
+  after: "The task gets a message asking it to finish resolving them and commit the result. The work can then be reviewed and merged.",
+});
 
 /** @param {unknown} text */
 function oneSentence(text) {
@@ -774,7 +800,7 @@ export function stopStanding(pause, about = {}) {
   const head = typeof about.headSha === "string" ? about.headSha : "";
   // What GitHub's checks say of the commit the task is on, when that is known.
   const checks = pr?.checks && (!head || !pr.checks.headSha || pr.checks.headSha === head) ? pr.checks.state ?? null : null;
-  if (!cause || (cause.kind !== "checks_failed" && cause.kind !== "conflict")) {
+  if (!cause || (cause.kind !== "checks_failed" && cause.kind !== "checks_timeout" && cause.kind !== "conflict")) {
     const aboutChecks = isChecksFailedReason(reason);
     return {
       by: "automation", reason, kind: null,
@@ -857,12 +883,7 @@ function recommendedAnswer(input) {
       });
     case "resolve_conflicts":
       if (recommendation.blocked) {
-        return answer({
-          where: "chat", label: "Reply", chat: "composer",
-          happened: "The task's copy of the project has merge conflicts that are not resolved yet.",
-          needed: "Press Reply and ask the task to finish resolving them.",
-          after: "Once they are resolved and committed, the work can be reviewed and merged.",
-        });
+        return answer(LOCAL_CONFLICTS);
       }
       return answer({
         happened: `This task's changes clash with newer work on ${base}, so it cannot merge yet.`,
@@ -981,10 +1002,10 @@ function recommendedAnswer(input) {
       }
       if (state.hasUncommitted) {
         return answer({
-          where: "chat", label: "Reply", chat: "composer",
+          where: "send", label: ASK_TO_FINISH.label, message: ASK_TO_FINISH.message,
           happened: "The task has edits it has not committed, and a review only checks committed work.",
-          needed: "Ask the task in the conversation to commit or discard them.",
-          after: "Once they are committed, the work can be reviewed.",
+          needed: `Press ${ASK_TO_FINISH.label}.`,
+          after: "The task gets a message asking it to finish, then commit or discard its edits. The work can then be reviewed.",
         });
       }
       if (state.commits <= 0 && prOpen) {
@@ -1015,9 +1036,9 @@ function recommendedAnswer(input) {
 function restingAnswer(input) {
   const { state } = input;
   const auto = input.automation ?? {};
-  /** @param {string} happened @param {string} after */
-  const nothing = (happened, after) => ({
-    needsYou: false, step: null, label: null, where: "none", happened, needed: NOTHING_NEEDED, after, alternatives: [], detail: [],
+  /** @param {string} happened @param {string} after @param {import("./review-recommendation.js").TaskAnswerAlternative[]} [alternatives] */
+  const nothing = (happened, after, alternatives = []) => ({
+    needsYou: false, step: null, label: null, where: "none", happened, needed: NOTHING_NEEDED, after, alternatives, detail: [],
   });
   if (state.merging) return nothing("Meridian is merging this task.", "The task is finished when the merge is through.");
   if (state.resolvingConflicts) return nothing("The task is resolving the conflicts.", "How it resolved them is checked before anything merges.");
@@ -1028,7 +1049,34 @@ function restingAnswer(input) {
     return nothing("A review of this task is running.", auto.send ? "Meridian sends what it finds back to the task." : "What it finds is shown here when it finishes.");
   }
   if (state.review?.sentBack) return nothing("The review's findings were sent to the task.", "The next move is the task's: its fix is reviewed when it commits one.");
-  if (state.commits <= 0) return nothing("This task has not committed any work yet.", "Tell it what to do in the conversation whenever you like.");
+  if (state.commits <= 0) {
+    if (
+      state.replied &&
+      !state.merged &&
+      state.pr?.state !== "open" &&
+      !state.hasUncommitted &&
+      !state.hasLocalConflicts &&
+      !state.offBranch &&
+      !state.workUnknown
+    ) {
+      if (state.done) {
+        return nothing(
+          "Finished without committing code changes.",
+          "This task is marked done. Close it to remove its copy and branch, or reply to continue.",
+          [alt("close_task", CLOSE_TASK_LABEL, "deletes its copy and branch")],
+        );
+      }
+      return nothing(
+        "Finished without committing code changes.",
+        "Mark it done or close it if the task is complete, or reply to continue.",
+        [
+          alt("mark_done", MARK_DONE_LABEL, "moves the task to Done"),
+          alt("close_task", CLOSE_TASK_LABEL, "deletes its copy and branch"),
+        ],
+      );
+    }
+    return nothing("This task has not committed any work yet.", "Tell it what to do in the conversation whenever you like.");
+  }
   return nothing("This task is at rest.", "Tell it what to do in the conversation whenever you like.");
 }
 
@@ -1079,10 +1127,7 @@ function blockAnswer(block) {
         needed: `Press ${block.label || "Resolve conflicts"}.`,
         after: "The task brings in the newer work and settles the clashes. How it settled them is checked before anything merges." };
     case "local_conflicts":
-      return { ...base, step: "resolve_conflicts", label: "Reply", where: "chat", chat: "composer",
-        happened: "The task's copy of the project has merge conflicts that are not resolved yet.",
-        needed: "Press Reply and ask the task to finish resolving them.",
-        after: "Once they are resolved and committed, the work can be reviewed and merged." };
+      return { ...base, step: "resolve_conflicts", ...LOCAL_CONFLICTS };
     case "plan":
       return { ...base, step: "plan", label: block.label || "Show plan", where: block.label ? "button" : "chat", chat: "plan",
         happened: said || "This task's plan has steps left to run.",
@@ -1199,11 +1244,13 @@ export function answerNextStep(input) {
   if (pressable(answer)) {
     const happened = stop.kind === "conflict" ? `Meridian asked the task to settle the clash with newer work and it still clashes. ${answer.happened}`
       : stop.kind === "checks_failed" ? checksStopHappened(stop.reason, answer.happened)
+      : stop.kind === "checks_timeout" && answer.step === "ship_merge" ? `${stop.reason} ${answer.happened}`.trim()
       // Said once: the rule's own sentence may already be the stop's.
       : stop.kind === null && !stop.aboutChecks && !answer.happened.includes(firstSentence(stop.reason)) ? `${stop.reason} ${answer.happened}`.trim() : answer.happened;
     // A stop with a saved cause ends by itself when its cause does.
     const after = !carries ? answer.after
-      : stop.kind === "checks_failed" ? `${answer.where === "button" ? `${answer.after} ` : ""}When the checks pass, Meridian carries on by itself.`
+      : stop.kind === "checks_failed" || (stop.kind === "checks_timeout" && answer.step !== "ship_merge")
+        ? `${answer.where === "button" ? `${answer.after} ` : ""}When the checks pass, Meridian carries on by itself.`
       : stop.kind === "conflict" ? `${answer.after} Meridian carries on by itself once the clash is settled.`
       : answer.where === "button" ? `${answer.after} Automation carries on from there.` : answer.after;
     return { ...answer, happened, detail, after: after.trim(), alternatives: carries && !stop.kind && answer.where !== "button" ? [...answer.alternatives, resume] : answer.alternatives };
@@ -1212,6 +1259,16 @@ export function answerNextStep(input) {
   if (stop.kind === "checks_failed" && input.recommendation?.action === "wait_for_checks") {
     return { ...answer, needsYou: false, happened: "The checks that failed are running again.", needed: NOTHING_NEEDED,
       after: "When they pass, Meridian carries on by itself.", detail };
+  }
+  if (stop.kind === "checks_timeout") {
+    return {
+      ...resumeStep(
+        stop.reason,
+        `Press ${RESUME_AUTOMATION_LABEL} to keep watching, or open the pull request to see what the checks are waiting for.`,
+        "Meridian watches for another 30 minutes and also carries on by itself once the checks pass.",
+      ),
+      detail,
+    };
   }
   return { ...resumeStep(stop.kind === "checks_failed" ? "Meridian paused itself when this pull request's checks failed, and they are no longer failing."
     : stop.kind === "conflict" ? "Meridian paused itself over a clash with newer work." : stop.reason,

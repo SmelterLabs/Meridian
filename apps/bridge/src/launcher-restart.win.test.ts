@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { launcherIsRunning } from "./launcher-restart.js";
+import { scriptHostBlocked } from "./tests/script-host.js";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "launcher-restart-win-")); });
@@ -17,7 +18,9 @@ async function until(check: () => boolean, timeoutMs = 20_000): Promise<void> {
 }
 
 describe("launcherIsRunning (Windows)", () => {
-  it("is true while a script host holds the file as the launcher does, and false once it is gone", async () => {
+  it("is true while a script host holds the file as the launcher does, and false once it is gone", async ({ skip }) => {
+    const blocked = scriptHostBlocked();
+    skip(blocked !== null, blocked ?? "");
     const lock = join(dir, "bridge-launcher.lock");
     const holder = join(dir, "hold.vbs");
     // The same call the launcher makes: opened for appending and kept open.

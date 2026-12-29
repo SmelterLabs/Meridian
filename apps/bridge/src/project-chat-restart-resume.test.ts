@@ -16,6 +16,7 @@ import { parsePersistedMessages, transcriptFileName, TRANSCRIPTS_DIR_NAME } from
 import { runGit } from "./sessions/worktree.js";
 
 const fixture = fileURLToPath(new URL("./project-chat/fake-cli.mjs", import.meta.url));
+const claudeTurns = fileURLToPath(new URL("./project-chat/fake-claude-turns.mjs", import.meta.url));
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type SavedRow = {
@@ -38,8 +39,9 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
   };
 
   /** A Bridge's chat. With `hang`, every turn its CLIs are given runs until the Bridge stops. `asked` collects
-   *  what each CLI was sent, and `onSpawn` runs as each CLI starts. */
-  function newChat(opts: { hang?: boolean; asked?: string[]; onSpawn?: () => void; onChild?: (child: ChildProcess) => void; delayMs?: number; onChatIdle?: () => void } = {}): ProjectChat {
+   *  what each CLI was sent, and `onSpawn` runs as each CLI starts. With `notice`, the CLI is a Claude that was
+   *  killed with a background command running: it opens with a turn of its own about that. */
+  function newChat(opts: { hang?: boolean; asked?: string[]; onSpawn?: () => void; onChild?: (child: ChildProcess) => void; delayMs?: number; onChatIdle?: () => void; notice?: boolean } = {}): ProjectChat {
     const chat = new ProjectChat(root, {
       ...(opts.onChatIdle ? { onChatIdle: opts.onChatIdle } : {}),
       taskHome: join(root, "tasks"),
@@ -48,9 +50,12 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
       ...(opts.delayMs !== undefined ? { restartResumeDelayMs: opts.delayMs } : {}),
       spawnCli: ({ provider, cwd, env }) => {
         opts.onSpawn?.();
-        const child = spawn(process.execPath, [fixture, provider], {
+        const child = spawn(process.execPath, opts.notice ? [claudeTurns] : [fixture, provider], {
           cwd, stdio: ["pipe", "pipe", "pipe"],
-          env: { ...process.env, ...env, MERIDIAN_FAKE_CLI_HANG: opts.hang ? "1" : "" },
+          env: {
+            ...process.env, ...env, MERIDIAN_FAKE_CLI_HANG: opts.hang ? "1" : "",
+            ...(opts.notice ? { MERIDIAN_FAKE_NOTICE: "1", MERIDIAN_FAKE_EDIT: "resumed.txt" } : {}),
+          },
         });
         opts.onChild?.(child);
         const write = child.stdin.write.bind(child.stdin) as (...args: unknown[]) => boolean;
@@ -398,6 +403,32 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
     }
     expect(await chat.resumeInterruptedTasks()).toBe(0);
   }, 90_000);
+
+  it("shows, approves and commits what a resumed task does after Claude's own notice about a background command", async () => {
+    const first = newChat({ hang: true });
+    const task = await first.createSession(project(), { title: "Cut off" });
+    first.send({ key: "alpha", folder: task.folder!, session: task.id }, "Build the thing", []);
+    await until("the turn", () => first.activeTurns === 1);
+    await first.dispose();
+
+    const chat = newChat({ notice: true });
+    // What automation is told: the task is at rest, and where its branch stands then.
+    const atRest: { running: boolean; files: string }[] = [];
+    chat.setTaskTurnSettledHandler((key, id) => {
+      const { running } = chat.automationTask(key, id)!.summary;
+      void runGit(["ls-tree", "--name-only", "HEAD"], task.folder!).then(({ stdout }) => atRest.push({ running, files: stdout }));
+    });
+    expect(await chat.resumeInterruptedTasks()).toBe(1);
+    await until("the task to be at rest", () => atRest.length > 0);
+
+    expect(transcript(task.id).map(({ role, text }) => `${role}: ${text}`)).toEqual(expect.arrayContaining([
+      `notice: ${RESTART_RESUME_TASK_NOTICE}`, "assistant: wrote resumed.txt", "notice: Committed 1 file.",
+    ]));
+    // Once, and only when the answer was over and its work was on the branch.
+    expect(atRest).toEqual([{ running: false, files: expect.stringContaining("resumed.txt") }]);
+    expect(chat.automationTask("alpha", task.id)!.lastTurn).toMatchObject({ outcome: "finished", commit: expect.any(String) });
+    expect(chat.activeTurns).toBe(0);
+  }, 60_000);
 
   it("resumes after a Bridge that was killed, and clears a parallel step's leftover worktree without touching the task's", async () => {
     const first = await bridgeWithWorkInFlight();

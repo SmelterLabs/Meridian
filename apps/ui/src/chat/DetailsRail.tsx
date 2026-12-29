@@ -9,6 +9,7 @@ import { commitChecksUndoMessage } from "../../../../shared/commit-failure.js";
 import { OFF_BRANCH_DISABLED, OffBranchCallout, OutsideMergeCallout } from "./taskBranch";
 import { taskWorkingReason } from "../../../../shared/review-coverage.js";
 import type { ChatTarget, DetailsSection, DetailsStepFacts } from "./phoneNextStep";
+import { useAskTask, type SendMessage } from "./askTask";
 import { providerDisplayName } from "../../../../shared/model-display.js";
 import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
@@ -19,7 +20,7 @@ import {
   UNCOMMITTED_EXPANDED_KEY,
 } from "./DetailsDisclosureList";
 import {
-  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, sendChatFailedChecks, fetchChecksDiff, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
+  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, sendChatFailedChecks, fetchChecksDiff, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskDone, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
   revertChatPullRequest, setChatSessionModel, setTaskAutomationPaused, shipChatPullRequest, cancelChatMergeWhenChecksPass, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
@@ -192,7 +193,7 @@ export interface DetailsArrival {
 
 export type LiveRowChecks = Pick<ChatSessionSummary, "pr" | "suggestedLane" | "reviewLaneOverride" | "hasUncommitted" | "hasLocalConflicts" | "offBranch">;
 
-export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, phone = false, arrival = null, onNextStep, runRecommendedRef, onPlanUpdated, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onFocusChat, onClose }: {
+export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, taskActionBusy = false, signalKey, sidebarWidth = 272, phone = false, arrival = null, onNextStep, runRecommendedRef, onPlanUpdated, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onMarkTaskDone, onCloseTask, onFocusChat, onSendMessage, onClose }: {
   project: RegisteredProject;
   sessionId: string;
   /** The task's row from the list: what it offers to do with its pull request. None for the project chat. */
@@ -203,6 +204,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   subagents?: readonly LiveSubagent[];
   /** True when another task in the same project is currently merging according to the session list. */
   otherProjectTaskMerging?: boolean;
+  /** True while a sidebar/details task mutation (marking done, closing) is in flight. */
+  taskActionBusy?: boolean;
   signalKey: string;
   sidebarWidth?: number;
   /** A phone shows Details as a page of its own: the section with the recommended button comes first. */
@@ -219,8 +222,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   onRevertCompleted?: ((result: ProjectChatPrRevertResponse) => void) | undefined;
   /** The task’s automation settings or pause changed: the task list is worth reading again. */
   onAutomationChanged?: (() => void) | undefined;
+  /** Marks the open task done, using the same handler as the sidebar. */
+  onMarkTaskDone?: (() => void) | undefined;
+  /** Closes the open task (with confirmation and cleanup), using the same handler as the sidebar. */
+  onCloseTask?: (() => void) | undefined;
   /** Takes the person to where a step in the conversation is taken: the message box, an approval, the plan. */
   onFocusChat?: ((target: ChatTarget) => void) | undefined;
+  /** Sends a message to the open task the way its message box does. Resolves to why it was not sent, or `null`. */
+  onSendMessage?: SendMessage | undefined;
   onClose: () => void;
 }) {
   const [live, setLive] = useState<(LiveReview & { sessionKey: string }) | null>(null);
@@ -488,6 +497,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       behindCount,
       hasUncommitted,
       repliedAfterSendBack,
+      replied: typeof task.lastAssistantMessageId === "string" && task.lastAssistantMessageId.trim().length > 0,
+      done: isTaskDone(task),
       review: effectiveReviewSummary,
     }
     : null;
@@ -701,12 +712,22 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     else button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
     return true;
   }, []);
+  // A step that is one message to the task (`where: "send"`), sent by the press itself.
+  const askStep = answer?.where === "send" && answer.label && answer.message ? { label: answer.label, message: answer.message } : null;
+  const asking = useAskTask({ sessionKey, task, step: askStep, send: onSendMessage, onSettled: () => setTick((n) => n + 1) });
+  /** Presses the task's step for the phone's bar: what the card's own button does. */
+  const pressStepRef = useRef<() => boolean>(() => false);
+  pressStepRef.current = () => {
+    if (!asking.press) return pressRecommended();
+    asking.press();
+    return true;
+  };
   useEffect(() => {
     if (!runRecommendedRef) return;
-    runRecommendedRef.current = pressRecommended;
+    runRecommendedRef.current = () => pressStepRef.current();
     return () => { runRecommendedRef.current = null; };
-  }, [runRecommendedRef, pressRecommended]);
-  const actingLabel = currentActing ? PR_ACTIONS[currentActing.action].busy : null;
+  }, [runRecommendedRef]);
+  const actingLabel = currentActing ? PR_ACTIONS[currentActing.action].busy : asking.busy;
   const stepFacts: DetailsStepFacts = {
     sessionKey,
     recommendation: marks ? { action: marks.action, label: marks.label, blocked: Boolean(marks.blocked) } : null,
@@ -715,6 +736,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     busy: actingLabel ?? planActions.busyLabel,
     planAction: recommendPlan ? planActions.primary : undefined,
     planError: planActions.error,
+    ask: askStep && asking.press ? { label: askStep.label, error: asking.error ?? undefined } : undefined,
     resolving: Boolean(resolving),
   };
   const stepFactsKey = JSON.stringify(stepFacts);
@@ -1571,7 +1593,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       })
       .finally(() => setResuming(false));
   };
-  const answerError = answerErrors[sessionKey] ?? null;
+  const answerError = asking.error ?? answerErrors[sessionKey] ?? null;
   const openPrUrl = pr?.state === "open" && pr.url ? pr.url : null;
   const canMergeHere = canShip && progress?.action === "merge";
   let answerPrimary: AnswerPress | null = null;
@@ -1584,6 +1606,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         break;
       case "decision":
         answerPrimary = { onPress: decisionActions?.onTargetedFix, disabled: Boolean(decisionActions?.disabled || decisionActions?.busyAction) };
+        break;
+      case "send":
+        answerPrimary = asking.press ? { onPress: asking.press } : null;
         break;
       case "chat":
         answerPrimary = onFocusChat ? { onPress: () => onFocusChat(answer.chat ?? "composer") } : null;
@@ -1621,6 +1646,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     ...(decisionActions?.onShipAnyway ? { ship_anyway: { onPress: decisionActions.onShipAnyway, disabled: decisionOff } } : {}),
     ...(decisionActions?.onStopAndRethink ? { stop_rethink: { onPress: decisionActions.onStopAndRethink, disabled: decisionOff } } : {}),
     ...(commitFailure && onInsertComposerText ? { undo_commit_change: { onPress: () => onInsertComposerText(commitChecksUndoMessage(commitFailure)) } } : {}),
+    ...(task && !isTaskDone(task) && onMarkTaskDone ? { mark_done: { onPress: onMarkTaskDone, disabled: !canAct || taskActionBusy } } : {}),
+    ...(task && onCloseTask ? { close_task: { onPress: onCloseTask, disabled: !canAct || taskActionBusy } } : {}),
   };
   // The technical lines, behind the card's disclosure: what lifts a stop, and the commits the words are about.
   const stop = liveRow ? rowStopStanding(liveRow, taskStatusData?.headSha ?? null) : null;
