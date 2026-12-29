@@ -4,6 +4,7 @@ import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   MARK_DONE_LABEL,
   NOTHING_NEEDED,
+  RESUME_AUTOMATION_LABEL,
   REVIEW_NEXT_ACTIONS,
   answerNextStep,
   checksFailedReason,
@@ -15,6 +16,7 @@ import {
   SEND_FAILED_CHECKS_LABEL,
   recommendNextAction,
   recommendationStateForTask,
+  stopStanding,
   type RecommendationReviewState,
   type RecommendationState,
   type TaskRecommendationInput,
@@ -604,6 +606,74 @@ describe("failed checks a task can be asked to fix", () => {
     expect(recommendNextAction(built({ checks: failed }, null))?.action).toBe("inspect_checks");
     expect(recommendNextAction(built({ checks: failed }, "bbb2222"))?.action).toBe("ship_merge");
     expect(recommendNextAction(built({ checks: { ...failed, state: "passed", failed: [], fixable: [] } }))?.action).toBe("ship_merge");
+  });
+});
+
+describe("stopStanding and answerNextStep for a checks_timeout stop", () => {
+  const HEAD = "aaaaaaa1111111111111111111111111111111111";
+  const NEXT = "bbbbbbb2222222222222222222222222222222222";
+  const pause = {
+    reason: "The checks of pull request #7 had not finished after 30 minutes.",
+    at: "2026-12-01T12:30:00.000Z",
+    by: "automation" as const,
+    cause: { kind: "checks_timeout" as const, pr: 7, head: HEAD },
+  };
+  const approvedReview = { id: "r", commitSha: HEAD, headSha: HEAD, model: "m", status: "completed" as const, verdict: "approve" as const, findingCount: 0, stale: false, finishedAt: "2026-12-01T12:00:00.000Z" };
+
+  it("stays active while checks are pending or failed on the same commit, and turns stale when they pass or the commit moves", () => {
+    expect(stopStanding(pause, { headSha: HEAD, pr: { state: "open", number: 7, checks: { state: "pending", headSha: HEAD } } }))
+      .toEqual({ by: "automation", reason: pause.reason, kind: "checks_timeout", aboutChecks: true, stale: false, commit: HEAD });
+    expect(stopStanding(pause, { headSha: HEAD, pr: { state: "open", number: 7, checks: { state: "failed", headSha: HEAD } } })?.stale).toBe(false);
+    expect(stopStanding(pause, { headSha: HEAD, pr: { state: "open", number: 7, checks: { state: "passed", headSha: HEAD } } })?.stale).toBe(true);
+    expect(stopStanding(pause, { headSha: NEXT, pr: { state: "open", number: 7, checks: { state: "pending", headSha: NEXT } } })?.stale).toBe(true);
+    expect(stopStanding(pause, { headSha: HEAD, pr: { state: "open", number: 8, checks: { state: "pending", headSha: HEAD } } })?.stale).toBe(true);
+    expect(stopStanding(pause, { headSha: HEAD, pr: { state: "closed", number: 7 } })?.stale).toBe(true);
+    // A human pause is never stale.
+    expect(stopStanding({ reason: "Paused by you.", at: pause.at }, { headSha: HEAD, pr: { state: "open", number: 7, checks: { state: "passed", headSha: HEAD } } }))
+      .toEqual({ by: "person", reason: "Paused by you.", kind: null, stale: false });
+  });
+
+  it("guides the person cleanly while pending, overdue, failed, or already passed", () => {
+    const build = (checks: { state: "pending" | "failed" | "passed"; headSha: string; failed: string[]; fixable?: string[] }, opts: { overdue?: boolean } = {}) => {
+      const pr = { state: "open" as const, number: 7, checks };
+      const state = recommendationStateForTask({ commits: 1, headSha: HEAD, pr, review: approvedReview });
+      const recommendation = recommendNextAction(state);
+      return answerNextStep({
+        state,
+        recommendation,
+        label: recommendation?.action === "send_failed_checks" ? SEND_FAILED_CHECKS_LABEL : recommendation?.action === "ship_merge" ? "Merge PR" : null,
+        pause,
+        headSha: HEAD,
+        pr,
+        checksOverdue: Boolean(opts.overdue),
+        automation: { anyOn: true, merge: false },
+      });
+    };
+
+    const pending = build({ state: "pending", headSha: HEAD, failed: [] });
+    expect(pending).toMatchObject({
+      needsYou: true,
+      step: "resume_automation",
+      label: RESUME_AUTOMATION_LABEL,
+      where: "resume",
+      happened: pause.reason,
+    });
+    expect(pending.needed).toContain(RESUME_AUTOMATION_LABEL);
+    expect(pending.after).toContain("carries on by itself once the checks pass");
+
+    const overdue = build({ state: "pending", headSha: HEAD, failed: [] }, { overdue: true });
+    expect(overdue).toMatchObject({ needsYou: true, step: "view_checks", label: "View checks", where: "link" });
+    expect(overdue.after).toBe("When the checks pass, Meridian carries on by itself.");
+
+    const failed = build({ state: "failed", headSha: HEAD, failed: ["unit tests"], fixable: ["unit tests"] });
+    expect(failed).toMatchObject({ needsYou: true, step: "send_failed_checks", label: SEND_FAILED_CHECKS_LABEL });
+    expect(failed.happened).toContain("unit tests");
+    expect(failed.after).toContain("When the checks pass, Meridian carries on by itself.");
+
+    const passed = build({ state: "passed", headSha: HEAD, failed: [] });
+    expect(passed).toMatchObject({ needsYou: true, step: "ship_merge", label: "Merge PR" });
+    expect(passed.happened).not.toContain("30 minutes");
+    expect(passed.detail.some((line) => line.includes("30 minutes"))).toBe(true);
   });
 });
 

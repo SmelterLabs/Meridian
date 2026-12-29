@@ -209,7 +209,11 @@ function fakeGitHub(world: World) {
   return { gh, prs, seen, control, mainFile: (name: string) => git(origin, "show", `refs/heads/main:${name}`) };
 }
 
-function start(world: World, automation: Partial<AutomationSettings>) {
+function start(
+  world: World,
+  automation: Partial<AutomationSettings>,
+  opts: { now?: () => number; pendingChecksRecheckMs?: number; overdueChecksRecheckMs?: number } = {},
+) {
   const { dataDir, repo, taskHome, scripts } = world;
   const prompts = join(scripts, "task-prompts.jsonl");
   const verdicts = join(scripts, "verdicts.json");
@@ -225,11 +229,17 @@ function start(world: World, automation: Partial<AutomationSettings>) {
   const chat = new ProjectChat(dataDir, {
     taskHome, spawnCli: spawnTask, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
     ...(github ? { gh: github.gh, closeRetryDelayMs: 0 } : {}),
+    ...(opts.pendingChecksRecheckMs !== undefined ? { pendingChecksRecheckMs: opts.pendingChecksRecheckMs } : {}),
+    ...(opts.overdueChecksRecheckMs !== undefined ? { overdueChecksRecheckMs: opts.overdueChecksRecheckMs } : {}),
   });
   const feature = createReviewFeature({
     config: { appDataDir: dataDir, maxBodyBytes: 1_000_000 },
     // A waiting merge is read again at once, and "no checks" needs no time to settle.
-    options: { projectChatSpawn: spawnReviewer, registryPath: join(scripts, "projects.json"), automationTiming: { recheckMs: 40, settleMs: 0, baseRecheckMs: 40 } },
+    options: {
+      projectChatSpawn: spawnReviewer,
+      registryPath: join(scripts, "projects.json"),
+      automationTiming: { recheckMs: 40, settleMs: 0, baseRecheckMs: 40, ...(opts.now ? { now: opts.now } : {}) },
+    },
     requireAuth: () => true, isClosing: () => false, log: () => {},
   } as never, chat);
   const project = { key: "alpha", folder: repo };
@@ -1322,4 +1332,130 @@ describe("an unreliable test and a failing base branch, end to end", () => {
       await s.stop();
     }
   }, 240_000);
+});
+
+describe("checks timeout recovery and task-list wakeups, end to end", () => {
+  const ALL = { autoReview: "on", autoResolveConflicts: "on", autoMerge: "on" } as const;
+  const actions = (name: string, conclusion: string | null, runId: number) => ({
+    __typename: "CheckRun", name, workflowName: "CI", status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion,
+    detailsUrl: `https://example.test/o/r/actions/runs/${runId}/job/1`,
+  });
+
+  it("resuming after a 30-minute checks timeout restarts the wait clock, preserves rerun history, keeps polling, and auto-merges when checks pass", async () => {
+    const world = newWorld({ remote: true });
+    let clock = Date.parse("2026-12-01T12:00:00.000Z");
+    const s = start(world, ALL, { now: () => clock });
+    try {
+      await s.configure();
+      let phase: "fail" | "pending" | "pass" = "fail";
+      s.github.control.rollup = () => {
+        if (phase === "fail") return [actions("tests", "FAILURE", 7001)];
+        if (phase === "pending") return [actions("tests", null, 7001)];
+        return [actions("tests", "SUCCESS", 7001)];
+      };
+      s.github.control.onRerun = () => { phase = "pending"; return true; };
+
+      const id = await s.begin("Change line two. [[two:two from the task]]");
+      // First failure triggers one rerun; the rerun stays pending and times out after 30 minutes.
+      await s.until("rerun started and waiting", async () => {
+        const row = await s.row(id);
+        return s.github.seen.reruns.length === 1 && row.automationStatus?.state === "waiting_checks";
+      });
+      clock += 31 * 60_000;
+      await s.until("timeout pause", async () => (await s.row(id)).automationPaused?.cause?.kind === "checks_timeout");
+      await s.settle(id);
+      expect((await s.row(id)).automationPaused).toMatchObject({
+        by: "automation",
+        reason: "The checks of pull request #101 had not finished after 30 minutes.",
+        cause: { kind: "checks_timeout", pr: 101 },
+      });
+      expect(s.github.seen.merges).toEqual([]);
+
+      // Person presses Resume while checks are still pending: must NOT immediately time out or go zombie.
+      await s.chat.setTaskAutomationPaused("alpha", id, null);
+      await s.until("watching checks again", async () => (await s.row(id)).automationStatus?.state === "waiting_checks");
+      // Rerun record is preserved across Resume so rerun limits are not reset.
+      expect(s.chat.automationTask("alpha", id)?.wait?.rerun).toMatchObject({ runs: 1, checks: ["tests"] });
+      // Advance 20 minutes into the fresh wait window: still watching, still not paused.
+      clock += 20 * 60_000;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect((await s.row(id)).automationPaused).toBeUndefined();
+      expect((await s.row(id)).automationStatus?.state).toBe("waiting_checks");
+      expect(s.github.seen.merges).toEqual([]);
+
+      // Checks pass 20 minutes after Resume: Meridian merges automatically!
+      phase = "pass";
+      const landed = await s.merged(id);
+      expect(landed.pr).toMatchObject({ state: "merged", number: 101 });
+      expect(s.github.seen.merges).toHaveLength(1);
+      expect(s.github.seen.reruns).toEqual(["7001"]);
+    } finally {
+      await s.stop();
+    }
+  }, 180_000);
+
+  it("auto-lifts a 30-minute checks timeout without Resume once the task list sees checks pass, and auto-merges", async () => {
+    const world = newWorld({ remote: true });
+    let clock = Date.parse("2026-12-01T12:00:00.000Z");
+    const s = start(world, ALL, { now: () => clock, pendingChecksRecheckMs: 1, overdueChecksRecheckMs: 1 });
+    try {
+      await s.configure();
+      let passed = false;
+      s.github.control.rollup = () => [{ __typename: "CheckRun", name: "tests", status: passed ? "COMPLETED" : "IN_PROGRESS", conclusion: passed ? "SUCCESS" : null }];
+
+      const id = await s.begin("Change line two. [[two:two from the task]]");
+      await s.until("waiting for checks", async () => (await s.row(id)).automationStatus?.state === "waiting_checks");
+      clock += 31 * 60_000;
+      await s.until("timeout pause", async () => (await s.row(id)).automationPaused?.cause?.kind === "checks_timeout");
+      await s.settle(id);
+      expect(s.github.seen.merges).toEqual([]);
+
+      // Nobody presses Resume. Checks later finish and pass; the task-list refresh sees it and wakes recovery.
+      passed = true;
+      await s.chat.listSessions("alpha");
+      const landed = await s.merged(id);
+      expect(landed.pr).toMatchObject({ state: "merged", number: 101 });
+      expect(landed.automationPaused).toBeUndefined();
+      expect(s.github.seen.merges).toHaveLength(1);
+      expect(s.notices(id).some((text) => text.startsWith("Automation resumed for this task: the checks on pull request #101 have passed"))).toBe(true);
+    } finally {
+      await s.stop();
+    }
+  }, 180_000);
+
+  it("wakes an unpaused automated task when the task-list refresh sees its checks flip from pending to passed, and auto-merges", async () => {
+    const world = newWorld({ remote: true });
+    // Start with autoReview on and autoMerge off so the PR has saved pending checks with no active automation timer.
+    const first = start(world, { autoReview: "on" }, { pendingChecksRecheckMs: 1 });
+    let id = "";
+    try {
+      await first.configure();
+      first.github.control.rollup = () => [{ __typename: "CheckRun", name: "tests", status: "IN_PROGRESS", conclusion: null }];
+      id = await first.task("Change line two. [[two:two from the task]]");
+      const folder = await first.chat.sessionFolder(first.project, id);
+      await first.chat.openPr({ ...first.project, folder, session: id }, { merge: false });
+      await first.settle(id);
+      // Save pending checks on the row.
+      await first.chat.projectStatus(first.project, id);
+      expect((await first.row(id)).pr?.checks?.state).toBe("pending");
+      await first.stop();
+
+      // Switch autoMerge on in a second Bridge, with NO startup notifyAll — only the task-list refresh wakes it.
+      const second = start(world, ALL, { pendingChecksRecheckMs: 1 });
+      try {
+        await second.configure();
+        second.github.prs.push(...first.github.prs);
+        second.github.control.rollup = () => [{ __typename: "CheckRun", name: "tests", status: "COMPLETED", conclusion: "SUCCESS" }];
+        // Task-list refresh reads the pending PR, sees checks transition to passed, and wakes automation to merge.
+        await second.chat.listSessions("alpha");
+        const landed = await second.merged(id);
+        expect(landed.pr).toMatchObject({ state: "merged", number: 101 });
+        expect(second.github.seen.merges).toHaveLength(1);
+      } finally {
+        await second.stop();
+      }
+    } finally {
+      await first.stop().catch(() => {});
+    }
+  }, 180_000);
 });

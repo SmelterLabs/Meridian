@@ -171,7 +171,7 @@ export function readAutomationPauseCause(raw) {
   const { kind, pr, head, failed } = /** @type {Record<string, unknown>} */ (raw);
   if (typeof pr !== "number" || !Number.isInteger(pr) || pr <= 0) return undefined;
   if (typeof head !== "string" || !/^[0-9a-f]{7,64}$/i.test(head)) return undefined;
-  if (kind === "conflict") return { kind, pr, head };
+  if (kind === "conflict" || kind === "checks_timeout") return { kind, pr, head };
   if (kind !== "checks_failed" || !Array.isArray(failed) || failed.length === 0 || failed.length > MAX_PAUSE_CAUSE_CHECKS) return undefined;
   if (!failed.every((name) => typeof name === "string" && name.length > 0 && name.length <= MAX_PAUSE_CAUSE_CHECK_NAME)) return undefined;
   return { kind, pr, head, failed: [...failed] };

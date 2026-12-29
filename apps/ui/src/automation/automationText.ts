@@ -214,9 +214,11 @@ export function automationRecoveryText(task: AutomationFacts, openPr: number | u
   if (!resolved) return null;
   // The merge the person asked for goes on when the checks pass, whatever the settings are.
   if (cause.kind === "checks_failed" && task.mergeWhenChecksPass) return "The merge you asked for goes on once Meridian confirms that each failed check has passed.";
+  if (cause.kind === "checks_timeout" && task.mergeWhenChecksPass) return "The merge you asked for goes on once Meridian confirms the checks have passed.";
   if (!anyAutomationOn(resolved.values)) return "Automation is off. Turn on an automatic action to check again.";
   if (cause.kind === "conflict") return "Automation resumes once GitHub confirms this pull request has no conflicts.";
   if (cause.kind === "checks_failed") return "Automation resumes once Meridian confirms that each failed check has passed.";
+  if (cause.kind === "checks_timeout") return "Automation resumes once Meridian confirms the checks have passed.";
   return null;
 }
 
