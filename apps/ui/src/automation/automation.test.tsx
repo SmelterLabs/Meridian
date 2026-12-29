@@ -120,6 +120,14 @@ describe("what a task's automation says in one line", () => {
       .toBe("The merge you asked for goes on once Meridian confirms that each failed check has passed.");
     // Without the wait, the same stop with everything off still says automation is off.
     expect(automationRecoveryText({ automation: resolved(), automationPaused: stop }, 7)).toBe("Automation is off. Turn on an automatic action to check again.");
+    // A checks-timeout stop carries recovery wording for both automatic merges and a person's merge.
+    const timeoutStop = { reason: "The checks of pull request #7 had not finished after 30 minutes.", at: "t", by: "automation" as const, cause: { kind: "checks_timeout" as const, pr: 7, head: "a".repeat(40) } };
+    expect(automationRecoveryText({ automation: ALL, automationPaused: timeoutStop }, 7))
+      .toBe("Automation resumes once Meridian confirms the checks have passed.");
+    expect(automationRecoveryText({ automation: resolved(), mergeWhenChecksPass: waiting, automationPaused: timeoutStop }, 7))
+      .toBe("The merge you asked for goes on once Meridian confirms the checks have passed.");
+    expect(automationRecoveryText({ automation: resolved(), automationPaused: timeoutStop }, 7))
+      .toBe("Automation is off. Turn on an automatic action to check again.");
   });
 
   it("names the recommended step when its setting is off and something else is on", () => {

@@ -44,7 +44,8 @@ import { MERGE_HEAD_READS, mergeChecksHold } from "./project-chat/merge-gate.js"
 import { explainMergeRefusal, MERGE_ATTEMPTS, mergeHeldForChecks, mergeRefusalPasses, mergeWaitsForChecks } from "../../../shared/merge-refusal.js";
 import { taskPreview } from "../../../shared/task-preview.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
-import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, resolveAutomation } from "../../../shared/automation-settings.js";
+import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, readStoredAutomation, resolveAutomation } from "../../../shared/automation-settings.js";
+import { automationStopKey } from "./project-chat/automation.js";
 import type {
   AutomationOverrides, AutomationPatch, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse,
   TaskAutomationStatus,
@@ -369,6 +370,28 @@ function liftsItself(pause: TaskAutomationPause): boolean {
   return pause.by === "automation" && Boolean(pause.cause);
 }
 
+/** Whether a stop's reason is one written when waiting for pull request checks timed out. */
+function isWaitTimeoutReason(reason: string): boolean {
+  return /^The checks of pull request #\d+ (?:had not finished after \d+ minutes|could not be read)\.$/.test(reason) ||
+    /^Pull request #\d+ on GitHub is not at the task's latest commit\.$/.test(reason);
+}
+
+/** Whether a task's open pull request should be re-read behind a task-list poll: either its last saved
+ *  checks are unfinished (`pending`), or automation paused on `checks_timeout` for this PR while checks
+ *  are still unknown or pending (once checks finish as passed, failed or none, task-list polling stops). */
+function checksNeedReread(
+  pr: { state?: string; number?: number; checks?: { state?: string } | undefined } | null | undefined,
+  pause: TaskAutomationPause | undefined,
+): "pending" | "timeout" | null {
+  if (pr?.state !== "open") return null;
+  const state = pr.checks?.state;
+  if (pause?.by === "automation" && pause.cause?.kind === "checks_timeout" && pause.cause.pr === pr.number &&
+      (state === undefined || state === "pending")) {
+    return "timeout";
+  }
+  return state === "pending" ? "pending" : null;
+}
+
 /** Whether automation is waiting for the base branch on this task's behalf (`pr.checksOnBase.waiting`). */
 function waitsOnBase(row: PersistedProject | undefined): boolean {
   return row?.pr?.state === "open" && Boolean(row.pr.checksOnBase?.waiting);
@@ -500,6 +523,8 @@ export interface ProjectChatDeps {
   readonly mergeRetryDelayMs?: number | undefined;
   /** How often the task list re-reads unfinished checks (default `PENDING_CHECKS_RECHECK_MS`). */
   readonly pendingChecksRecheckMs?: number | undefined;
+  /** How often the task list re-reads overdue or timed-out checks (default `OVERDUE_CHECKS_RECHECK_MS`). */
+  readonly overdueChecksRecheckMs?: number | undefined;
   /** How long checks may stay unfinished before they are overdue (default `PENDING_CHECKS_OVERDUE_MS`). */
   readonly pendingChecksOverdueMs?: number | undefined;
   /** OS process check before removing a worktree (Rule 3). Defaults to `findProcessesInFolder`. */
@@ -1524,6 +1549,9 @@ export class ProjectChat {
 
   /** What automation is doing for each task right now. In memory only: it describes this Bridge's own work. */
   private readonly automationActivity = new Map<string, TaskAutomationStatus>();
+  /** Tasks whose wait clock was reset on an explicit Resume while keeping `automationWait.rerun` intact.
+   *  The next `automationWaitSince` call stamps `since` with its own clock and clears the mark. */
+  private readonly waitClockReset = new Set<string>();
 
   /** Says, for the task's screen, what automation is doing or waiting for; null when it is doing nothing. */
   setAutomationActivity(projectKey: string, session: string, status: TaskAutomationStatus | null): void {
@@ -1581,7 +1609,14 @@ export class ProjectChat {
     // Read after those two: what they say and save can replace the row, and a pause written on the row as
     // it was before would be lost.
     const row = this.automationRow(projectKey, session);
-    const before = { automationPaused: row.automationPaused, updatedAt: row.updatedAt };
+    const key = storeKey(projectKey, session);
+    const before = {
+      automationPaused: row.automationPaused,
+      automationWait: row.automationWait,
+      automationActed: row.automationActed,
+      updatedAt: row.updatedAt,
+    };
+    const hadWaitReset = this.waitClockReset.has(key);
     if (pause && (!row.automationPaused || (pause.by !== "automation" && liftsItself(row.automationPaused)))) {
       const cause = pause.by === "automation" ? readAutomationPauseCause(pause.cause) : undefined;
       row.automationPaused = {
@@ -1589,13 +1624,52 @@ export class ProjectChat {
         ...(pause.by === "automation" ? { by: "automation" as const } : {}),
         ...(cause ? { cause } : {}),
       };
-      this.automationActivity.delete(storeKey(projectKey, session));
+      this.automationActivity.delete(key);
     } else if (!pause && row.automationPaused) {
+      const prevPause = row.automationPaused;
       delete row.automationPaused;
+      // Restart the checks wait clock on an explicit Resume while preserving rerun history for this commit
+      // so rerun limits and unreliable-check tracking stay intact.
+      if (row.automationWait) {
+        if (row.automationWait.rerun) {
+          row.automationWait = { ...row.automationWait, since: new Date().toISOString() };
+          this.waitClockReset.add(key);
+        } else {
+          delete row.automationWait;
+          this.waitClockReset.delete(key);
+        }
+      }
+      // Release any wait-timeout stopKey for the current head so a fresh wait window can pause again cleanly
+      // if checks still do not finish, instead of silently giving up on a pre-claimed stop key.
+      if (row.automationActed?.length) {
+        const head = (prevPause.by === "automation" ? prevPause.cause?.head : undefined) ?? before.automationWait?.head ?? row.pr?.headSha;
+        const exactTimeoutKey = prevPause.by === "automation" && prevPause.cause?.kind === "checks_timeout"
+          ? automationStopKey(prevPause.cause.head, prevPause.reason)
+          : null;
+        const filtered = row.automationActed.filter((item) => {
+          if (exactTimeoutKey && item === exactTimeoutKey) return false;
+          if (!item.startsWith("stop:")) return true;
+          const second = item.indexOf(":", 5);
+          if (second < 0) return true;
+          const keyHead = item.slice(5, second);
+          if (head && keyHead !== head) return true;
+          return !isWaitTimeoutReason(item.slice(second + 1));
+        });
+        if (filtered.length !== row.automationActed.length) {
+          if (filtered.length) row.automationActed = filtered;
+          else delete row.automationActed;
+        }
+      }
     } else {
       return this.automationAnswer(projectKey, row);
     }
-    this.saveAutomationRow(row, before);
+    try {
+      this.saveAutomationRow(row, before);
+    } catch (error) {
+      if (hadWaitReset) this.waitClockReset.add(key);
+      else this.waitClockReset.delete(key);
+      throw error;
+    }
     if (!pause) {
       this.automationNotice(projectKey, session, "Automation resumed for this task.");
       this.emitTaskSettled(projectKey, session);
@@ -1692,10 +1766,28 @@ export class ProjectChat {
   }
 
   /** Something read a task's open pull request again (the sweep that follows pull requests): a task whose
-   *  automation stopped for a cause that may be over is looked at again. Nothing is decided here. */
+   *  automation stopped for a cause that may be over, or an unpaused task waiting on checks or with
+   *  automation on, is looked at again. Nothing is decided here. */
   pullRequestReadAgain(projectKey: string, session: string): void {
-    const row = this.loadStore().get(storeKey(projectKey, session));
-    if ((row?.automationPaused && liftsItself(row.automationPaused)) || row?.mergeWhenChecksPass || waitsOnBase(row)) this.emitTaskSettled(projectKey, session);
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    if (this.disposed || !row || row.landed || isTaskMerged(row) || this.closing.has(key)) return;
+    if ((row.automationPaused && liftsItself(row.automationPaused)) || row.mergeWhenChecksPass || waitsOnBase(row)) {
+      this.emitTaskSettled(projectKey, session);
+      return;
+    }
+    if (row.automationPaused) return;
+    if (row.automationWait || row.pr?.checks?.state === "pending" || anyAutomationOn(readStoredAutomation(row.automation))) {
+      this.emitTaskSettled(projectKey, session);
+      return;
+    }
+    void this.automationFor(projectKey, session).then((resolved) => {
+      const current = this.loadStore().get(key);
+      if (!this.disposed && current && !current.landed && !isTaskMerged(current) && !this.closing.has(key) &&
+          !current.automationPaused && anyAutomationOn(resolved.values)) {
+        this.emitTaskSettled(projectKey, session);
+      }
+    }).catch(() => {});
   }
 
   /** Remembers, on the task's row, that a person asked for the task to be merged when its pull request's
@@ -1835,14 +1927,21 @@ export class ProjectChat {
   }
 
   /** Since when an automatic merge has been waiting for the checks of `head`. The first call for a commit
-   *  starts the wait; a new commit starts it again. Null when it could not be saved. */
+   *  starts the wait; a new commit or an explicit Resume starts it again (preserving rerun history on the
+   *  same commit). Null when it could not be saved. */
   automationWaitSince(projectKey: string, session: string, head: string, now = new Date()): string | null {
-    const row = this.loadStore().get(storeKey(projectKey, session));
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
     if (!row) return null;
-    if (row.automationWait?.head === head) return row.automationWait.since;
+    const reset = this.waitClockReset.has(key);
+    if (row.automationWait?.head === head && !reset) return row.automationWait.since;
     const before = row.automationWait;
-    row.automationWait = { head, since: now.toISOString() };
-    if (this.trySave()) return row.automationWait.since;
+    const rerun = row.automationWait?.head === head ? row.automationWait.rerun : undefined;
+    row.automationWait = { head, since: now.toISOString(), ...(rerun ? { rerun } : {}) };
+    if (this.trySave()) {
+      this.waitClockReset.delete(key);
+      return row.automationWait.since;
+    }
     if (before) row.automationWait = before; else delete row.automationWait;
     return null;
   }
@@ -1891,7 +1990,9 @@ export class ProjectChat {
       const since = count > 0 || current.automationWait?.head !== head ? at : current.automationWait.since;
       current.automationWait = { head, since, rerun: { at, runs: count, ...(asked > 0 ? { times: asked + 1 } : {}), ...(count > 0 && failedNames.length ? { checks: failedNames } : {}) } };
       if (spend) current.automationRetries = { ...this.automationRetriesOf(current), reruns: this.automationRetriesOf(current).reruns + 1 };
-      return this.trySave();
+      const saved = this.trySave();
+      if (saved && count > 0) this.waitClockReset.delete(key);
+      return saved;
     };
     // Recorded before GitHub is asked. A record that cannot be saved means nothing is asked.
     if (!record(runs.length)) return { outcome: "moved" };
@@ -2057,13 +2158,19 @@ export class ProjectChat {
 
   private saveAutomationRow(
     row: PersistedProject,
-    before: { automation?: AutomationOverrides | undefined; automationPaused?: TaskAutomationPause | undefined; updatedAt: string | undefined },
+    before: {
+      automation?: AutomationOverrides | undefined;
+      automationPaused?: TaskAutomationPause | undefined;
+      automationWait?: PersistedProject["automationWait"] | undefined;
+      automationActed?: string[] | undefined;
+      updatedAt: string | undefined;
+    },
   ): void {
     row.updatedAt = new Date().toISOString();
     try {
       this.saveStoreOrThrow(row.project);
     } catch (error) {
-      for (const field of ["automation", "automationPaused", "updatedAt"] as const) {
+      for (const field of ["automation", "automationPaused", "automationWait", "automationActed", "updatedAt"] as const) {
         if (!(field in before)) continue;
         if (before[field] === undefined) delete row[field]; else Object.assign(row, { [field]: before[field] });
       }
@@ -5096,6 +5203,11 @@ export class ProjectChat {
       ? (was.fixable ?? []).filter((name) => seen.checks?.state === "passed" && (seen.checks.succeeded ?? []).includes(name)) : [];
     // Newly known to have failed, for this head: automation hears of it, as it does of a new conflict.
     const checksFailedNow = checks?.state === "failed" && (row.pr.checks?.state !== "failed" || row.pr.checks.headSha !== checks.headSha);
+    // Newly known to have finished cleanly (passed, or moved out of pending): wake unpaused automation so
+    // an open PR whose checks finished while out of view acts (e.g. merges) instead of stranding.
+    const checksFinishedNow =
+      (checks?.state === "passed" && (was?.state !== "passed" || was.headSha !== checks.headSha)) ||
+      (checks?.state === "none" && was?.state === "pending" && was.headSha === checks.headSha);
     row.pr = { ...row.pr, conflicted: seen.conflicted, ...(head ? { headSha: head } : {}) };
     if (passedNow) { delete row.pr.checksSent; delete row.pr.checksOnBase; }
     if (mergeableHead) row.pr.mergeableHead = mergeableHead;
@@ -5106,10 +5218,11 @@ export class ProjectChat {
     else delete row.pr.mergeError;
     this.trySave();
     // What is known of the pull request changed. A new conflict is automation's to hear of, so are checks
-    // newly known to have failed, and so is any change for a task whose automation stopped for a cause this
-    // may have ended, or whose merge is waiting for these checks; it reads for itself.
+    // newly known to have failed or finished on an unpaused task, and so is any change for a task whose
+    // automation stopped for a cause this may have ended, or whose merge is waiting for these checks; it
+    // reads for itself.
     if (flaky.length && was && row.project && row.session) this.noteUnreliableChecks(row.project, row.session, was.headSha, flaky);
-    if ((becameConflicted || checksFailedNow || (row.automationPaused && liftsItself(row.automationPaused)) || row.mergeWhenChecksPass || waitsOnBase(row)) && row.project && row.session) {
+    if ((becameConflicted || checksFailedNow || (checksFinishedNow && !row.automationPaused) || (row.automationPaused && liftsItself(row.automationPaused)) || row.mergeWhenChecksPass || waitsOnBase(row)) && row.project && row.session) {
       this.emitTaskSettled(row.project, row.session);
     }
     return true;
@@ -5140,11 +5253,15 @@ export class ProjectChat {
    */
   private rereadPendingChecks(key: string, projectKey: string): void {
     const row = this.loadStore().get(key);
-    if (this.disposed || !this.isTask(key, row, projectKey) || row.landed || row.pr?.state !== "open" || row.pr.checks?.state !== "pending") return;
+    if (this.disposed || !this.isTask(key, row, projectKey) || row.landed) return;
+    const reason = checksNeedReread(row.pr, row.automationPaused);
+    if (!reason) return;
     if (this.projects.get(key)?.turn || this.merging.has(key) || this.closing.has(key)) return;
-    if (row.mergeWhenChecksPass || this.automationActivity.get(key)?.state === "waiting_checks") return;
+    if ((row.mergeWhenChecksPass && !row.automationPaused) || this.automationActivity.get(key)?.state === "waiting_checks") return;
     const last = this.prStateReads.get(key);
-    const every = row.pr.checks.overdue ? OVERDUE_CHECKS_RECHECK_MS : this.deps.pendingChecksRecheckMs ?? PENDING_CHECKS_RECHECK_MS;
+    const every = row.pr?.checks?.overdue || reason === "timeout"
+      ? (this.deps.overdueChecksRecheckMs ?? OVERDUE_CHECKS_RECHECK_MS)
+      : (this.deps.pendingChecksRecheckMs ?? PENDING_CHECKS_RECHECK_MS);
     if (last?.reading || Date.now() - (last?.at ?? 0) < every) return;
     const read = { reading: true, at: 0 };
     this.prStateReads.set(key, read);
@@ -5884,8 +6001,9 @@ export class ProjectChat {
       if (this.isTask(key, current, projectKey)) tasks.push(this.summary(key, current, row.session!, fallback));
     }
     for (const task of tasks) Object.assign(task, this.taskAutomation(store.get(storeKey(projectKey, task.id)), settings));
-    // Checks that were unfinished at the last reading are asked about again, behind this read.
-    for (const task of tasks) if (task.pr?.state === "open" && task.pr.checks?.state === "pending") this.rereadPendingChecks(storeKey(projectKey, task.id), projectKey);
+    // Checks that were unfinished at the last reading (or paused on checks_timeout while still unfinished)
+    // are asked about again, behind this read.
+    for (const task of tasks) if (checksNeedReread(task.pr, task.automationPaused)) this.rereadPendingChecks(storeKey(projectKey, task.id), projectKey);
     if (counted) this.trySave(projectKey);
     // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
     // exact HEAD and dirty/conflict state together, including commits made outside a turn.
