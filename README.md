@@ -1,10 +1,94 @@
 # Meridian
 
-Give each coding task a branch, a conversation and a working copy of its own. Plan in **Project Chat**, run tasks side by side, and ask another model to review the actual changes before you decide what to merge. Open **Terminals** when you want to run a command yourself, in the project or right inside a task.
+**A coding cockpit in your browser, run by your own computer.** Give every piece of work its own branch, its own conversation and its own copy of the project. Run a dozen of them side by side, have a different model review the real diff, and merge from the same screen: at your desk, on a tablet or from your phone.
 
-Meridian is a browser workspace backed by programs on your own computer. It drives Claude Code, Codex, Antigravity, Grok, OpenCode and Muse through their installed command-line tools. You supply the tools and accounts; their data policies, permissions and usage charges still apply. A working copy isolates files, not system access. Use only trusted projects and keep the workspace private.
+Meridian drives the coding tools you already use, **Claude Code, Codex, Antigravity, Grok, OpenCode and Muse**, through their installed command-line tools and your own sign-ins, plus **models running on your own hardware** (Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible servers) through OpenCode. Nothing is hosted: there is no Meridian cloud and no Meridian account, and your code goes only where the tools you chose send it.
 
-**[Meridian v0.4.1](https://github.com/SmelterLabs/Meridian/releases/tag/v0.4.1)** can finish what you start: turn on automatic [review, fixes, conflict resolution and merging](USER-GUIDE.md#let-meridian-finish-a-task-for-you), one setting at a time and all off by default. It also runs [models on your own computer](USER-GUIDE.md#coding-on-a-local-model). In 0.4.1 a tool on **Ask me** really asks before it acts, a reviewer can only look, and a new browser [signs in with a code](USER-GUIDE.md#sign-a-browser-in). It is a security release, so update if you run an earlier version.
+> **New in [Meridian v0.5.0](https://github.com/SmelterLabs/Meridian/releases/tag/v0.5.0):** pull request checks are part of the flow (merges wait for them, a failed check goes back to the task, an unreliable test or a broken base branch is not blamed on your change), one plain card says what a task needs from you, work carries on by itself when an account runs out, the phone app does what the desktop does, and nearly everything is faster. [See what's new](#whats-new-in-v050).
+
+## How it works
+
+Two small programs run on your computer, and your browser is the screen.
+
+- **The Runtime** is a native Rust program that owns the real terminals (Windows pseudoconsoles), so a build, a test run or a coding tool keeps running at full speed whether or not a page is watching.
+- **The Bridge** is a Node service that serves the page, runs the chat, task and review sessions, does the Git work, and looks after your projects, accounts, usage and updates.
+
+On top of them, Meridian is three things:
+
+| | What it is for |
+|---|---|
+| **[Project Chat](USER-GUIDE.md#plan-in-project-chat)** | A conversation with a coding tool in the project's own folder. Plan here, ask questions about the code, and hand each piece of work to a task. |
+| **[Tasks](USER-GUIDE.md#start-or-save-a-task)** | One task per piece of work. Each gets a Git worktree, a `task/...` branch, a conversation and a review of its own, so ten tasks never trip over each other or over your checkout. Review, open the pull request and merge from the task's screen. |
+| **[Terminals](USER-GUIDE.md#work-in-a-terminal)** | Terminal tiles that run a coding tool or a plain shell, in any project or right inside a task's copy, for when you want to run something yourself. |
+
+You start every task. Meridian is not a job queue or a scheduler: it is the place where you direct the work, see exactly where each piece stands, and decide what merges.
+
+## What Meridian can do
+
+### Start work in seconds
+
+- **[Quick Task](USER-GUIDE.md#quick-task).** Press `Ctrl+Q` anywhere for a floating composer. Type a sentence, paste a screenshot or drop files, and Meridian turns it into a full brief with the project's context and starts the task. Or save it as a draft for later.
+- **[Grouped Plan Runs](USER-GUIDE.md#grouped-plan-runs).** Hand over a plan of 2 to 24 steps. Steps run in order, and independent steps run at the same time in worktrees of their own, wave by wave, merging back onto one shared branch and one pull request. Pause, retry or skip a step, and open any step to watch it work.
+- **Any model, any moment.** Switch model, tool or reasoning effort in the middle of a conversation; a handoff brief carries the goal, the commits and the open findings across. Choose **Fast** speed separately from effort where the model offers it.
+
+### Have a second model check the work
+
+- **[Read-only code review](USER-GUIDE.md#review-a-change).** A different model reviews the task's actual diff. The reviewer can only look: it has no shell and cannot change a file.
+- **Review as deep as the change deserves.** `Fast`, `Standard` and `Deep` lanes match the scrutiny to the risk, set for a project or changed for one task in a click.
+- **Your rules, your definition of done.** The reviewer reads your repository's `REVIEW.md` and `.meridian/review-rules.md`, checks the change against each "done when" line of your request, and treats a test that was removed, skipped or weakened to get a pass as a blocker.
+- **No wasted rounds.** After a resolved merge conflict, the re-review is a conflict check of how the two sides were put together, not the whole change again.
+- **Visual Proof.** A task that changes the UI saves focused screenshots of what it changed, shown beside the review. An optional live UI check has the reviewer run the app and look.
+
+### Let it finish what you started (optional, off by default)
+
+Turn on each step when you trust it, [one setting at a time](USER-GUIDE.md#let-meridian-finish-a-task-for-you):
+
+- **Review automatically**, and **send the findings back** to the task to fix.
+- **Send failed pull request checks** to the task, after running a failed GitHub Actions job once more. A test that fails and then passes is named as unreliable, and a check that is already failing on the base branch makes the task wait for the base, not get the blame.
+- **Resolve merge conflicts**, then check the resolution.
+- **Merge** once the exact commit is approved and its checks have passed.
+
+Automation only presses the button the task's screen already recommends, through the same code, and it never starts work by itself or overrides a refusal. When a decision really is yours, [one plain card](USER-GUIDE.md#when-a-task-needs-you) says what happened, the one thing to press, and what happens after you press it. The **Needs you** list holds only tasks that need you.
+
+### Keep working when an account runs out
+
+- **[One account order for everything](USER-GUIDE.md#accounts-models-and-usage).** Sign in to several accounts per tool and rank them once. When the one in use reaches its usage limit, has a payment refused or is signed out, Meridian moves to the next and the same reply, task, plan step or review carries on. Nothing is resent and no work is lost.
+- **[Local models](USER-GUIDE.md#coding-on-a-local-model).** Meridian finds Ollama, LM Studio, llama.cpp and vLLM servers by itself and lists their models in every model picker. Load a model from the picker, or give a one-model-per-process server start and stop commands and Meridian swaps models for you.
+- **Usage in view.** Quota for each account sits in the cockpit, so you know what is left before you start something big.
+
+### Use it from anywhere
+
+- **[Desktop, tablet and phone](USER-GUIDE.md#phone-and-tablet).** Install the page to your home screen. The phone app does what the desktop does: one screen at a time, finger-sized buttons, upright or on its side, with a bar above the message box that shows the open task's next step and has the button for it.
+- **Built for real connections.** The app's files travel compressed and stay cached, an idle task list costs almost nothing, and keys typed in a terminal arrive in order even on a slow, uneven link.
+- **[Private by default](USER-GUIDE.md#sign-a-browser-in).** Each new browser signs in with a one-time code.
+
+### Built for daily driving
+
+- **Preview.** Start a task's web app on a port of its own from the task's screen, and see the change running before you merge. It is shut down when you are done.
+- **[Shared test capacity](TECHNICAL-GUIDE.md#shared-test-capacity).** Many tasks working at once share a few test slots, so their test runs queue and your computer stays usable. The task list shows who is running tests and who is waiting.
+- **Coding tools that stay current.** Update Claude Code, Codex and the rest from inside Meridian, even while they are in use.
+- **[A built-in updater](USER-GUIDE.md#update-meridian-itself).** Follow **Stable** releases or **Main**. See what an update changes and what it will restart before you apply it; the Bridge is back in about a second, and running tasks pick up where they were.
+- **Fast everywhere.** Saved chats open at once, terminals start and close in milliseconds, and several windows stay responsive together.
+
+The [feature map](FEATURE-MAP.md) lists every capability and the code and tests behind it.
+
+## What's new in v0.5.0
+
+[Meridian v0.5.0](https://github.com/SmelterLabs/Meridian/releases/tag/v0.5.0) is the biggest step since v0.4.1:
+
+- **Checks are part of the flow.** Ship & Merge waits for the pull request's checks. A failed check is run once more, then handed to the task with one button. Unreliable tests are named, and a broken base branch is waited for and not blamed on the task.
+- **One card, one button.** A task that needs you says what happened, what to press and what happens next, and the same words appear on its row, in Details and on the phone.
+- **Accounts roll over by themselves.** One account order for all of Meridian, with work carrying on when a limit, a refused payment or an expired login stops an account.
+- **A sharper reviewer.** It reads `REVIEW.md`, checks your "done when" lines and guards the tests.
+- **A real phone app.** Every screen at parity with the desktop, with the next step above the message box.
+- **A performance pass across the product.** Chats, reviews, terminals, the task list, restarts and updates are all quicker, some by an order of magnitude.
+- **Also new:** Fast speed chosen separately from effort, shared test capacity, and coding-tool updates while the tools are in use.
+
+Every change is in the [changelog](CHANGELOG.md).
+
+## Before you install
+
+You supply the coding tools and the accounts; their data policies, permissions and usage charges still apply. A task's working copy isolates files, not system access: a coding tool runs as you, on your computer. Use Meridian only with projects you trust, and keep the workspace private. Meridian runs on Windows today.
 
 ## Start from source on Windows
 
@@ -15,7 +99,7 @@ In PowerShell:
 ```powershell
 git clone https://github.com/SmelterLabs/Meridian.git
 cd Meridian
-git switch --detach v0.4.1
+git switch --detach v0.5.0
 pnpm install --frozen-lockfile
 pnpm build
 cargo build --locked --release --manifest-path apps/runtime/Cargo.toml
