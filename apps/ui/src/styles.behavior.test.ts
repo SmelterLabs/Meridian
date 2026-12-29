@@ -32,7 +32,7 @@ const sheets = [
   "mc/projectsRail.css", "mc/missionControl.css", "mc/overflowMenu.css",
   "diagnostics/diagnostics.css",
   "settings/settings-window.css", "settings/account-settings.css",
-  "chat/projectChat.css", "DeployBanner.css", "components/ConfirmDialog.css", "automation/automation.css",
+  "chat/projectChat.css", "DeployBanner.css", "components/ConfirmDialog.css", "automation/automation.css", "appUpdate/appUpdate.css",
 ];
 
 const primaries = [
@@ -131,6 +131,8 @@ const fixture = `
     <span class="project-chat-conn-label" id="conn-label">Reconnecting…</span>
     <article class="project-chat-message" data-streaming="true"><div class="project-chat-assistant-head"><h4 id="streaming-head">Claude</h4></div></article>
     <span class="project-chat-activity-spinner" id="tool-spinner"></span>
+    <button class="meridian-app-update-pill is-new" id="update-new">Update available</button>
+    <button class="meridian-app-update-pill" id="update-known">Update available</button>
     <span class="project-chat-working-dots">${[1, 2, 3].map((n) => `<span id="working-dot-${n}"></span>`).join("")}</span>
     <span class="project-chat-task-spinner" id="task-spinner"></span>
     <span class="project-chat-task-spinner is-mini" id="plan-pill-spinner"></span>
@@ -387,12 +389,12 @@ function measure(blue: typeof ACCENTS.Blue) {
     ["#automation-busy"], ["#automation-waiting"],
   ] as const).map(motion);
   const decorative = ([
-    ["#model-popover"], ["#confirm-backdrop"], ["#confirm-dialog"],
+    ["#model-popover"], ["#confirm-backdrop"], ["#confirm-dialog"], ["#update-new"],
     [".meridian-rail", "::after"], [".surface-container", "::after"],
   ] as const).map(motion);
   const atRest = ([
     ["#conn-connected"], ["#conn-disconnected"], ["#status-waiting"], ["#group-waiting"],
-    ["#session-rest"], ["#dot-attention"], ["#dot-idle"], ["#automation-paused"],
+    ["#session-rest"], ["#dot-attention"], ["#dot-idle"], ["#automation-paused"], ["#update-known"],
   ] as const).map(motion);
   const projectRow = get("#project-row");
   const projectBox = projectRow.getBoundingClientRect();
@@ -689,6 +691,13 @@ describe("cockpit styles in Chromium", () => {
     }
     for (const decoration of wide.motion.decorative) expect(decoration.names, decoration.target).toHaveLength(1);
     for (const still of wide.motion.atRest) expect(still.names, still.target).toEqual([]);
+  });
+
+  it("draws the eye to a new update with one short glow, then stays still", () => {
+    const glow = wide.motion.decorative.find((entry) => entry.target === "#update-new")!;
+    expect(glow).toMatchObject({ names: ["app-update-glow"], properties: ["boxShadow"], endless: false });
+    expect(glow.duration + glow.delay).toBeLessThanOrEqual(2500);
+    expect(narrow.motion.decorative.find((entry) => entry.target === "#update-new")!.names).toEqual([]);
   });
 
   it("keeps every activity indicator alive under reduced motion with an opacity-only pulse, and stops decoration", () => {

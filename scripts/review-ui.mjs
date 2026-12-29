@@ -518,6 +518,10 @@ async function openPage(port, appOrigin) {
         await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "left", clickCount: 1 });
       };
     },
+    /** Says whether the window has the keyboard. It has not by itself here, and then no focus rule applies. */
+    async windowFocus(enabled) {
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled });
+    },
     /** Moves the mouse itself, so the page's own hover rules apply at that point. */
     async mouseTo(x, y) {
       await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
