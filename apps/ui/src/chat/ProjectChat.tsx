@@ -1536,6 +1536,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           models={models}
           subagents={liveSubagents.key === activeConversationKey ? liveSubagents.items : []}
           otherProjectTaskMerging={Boolean(activeSessions?.some((row) => row.id !== activeSessionId && row.merging))}
+          taskActionBusy={busy !== null}
           signalKey={`${currentTask?.commits ?? 0}:${currentTask?.pr?.state ?? ""}:${currentTask?.pr?.conflicted ? 1 : 0}:${currentTask?.pr?.revertedAt ?? ""}:${currentTask?.running ? 1 : 0}:${currentTask?.merging ? 1 : 0}:${currentTask?.landed ? 1 : 0}`}
           sidebarWidth={sidebarWidth}
           phone={phone}
@@ -1547,6 +1548,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onReviewSummaryChange={handleTaskReviewSummaryChange}
           onRevertCompleted={handleRevertCompleted}
           onAutomationChanged={() => { if (projects) void refreshAll(projects); }}
+          onMarkTaskDone={currentTask && !isViewingProjectChat && !currentTask.draft && !isTaskDone(currentTask)
+            ? () => void toggleTaskDone(activeProject, currentTask)
+            : undefined}
+          onCloseTask={currentTask && !isViewingProjectChat && !currentTask.draft
+            ? () => void closeTask(activeProject, currentTask)
+            : undefined}
           onFocusChat={(target) => {
             // On a phone the conversation is another page: it is shown first, then the place in it.
             if (!phone) { focusChatTarget(target); return; }

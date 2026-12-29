@@ -89,7 +89,7 @@ export function TaskAnswerCard({ answer, primary, alternatives = {}, busy, rule,
           {offered.map(({ choice, press }) => (
             <span key={choice.step} className="task-answer-alt">
               <PressButton press={press} className="project-chat-pill-btn task-answer-alt-btn" testId="task-answer-alt" step={choice.step}>{choice.label}</PressButton>
-              <span className="task-answer-consequence">{choice.consequence}</span>
+              {choice.consequence && <span className="task-answer-consequence">{choice.consequence}</span>}
             </span>
           ))}
         </div>
