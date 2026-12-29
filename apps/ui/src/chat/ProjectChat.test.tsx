@@ -4587,7 +4587,7 @@ it("shows a current Standard approval in the sidebar and recommends Ship & Merge
   });
   const row = chat.find(n => n.nodeName === "LI" && n.textContent.includes(task.title));
   expect(row?.find(byClass("project-chat-task-stand"))?.textContent).toBe("Approved · ready to merge");
-  expect(chat.find(n => n.attributes.get("data-testid") === "next-action-recommendation")?.textContent).toContain("Ship & Merge");
+  expect(chat.find(n => n.attributes.get("data-testid") === "task-answer-primary")?.textContent).toBe("Ship & Merge");
   expect(chat.requests.filter(r => /review\/start|ship|merge/.test(r.url))).toHaveLength(0);
 });
 
@@ -4632,7 +4632,7 @@ it("keeps Round 2 on the row through an old poll, then follows a conflict merge 
   chat.setSessions([{ ...row, latestReview: { ...row.latestReview, headSha: snapshot.headSha, stale: true } }]);
   await chat.tickPoll();
   expect(result()).toEqual(["attention", "PR #15 · review out of date · re-review", "stale"]);
-  expect(chat.find((n) => n.attributes.get("data-testid") === "next-action-recommendation")?.textContent).toContain("Review updates");
+  expect(chat.find((n) => n.attributes.get("data-testid") === "task-answer-primary")?.textContent).toBe("Review updates");
 });
 
 it("shows each review outcome on a task's sidebar row, and never shows a stale approval as approved", async () => {
@@ -5433,12 +5433,12 @@ describe("a phone opens the pane the next step is in", () => {
   it("counts Needs you on the Tasks tab and marks Details when the open task's step is there", async () => {
     const chat = await workspace({ phone: true, selected: "unreviewed" });
     const badge = (id: string) => chat.find((node) => node.attributes.get("data-testid") === `phone-badge-${id}`);
-    // The unreviewed task needs the person; the reviewing, idle and (read) waiting ones are not in Needs you.
-    expect(badge("tasks")?.textContent).toBe("1");
+    // The unreviewed task and the one that asked a question need the person; the reviewing and idle ones do not.
+    expect(badge("tasks")?.textContent).toBe("2");
     expect(badge("details")).toBeDefined();
     await chat.open("Nothing to do");
     expect(badge("details")).toBeUndefined();
-    expect(badge("tasks")?.textContent).toBe("1");
+    expect(badge("tasks")?.textContent).toBe("2");
   });
 
   it("switches to Details when a review finishes on the conversation in view, once", async () => {

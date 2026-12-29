@@ -72,12 +72,14 @@ export function usePlanActions(
 
 export type PlanActions = ReturnType<typeof usePlanActions>;
 
-export function PlanButtons({ actions, recommend = false }: { actions: PlanActions; recommend?: boolean }) {
+/** `plain`: in Details, where the answer card holds the one highlighted button, the first button is marked
+ *  as the step (`recommend`) and drawn like the others. */
+export function PlanButtons({ actions, recommend = false, plain = false }: { actions: PlanActions; recommend?: boolean; plain?: boolean }) {
   return actions.buttons.map((kind, i) => (
     <button
       key={kind}
       type="button"
-      className={i === 0 ? "plan-track-btn is-primary" : "plan-track-btn"}
+      className={i === 0 && !plain ? "plan-track-btn is-primary" : "plan-track-btn"}
       data-recommended={recommend && i === 0 ? "true" : undefined}
       disabled={actions.disabled}
       title={kind === "done" ? "The step’s work was finished by hand: count it as done without running it again" : undefined}

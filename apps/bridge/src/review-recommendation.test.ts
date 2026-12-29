@@ -339,7 +339,7 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
     }))?.action).toBe("check_work");
     expect(recommendNextAction(state({ review: review(sent), repliedAfterSendBack: true }))).toMatchObject({
       action: "re_review",
-      reason: "The task answered without a new commit. Check its reply against the open findings.",
+      reason: "The task answered the findings without a new commit. Check its reply against the open findings.",
     });
   });
 

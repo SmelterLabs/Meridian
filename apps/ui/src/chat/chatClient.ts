@@ -1,5 +1,5 @@
 import type { AutomationPatch, TaskAutomationResponse } from "../../../../shared/contracts/automation";
-import { automationPauseWords, automationRecoveryText, automationStopReason } from "../automation/automationText";
+import { automationPauseWords, automationRecoveryText, automationStopReason, automationStopRowLabel } from "../automation/automationText";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatEarlierSession, ProjectChatFileRef,
   ProjectChatInterrupt,
@@ -11,6 +11,8 @@ import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contr
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
+import { answerLine, rowStopStanding, taskAnswer } from "./taskAnswer";
+import { RESUME_AUTOMATION_LABEL } from "../../../../shared/review-recommendation.js";
 import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
 import { COMMIT_BLOCKED_LABEL, COMMIT_HOLD_LABEL, isCommitFailure, isCommitHold } from "./commitBlocked";
@@ -944,6 +946,9 @@ export function waitingForTestsText(slots: ChatSessionSummary["testSlots"]): str
   return `Waiting for a test slot${usage ? `: ${usage} by other test runs` : ""}. Tests start automatically when one opens.`;
 }
 
+/** What a task's row, the phone's bar and the card say when its last reply asked the person something. */
+export const WAITING_FOR_ANSWER = "Waiting for your answer";
+
 /** What a row says while its task waits for the base branch to pass: "waiting on main". */
 export function waitingOnBaseLabel(base: string | null | undefined): string {
   const name = (base ?? "").replace(/\s+/g, " ").trim();
@@ -977,6 +982,10 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   }
   if (done) return { kind: "done", label: "Done" };
   if (isProjectChatSession({ id, kind })) return opts?.unread ? { kind: "replied", label: "Replied" } : { kind: "idle", label: "Idle" };
+  // The task's last reply asked the person something: answering is the step, before anything else the task's
+  // own state would name. The card in Details says the same (`answerBlock`), on every width.
+  const asked = typeof row.waitingFor === "string" ? row.waitingFor.trim() : "";
+  if (asked) return { kind: "waiting", label: WAITING_FOR_ANSWER, detail: asked };
   const recovery = automationRecoveryText(row, open?.number);
   if (open?.conflicted) return { kind: "pr", label: `PR #${open.number} · conflict`, ...(recovery ? { detail: recovery } : {}) };
   if (row.hasLocalConflicts) return { kind: "failed", label: "Merge conflict" };
@@ -1007,8 +1016,24 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   // above, which name the same trouble more exactly (a conflict, a refused commit, a failed step).
   const stopped = automationStopReason(row);
   if (stopped) {
-    const reason = stopped.replace(/\.$/, "");
-    return { kind: "waiting", automation: "stopped", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
+    // The row names what the card in Details names (`taskAnswer`). A reason that belongs to an older commit
+    // is never the row's words: the row then says Resume automation when that is the step, and the task's
+    // own state otherwise. A stop over failed checks or a conflict that still stands is the task's own
+    // state already, in the row's usual words.
+    const answer = taskAnswer(row);
+    const said = answerLine(answer);
+    const standing = rowStopStanding(row);
+    const stale = Boolean(standing?.stale);
+    // A stop that says something the task's own state does not (the review failed twice, a limit was
+    // reached) leads the card's words, and stays the row's.
+    const leads = Boolean(standing && !stale && standing.kind === null && !standing.aboutChecks);
+    if (answer.step === "resume_automation" || leads) {
+      if (stale) return { kind: "waiting", automation: "stopped", label: RESUME_AUTOMATION_LABEL, detail: said };
+      return { kind: "waiting", automation: "stopped", label: automationStopRowLabel(stopped), detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
+    }
+    const { automationPaused: _stop, ...unstopped } = row;
+    const under = taskStatus(unstopped, opts);
+    return { ...under, automation: "stopped", detail: said };
   }
   // A person paused automation for this task (Stop, or Pause in Details): the row says so, with the reason,
   // because nothing else on it explains why a task automation was carrying is at rest. The task's own state

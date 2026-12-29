@@ -1,6 +1,6 @@
 import { isAccountFailureText } from "./account-failure.js";
 import { anyAutomationOn, AUTOMATION_SETTING_NAMES, MAX_AUTOMATION_PAUSE_REASON, MAX_PAUSE_CAUSE_CHECKS } from "../../../../shared/automation-settings.js";
-import type { AutomationSettings, TaskAutomationPauseCause } from "../../../../shared/contracts/automation.js";
+import type { AutomationSettings, TaskAutomationPause, TaskAutomationPauseCause } from "../../../../shared/contracts/automation.js";
 import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
 import {
@@ -322,6 +322,35 @@ export function automaticStopIsOver(cause: TaskAutomationPauseCause, seen: PullR
   return cause.failed.length > 0 && cause.failed.every((name) => succeeded.has(name));
 }
 
+/**
+ * Whether a stop automation made for failed checks is about a commit the task's own work has since gone
+ * past, so that nothing it said is about what would merge now. Fails closed, and every part has to hold:
+ *
+ * - the stop is one for failed checks, with its commit saved. A conflict stop is not lifted this way: a
+ *   conflict is a fact about whichever commit the pull request is on, which GitHub answers in one read
+ *   (`automaticStopIsOver`), and a new commit that still conflicts would only be stopped again at once,
+ *   because the attempts to resolve it are spent;
+ * - the task's last turn ended by itself, after the stop was made, without the waiting line and without
+ *   running out of accounts, and that turn itself left the copy on a new commit (`lastTurn.commit`). A
+ *   commit made any other way (by hand in the copy, by a sync) lifts nothing;
+ * - the copy is on that commit, it is not the commit the stop was for, and GitHub has the same pull request,
+ *   open, at exactly that commit: an unpushed commit lifts nothing.
+ *
+ * What the checks of the new commit say is not asked here. The stop is only lifted; the ordinary look that
+ * follows reads the new commit from the start, checks included, and never merges over a failed one.
+ */
+export function automaticStopIsSuperseded(
+  pause: Pick<TaskAutomationPause, "at" | "by" | "cause">, seen: PullRequestSeen | null, head: string, lastTurn: TaskLastTurn | undefined,
+): boolean {
+  const cause = pause.by === "automation" ? pause.cause : undefined;
+  if (cause?.kind !== "checks_failed" || !head || head === cause.head) return false;
+  if (!seen || seen.state !== "open" || seen.number !== cause.pr || seen.headSha !== head) return false;
+  if (!lastTurn || lastTurn.outcome !== "finished" || lastTurn.waiting || lastTurn.usageLimit || lastTurn.commit !== head) return false;
+  const stopped = Date.parse(pause.at);
+  const ended = Date.parse(lastTurn.at);
+  return Number.isFinite(stopped) && Number.isFinite(ended) && ended > stopped;
+}
+
 /** The record that the base branch was brought into a task's branch for a commit, because the base passed
  *  again: once per commit. */
 function baseSyncKey(head: string): string {
@@ -536,7 +565,9 @@ export class TaskAutomation {
   /**
    * A task whose automation stopped itself over failed checks, or over a pull request that still conflicted,
    * and whose pull request GitHub now shows to be past that: the stop is lifted, and nothing else is done
-   * here. What happens next is the ordinary look at the task that follows, with its review, its checks at the
+   * here. A stop for failed checks is also lifted when the task's own finished turn has moved the pull
+   * request to a new commit (`automaticStopIsSuperseded`): what was said about the older commit is about
+   * work that is no longer what would merge. What happens next is the ordinary look at the task that follows, with its review, its checks at the
    * gate, its attempt limits and its once-per-state records all as they were. This never merges.
    *
    * It runs on the same notices as everything else (a turn or review ends, the pull request is read again,
@@ -561,12 +592,16 @@ export class TaskAutomation {
     // A merge GitHub refused for another reason, or conflicts still in the copy, are a person's to look at.
     if ((detail.pr.mergeError && !detail.pr.conflicted) || (detail.conflictingFiles ?? []).length > 0) return;
     const seen = await this.chat.taskPullRequestEvidence(projectKey, session);
-    if (!automaticStopIsOver(cause, seen, head)) return;
+    const over = automaticStopIsOver(cause, seen, head);
     // Read again after the slow part: a person may have sent a message or started something meanwhile.
     const task = this.chat.automationTask(projectKey, session);
     if (!task || busy(task) || this.stopped) return;
+    // The turn is read from the row as it is now, with nothing awaited between this and the lift.
+    if (!over && !automaticStopIsSuperseded(pause, seen, head, task.lastTurn)) return;
     const short = head.slice(0, 7);
-    const lifted = this.chat.liftAutomaticStop(projectKey, session, pause, cause.kind === "conflict"
+    const lifted = this.chat.liftAutomaticStop(projectKey, session, pause, !over
+      ? `Automation resumed for this task: it stopped for failed checks at ${cause.head.slice(0, 7)}, and the task has since finished a reply that moved pull request #${cause.pr} to a new commit, ${short}. That commit is looked at from the start.`
+      : cause.kind === "conflict"
       ? `Automation resumed for this task: GitHub now reports that pull request #${cause.pr} has no conflicts with its base at ${short}.`
       : `Automation resumed for this task: the checks that had failed on pull request #${cause.pr} have passed at ${short}.`);
     // The same state coming back is a new stop, said again.

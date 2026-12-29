@@ -4,6 +4,7 @@ import {
   createNeedsYouDingTracker, HIDDEN_DING_HEARTBEAT_MS, needsYouStates, projectsToPollForDing, sidebarState, type ActiveTaskRow,
 } from "./needsYou";
 import { phoneNextStep, stepInDetails } from "./phoneNextStep";
+import { taskAnswer } from "./taskAnswer";
 import { markTaskRead, taskReadStamp, type TaskReadMap } from "./projectChatAttention";
 
 function task(id: string, over: Partial<ChatSessionSummary> = {}): ChatSessionSummary {
@@ -285,7 +286,7 @@ describe("a task whose only next step is its pull request's checks finishing", (
     {
       name: "automation stopped itself",
       row: waiting("stopped", { automationPaused: { reason: "The checks of pull request #7 had not finished after 30 minutes.", at: "t", by: "automation" } } as Partial<ChatSessionSummary>),
-      says: "Automation stopped: The checks of pull request #7 had not finished after 30 minutes",
+      says: "Checks did not finish",
     },
     { name: "the pull request conflicts", row: waiting("conflict", { pr: pr(running, { conflicted: true }) }), says: "PR #7 · conflict" },
     {
@@ -369,6 +370,15 @@ describe("a task that waits for its base branch", () => {
     expect(status.detail).toContain("To merge now, press Merge PR and choose Merge anyway.");
     expect(sidebarState(row)).toBe("Working");
     expect(needsYouStates(["p"], { p: [row] }, {}, null).get("p\u0000t")).toBe(false);
+    // The card at the top of Details says the same: whose failure it is, that nothing is needed, and what follows.
+    expect(taskAnswer(row)).toMatchObject({
+      needsYou: false, label: null,
+      happened: "The check “test” failed on this pull request, and it fails on main as well, so it is not this change.",
+      needed: "Nothing needed from you.",
+      after: "Meridian watches main and carries on by itself when its checks pass.",
+    });
+    // Once main passes and the merge is the person's, the card's one button is the merge.
+    expect(taskAnswer(waiting("t", { basePassed: true }))).toMatchObject({ needsYou: true, label: "Merge PR", needed: "Press Merge PR." });
     // The same failure without a wait is a person's to look at, as before.
     expect(sidebarState(waiting("plain", {}))).toBe("Needs you");
     expect(taskStatus(waiting("plain", {})).label).toBe("PR #7 · checks failed");

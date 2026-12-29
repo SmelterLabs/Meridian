@@ -189,6 +189,10 @@ export interface TaskLastTurn {
   usageLimit?: string;
   /** `failed` only: why, as the chat said it when the turn ended. One line; absent when nothing was known. */
   failure?: string;
+  /** The commit this turn left the task's copy on, when the turn itself moved it there: it committed
+   *  changes, or its own work (a merge of the base, say) moved the head. Absent when the head stayed where
+   *  it was, and on a turn saved before this was recorded. */
+  commit?: string;
 }
 
 /** How many action keys a row keeps. The oldest go first; a task does not live through this many states. */
@@ -613,6 +617,7 @@ export class ProjectChatStore {
                   ...(limitedString(lastTurn.waiting, 400) ? { waiting: lastTurn.waiting } : {}),
                   ...(limitedString(lastTurn.usageLimit, 1000) ? { usageLimit: lastTurn.usageLimit } : {}),
                   ...(limitedString(lastTurn.failure, 300) ? { failure: lastTurn.failure } : {}),
+                  ...(limitedString(lastTurn.commit, 64) && /^[0-9a-f]{7,64}$/.test(lastTurn.commit) ? { commit: lastTurn.commit } : {}),
                 };
               }
               if (typeof obj.commits === "number" && Number.isInteger(obj.commits) && obj.commits >= 0) row.commits = obj.commits;

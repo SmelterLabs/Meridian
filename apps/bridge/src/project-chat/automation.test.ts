@@ -6,7 +6,7 @@ import type { TaskReviewFinding, TaskReviewRun, TaskReviewSnapshot } from "../..
 import { MAX_AUTOMATIC_CHECK_SENDS, recommendationStateForTask, recommendNextAction, unreliableChecksLine } from "../../../../shared/review-recommendation.js";
 import type { PullRequestChecks, PullRequestSeen } from "../sessions/worktree.js";
 import {
-  automaticStopIsOver, automationRecommendationInput, CHECKS_TIMEOUT_MS, chooseAutomaticAction, judgeChecks, MAX_AUTOMATIC_RESOLVES,
+  automaticStopIsOver, automaticStopIsSuperseded, automationRecommendationInput, CHECKS_TIMEOUT_MS, chooseAutomaticAction, judgeChecks, MAX_AUTOMATIC_RESOLVES,
   MAX_AUTOMATIC_REVIEWS, TaskAutomation,
 } from "./automation.js";
 import type { TaskLastTurn } from "./store.js";
@@ -457,7 +457,7 @@ function world(settings: AutomationSettings) {
       const takesOver = pause && pause.by !== "automation" && task.paused?.by === "automation" && task.paused.cause;
       if (pause && (!task.paused || takesOver)) {
         task.paused = {
-          reason: String(pause.reason), at: `pause-${++task.pauses}`,
+          reason: String(pause.reason), at: new Date(task.clock + ++task.pauses).toISOString(),
           ...(pause.by === "automation" ? { by: pause.by, ...(pause.cause ? { cause: pause.cause } : {}) } : {}),
         };
       }
@@ -1456,6 +1456,266 @@ describe("TaskAutomation: a stop whose cause is over", () => {
     await many.settle();
     expect(many.paused()?.by).toBe("automation");
     expect(many.paused()?.cause).toBeUndefined();
+  });
+
+  describe("and a stop for failed checks at a commit the task has since gone past", () => {
+    const everything = on({ autoReview: "on", autoMerge: "on" });
+    /** The task answered a message after the stop, and its reply ended by itself on a new commit. */
+    const movedOn = (head = NEXT): TaskLastTurn => ({ outcome: "finished", at: "2026-12-01T12:05:00.000Z", commit: head });
+    const CARRIED_ON = "Automation resumed for this task: it stopped for failed checks at aaaaaaa, and the task has since finished a reply " +
+      "that moved pull request #7 to a new commit, ccccccc. That commit is looked at from the start.";
+    const benchFailed: PullRequestChecks = { state: "failed", headSha: NEXT, total: 2, failed: ["bench"], succeeded: ["unit tests"] };
+    /** The copy and the pull request are on the new commit, where another check failed. */
+    const onNext = (w: ReturnType<typeof world>, checks: PullRequestChecks = benchFailed) => {
+      w.task.detail = detailOf({ pr: w.task.detail.pr, headSha: NEXT });
+      w.task.checks = checks;
+    };
+
+    it("ends when the task's own finished reply moved the pull request to a new commit, says why in one line, and starts on that commit from the review", async () => {
+      const w = await stoppedOnChecks(everything);
+      const said = w.notices.length;
+      // The checks that failed at the older commit can never be seen to pass: another check fails on the new one.
+      onNext(w);
+      w.task.lastTurn = movedOn();
+      await w.settle();
+      expect(w.notices.slice(said)).toEqual([CARRIED_ON, "Automation: started a review of ccccccc (“Review automatically” is on)."]);
+      expect(w.paused()).toBeUndefined();
+      // From the start: the new commit is reviewed, and nothing merges on the approval of the older one.
+      expect(w.calls).toEqual(["review ccccccc"]);
+
+      // Approved, its checks are read at the gate like any commit's. A failed one is never merged over: it
+      // stops the task again, for the new commit, and says so.
+      w.task.history = [run({ id: "r2", round: 2, commitSha: NEXT }), ...w.task.history];
+      await w.settle();
+      expect(merges(w)).toEqual([]);
+      expect(w.paused()).toMatchObject({ by: "automation", cause: { kind: "checks_failed", pr: 7, head: NEXT, failed: ["bench"] } });
+      expect(w.notices.at(-1)).toContain("Automation paused for this task: Checks failed on pull request #7: bench.");
+      expect(w.notices.filter((text) => text === CARRIED_ON)).toHaveLength(1);
+      // Told again with nothing changed, the new stop stays: the reply that made this commit ended before it.
+      await w.settle();
+      expect(w.paused()?.cause).toMatchObject({ head: NEXT });
+      expect(merges(w)).toEqual([]);
+      // The check passes, and only then does it merge.
+      w.task.checks = { state: "passed", headSha: NEXT, total: 2, failed: [], succeeded: ["unit tests", "bench"] };
+      await w.settle();
+      expect(merges(w)).toEqual(["merge ccccccc"]);
+    });
+
+    it("says so once however many things report the task at once", async () => {
+      const w = await stoppedOnChecks(everything);
+      onNext(w);
+      w.task.lastTurn = movedOn();
+      w.automation.notify("proj", "task-1");
+      w.automation.notify("proj", "task-1");
+      w.automation.reviewFinished("proj", "task-1");
+      w.automation.notifyAll();
+      await w.automation.idle();
+      expect(w.notices.filter((text) => text === CARRIED_ON)).toHaveLength(1);
+      expect(w.calls).toEqual(["review ccccccc"]);
+    });
+
+    it("lifts nothing for a reply that failed, was stopped, ended with the waiting line, ran out of accounts, or did not make this commit", async () => {
+      const turns: [string, TaskLastTurn | undefined][] = [
+        ["no turn on record", undefined],
+        ["stopped", { ...movedOn(), outcome: "stopped" }],
+        ["failed", { ...movedOn(), outcome: "failed" }],
+        ["waiting", { ...movedOn(), waiting: "Which benchmark is the one that matters?" }],
+        ["no account left", { ...movedOn(), usageLimit: "Account “Work” reached its usage limit." }],
+        ["a reply that left the commit where it was", { outcome: "finished", at: "2026-12-01T12:05:00.000Z" }],
+        ["a commit the reply did not make", movedOn(OLD)],
+        ["a reply that ended before the stop", { ...movedOn(), at: "2026-12-01T11:59:00.000Z" }],
+        ["a reply with no readable time", { ...movedOn(), at: "" }],
+      ];
+      for (const [name, lastTurn] of turns) {
+        const w = await stoppedOnChecks(everything);
+        const said = w.notices.length;
+        onNext(w);
+        w.task.lastTurn = lastTurn;
+        await w.settle();
+        expect(w.paused()?.cause, name).toEqual({ kind: "checks_failed", pr: 7, head: HEAD, failed: ["unit tests"] });
+        expect(w.notices, name).toHaveLength(said);
+        expect(w.calls, name).toEqual([]);
+      }
+    });
+
+    it("lifts nothing for a commit GitHub does not have, another commit than the copy's, or another pull request", async () => {
+      const answers: [string, PullRequestSeen | null][] = [
+        ["no answer", null],
+        ["not pushed: GitHub is on the older commit", { ...pr, headSha: HEAD, mergeable: "MERGEABLE", checks: failed() }],
+        ["GitHub on some other commit", { ...pr, headSha: OLD, mergeable: "MERGEABLE", checks: failed(OLD) }],
+        ["another pull request", { ...pr, number: 8, headSha: NEXT, mergeable: "MERGEABLE", checks: benchFailed }],
+        ["closed", { ...pr, state: "closed", headSha: NEXT, mergeable: "MERGEABLE", checks: benchFailed }],
+      ];
+      for (const [name, answer] of answers) {
+        const w = await stoppedOnChecks(everything);
+        const said = w.notices.length;
+        onNext(w);
+        w.task.lastTurn = movedOn();
+        w.task.evidence = answer;
+        await w.settle();
+        expect(w.paused()?.reason, name).toBe("Checks failed on pull request #7: unit tests.");
+        expect(w.notices, name).toHaveLength(said);
+        expect(w.calls, name).toEqual([]);
+      }
+      // The copy went on to a commit made by hand after the reply: the reply's commit is not what would merge.
+      const byHand = await stoppedOnChecks(everything);
+      byHand.task.detail = detailOf({ pr, headSha: OLD });
+      byHand.task.checks = failed(OLD);
+      byHand.task.lastTurn = movedOn();
+      await byHand.settle();
+      expect(byHand.paused()?.by).toBe("automation");
+      expect(byHand.calls).toEqual([]);
+    });
+
+    it("never lifts a person's Pause or Stop, a stop with no saved cause, or anything with every setting off or the task working", async () => {
+      const others: TaskAutomationPause[] = [
+        { reason: "You stopped the task.", at: "2026-12-01T12:00:00.000Z" },
+        { reason: "Paused by you.", at: "2026-12-01T12:00:00.000Z", by: "person" },
+        // A person's pause that carries a cause all the same: whose pause it is decides, not what is on it.
+        { reason: "Paused by you.", at: "2026-12-01T12:00:00.000Z", by: "person", cause: { kind: "checks_failed", pr: 7, head: HEAD, failed: ["unit tests"] } },
+        { reason: "Checks failed on pull request #7: unit tests.", at: "2026-12-01T12:00:00.000Z", by: "automation" },
+        { reason: "The review failed twice.", at: "2026-12-01T12:00:00.000Z", by: "automation" },
+      ];
+      for (const pause of others) {
+        const w = world(everything);
+        w.task.history = [run()];
+        w.task.detail = detailOf({ pr, headSha: NEXT });
+        w.task.checks = benchFailed;
+        w.task.lastTurn = movedOn();
+        w.task.paused = pause;
+        await w.settle();
+        expect(w.paused(), pause.reason).toEqual(pause);
+        expect(w.task.evidenceReads, pause.reason).toBe(0);
+        expect(w.calls, pause.reason).toEqual([]);
+        expect(w.notices, pause.reason).toEqual([]);
+      }
+
+      // They pressed Stop while GitHub was being asked: the pause that was read is no longer there.
+      const stepped = await stoppedOnChecks(everything);
+      onNext(stepped);
+      stepped.task.lastTurn = movedOn();
+      stepped.task.duringEvidence = () => { stepped.task.paused = { reason: "You stopped the task.", at: "later" }; };
+      await stepped.settle();
+      expect(stepped.paused()).toEqual({ reason: "You stopped the task.", at: "later" });
+      expect(stepped.notices).not.toContain(CARRIED_ON);
+      expect(stepped.calls).toEqual([]);
+
+      const off = await stoppedOnChecks(everything);
+      onNext(off);
+      off.task.lastTurn = movedOn();
+      off.task.settings = { ...AUTOMATION_DEFAULTS };
+      await off.settle();
+      expect(off.task.evidenceReads).toBe(0);
+      expect(off.paused()?.by).toBe("automation");
+
+      // A reply under way lifts nothing, whatever the one before it did.
+      const working = await stoppedOnChecks(everything);
+      onNext(working);
+      working.task.lastTurn = movedOn();
+      working.task.running = true;
+      await working.settle();
+      expect(working.task.evidenceReads).toBe(0);
+      expect(working.paused()?.by).toBe("automation");
+      const began = await stoppedOnChecks(everything);
+      onNext(began);
+      began.task.lastTurn = movedOn();
+      began.task.duringEvidence = () => { began.task.running = true; };
+      await began.settle();
+      expect(began.paused()?.by).toBe("automation");
+      expect(began.calls).toEqual([]);
+    });
+
+    it("does not give the task its send-backs again: a pull request that used them up is stopped again on the new commit, and nothing is sent", async () => {
+      const w = world(on({ autoMerge: "on", autoSendFindings: "blockers" }));
+      const used = ["d1", "d2"].map((headSha) => ({ headSha, at: "2026-12-01T11:00:00.000Z", failed: ["unit tests"], by: "automation" as const, delivered: true as const }));
+      expect(used).toHaveLength(MAX_AUTOMATIC_CHECK_SENDS);
+      w.task.history = [run()];
+      w.task.detail = detailOf({ pr: { ...pr, checksSent: used } });
+      w.task.checks = failed();
+      await w.settle();
+      expect(w.paused()).toMatchObject({ by: "automation", cause: { kind: "checks_failed", pr: 7, head: HEAD, failed: ["unit tests"] } });
+      expect(w.paused()?.reason).toContain("after the task tried to fix it twice");
+      // The person asked the task for another try. Its new commit ends that stop and is approved, and its
+      // checks fail again.
+      w.task.detail = { ...w.task.detail, headSha: NEXT };
+      w.task.history = [run({ id: "r2", round: 2, commitSha: NEXT })];
+      w.task.checks = failed(NEXT);
+      w.task.lastTurn = movedOn();
+      await w.settle();
+      expect(w.notices).toContain(CARRIED_ON);
+      // The count stands, so the same question is asked of the person, for the new commit, and that is all.
+      expect(w.calls).toEqual([]);
+      expect(w.paused()).toMatchObject({ by: "automation", cause: { kind: "checks_failed", pr: 7, head: NEXT, failed: ["unit tests"] } });
+      expect(w.paused()?.reason).toContain("after the task tried to fix it twice");
+      await w.settle();
+      await w.settle();
+      expect(w.calls).toEqual([]);
+      expect(w.notices.filter((text) => text === CARRIED_ON)).toHaveLength(1);
+    });
+
+    it("leaves a stop for a conflict to GitHub's own answer: a new commit that still conflicts lifts nothing and starts no third attempt", async () => {
+      const w = await stoppedOnConflict(on({ autoResolveConflicts: "on", autoMerge: "on" }));
+      const said = w.notices.length;
+      w.task.detail = detailOf({ pr: { ...pr, conflicted: true }, headSha: NEXT });
+      w.task.lastTurn = movedOn();
+      await w.settle();
+      expect(w.paused()?.cause).toEqual({ kind: "conflict", pr: 7, head: HEAD });
+      expect(w.task.resolves).toBe(MAX_AUTOMATIC_RESOLVES);
+      expect(w.notices).toHaveLength(said);
+      expect(w.calls).toEqual([]);
+      // The same commit free of conflicts is lifted as before, by what GitHub says, with the attempts still used.
+      w.task.detail = detailOf({ pr, headSha: NEXT });
+      await w.settle();
+      expect(w.paused()).toBeUndefined();
+      expect(w.notices.at(said)).toBe("Automation resumed for this task: GitHub now reports that pull request #7 has no conflicts with its base at ccccccc.");
+      expect(w.task.resolves).toBe(MAX_AUTOMATIC_RESOLVES);
+    });
+  });
+});
+
+describe("automaticStopIsSuperseded", () => {
+  const NEXT = "ccccccc3333333333333333333333333333333333";
+  const stop: TaskAutomationPause = {
+    reason: "Checks failed on pull request #7: web.", at: "2026-12-01T12:00:00.000Z", by: "automation",
+    cause: { kind: "checks_failed", pr: 7, head: HEAD, failed: ["web"] },
+  };
+  const turn: TaskLastTurn = { outcome: "finished", at: "2026-12-01T12:05:00.000Z", commit: NEXT };
+  const seen = (overrides: Partial<PullRequestSeen> = {}): PullRequestSeen => ({
+    number: 7, url: "https://example.test/pull/7", state: "open", base: "main", headSha: NEXT, mergeable: "MERGEABLE",
+    checks: { state: "failed", headSha: NEXT, total: 2, failed: ["bench"], succeeded: ["web"] }, ...overrides,
+  });
+
+  it("is yes only for a stop for failed checks whose commit the task's own finished reply has moved the pull request past", () => {
+    // Whatever the checks of the new commit say: they are read by the look that follows, not here.
+    expect(automaticStopIsSuperseded(stop, seen(), NEXT, turn)).toBe(true);
+    expect(automaticStopIsSuperseded(stop, seen({ checks: { state: "pending", headSha: NEXT, total: 2, failed: [] } }), NEXT, turn)).toBe(true);
+    const { checks: _checks, ...unread } = seen();
+    expect(automaticStopIsSuperseded(stop, unread, NEXT, turn)).toBe(true);
+
+    const no: [string, boolean][] = [
+      ["the commit the stop was for", automaticStopIsSuperseded(stop, seen({ headSha: HEAD }), HEAD, { ...turn, commit: HEAD })],
+      ["no commit read from the copy", automaticStopIsSuperseded(stop, seen(), "", turn)],
+      ["a person's pause", automaticStopIsSuperseded({ ...stop, by: "person" }, seen(), NEXT, turn)],
+      ["a pause that does not say whose it is", automaticStopIsSuperseded({ at: stop.at, cause: stop.cause! }, seen(), NEXT, turn)],
+      ["a stop with no cause", automaticStopIsSuperseded({ at: stop.at, by: "automation" }, seen(), NEXT, turn)],
+      ["a stop for a conflict", automaticStopIsSuperseded({ ...stop, cause: { kind: "conflict", pr: 7, head: HEAD } }, seen(), NEXT, turn)],
+      ["GitHub did not answer", automaticStopIsSuperseded(stop, null, NEXT, turn)],
+      ["GitHub on the older commit", automaticStopIsSuperseded(stop, seen({ headSha: HEAD }), NEXT, turn)],
+      ["another pull request", automaticStopIsSuperseded(stop, seen({ number: 8 }), NEXT, turn)],
+      ["a pull request that was closed", automaticStopIsSuperseded(stop, seen({ state: "closed" }), NEXT, turn)],
+      ["a pull request that was merged", automaticStopIsSuperseded(stop, seen({ state: "merged" }), NEXT, turn)],
+      ["no turn", automaticStopIsSuperseded(stop, seen(), NEXT, undefined)],
+      ["a stopped turn", automaticStopIsSuperseded(stop, seen(), NEXT, { ...turn, outcome: "stopped" })],
+      ["a failed turn", automaticStopIsSuperseded(stop, seen(), NEXT, { ...turn, outcome: "failed" })],
+      ["a turn that is waiting", automaticStopIsSuperseded(stop, seen(), NEXT, { ...turn, waiting: "Which one?" })],
+      ["a turn no account could serve", automaticStopIsSuperseded(stop, seen(), NEXT, { ...turn, usageLimit: "No account left." })],
+      ["a turn that made no commit", automaticStopIsSuperseded(stop, seen(), NEXT, { outcome: "finished", at: turn.at })],
+      ["a turn that made another commit", automaticStopIsSuperseded(stop, seen(), NEXT, { ...turn, commit: OLD })],
+      ["a turn that ended before the stop", automaticStopIsSuperseded(stop, seen(), NEXT, { ...turn, at: "2026-12-01T11:59:59.000Z" })],
+      ["a turn that ended as the stop was made", automaticStopIsSuperseded(stop, seen(), NEXT, { ...turn, at: stop.at })],
+      ["times that cannot be read", automaticStopIsSuperseded({ ...stop, at: "t" }, seen(), NEXT, { ...turn, at: "later" })],
+    ];
+    for (const [name, answer] of no) expect(answer, name).toBe(false);
   });
 });
 

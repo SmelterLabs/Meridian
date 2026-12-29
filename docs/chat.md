@@ -940,9 +940,9 @@ command to read it.
 
 In `shared/review-recommendation.js`, `DEFAULT_MAX_REVIEW_ROUNDS` (3) caps send-backs, for reviews a
 person asked for and automatic ones alike: if open findings remain after Round 3 on distinct commits,
-`recommendNextAction` returns `action: "decide"` (`decision: "cap"`) and the Details rail shows a 4-action
-Decision Card (*One more targeted fix*, *Switch model & fix*, *Ship anyway*, *Stop & rethink*) instead of
-looping. A re-review of the same commit is not a round, and neither is a conflict check
+`recommendNextAction` returns `action: "decide"` (`decision: "cap"`) and the answer card at the top of
+Details offers the four choices (*One more targeted fix*, *Switch model & fix*, *Ship anyway*, *Stop & rethink*)
+instead of looping. A re-review of the same commit is not a round, and neither is a conflict check
 (`conflictCheck` in the rule's input): a blocker it finds is sent back like a first finding. The other
 decisions:
 
@@ -1140,7 +1140,10 @@ the review feature and presses a task's recommended button when its setting is o
 `by: "automation"` and a `cause`, at rest, with a setting on: read `projectStatus` (the copy's head; the
 pull request must be open, the cause's number, with no refused merge and no conflicts in the copy), then
 `taskPullRequestEvidence` (one `gh pr view` with the checks, asked for this call), and pass both to
-`automaticStopIsOver`. On a yes, read the row again and call `liftAutomaticStop(project, session, pause,
+`automaticStopIsOver`. On a no, read the row again and pass its `lastTurn` to `automaticStopIsSuperseded`: yes
+only for a `checks_failed` stop whose `head` is not the copy's, when GitHub has the pull request at the
+copy's head and the last turn finished after the stop, without the waiting line, on that very commit
+(`lastTurn.commit`). On a yes from either, read the row again and call `liftAutomaticStop(project, session, pause,
 line)`, which clears the pause only if it is still the one read (same `at`, same `cause`, still
 automation's) and adds the line; then release the stop's `stop:<head>:<reason>` key. Nothing else is done
 there: the evaluation below runs as for any task. Any other pause ends the evaluation as before.
@@ -1271,8 +1274,9 @@ reads the task at rest; a pause clears it. The session list and the task's statu
 `automationStatus`. It is for the screen only: nothing is decided from it and it is not saved.
 
 **On screen.** Settings → Automation reads and writes `/review/settings`; a project's Automation
-category is part of `PATCH /projects/settings`; the line at the top of a task's Details
-([`TaskAutomation.tsx`](../apps/ui/src/chat/TaskAutomation.tsx)) calls the two task routes. All three
+category is part of `PATCH /projects/settings`; the strip near the top of a task's Details
+([`TaskAutomation.tsx`](../apps/ui/src/chat/TaskAutomation.tsx)) calls the two task routes, and so does
+**Resume automation** on the answer card above it when resuming is the step. All three
 draw [`AutomationControls`](../apps/ui/src/automation/AutomationControls.tsx), and the words for a task's
 state come from `automationLine` in
 [`automationText.ts`](../apps/ui/src/automation/automationText.ts)

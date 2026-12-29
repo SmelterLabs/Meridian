@@ -1,5 +1,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatStatus, TaskPlanRun, TaskPlanStep } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewRun, TaskReviewSnapshot, TaskReviewSummary } from "../../../../shared/contracts/review";
@@ -198,6 +199,7 @@ async function mountRail(opts: {
       onRevertCompleted={opts.onRevertCompleted}
       runRecommendedRef={opts.runRecommendedRef}
       onNextStep={opts.onNextStep}
+      onFocusChat={(target) => { pressed.push(`chat:${target}`); }}
       onClose={() => {}}
     />
   );
@@ -224,7 +226,29 @@ async function mountRail(opts: {
   };
 }
 
-const lines = (rootNode: TestNode = container) => findAll(rootNode, (n) => n.getAttribute("data-testid") === "next-action-recommendation");
+/** The answer card at the top of Details. */
+const card = () => findAll(container, (n) => n.getAttribute("data-testid") === "task-answer")[0];
+const cardText = (part: "happened" | "needed" | "after") => findAll(container, (n) => n.getAttribute("data-testid") === `task-answer-${part}`)[0]?.textContent;
+const cardPrimary = () => findAll(container, (n) => n.getAttribute("data-testid") === "task-answer-primary")[0];
+const cardDetail = () => findAll(container, (n) => n.getAttribute("data-testid") === "task-answer-detail")[0]?.textContent ?? "";
+/** The card's three sentences, without its buttons and without the lines behind its disclosure. */
+const cardSays = () => [cardText("happened"), cardText("needed"), cardText("after")].filter(Boolean).join(" ");
+const cardChoice = (step: string) => findAll(container, (n) => n.getAttribute("data-testid") === "task-answer-alt" && n.getAttribute("data-step") === step)[0];
+/** Every button or link in Details drawn as the one to press. */
+const drawnAsPrimary = () => findAll(container, (n) => /(^| )(project-chat-pr-primary|is-primary|task-review-decision-btn-primary)( |$)/.test(n.getAttribute("class") ?? "") || n.getAttribute("data-primary") === "true");
+/**
+ * What the shared rule recommends, as Details shows it: the card carries the rule's action, source and
+ * button label, and the rule's own reason is its first technical line. Read back in the rule's form
+ * (`Recommended: <label>. <reason>`), so each state's expected recommendation is still checked on screen.
+ */
+const lines = (rootNode: TestNode = container) => findAll(rootNode, (n) => n.getAttribute("data-testid") === "task-answer" && n.getAttribute("data-action") !== null)
+  .map((node) => {
+    const reason = findAll(node, (n) => n.getAttribute("data-testid") === "task-answer-rule")[0]?.textContent ?? "";
+    // A decision's evidence (the rounds and the task's reply) is part of what the card says about it.
+    const evidence = findAll(node, (n) => n.getAttribute("data-testid") === "review-deadlock-callout")[0]?.textContent ?? "";
+    const text = `Recommended: ${node.getAttribute("data-label")}. ${reason}`;
+    return { node, textContent: text + evidence, getAttribute: (name: string) => (name === "title" ? text : node.getAttribute(name)) };
+  });
 const recommended = () => findAll(container, (n) => n.tagName === "BUTTON" && n.getAttribute("data-recommended") === "true");
 const button = (text: string) => findAll(container, (n) => n.tagName === "BUTTON" && n.textContent === text)[0];
 
@@ -234,7 +258,7 @@ describe("recommended next action in the task rail", () => {
     const rail = await mountRail({ task: makeTask() });
     const never = "Recommended: Run Review. This task has changes that have never been reviewed.";
     expect(lines().map((n) => n.textContent)).toEqual([never]);
-    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
     expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
     expect(lines()[0]!.getAttribute("title")).toBe(never);
     expect(lines()[0]!.getAttribute("data-action")).toBe("run_review");
@@ -259,7 +283,7 @@ describe("recommended next action in the task rail", () => {
     });
     const send = "Recommended: Send findings to task. The empty case crashes and needs a guard.";
     expect(lines().map((n) => n.textContent)).toEqual([send]);
-    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
     expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
     expect(lines()[0]!.getAttribute("data-source")).toBe("reviewer");
     expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["review-lifecycle-send-back-btn"]);
@@ -274,11 +298,13 @@ describe("recommended next action in the task rail", () => {
     });
     const shipLine = "Recommended: Ship & Merge. The review approved and the branch is up to date with main.";
     expect(lines().map((n) => n.textContent)).toEqual([shipLine]);
-    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
     expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
     expect(lines()[0]!.getAttribute("data-source")).toBe("rule");
     expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["pr-ship-btn"]);
-    expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn project-chat-pr-primary");
+    // The step's own button is marked for the card to press and drawn like any other: the card's is the one highlighted.
+    expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn");
+    expect(drawnAsPrimary().map((n) => [n.getAttribute("data-testid"), n.textContent])).toEqual([["task-answer-primary", "Ship & Merge"]]);
 
     // 4. The code changed after the approval: Review updates (rendered once, inside Review).
     await rail.show({
@@ -287,7 +313,7 @@ describe("recommended next action in the task rail", () => {
     });
     const stale = "Recommended: Review updates. The code changed since the last approved review.";
     expect(lines().map((n) => n.textContent)).toEqual([stale]);
-    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
     expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
     expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["review-stale-rerun-btn"]);
     expect(recommended()[0]!.textContent).toBe("Review updates");
@@ -301,7 +327,7 @@ describe("recommended next action in the task rail", () => {
     });
     const conflict = "Recommended: Resolve conflicts. This task's changes clash with main, and it cannot merge until that is sorted out.";
     expect(lines().map((n) => n.textContent)).toEqual([conflict]);
-    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
     expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
     expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["pr-resolve-btn"]);
     expect(byTestId(container, "review-stale-rerun-btn").disabled).toBe(false);
@@ -314,7 +340,7 @@ describe("recommended next action in the task rail", () => {
     const rail = await mountRail({ task: makeTask() });
     // Target is Review (`run_review`), initially expanded: 1 line inside Review.
     expect(lines()).toHaveLength(1);
-    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
 
     // Collapse Review: still 1 visible line, now at the top of the rail outside the collapsed section.
     await act(async () => {
@@ -324,7 +350,7 @@ describe("recommended next action in the task rail", () => {
     expect(lines()).toHaveLength(1);
     expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
     expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
-    expect(lines()[0]!.getAttribute("class")).toContain("project-chat-recommendation-rail-top");
+    expect(card()!.getAttribute("class")).toContain("task-answer");
 
     // Re-expand Review: moves back inside Review, still 1 line total.
     await act(async () => {
@@ -332,7 +358,7 @@ describe("recommended next action in the task rail", () => {
     });
     await flush();
     expect(lines()).toHaveLength(1);
-    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
 
     // Switch to approved (`ship_merge`, target is PR), then collapse PR: 1 line moves to rail top.
     await rail.show({
@@ -340,7 +366,7 @@ describe("recommended next action in the task rail", () => {
       snapshot: makeSnapshot(makeRun()),
     });
     expect(lines()).toHaveLength(1);
-    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
 
     await act(async () => {
       click(byTestId(container, "right-rail-toggle-pr"));
@@ -348,7 +374,7 @@ describe("recommended next action in the task rail", () => {
     await flush();
     expect(lines()).toHaveLength(1);
     expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
-    expect(lines()[0]!.getAttribute("class")).toContain("project-chat-recommendation-rail-top");
+    expect(card()!.getAttribute("class")).toContain("task-answer");
   });
 
   it("never recommends Ship & Merge when the task copy has local unresolved conflicts before a PR opens", async () => {
@@ -627,7 +653,7 @@ describe("recommended next action in the task rail", () => {
     const sent = makeRun({ verdict: "changes_requested", findings: [blocker], sentBackAt: "2026-12-08T10:10:00Z", sentBackMessageId: "handoff" });
     const snapshot = makeSnapshot(sent, { repliedAfterSendBack: true });
     const rail = await mountRail({ task: makeTask(), snapshot });
-    const advice = "Review updates. The task answered without a new commit.";
+    const advice = "Review updates. The task answered the findings without a new commit.";
     expect(lines()[0]?.textContent).toContain(advice);
     await rail.show({ task: makeTask({ running: true }) });
     expect(lines()).toHaveLength(0);
@@ -746,7 +772,7 @@ describe("recommended next action in the task rail", () => {
     expect(advice).toContain("Round 3 · 1 new blocker: src/parser.ts:42 Still throws on null payload");
 
     // 1. One more targeted fix inserts targeted blocker prompt with reviewId.
-    click(byTestId(container, "decision-targeted-fix"));
+    click(cardPrimary()!);
     await flush();
     expect(inserted).toHaveLength(1);
     expect(inserted[0]!.reviewId).toBe("r3");
@@ -754,21 +780,21 @@ describe("recommended next action in the task rail", () => {
     expect(inserted[0]!.text).toContain("Still throws on null payload");
 
     // 2. Switch model & fix switches task model to the alternate model, then inserts targeted fix.
-    click(byTestId(container, "decision-switch-model-fix"));
+    click(cardChoice("switch_model")!);
     await flush();
     expect(switchSpy).toHaveBeenCalledWith("proj", "sess-1", "codex:gpt-6.2-sol");
     expect(inserted).toHaveLength(2);
     expect(inserted[1]!.reviewId).toBe("r3");
 
     // 3. Stop & rethink inserts a rethink prompt without reviewId.
-    click(byTestId(container, "decision-stop-rethink"));
+    click(cardChoice("stop_rethink")!);
     await flush();
     expect(inserted).toHaveLength(3);
     expect(inserted[2]!.reviewId).toBeUndefined();
     expect(inserted[2]!.text).toContain("pause the review loop");
 
     // 4. Ship anyway triggers ship explicitly on human click.
-    click(byTestId(container, "decision-ship-anyway"));
+    click(cardChoice("ship_anyway")!);
     await flush();
     expect(shipped).toBe(1);
   });
@@ -1266,7 +1292,7 @@ describe("findings that were sent and not worked on", () => {
     });
     const line = "Recommended: Send findings again. The task stopped before it worked on the findings: The plan of this account has ended.";
     expect(lines().map((n) => n.textContent)).toEqual([line]);
-    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
     // Amber, not the red of findings nobody has sent, and not the grey of "nothing to do".
     expect(lines()[0]!.getAttribute("data-severity")).toBe("warning");
     expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Findings not worked on · 1 blocker open");
@@ -1344,7 +1370,8 @@ describe("findings that were sent and not worked on", () => {
     expect(shipped).toBe(0);
 
     await rail.show({ task: makeTask({ updatedAt: "2026-12-08T10:20:00Z" }), snapshot: makeSnapshot(makeRun({ id: "rev-2", round: 2 })) });
-    expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn project-chat-pr-primary");
+    expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["pr-ship-btn"]);
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Ship & Merge"]);
     await press(byTestId(container, "pr-ship-btn"));
     expect(dialog()).toBeUndefined();
     expect(shipped).toBe(1);
@@ -1375,19 +1402,30 @@ describe("an approved task whose pull request checks failed", () => {
 
   it("names the failed checks, points at them on the pull request, and does not recommend the merge", async () => {
     await mountRail({ task: stoppedTask(failed), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved() });
-    expect(byTestId(container, "task-automation-line").textContent).toBe(`Stopped: ${STOP}`);
+    // The card says what is wrong now, in plain words, and what to press. The stop's own words are a detail.
+    expect(cardText("happened")).toBe("The checks “semgrep” and “unit tests” failed on this pull request.");
+    expect(cardText("needed")).toBe("Press View failed checks to see why. Then ask the task for a fix, or run them again on GitHub.");
+    expect(cardSays()).not.toContain("#18");
+    expect(cardDetail()).toContain(`Automation paused itself: ${STOP}`);
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Automation paused");
     expect(lines().map((n) => n.textContent)).toEqual([CHECKS_LINE]);
-    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
-    // The one highlighted control is the link to the checks, on the pull request.
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
+    // The one highlighted control is the card's link to the checks; the link in the section is the same step, plain.
+    expect(drawnAsPrimary().map((n) => [n.tagName, n.getAttribute("data-testid"), n.textContent, n.getAttribute("href")]))
+      .toEqual([["A", "task-answer-primary", "View failed checks", `${url}/checks`]]);
     expect(highlighted()).toEqual([["A", "pr-checks-link", "View failed checks"]]);
+    expect(byTestId(container, "pr-checks-link").getAttribute("class")).toBe("project-chat-pill-btn");
     expect(byTestId(container, "pr-checks-link").getAttribute("href")).toBe(`${url}/checks`);
-    // Merging is still the person's to press, and resuming automation is still theirs to ask for.
+    // Merging is still the person's to press, as a second choice that says what it comes to, and resuming
+    // automation is still theirs to ask for. Each is offered once.
     const merge = byTestId(container, "pr-merge-btn");
     expect([merge.disabled, merge.getAttribute("class"), merge.getAttribute("data-recommended")]).toEqual([false, "project-chat-pill-btn", null]);
-    expect(byTestId(container, "task-automation-resume").disabled).toBe(false);
+    expect([cardChoice("merge_anyway")!.textContent, (cardChoice("merge_anyway")!.parentNode as TestNode).textContent]).toEqual(["Merge anyway", "Merge anywaymerges with the failed check"]);
+    expect(cardChoice("resume_automation")).toBeUndefined();
+    expect([byTestId(container, "task-automation-resume").disabled, byTestId(container, "task-automation-resume").getAttribute("data-primary")]).toEqual([false, null]);
+    expect(findAll(container, (n) => n.tagName === "BUTTON" && n.textContent === "Resume automation")).toHaveLength(1);
     // Nothing on the screen speaks of a conflict.
     expect(container.textContent).not.toMatch(/conflict/i);
-    expect(optional("task-automation-since")).toBeUndefined();
   });
 
   it("on a phone, the bar above the message box names the same step and opens the checks in one tap", () => {
@@ -1398,9 +1436,9 @@ describe("an approved task whose pull request checks failed", () => {
     const row = makeTask({ pr: failed, latestReview: summaryOf({ headSha: HEAD }) });
     expect(phoneNextStep({ row, details: facts("inspect_checks", "View failed checks") }))
       .toMatchObject({ kind: "action", label: "View failed checks", words: "PR #18 · checks failed", section: "pr", disabled: false });
-    // Stopped by automation: the row's words are the stop, and the step is still the checks.
+    // Stopped by automation over the same checks: the row and the bar name the checks, as the card does, and the step is still to look.
     expect(phoneNextStep({ row: stoppedTask(failed), details: facts("inspect_checks", "View failed checks") }))
-      .toMatchObject({ kind: "action", label: "View failed checks", words: `Automation stopped: ${STOP.replace(/\.$/, "")}` });
+      .toMatchObject({ kind: "action", label: "View failed checks", words: "PR #18 · checks failed" });
     // Before Details has read the task, the bar leads to the Pull Request section, not to a merge.
     expect(phoneNextStep({ row })).toMatchObject({ kind: "details", label: "Open Details", section: "pr" });
   });
@@ -1483,11 +1521,25 @@ describe("an approved task whose pull request checks failed", () => {
     task.automationPaused = { ...task.automationPaused!, cause: { kind: "checks_failed", pr: 18, head: HEAD, failed: ["semgrep", "unit tests"] } };
     const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: pending }), snapshot: approved() });
     const message = "Automation resumes once Meridian confirms that each failed check has passed.";
-    expect(chatClient.taskStatus(task).detail).toContain(message);
-    expect(byTestId(container, "task-automation-since").textContent).toBe("Checks are running again. " + message);
+    // Nothing is needed: the card and the row say so in plain words, and the row is not in Needs you.
+    const plain = "Nothing needed from you. The checks that failed are running again. When they pass, Meridian carries on by itself.";
+    expect(chatClient.taskStatus(task)).toMatchObject({ label: "PR #18 · checks running", waitsOn: "checks", automation: "stopped", detail: plain });
+    expect(sidebarState(task)).toBe("Working");
+    expect(card()!.getAttribute("data-needs-you")).toBe("false");
+    expect([cardText("needed"), cardText("happened"), cardText("after")].join(" ")).toBe(plain);
+    expect(cardPrimary()).toBeUndefined();
+    // How the stop ends, exactly, is a technical detail behind the disclosure.
+    expect(cardSays()).not.toContain("confirms");
+    expect(cardDetail()).toContain(message);
+    // The rollup passes: what the stop was about is over, so it is no longer said as the problem. The step
+    // is the merge the review earned, and the old reason is a detail.
     const passed: ProjectChatPullRequest = { ...open, checks: { state: "passed", headSha: HEAD, failed: [] } };
     await rail.show({ task: { ...task, pr: passed }, status: makeStatus({ headSha: HEAD, pr: passed }) });
-    expect(byTestId(container, "task-automation-since").textContent).toBe(message);
+    expect(card()!.getAttribute("data-step")).toBe("ship_merge");
+    expect(cardPrimary()!.textContent).toBe("Merge PR");
+    expect(cardSays()).not.toMatch(/failed/i);
+    expect(cardDetail()).toContain(`Automation paused itself earlier, for something that has changed since: ${STOP}`);
+    expect(cardDetail()).not.toContain(message);
   });
 
   it("explains conflict recovery on the row and in Details only for the same open PR", async () => {
@@ -1496,12 +1548,19 @@ describe("an approved task whose pull request checks failed", () => {
     task.automationPaused = { ...task.automationPaused!, reason: "Conflicts remain.", cause: { kind: "conflict", pr: 18, head: HEAD } };
     const message = "Automation resumes once GitHub confirms this pull request has no conflicts.";
     expect(chatClient.taskStatus(task)).toMatchObject({ label: "PR #18 · conflict", detail: message });
-    expect(chatClient.taskStatus({ ...task, pr: open }).detail).toContain(message);
-    const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr }) });
-    expect(byTestId(container, "task-automation-since").textContent).toBe(message);
+    // The same pull request no longer conflicts: the stop is about something that is over, and the row says
+    // what the task is now, not the old reason.
+    expect(chatClient.taskStatus({ ...task, pr: open })).toMatchObject({ label: "PR #18 · approved", automation: "stopped" });
+    expect(chatClient.taskStatus({ ...task, pr: open }).detail).not.toMatch(/conflict/i);
+    const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr }), snapshot: approved() });
+    expect(cardText("happened")).toContain("it still clashes");
+    expect(cardPrimary()!.textContent).toBe("Resolve conflicts");
+    expect(cardSays()).not.toContain("GitHub confirms");
+    expect(cardDetail()).toContain(message);
     const other = { ...open, number: 19 };
     await rail.show({ task: { ...task, pr: other }, status: makeStatus({ headSha: HEAD, pr: other }) });
-    expect(optional("task-automation-since")).toBeUndefined();
+    expect(cardDetail()).not.toContain(message);
+    expect(cardSays()).not.toMatch(/clash|conflict/i);
     expect(chatClient.taskStatus({ ...task, pr: other }).detail).not.toContain(message);
   });
 
@@ -1511,14 +1570,21 @@ describe("an approved task whose pull request checks failed", () => {
     task.automation = { ...task.automation!, values: { autoReview: "off", autoMerge: "off", autoResolveConflicts: "off",
       autoSendFindings: "off", holdUiChanges: "on", holdDeepLane: "on" } };
     task.automationPaused = { ...task.automationPaused!, cause: { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] } };
-    const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr }) });
+    const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr }), snapshot: approved() });
     const message = "Automation is off. Turn on an automatic action to check again.";
-    expect(chatClient.taskStatus(task).detail).toContain(message);
-    expect(byTestId(container, "task-automation-since").textContent).toBe("Checks are running again. " + message);
+    // Nothing is automatic, so the stop holds nothing back: the card and the row say what the task waits
+    // for and whose the merge is, and promise nothing of Meridian. Why is behind the disclosure.
+    const plain = "Nothing needed from you. Waiting for this pull request's checks. When they pass, the merge is yours to press.";
+    expect(chatClient.taskStatus(task).detail).toBe(plain);
+    expect([cardText("needed"), cardText("happened"), cardText("after")].join(" ")).toBe(plain);
+    expect(cardPrimary()).toBeUndefined();
+    expect(cardDetail()).toContain(message);
+    // A stop for a conflict the pull request no longer has is over: the same plain answer, and no promise.
     const conflict = { ...task, automationPaused: { ...task.automationPaused, reason: "Conflicts remain.", cause: { kind: "conflict" as const, pr: 18, head: HEAD } } };
     await rail.show({ task: conflict });
-    expect(chatClient.taskStatus(conflict).detail).toContain(message);
-    expect(byTestId(container, "task-automation-since").textContent).toBe(message);
+    expect(chatClient.taskStatus(conflict).detail).toBe(plain);
+    expect(cardSays()).toBe("Waiting for this pull request's checks. Nothing needed from you. When they pass, the merge is yours to press.");
+    expect(cardSays()).not.toMatch(/Meridian (merges|carries)/);
   });
 
   it("recommends the merge again once the checks pass, and says the stop's reason is in the past", async () => {
@@ -1528,28 +1594,33 @@ describe("an approved task whose pull request checks failed", () => {
     // Run again and still going: nothing is known to have failed, and nothing is called passed.
     const pending: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
     await rail.show({ task: stoppedTask(pending), status: makeStatus({ headSha: HEAD, pr: pending }) });
-    expect(byTestId(container, "task-automation-since").textContent).toBe("Those checks are running again. Resume automation to let it go on when they pass.");
+    // An older stop, saved without its cause, does not end by itself: resuming is the step, and it is the card's.
+    expect(cardText("happened")).toBe("Meridian paused itself earlier, over something that has changed since. Waiting for this pull request's checks.");
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Resume automation"]);
+    expect(optional("task-automation-resume")).toBeUndefined();
     await rail.show({ task: stoppedTask(passed), status: makeStatus({ headSha: HEAD, pr: passed }) });
     expect(lines()[0]!.textContent).toContain("Recommended: Merge PR.");
     expect(highlighted()).toEqual([["BUTTON", "pr-merge-btn", "Merge PR"]]);
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Merge PR"]);
     expect(optional("pr-checks-link")).toBeUndefined();
-    // Automation stays stopped until it is resumed: the reason is kept, with what has happened since.
-    expect(byTestId(container, "task-automation-line").textContent).toBe(`Stopped: ${STOP}`);
-    expect(byTestId(container, "task-automation-since").textContent).toBe("Those checks have passed since. Resume automation to let it go on, or merge it yourself.");
+    // Automation stays paused until it is resumed or the merge is pressed. The reason is in the past: it is
+    // kept as a detail, and never said as what is wrong.
+    expect(cardSays()).not.toMatch(/failed/i);
+    expect(cardText("after")).toBe("The pull request is merged into main and the task is finished. Automation carries on from there.");
+    expect(cardDetail()).toContain(`Automation paused itself earlier, for something that has changed since: ${STOP}`);
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Automation paused");
     expect(byTestId(container, "task-automation-resume").textContent).toBe("Resume automation");
+    expect(byTestId(container, "task-automation-resume").getAttribute("data-primary")).toBeNull();
   });
 
   it("takes checks that were not read, or are of another commit, as unknown: neither failed nor passed", async () => {
     const elsewhere: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: "0000000aaaaaaaaa", failed: ["semgrep"] } };
     const rail = await mountRail({ task: stoppedTask(elsewhere), status: makeStatus({ headSha: HEAD, pr: elsewhere }), snapshot: approved() });
     expect(lines()[0]!.textContent).toContain("Recommended: Merge PR.");
-    expect(optional("task-automation-since")).toBeUndefined();
     const passedElsewhere: ProjectChatPullRequest = { ...open, checks: { state: "passed", headSha: "0000000aaaaaaaaa", failed: [] } };
     await rail.show({ task: stoppedTask(passedElsewhere), status: makeStatus({ headSha: HEAD, pr: passedElsewhere }) });
-    expect(optional("task-automation-since")).toBeUndefined();
     await rail.show({ task: stoppedTask(open), status: makeStatus({ headSha: HEAD, pr: open }) });
     expect(lines()[0]!.textContent).toContain("Recommended: Merge PR.");
-    expect(optional("task-automation-since")).toBeUndefined();
     expect(recommendedButtonLabel("inspect_checks", { commits: 1 })).toBe("View failed checks");
     expect(recommendForTask({ commits: 2, pr: failed, headSha: HEAD, review: summaryOf() })?.action).toBe("inspect_checks");
     expect(recommendForTask({ commits: 2, pr: failed, headSha: "1111111bbbbbbbbb", review: summaryOf() })?.action).toBe("ship_merge");
@@ -1577,7 +1648,7 @@ describe("Send failed checks to task", () => {
     let sent = 0;
     await mountRail({ task: task(failed), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved(), onSendChecks: async () => { sent += 1; } });
     expect(lines().map((n) => n.textContent)).toEqual([SEND_LINE]);
-    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
     expect(highlighted()).toEqual([["BUTTON", "pr-send-checks-btn", "Send failed checks to task"]]);
     // View failed checks stays, as the second choice, and still opens them where they ran.
     const link = byTestId(container, "pr-checks-link");
@@ -1768,7 +1839,7 @@ describe("the Pull Request section and the pull request's checks", () => {
     expect(byTestId(container, "pr-checks-pill").textContent).toBe("Checks running");
     expect(byTestId(container, "pr-review-pill").getAttribute("data-outranked")).toBe("true");
     expect(lines().map((n) => n.textContent)).toEqual([`Recommended: Wait for the checks. Checks are still running on commit ${SHORT}. Merge when they have passed.`]);
-    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
     expect(highlighted()).toEqual([]);
     expect(mergeLook()).toEqual([false, "project-chat-pill-btn", null]);
     // The row is not "approved" yet, and is not red: nothing is wrong.
@@ -1998,10 +2069,12 @@ describe("a task that waits for a review nobody started", () => {
     // 1. The badge row: the checks, and that nobody has reviewed the work.
     expect(badges().slice(0, 2)).toEqual(["Checks running", "Not reviewed"]);
     expect(byTestId(container, "pr-not-reviewed-pill").getAttribute("data-state")).toBe("unreviewed");
-    // 2. The automation line names the step and its button, and what is automatic.
-    expect(byTestId(container, "task-automation-line").textContent).toBe("Review is manual: press Run Review");
-    expect(byTestId(container, "task-automation").getAttribute("data-tone")).toBe("manual");
-    expect(byTestId(container, "task-automation-also").textContent).toBe("Automatic: send findings back");
+    // 2. The card names the step and its button, and says the step is the person's; the strip says what is automatic.
+    expect(cardText("happened")).toBe("This task has finished work that nobody has reviewed yet.");
+    expect(cardText("needed")).toBe("Review is manual: press Run Review.");
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Run Review"]);
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Automatic: send findings back");
+    expect(byTestId(container, "task-automation").getAttribute("data-tone")).toBe("on");
     // The step named is the one the shared rule recommends, and the button it names is on screen.
     expect(lines().map((n) => n.textContent)).toEqual(["Recommended: Run Review. This task has changes that have never been reviewed."]);
     expect(recommended().map((n) => n.textContent)).toEqual(["Run Review"]);
@@ -2013,26 +2086,31 @@ describe("a task that waits for a review nobody started", () => {
   it("does not call the review manual when it is automatic, and still says Not reviewed", async () => {
     await show(unreviewed({ automation: automation({ autoReview: "on", autoSendFindings: "blockers_and_warnings" }) } as never));
     expect(byTestId(container, "task-automation-line").textContent).toBe("Automatic: review, send findings back");
-    expect(optional("task-automation-also")).toBeUndefined();
+    expect(cardText("needed")).toBe("Press Run Review.");
     expect(badges().slice(0, 2)).toEqual(["Checks running", "Not reviewed"]);
   });
 
   it("reads Automation off with every setting off, with the badge", async () => {
     await show(unreviewed({ automation: automation() } as never));
     expect(byTestId(container, "task-automation-line").textContent).toBe("Automation off");
-    expect(optional("task-automation-also")).toBeUndefined();
+    expect(cardText("needed")).toBe("Press Run Review.");
     expect(badges().slice(0, 2)).toEqual(["Checks running", "Not reviewed"]);
   });
 
   it("claims nothing while the task is working, or while automation is paused", async () => {
     await show(unreviewed({ running: true }));
     expect(byTestId(container, "task-automation-line").textContent).toBe("Automatic: send findings back");
-    expect(optional("task-automation-also")).toBeUndefined();
+    expect([cardText("needed"), cardText("happened")]).toEqual(["Nothing needed from you.", "The task is working."]);
+    expect(drawnAsPrimary()).toEqual([]);
     await act(async () => root?.unmount());
     root = null;
     await show(unreviewed({ automationPaused: { reason: "Paused by you.", at: "2026-12-08T10:06:00Z" } } as never));
-    expect(byTestId(container, "task-automation-line").textContent).toBe("Paused: paused by you");
-    expect(optional("task-automation-also")).toBeUndefined();
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Automation paused");
+    expect(cardText("needed")).toBe("Press Run Review.");
+    expect(cardDetail()).toContain("You paused automation for this task: Paused by you.");
+    // Resuming is offered once, on the strip, beside the words that say it is paused.
+    expect(cardChoice("resume_automation")).toBeUndefined();
+    expect(byTestId(container, "task-automation-resume").textContent).toBe("Resume automation");
   });
 
   it("says Not reviewed without a pull request too, and not once a review exists", async () => {
@@ -2044,5 +2122,320 @@ describe("a task that waits for a review nobody started", () => {
     await mountRail({ task: reviewed, status: makeStatus({ headSha: HEAD, pr: running }), snapshot: makeSnapshot(makeRun()) });
     expect(optional("pr-not-reviewed-pill")).toBeUndefined();
     expect(byTestId(container, "pr-review-pill").textContent).toContain("Approved");
+  });
+});
+
+describe("one plain answer at the top of a task that needs you", () => {
+  const url = "https://example.test/o/r/pull/18";
+  const OLD = "1111111aaaaaaaaa";
+  const open: ProjectChatPullRequest = { number: 18, url, state: "open", base: "main", mergeableHead: HEAD };
+  const pending: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
+  const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["unit tests"] } };
+  const STOP = "Checks failed on pull request #18: unit tests.";
+  const settings = (values: Record<string, string> = {}) => {
+    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off", ...values };
+    return { values: all, sources: Object.fromEntries(Object.keys(all).map((key) => [key, "global"])) };
+  };
+  const OFF = settings({ autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off" });
+  /** Automation stopped itself for failed checks at an older commit. */
+  const stoppedAtOld = { reason: STOP, at: "2026-12-08T10:20:00Z", by: "automation" as const, cause: { kind: "checks_failed" as const, pr: 18, head: OLD, failed: ["unit tests"] } };
+  const optional = (id: string) => findAll(container, (n) => n.getAttribute("data-testid") === id)[0];
+  /** Everything Details shows, without what is behind the card's disclosure. */
+  const inView = () => (container.textContent ?? "").replace(cardDetail(), "");
+  const press = async (node: TestNode) => {
+    await act(async () => click(node));
+    await flush();
+  };
+  /** The scene that was reported: a stop about an older commit, checks running on the new one, and a review owed. */
+  const reported = () => makeTask({
+    commits: 3, pr: pending, automation: settings(), automationPaused: stoppedAtOld, lastTurnAt: "2026-12-08T10:30:00Z",
+    latestReview: summaryOf({ id: "rev-2", commitSha: OLD, headSha: HEAD, stale: true }),
+  } as Partial<chatClient.ChatSessionSummary>);
+  const reportedSnapshot = () => makeSnapshot(makeRun({ id: "rev-2", round: 2, commitSha: OLD }), { headSha: HEAD, stale: true });
+
+  it("says what happened, what is needed and what happens next, for the commit the task is on", async () => {
+    const seen: DetailsStepFacts[] = [];
+    const rail = await mountRail({ task: reported(), status: makeStatus({ headSha: HEAD, pr: pending }), snapshot: reportedSnapshot(), onNextStep: (next) => { seen.push(next); } });
+    // 1. One card, three plain sentences.
+    expect(findAll(container, (n) => n.getAttribute("data-testid") === "task-answer")).toHaveLength(1);
+    expect(card()!.getAttribute("data-needs-you")).toBe("true");
+    expect(cardText("happened")).toBe("The code changed since the last approved review.");
+    expect(cardText("needed")).toBe("Press Review updates.");
+    expect(cardText("after")).toBe("A reviewer model checks the work as it is now and says what it found. Automation carries on from there.");
+    // 2. Exactly one highlighted button, and it is the step. Nothing else recommends anything.
+    expect(drawnAsPrimary().map((n) => [n.getAttribute("data-testid"), n.textContent])).toEqual([["task-answer-primary", "Review updates"]]);
+    expect(inView()).not.toContain("Recommended:");
+    expect(findAll(container, (n) => n.tagName === "BUTTON" && n.textContent === "Resume automation").map((n) => n.getAttribute("data-primary"))).toEqual([null]);
+    expect(byTestId(container, "pr-merge-btn").getAttribute("class")).toBe("project-chat-pill-btn");
+    // 3. The stop's reason belongs to an older commit: it is not said as the problem, anywhere in view.
+    expect(inView()).not.toMatch(/checks failed|unit tests|stopped/i);
+    // No commit id in the card's sentences: the commits are named in Git details and behind the disclosure.
+    expect(cardSays()).not.toMatch(/\b[0-9a-f]{7,40}\b/);
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Automation paused");
+    // It is kept, with the commits, behind the disclosure.
+    expect(cardDetail()).toContain(`Automation paused itself earlier, for something that has changed since: ${STOP}`);
+    expect(cardDetail()).toContain("Automation stopped at commit 1111111.");
+    expect(cardDetail()).toContain("The task is on commit abcdef1.");
+    // The card's button presses the task's own button for the step: the same call, and nothing else.
+    await press(cardPrimary()!);
+    expect(rail.pressed()).toEqual(["review"]);
+    // 5. The row and the phone's bar name the same step.
+    const status = chatClient.taskStatus(reported());
+    expect(status.label).toBe("PR #18 · review out of date · re-review");
+    expect(status.label).not.toMatch(/stopped|failed/i);
+    expect(sidebarState(reported())).toBe("Needs you");
+    expect(phoneNextStep({ row: reported(), details: seen.at(-1)! })).toMatchObject({ kind: "action", label: "Review updates", words: status.label });
+  });
+
+  it("makes Resume automation the one step when the stop is about an older commit and nothing else can be pressed", async () => {
+    const resume = vi.spyOn(chatClient, "setTaskAutomationPaused").mockResolvedValue({ ok: true, overrides: {}, automation: settings(), automationPaused: null } as never);
+    const task = makeTask({ commits: 3, pr: pending, automation: settings(), automationPaused: stoppedAtOld, latestReview: summaryOf({ headSha: HEAD }) } as Partial<chatClient.ChatSessionSummary>);
+    const seen: DetailsStepFacts[] = [];
+    await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: pending }), snapshot: makeSnapshot(makeRun()), onNextStep: (next) => { seen.push(next); } });
+    expect(cardText("happened")).toBe("Meridian paused itself earlier, over something that has changed since. Waiting for this pull request's checks.");
+    expect(cardText("needed")).toBe("Press Resume automation.");
+    expect(cardText("after")).toBe("Meridian looks at the work as it is now, from the start.");
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Resume automation"]);
+    // Offered once: the strip under the card does not repeat it.
+    expect(findAll(container, (n) => n.tagName === "BUTTON" && n.textContent === "Resume automation")).toHaveLength(1);
+    expect(inView()).not.toMatch(/checks failed|unit tests/i);
+    // The row and the bar say the same step. Without the stop this task would only be waiting for checks.
+    expect(chatClient.taskStatus(task)).toMatchObject({ kind: "waiting", label: "Resume automation", automation: "stopped" });
+    expect(sidebarState(task)).toBe("Needs you");
+    expect(phoneNextStep({ row: task, details: seen.at(-1)! })).toMatchObject({ kind: "details", label: "Resume automation" });
+    await press(cardPrimary()!);
+    expect(resume).toHaveBeenCalledWith("proj", "sess-1", false);
+  });
+
+  it("says nothing is needed, and what Meridian is doing, when the task only waits", async () => {
+    const task = makeTask({
+      pr: pending, automation: settings(), automationStatus: { state: "waiting_checks", detail: "its checks are still running" },
+      latestReview: summaryOf({ headSha: HEAD }),
+    } as Partial<chatClient.ChatSessionSummary>);
+    await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: pending }), snapshot: makeSnapshot(makeRun()) });
+    expect(card()!.getAttribute("data-needs-you")).toBe("false");
+    expect([cardText("needed"), cardText("happened"), cardText("after")]).toEqual([
+      "Nothing needed from you.", "Waiting for this pull request's checks.", "When they pass, Meridian merges it.",
+    ]);
+    expect(drawnAsPrimary()).toEqual([]);
+    expect(optional("task-answer-primary")).toBeUndefined();
+    // Merging now is still possible, as a plain second choice that says what it comes to.
+    expect((cardChoice("merge_now")!.parentNode as TestNode).textContent).toBe("Merge PRmerges without waiting for the checks");
+    expect(sidebarState(task)).toBe("Working");
+    expect(phoneNextStep({ row: task })).toMatchObject({ kind: "quiet" });
+    // With the merge left to the person, it says whose it is and promises nothing of Meridian.
+    await act(async () => root?.unmount());
+    root = null;
+    await mountRail({ task: { ...task, automation: OFF, automationStatus: undefined } as never, status: makeStatus({ headSha: HEAD, pr: pending }), snapshot: makeSnapshot(makeRun()) });
+    expect(cardText("after")).toBe("When they pass, the merge is yours to press.");
+  });
+
+  it("shows a real alternative as a plain second choice with its consequence, and asks before it acts", async () => {
+    let shipped = 0;
+    const task = makeTask({ pr: failed, automation: OFF, latestReview: summaryOf({ headSha: HEAD }) } as Partial<chatClient.ChatSessionSummary>);
+    await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: makeSnapshot(makeRun()), onShip: async () => { shipped += 1; } });
+    expect(cardText("happened")).toBe("The check “unit tests” failed on this pull request.");
+    expect(drawnAsPrimary().map((n) => [n.tagName, n.textContent])).toEqual([["A", "View failed checks"]]);
+    const anyway = cardChoice("merge_anyway")!;
+    expect(anyway.getAttribute("class")).toBe("project-chat-pill-btn task-answer-alt-btn");
+    expect((anyway.parentNode as TestNode).textContent).toBe("Merge anywaymerges with the failed check");
+    // It is the Pull Request section's own merge: the same question is asked before anything merges.
+    await press(anyway);
+    const dialog = findAll(container.ownerDocument.body, (n) => n.getAttribute("role") === "alertdialog")[0];
+    expect(dialog).toBeDefined();
+    expect(shipped).toBe(0);
+  });
+
+  it("never highlights more than the card's own button, whatever the task's state", async () => {
+    const states: { name: string; task: chatClient.ChatSessionSummary; status?: ProjectChatStatus; snapshot?: TaskReviewSnapshot; step: string | null }[] = [
+      { name: "never reviewed", task: makeTask(), step: "Run Review" },
+      { name: "approved", task: makeTask(), snapshot: makeSnapshot(makeRun()), step: "Ship & Merge" },
+      { name: "findings", task: makeTask(), snapshot: makeSnapshot(makeRun({ verdict: "changes_requested", findings: [blocker] })), step: "Send findings to task" },
+      { name: "conflict", task: makeTask({ pr: { ...open, conflicted: true } }), status: makeStatus({ headSha: HEAD, pr: { ...open, conflicted: true }, conflictingFiles: ["src/a.ts"] }), snapshot: makeSnapshot(makeRun()), step: "Resolve conflicts" },
+      { name: "off its branch", task: makeTask({ offBranch: { on: "main" } }), status: makeStatus({ headSha: HEAD, offBranch: { on: "main" } } as never), step: "Return to task branch" },
+      { name: "working", task: makeTask({ running: true }), step: null },
+      { name: "no work yet", task: makeTask({ commits: 0 }), status: makeStatus({ commits: [] }), step: null },
+    ];
+    for (const state of states) {
+      await mountRail({ task: state.task, ...(state.status ? { status: state.status } : {}), ...(state.snapshot ? { snapshot: state.snapshot } : {}) });
+      expect([state.name, drawnAsPrimary().map((n) => n.textContent)]).toEqual([state.name, state.step ? [state.step] : []]);
+      expect([state.name, card()!.getAttribute("data-needs-you")]).toEqual([state.name, state.step ? "true" : "false"]);
+      expect([state.name, inView().includes("Recommended:")]).toEqual([state.name, false]);
+      if (!state.step) expect([state.name, cardText("needed")]).toEqual([state.name, "Nothing needed from you."]);
+      await act(async () => root?.unmount());
+      root = null;
+    }
+  });
+
+  it("gives a button the step names no look of its own: only the card's button is styled as the one to press", () => {
+    const css = ["./projectChat.css", "./taskReviewPanel.css", "../automation/automation.css", "../theme/glass.css"]
+      .map((file) => readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")).join("\n");
+    expect(css).not.toMatch(/\[data-recommended[^\]]*\][^{},]*[,{][^}]*(border-color|box-shadow|font-weight)/);
+    expect(css).not.toMatch(/data-primary|task-review-decision-btn-primary/);
+  });
+});
+
+/*
+ * Every way a task can be in "Needs you", by name. Each is mounted as a person meets it: the row in the list
+ * and Details open. The test fails when one of them has no card, a card with a sentence missing or with a
+ * commit id or the executor's own phrases in it, no button to press, or more than one highlighted button,
+ * and when the row and the card name different things. A new way into "Needs you" belongs in this table.
+ */
+describe("every way a task needs you, as a first-time user meets it", () => {
+  const url = "https://example.test/o/r/pull/18";
+  const OLD = "1111111aaaaaaaaa";
+  const open: ProjectChatPullRequest = { number: 18, url, state: "open", base: "main", mergeableHead: HEAD };
+  const pending: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
+  const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["unit tests"], fixable: ["unit tests"] } };
+  const settings = (values: Record<string, string> = {}) => {
+    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off", ...values };
+    return { values: all, sources: Object.fromEntries(Object.keys(all).map((key) => [key, "global"])) };
+  };
+  const ON = settings();
+  const at = "2026-12-08T10:20:00Z";
+  const stop = (reason: string, cause?: { kind: "checks_failed"; pr: number; head: string; failed: string[] } | { kind: "conflict"; pr: number; head: string }) =>
+    ({ reason, at, by: "automation" as const, ...(cause ? { cause } : {}) });
+  const approved = summaryOf({ headSha: HEAD });
+  const approvedSnapshot = () => makeSnapshot(makeRun());
+  const findings = summaryOf({ headSha: HEAD, verdict: "changes_requested", findingCount: 1, blockerCount: 1 });
+  const findingsRun = (extra: Partial<TaskReviewRun> = {}) => makeRun({ verdict: "changes_requested", findings: [blocker], ...extra });
+  const planStep = (index: number, title: string, status: TaskPlanStep["status"], extra: Partial<TaskPlanStep> = {}): TaskPlanStep => ({ index, title, prompt: "Do it.", status, ...extra } as TaskPlanStep);
+  const plan = (state: TaskPlanRun["state"], second: Partial<TaskPlanStep> = {}): TaskPlanRun => ({
+    state, currentStepIndex: 1, steps: [planStep(0, "Schema", "done"), planStep(1, "Endpoints", state === "failed" ? "failed" : "pending", second)],
+  } as TaskPlanRun);
+  /** A task row as the Bridge sends it; the automation settings above are plain strings, as on the wire. */
+  const task = (extra: Record<string, unknown>) => makeTask(extra as Partial<chatClient.ChatSessionSummary>);
+
+  /** Three rounds, each sent back, and the third still has a blocker: the rule stops sending and asks. */
+  const rounds = [3, 2, 1].map((round) => findingsRun({
+    id: `r${round}`, round, commitSha: round === 3 ? HEAD : `${round}`.repeat(7) + "aaaaaaa",
+    ...(round < 3 ? { sentBackAt: at, sentBackMessageId: `handoff-${round}` } : { coderReply: "Both findings are fixed and committed." }),
+  }));
+  const decision = makeSnapshot(rounds[0]!, { history: rounds });
+
+  interface State {
+    name: string;
+    task: chatClient.ChatSessionSummary;
+    status?: ProjectChatStatus;
+    snapshot?: TaskReviewSnapshot;
+    /** The row's words, and the label of the one highlighted button. */
+    row: string;
+    press: string;
+    /** What is needed is said without the button's name. */
+    unnamed?: true;
+  }
+  const withPr = (pr: ProjectChatPullRequest, extra: Partial<NonNullable<ProjectChatStatus["task"]>> = {}) => makeStatus({ headSha: HEAD, pr, ...extra });
+  const STATES: State[] = [
+    { name: "not reviewed", task: task({}), row: "Not reviewed · 2 commits", press: "Run Review" },
+    { name: "findings to send", task: task({ latestReview: findings }), snapshot: makeSnapshot(findingsRun()), row: "Changes requested", press: "Send findings to task" },
+    { name: "findings sent, and the task stopped before working on them",
+      task: task({ latestReview: { ...findings, sentBackAt: at, sentBackCommit: HEAD, sendBack: { state: "stopped", at, how: "failed" } } }),
+      snapshot: makeSnapshot(findingsRun({ sentBackAt: at, sentBackMessageId: "handoff", sentBackCommit: HEAD }), { sendBack: { state: "stopped", at, how: "failed" } }), row: "Stopped · 1 blocker · send again", press: "Send findings again" },
+    { name: "review failed", task: task({ latestReview: summaryOf({ status: "failed", verdict: null }) }),
+      snapshot: makeSnapshot(makeRun({ status: "failed", verdict: null, error: "The reviewer stopped before it gave a verdict." })), row: "Review failed", press: "Re-review" },
+    { name: "review cancelled", task: task({ latestReview: summaryOf({ status: "canceled", verdict: null }) }),
+      snapshot: makeSnapshot(makeRun({ status: "canceled", verdict: null })), row: "Review canceled · retry", press: "Re-review" },
+    { name: "decision after the last round", task: task({ latestReview: summaryFromSnapshot(decision) }), snapshot: decision, row: "Blocker · decide", press: "One more targeted fix" },
+    { name: "approved and not merged", task: task({ latestReview: approved }), snapshot: approvedSnapshot(), row: "Approved · ready to merge", press: "Ship & Merge" },
+    { name: "checks failed on the task", task: task({ pr: failed, latestReview: approved }), status: withPr(failed), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "Send failed checks to task" },
+    { name: "checks failed that are not the code's to fix",
+      task: task({ pr: { ...failed, checks: { state: "failed", headSha: HEAD, failed: ["deploy preview"], fixable: [] } }, latestReview: approved }),
+      status: withPr({ ...failed, checks: { state: "failed", headSha: HEAD, failed: ["deploy preview"], fixable: [] } }), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "View failed checks" },
+    { name: "checks failing on the base branch too",
+      task: task({ pr: { ...failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["unit tests"] } }, latestReview: approved }),
+      status: withPr({ ...failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["unit tests"] } }), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "View failed checks" },
+    { name: "checks that failed while the base branch did, and the base branch passes again",
+      task: task({ pr: { ...failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["unit tests"], basePassed: true } }, latestReview: approved }),
+      status: withPr({ ...failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["unit tests"], basePassed: true } }), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "Merge PR" },
+    { name: "checks that never finished",
+      task: task({ pr: { ...pending, checks: { ...pending.checks!, overdue: true } }, latestReview: approved }),
+      status: withPr({ ...pending, checks: { ...pending.checks!, overdue: true } }), snapshot: approvedSnapshot(), row: "PR #18 · checks still running", press: "View checks" },
+    { name: "checks that never finished, where automation stopped waiting",
+      task: task({ pr: pending, latestReview: approved, automation: ON, automationPaused: stop("The checks of pull request #18 had not finished after 30 minutes.") }),
+      status: withPr(pending), snapshot: approvedSnapshot(), row: "Checks did not finish", press: "Resume automation" },
+    { name: "a check that failed again after its rerun",
+      task: task({ pr: failed, latestReview: approved, automation: settings({ autoSendFindings: "off" }), automationPaused: stop("Checks failed on pull request #18: unit tests.", { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] }) }),
+      status: withPr(failed), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "Send failed checks to task" },
+    { name: "checks that still fail after the task tried twice",
+      task: task({ pr: failed, latestReview: approved, automation: ON,
+        automationPaused: stop("The check “unit tests” still fails on pull request #18 after the task tried to fix it twice. Let it try again, merge anyway, or leave it?", { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] }) }),
+      status: withPr(failed), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "Send failed checks to task" },
+    { name: "conflict", task: task({ pr: { ...open, conflicted: true }, latestReview: approved }), status: withPr({ ...open, conflicted: true }, { conflictingFiles: ["src/a.ts"] }), snapshot: approvedSnapshot(), row: "PR #18 · conflict", press: "Resolve conflicts" },
+    { name: "conflict that automation could not settle",
+      task: task({ pr: { ...open, conflicted: true }, latestReview: approved, automation: ON,
+        automationPaused: stop("The pull request still conflicts after 2 automatic attempts to resolve it.", { kind: "conflict", pr: 18, head: HEAD }) }),
+      status: withPr({ ...open, conflicted: true }, { conflictingFiles: ["src/a.ts"] }), snapshot: approvedSnapshot(), row: "PR #18 · conflict", press: "Resolve conflicts" },
+    { name: "conflict left in the task's copy", task: task({ hasLocalConflicts: true }), status: makeStatus({ headSha: HEAD, conflictingFiles: ["src/a.ts"] }), row: "Merge conflict", press: "Reply" },
+    { name: "refused merge",
+      task: task({ pr: { ...open, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." }, latestReview: approved }),
+      status: withPr({ ...open, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." }), snapshot: approvedSnapshot(), row: "PR #18 · blocked by a branch rule", press: "View PR", unnamed: true },
+    { name: "commit needing an OK", task: task({ commitFailure: { at, step: "checks-changed", reason: "Waiting for your OK", files: 1, output: "pre-push -> scripts/gate.mjs", checks: { files: ["scripts/gate.mjs"], lines: ["pre-push -> scripts/gate.mjs"], stamp: "s1" } } } as never),
+      status: makeStatus({ headSha: HEAD, commitFailure: { at, step: "checks-changed", reason: "Waiting for your OK", files: 1, output: "pre-push -> scripts/gate.mjs", checks: { files: ["scripts/gate.mjs"], lines: ["pre-push -> scripts/gate.mjs"], stamp: "s1" } } } as never), row: "Needs your OK", press: "Allow and commit" },
+    { name: "commit refused", task: task({ commitFailure: { at, step: "pre-commit", reason: "The commit check refused it.", files: 2 } } as never),
+      status: makeStatus({ headSha: HEAD, commitFailure: { at, step: "pre-commit", reason: "The commit check refused it.", files: 2 } } as never), row: "Commit blocked", press: "Send to task" },
+    { name: "copy off its branch", task: task({ offBranch: { on: "main" } }), status: makeStatus({ headSha: HEAD, offBranch: { on: "main" } } as never), row: "Copy off its branch", press: "Return to task branch" },
+    { name: "plan not started", task: task({ plan: plan("idle") }), row: "Start plan", press: "Start plan" },
+    { name: "plan paused", task: task({ plan: plan("paused") }), row: "Plan paused · resume", press: "Resume" },
+    { name: "plan step failed", task: task({ plan: plan("failed", { error: "The step's tests failed." }) }), row: "Plan step failed", press: "Retry step" },
+    { name: "plan step blocked", task: task({ plan: plan("failed", { blocked: true, error: "It waits for an API key." }) }), row: "Plan step blocked", press: "Retry step" },
+    { name: "an agent's question", task: task({ waitingFor: "Which carrier's rates should the estimate use?" }), row: "Waiting for your answer", press: "Reply" },
+    { name: "an agent's question before any work", task: task({ commits: 0, waitingFor: "Which carrier's rates should the estimate use?" }), status: makeStatus({ commits: [] }), row: "Waiting for your answer", press: "Reply" },
+    { name: "an agent waiting for approval", task: task({ needsAttention: true, running: true }), row: "Needs approval", press: "Answer" },
+    { name: "no account left before any work", task: task({ commits: 0, automation: ON, automationPaused: stop("No account is left for this request. Every account that can run this model has reached its limit.") }), status: makeStatus({ commits: [] }), row: "No account left", press: "Resume automation" },
+    { name: "paused by the person", task: task({ automation: ON, automationPaused: { reason: "Paused by you.", at } }), row: "Paused by you", press: "Run Review" },
+    { name: "no account left",
+      task: task({ latestReview: approved, automation: ON, automationPaused: stop("No account is left for this request. Every account that can run this model has reached its limit.") }),
+      snapshot: approvedSnapshot(), row: "No account left", press: "Ship & Merge" },
+    { name: "the review could not run", task: task({ automation: ON, automationPaused: stop("The review could not run: no account is left for this request.") }), row: "Review could not run", press: "Run Review" },
+    { name: "the task answered the findings without a new commit",
+      task: task({ latestReview: { ...findings, sentBackAt: at, sentBackCommit: HEAD, repliedAfterSendBack: true, sendBack: { state: "answered", at } }, automation: ON, automationPaused: stop("The task answered the findings without a new commit.") }),
+      snapshot: makeSnapshot(findingsRun({ sentBackAt: at, sentBackMessageId: "handoff", sentBackCommit: HEAD }), { sendBack: { state: "answered", at }, repliedAfterSendBack: true } as never), row: "Task replied · no new commit", press: "Review updates" },
+    { name: "a stop about an older commit, with a step of the task's own",
+      task: task({ commits: 3, pr: pending, automation: ON, lastTurnAt: "2026-12-08T10:30:00Z", latestReview: summaryOf({ commitSha: OLD, headSha: HEAD, stale: true }),
+        automationPaused: stop("Checks failed on pull request #18: unit tests.", { kind: "checks_failed", pr: 18, head: OLD, failed: ["unit tests"] }) }),
+      status: withPr(pending), snapshot: makeSnapshot(makeRun({ commitSha: OLD }), { headSha: HEAD, stale: true }), row: "PR #18 · review out of date · re-review", press: "Review updates" },
+    { name: "a stop about an older commit, with nothing else to press",
+      task: task({ commits: 3, pr: pending, automation: ON, latestReview: approved, automationPaused: stop("Checks failed on pull request #18: unit tests.", { kind: "checks_failed", pr: 18, head: OLD, failed: ["unit tests"] }) }),
+      status: withPr(pending), snapshot: approvedSnapshot(), row: "Resume automation", press: "Resume automation" },
+    { name: "work that could not be read", task: task({ workUnknown: true }), status: makeStatus({ headSha: null } as never), row: "Check task changes", press: "Refresh details" },
+  ];
+
+  it("has one card, three plain sentences and exactly one highlighted button in every state", async () => {
+    const steps = new Set<string>();
+    for (const state of STATES) {
+      const where = (what: string) => `${state.name}: ${what}`;
+      // The row: in "Needs you", in words that are not the grey of a task with nothing to do.
+      const status = chatClient.taskStatus(state.task);
+      expect([where("group"), sidebarState(state.task)]).toEqual([where("group"), "Needs you"]);
+      expect([where("row"), chatClient.taskStatusText(status, state.task.commits)]).toEqual([where("row"), state.row]);
+      expect([where("row colour"), chatClient.taskStatusTone(status) === "rest"]).toEqual([where("row colour"), false]);
+
+      await mountRail({ task: state.task, status: state.status ?? makeStatus({ headSha: HEAD }), ...(state.snapshot ? { snapshot: state.snapshot } : {}) });
+      // One card, and it asks for something.
+      expect([where("cards"), findAll(container, (n) => n.getAttribute("data-testid") === "task-answer").length]).toEqual([where("cards"), 1]);
+      expect([where("needs you"), card()!.getAttribute("data-needs-you")]).toEqual([where("needs you"), "true"]);
+      // Three whole sentences, in plain words: no commit id, and none of the executor's own phrases.
+      for (const part of ["happened", "needed", "after"] as const) {
+        const said = cardText(part) ?? "";
+        expect([where(part), /^[A-Z“].{6,}[.?!]$/.test(said)]).toEqual([where(part), true]);
+        expect([where(part), /\b[0-9a-f]{7,40}\b|Automation resumes once|confirms that|\bhead\b|\bSHA\b|undefined|null/.test(said)]).toEqual([where(part), false]);
+      }
+      // Exactly one highlighted button: the card's own, with the step's name, and it can be pressed.
+      expect([where("highlighted"), drawnAsPrimary().map((n) => [n.getAttribute("data-testid"), n.textContent])]).toEqual([where("highlighted"), [["task-answer-primary", state.press]]]);
+      expect([where("can be pressed"), Boolean(cardPrimary()!.disabled)]).toEqual([where("can be pressed"), false]);
+      // What is needed names that button, except where GitHub's own refusal says what to do in its place.
+      if (!state.unnamed) expect([where("names its button"), cardText("needed")!.includes(state.press)]).toEqual([where("names its button"), true]);
+      // The phone's bar has a button too: never only words.
+      const bar = phoneNextStep({ row: state.task });
+      expect([where("phone bar"), bar !== null && bar.kind !== "quiet"]).toEqual([where("phone bar"), true]);
+      steps.add(card()!.getAttribute("data-step") ?? "");
+      await act(async () => root?.unmount());
+      root = null;
+    }
+    // Every kind of step a person can be asked for is in the table above.
+    expect([...steps].sort()).toEqual([
+      "allow_commit", "answer", "check_work", "commit_refused", "decide", "inspect_checks", "merge_refused", "plan", "re_review", "reply",
+      "resolve_conflicts", "resume_automation", "run_review", "send_failed_checks", "send_findings", "ship_merge", "view_checks",
+    ]);
   });
 });

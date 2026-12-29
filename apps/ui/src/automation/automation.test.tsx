@@ -198,8 +198,17 @@ describe("the sidebar row", () => {
   it("puts a task automation stopped for in Needs you, with the reason", () => {
     const stopped = { ...row, automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" as const } };
     const status = taskStatus(stopped);
-    expect(status).toMatchObject({ kind: "waiting", label: "Automation stopped: The review failed twice" });
+    // The row has room for a few words: a long reason is named in short, and said whole in the tooltip.
+    expect(status).toMatchObject({ kind: "waiting", label: "Automation stopped" });
     expect(status.detail).toContain("The review failed twice.");
+    const says = (reason: string) => taskStatus({ ...stopped, automationPaused: { reason, at: "t", by: "automation" as const } }).label;
+    expect(says("It ran out.")).toBe("Automation stopped: It ran out");
+    expect(says("No account is left for this request. The first account reached its usage limit. Fix one in Settings → Accounts, or change the model.")).toBe("No account left");
+    expect(says("The review could not run: no account is left for this request.")).toBe("Review could not run");
+    expect(says("The review was cancelled before it finished.")).toBe("Review cancelled");
+    expect(says("The checks of pull request #7 had not finished after 30 minutes.")).toBe("Checks did not finish");
+    expect(says("The checks of pull request #7 could not be read.")).toBe("Checks could not be read");
+    expect(says("The task answered the findings without a new commit.")).toBe("Task replied · no new commit");
     expect(taskStatusTone(status)).toBe("attention");
     expect(sidebarState(stopped as never)).toBe("Needs you");
   });
@@ -231,9 +240,9 @@ describe("the sidebar row", () => {
     // With every setting off there is nothing for a pause to hold, and the row says nothing of it.
     expect(taskStatus({ ...row, automation: resolved(), automationPaused: pause }).label).toBe(taskStatus(row).label);
     expect(taskStatus({ ...row, automationPaused: pause }).label).toBe(taskStatus(row).label);
-    // On a phone the row keeps the pause, or the stop, in place of "Waiting for your answer".
-    expect(taskStatus({ ...paused, waitingFor: "Which currency?" }).automation).toBe("paused");
-    expect(taskStatus({ ...row, waitingFor: "Which currency?" }).automation).toBeUndefined();
+    // A question the task asked comes first, paused or not: answering it is the step, as the card says.
+    expect(taskStatus({ ...paused, waitingFor: "Which currency?" })).toEqual({ kind: "waiting", label: "Waiting for your answer", detail: "Which currency?" });
+    expect(taskStatus({ ...row, waitingFor: "Which currency?" }).label).toBe("Waiting for your answer");
     expect(taskStatus({ ...row, automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" } }).automation).toBe("stopped");
     // Work in flight, and trouble that is named more exactly, come first.
     expect(taskStatus({ ...row, running: true, automationPaused: { reason: "x", at: "t", by: "automation" } }).label).toBe("Working");
@@ -317,7 +326,7 @@ describe("Settings → Automation", () => {
   });
 });
 
-describe("a task's automation line in Details", () => {
+describe("a task's automation strip in Details", () => {
   const answer = (automation: ResolvedAutomation, paused: TaskAutomationResponse["automationPaused"] = null): TaskAutomationResponse =>
     ({ ok: true, overrides: {}, automation, automationPaused: paused });
   const render = (props: Partial<Parameters<typeof TaskAutomation>[0]> = {}) => act(async () => {
@@ -347,59 +356,58 @@ describe("a task's automation line in Details", () => {
 
     await press("task-automation-pause");
     expect(pause).toHaveBeenLastCalledWith("alpha", "task-1", true);
-    expect(line()).toBe("Paused: paused by you");
+    expect(line()).toBe("Automation paused");
     await press("task-automation-resume");
     expect(pause).toHaveBeenLastCalledWith("alpha", "task-1", false);
     expect(line()).toBe("Automatic: review");
     expect(changed).toBe(3);
   });
 
-  it("updates recovery advice immediately when the last automatic action is switched off", async () => {
+  it("says only what the settings are while automation is stopped: why, and what ends it, are the card's to say", async () => {
     const paused = { reason: "Conflicts remain.", at: "t", by: "automation" as const,
       cause: { kind: "conflict" as const, pr: 7, head: "a".repeat(40) } };
     vi.spyOn(chatClient, "setTaskAutomation").mockResolvedValue(answer(resolved(), paused));
-    await render({ openPr: 7, automation: resolved({ autoReview: "on" }), automationPaused: paused });
-    expect(byTestId("task-automation-since").textContent).toContain("Automation resumes");
+    await render({ automation: resolved({ autoReview: "on" }), automationPaused: paused });
+    expect(line()).toBe("Automation paused");
+    expect(byTestId("task-automation").textContent).not.toMatch(/Conflicts remain|Automation resumes|Stopped/);
+    expect(maybe("task-automation-since")).toBeUndefined();
     await press("task-automation-menu");
     await choose("automation-autoReview", "off");
-    expect(byTestId("task-automation-since").textContent).toContain("Automation is off.");
+    expect(line()).toBe("Automation off");
   });
 
-  it("shows a stop's reason beside the button that continues, and a refused change beside the line", async () => {
+  it("offers Resume beside a stop without highlighting it, and shows a refused change beside the line", async () => {
     vi.spyOn(chatClient, "setTaskAutomationPaused").mockRejectedValue(new Error("This task is closing."));
     await render({ automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" } });
-    expect(byTestId("task-automation").getAttribute("data-tone")).toBe("stopped");
-    expect(line()).toBe("Stopped: The review failed twice.");
+    expect(byTestId("task-automation").getAttribute("data-tone")).toBe("paused");
+    expect(line()).toBe("Automation paused");
     expect(byTestId("task-automation-resume").textContent).toBe("Resume automation");
+    // The card above holds the one highlighted button in Details: this one is plain.
+    expect(byTestId("task-automation-resume").getAttribute("data-primary")).toBeNull();
     await press("task-automation-resume");
-    expect(line()).toBe("Stopped: The review failed twice.");
+    expect(line()).toBe("Automation paused");
     expect(findOne(doc.body, (node) => node.getAttribute("role") === "alert").textContent).toBe("This task is closing.");
   });
 
-  it("says which step is the person's, with what is automatic under it, and still offers Pause", async () => {
-    const sendOnly = resolved({ autoSendFindings: "blockers_and_warnings" });
-    await render({ automation: sendOnly, next: { action: "run_review", label: "Run Review" } });
-    expect(line()).toBe("Review is manual: press Run Review");
-    expect(byTestId("task-automation").getAttribute("data-tone")).toBe("manual");
-    expect(byTestId("task-automation-also").textContent).toBe("Automatic: send findings back");
-    expect(byTestId("task-automation-line").getAttribute("title")).toBe("Review is manual: press Run Review. Automatic: send findings back.");
-    expect(maybe("task-automation-pause")).toBeDefined();
-    // The step's setting on: only what is automatic, on one line.
-    await render({ automation: resolved({ autoReview: "on", autoSendFindings: "blockers_and_warnings" }), next: { action: "run_review", label: "Run Review" } });
-    expect(line()).toBe("Automatic: review, send findings back");
-    expect(maybe("task-automation-also")).toBeUndefined();
+  it("does not draw Resume a second time when the card above offers it", async () => {
+    await render({ automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" }, resumeAbove: true });
+    expect(maybe("task-automation-resume")).toBeUndefined();
+    expect(maybe("task-automation-menu")).toBeDefined();
   });
 
-  it("says what it is waiting for, and is not drawn for a row with no settings", async () => {
-    await render({ automation: ALL, automationStatus: { state: "waiting_checks", detail: "its checks are still running" } });
-    expect(line()).toBe("Waiting for checks");
-    expect(byTestId("task-automation").getAttribute("data-tone")).toBe("waiting");
-    expect(byTestId("task-automation").textContent).toContain("Merges once its checks have passed.");
-    await render({ automation: ALL, automationStatus: { state: "waiting_base", detail: "main" } });
-    expect(line()).toBe("Waiting for main");
-    expect(byTestId("task-automation").getAttribute("data-tone")).toBe("waiting");
-    expect(byTestId("task-automation").textContent).toContain("The failed check fails on main too, so it is not this change. Carries on by itself once main passes.");
-    expect(byTestId("task-automation").textContent).not.toContain("is settled");
+  it("names no step and no button: what is automatic, and Pause", async () => {
+    await render({ automation: resolved({ autoSendFindings: "blockers_and_warnings" }) });
+    expect(line()).toBe("Automatic: send findings back");
+    expect(byTestId("task-automation").getAttribute("data-tone")).toBe("on");
+    expect(byTestId("task-automation").textContent).not.toMatch(/manual|press/i);
+    expect(maybe("task-automation-pause")).toBeDefined();
+    await render({ automation: resolved({ autoReview: "on", autoSendFindings: "blockers_and_warnings" }) });
+    expect(line()).toBe("Automatic: review, send findings back");
+  });
+
+  it("is not drawn for a row with no settings", async () => {
+    await render({ automation: ALL });
+    expect(line()).toBe("Automatic: review, send findings back, resolve conflicts, merge");
     await render({ automation: undefined });
     expect(maybe("task-automation")).toBeUndefined();
   });

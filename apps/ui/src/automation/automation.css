@@ -56,7 +56,6 @@
   border: 1px solid var(--panel-border); border-radius: 6px; padding: 2px 8px;
 }
 .task-automation-btn:disabled { opacity: 0.55; cursor: default; }
-.task-automation-btn[data-primary="true"] { border-color: var(--accent); color: var(--accent); }
 .task-automation-menu { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .task-automation-error { margin: 4px 0 0; color: var(--err-text); }
 .task-automation-detail { margin: 2px 0 0; color: var(--text-dim); }

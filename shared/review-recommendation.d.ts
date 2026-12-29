@@ -253,3 +253,102 @@ export declare function reviewFindingCounts(
 ): { blockerCount: number; warningCount: number };
 /** The rule's input for a task. One builder for the cockpit and the Bridge. */
 export declare function recommendationStateForTask(input: TaskRecommendationInput): RecommendationState;
+
+export declare const RESUME_AUTOMATION_LABEL: string;
+export declare const MERGE_ANYWAY_LABEL: string;
+export declare const NOTHING_NEEDED: string;
+
+/** How a pause of a task's automation stands against the task as it is now (`stopStanding`). */
+export interface StopStanding {
+  by: "automation" | "person";
+  /** The pause's reason, as one sentence. */
+  reason: string;
+  /** What automation stopped for, when it saved a cause. */
+  kind: "checks_failed" | "conflict" | null;
+  /** The reason is about work that has moved on: it is never shown as the present problem. */
+  stale: boolean;
+  /** The stop is about the pull request's checks: its saved cause says so, or (an older stop) its reason does. */
+  aboutChecks?: boolean;
+  /** The commit a stop for failed checks was made for. */
+  commit?: string;
+}
+
+/** What a stop is held against of the open pull request. */
+export interface StopStandingPr {
+  state?: string | undefined;
+  number?: number | undefined;
+  conflicted?: boolean | undefined;
+  checks?: { state?: string | undefined; headSha?: string | undefined } | null | undefined;
+}
+
+export declare function stopStanding(
+  pause: import("./contracts/automation.js").TaskAutomationPause | null | undefined,
+  about?: {
+    headSha?: string | null | undefined;
+    pr?: StopStandingPr | null | undefined;
+    workedSince?: boolean | undefined;
+  },
+): StopStanding | null;
+
+/** A step a task's answer can name. The rule's own actions, and the few that are not the rule's. */
+export type TaskAnswerStep = ReviewNextAction | "resume_automation" | "view_checks" | "answer" | "reply"
+  | "allow_commit" | "commit_refused" | "merge_refused" | "plan";
+
+/** A real second choice, with what it comes to in a few words. */
+export interface TaskAnswerAlternative {
+  step: "merge_anyway" | "merge_now" | "cancel_merge" | "resume_automation" | "view_checks" | "switch_model" | "ship_anyway" | "stop_rethink" | "undo_commit_change";
+  label: string;
+  consequence: string;
+}
+
+/** The one answer for a task (`answerNextStep`). */
+export interface TaskAnswer {
+  /** A person has something to do. False: the card says nothing is needed and what Meridian is doing. */
+  needsYou: boolean;
+  step: TaskAnswerStep | null;
+  /** The one highlighted button, or `null` when there is nothing to press. */
+  label: string | null;
+  /** Where the step is taken: a task's own button, the conversation, a link, the card itself. */
+  where: "button" | "chat" | "link" | "refresh" | "section" | "resume" | "decision" | "merge" | "none";
+  chat?: "composer" | "approval" | "plan";
+  link?: "checks" | "pr";
+  /** What happened, in plain words: no commit ids. */
+  happened: string;
+  /** What is needed from the person. */
+  needed: string;
+  /** What happens after they press, or what Meridian is doing. */
+  after: string;
+  alternatives: TaskAnswerAlternative[];
+  /** The technical lines: the rule's own reason, a stop's reason. Kept behind a disclosure. */
+  detail: string[];
+}
+
+export interface NextStepInput {
+  state: RecommendationState;
+  /** `recommendNextAction(state)`, as the caller already holds it. */
+  recommendation: ReviewRecommendation | null;
+  /** The recommended button's label on screen. */
+  label?: string | null | undefined;
+  pause?: import("./contracts/automation.js").TaskAutomationPause | null | undefined;
+  /** The commit the task is on, when known. */
+  headSha?: string | null | undefined;
+  pr?: StopStandingPr | null | undefined;
+  /** The task finished a turn after the pause was made. */
+  workedSince?: boolean | undefined;
+  /** The pull request's checks have been unfinished for half an hour and nothing is waiting on them itself. */
+  checksOverdue?: boolean | undefined;
+  /** What is automatic for the task right now. Absent or all false: every step is the person's. */
+  automation?: { anyOn?: boolean | undefined; review?: boolean | undefined; send?: boolean | undefined; merge?: boolean | undefined } | undefined;
+  /** Something to settle before the recommendation means anything, in the order the task's row uses. */
+  block?: {
+    kind: "approval" | "question" | "commit_hold" | "commit_refused" | "off_branch" | "merge_refused" | "conflict" | "local_conflicts" | "plan";
+    /** What happened, in Meridian's words. */
+    said?: string | undefined;
+    /** What to do next. */
+    next?: string | undefined;
+    /** The label of the button that settles it. */
+    label?: string | undefined;
+  } | null | undefined;
+}
+
+export declare function answerNextStep(input: NextStepInput): TaskAnswer;

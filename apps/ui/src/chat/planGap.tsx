@@ -150,7 +150,7 @@ export function PlanRecovery({ actions, recommend }: { actions: PlanActions; rec
   if (!actions.primary) return null;
   return (
     <>
-      <div className="plan-recovery-actions"><PlanButtons actions={actions} recommend={!!recommend} /></div>
+      <div className="plan-recovery-actions"><PlanButtons actions={actions} recommend={!!recommend} plain /></div>
       {actions.error && <div role="alert">{actions.error}</div>}
     </>
   );

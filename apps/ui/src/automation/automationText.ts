@@ -167,6 +167,38 @@ export function automationLine(task: AutomationFacts): AutomationLine {
   return manual ? { tone: "manual", text: manual, also: automatic } : { tone: "on", text: automatic };
 }
 
+/** The longest words a task's row shows whole at the sidebar's usual width. */
+const ROW_WORDS_MAX = 34;
+
+/**
+ * What a task's row says for a stop automation made for a reason the task's own state does not show.
+ * A row has room for a few words, and a stop's reason is a sentence or several (which account ran out,
+ * and what to do about each). The row names the trouble in the few words that fit; the whole reason is the
+ * row's tooltip and the first thing the card in Details says. A reason that is short enough is said as it is.
+ */
+export function automationStopRowLabel(reason: string): string {
+  const said = reason.trim().replace(/\.$/, "");
+  if (/^No account is left\b/i.test(said)) return "No account left";
+  if (/^The review could not run\b/i.test(said)) return "Review could not run";
+  if (/^The review was cancell?ed\b/i.test(said)) return "Review cancelled";
+  if (/^The checks of pull request #\d+ had not finished\b/i.test(said)) return "Checks did not finish";
+  if (/^The checks of pull request #\d+ could not be read\b/i.test(said)) return "Checks could not be read";
+  if (/\banswered the findings without a new commit\b/i.test(said)) return "Task replied · no new commit";
+  const whole = `Automation stopped: ${said}`;
+  return whole.length <= ROW_WORDS_MAX ? whole : "Automation stopped";
+}
+
+/** What the settings come to for a task, and nothing about what the task is doing: the strip under the
+ *  answer card in Details. Why automation is not going on, and what to press, are the card's to say. */
+export function automationSettingsLine(task: Pick<AutomationFacts, "automation" | "automationPaused">): { tone: "off" | "on" | "paused"; text: string } {
+  const resolved = readResolvedAutomation(task.automation);
+  const values = resolved?.values ?? AUTOMATION_DEFAULTS;
+  const on = AUTOMATION_ACTIONS.filter((key) => values[key] !== "off").map((key) => SHORT_NAMES[key]);
+  if (!on.length) return { tone: "off", text: "Automation off" };
+  if (task.automationPaused) return { tone: "paused", text: "Automation paused" };
+  return { tone: "on", text: `Automatic: ${on.join(", ")}` };
+}
+
 /** Whether automation may act for the task: something is on and nothing has paused or stopped it. */
 export function automationActive(task: AutomationFacts): boolean {
   const resolved = readResolvedAutomation(task.automation);

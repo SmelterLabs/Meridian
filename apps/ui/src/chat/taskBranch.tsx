@@ -12,13 +12,15 @@ export const OFF_BRANCH_DISABLED = "The task’s copy is not on its branch. Retu
  * The warning in the Pull Request card for a copy that is on another branch or on none: where it is, by
  * name, and a button that puts it back. The button is the person's to press; nothing switches by itself.
  */
-export function OffBranchCallout({ branch, offBranch, busy, error, disabled, onReturn }: {
+export function OffBranchCallout({ branch, offBranch, busy, error, disabled, step = true, onReturn }: {
   branch: string;
   offBranch: TaskOffBranch;
   busy?: boolean;
   /** The Bridge's refusal, as it said it. */
   error?: string | null;
   disabled?: boolean;
+  /** Going back is the task's next step: the button is marked for the answer card and the phone's bar to press. */
+  step?: boolean;
   onReturn?: (() => void) | undefined;
 }) {
   return (
@@ -35,8 +37,9 @@ export function OffBranchCallout({ branch, offBranch, busy, error, disabled, onR
         <div className="project-chat-pr-actions">
           <button
             type="button"
-            className="project-chat-pill-btn project-chat-pr-primary"
+            className="project-chat-pill-btn"
             data-testid="pr-return-branch-btn"
+            data-recommended={step ? "true" : undefined}
             disabled={disabled || busy}
             title={`Check out ${branch} in the task’s copy. Refused when that would lose uncommitted changes or commits.`}
             onClick={onReturn}

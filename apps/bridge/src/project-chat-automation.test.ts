@@ -263,6 +263,28 @@ describe("a stop automation made for a cause that can be seen to be over", () =>
     }
   });
 
+  it("keeps the commit a turn left the copy on across a restart, and drops one it cannot read", async () => {
+    const first = setup();
+    const kept = await first.create("Kept");
+    const damaged = await first.create("Damaged");
+    await first.chat.dispose();
+    const path = join(first.dataDir, "project-chat.json");
+    const rows = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, unknown>>;
+    const at = new Date().toISOString();
+    rows[`alpha\u0000${kept.id}`]!.lastTurn = { outcome: "finished", at, commit: HEAD };
+    rows[`alpha\u0000${damaged.id}`]!.lastTurn = { outcome: "finished", at, commit: "main" };
+    writeFileSync(path, JSON.stringify(rows));
+
+    const second = setup(first.dataDir, first.repo);
+    try {
+      expect(second.chat.automationTask("alpha", kept.id)?.lastTurn).toEqual({ outcome: "finished", at, commit: HEAD });
+      // The turn is still on record; only what named no commit is gone, so it can end no stop.
+      expect(second.chat.automationTask("alpha", damaged.id)?.lastTurn).toEqual({ outcome: "finished", at });
+    } finally {
+      await second.chat.dispose();
+    }
+  });
+
   it("gives way to a person's pause, which replaces it; any other pause keeps its first reason", async () => {
     const { chat, create, row, levels } = setup();
     try {

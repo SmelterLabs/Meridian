@@ -4406,6 +4406,9 @@ export class ProjectChat {
                 ...(turn.accountsOut ? { usageLimit: turn.accountsOut.replace(/\s+/g, " ").slice(0, 1000) } : {}),
                 // Why it failed, for a screen that has to say what happened to the work that was asked for.
                 ...(outcome === "failed" && turn.failure ? { failure: turn.failure.replace(/\s+/g, " ").trim().slice(0, 300) } : {}),
+                // The commit the turn itself moved the copy to: what tells a stop made for an older commit
+                // that the task's own work has gone past it (`automaticStopIsSuperseded`).
+                ...(commitShaAfter ? { commit: commitShaAfter } : {}),
               };
               changed = true;
             }

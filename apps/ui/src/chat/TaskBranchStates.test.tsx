@@ -254,9 +254,12 @@ describe("mounted cards", () => {
       expect(container.textContent).not.toContain("No commits to review yet.");
       expect(byTestIdOptional("review-disabled-reason")).toBeUndefined();
 
-      const advice = byTestId("next-action-recommendation");
-      expect(advice.getAttribute("data-action")).toBe("check_work");
-      expect(advice.textContent).toContain("Recommended: Return to task branch.");
+      // The card names the one step, and its button is the way back: pressing it presses that button.
+      const advice = byTestId("task-answer");
+      expect(advice.getAttribute("data-step")).toBe("check_work");
+      expect(byTestId("task-answer-happened").textContent).toBe("The task's copy of the project is not on the task's own branch.");
+      expect(byTestId("task-answer-primary").textContent).toBe("Return to task branch");
+      expect(byTestId("pr-return-branch-btn").getAttribute("data-recommended")).toBe("true");
       expect(advice.textContent).not.toContain("Run Review");
       // The row the sidebar draws from the same task says the same thing.
       expect(taskStatus(makeTask({ offBranch: { on } })).label).toBe("Copy off its branch");
@@ -318,7 +321,7 @@ describe("mounted cards", () => {
     expect(byTestIdOptional("pr-merge-btn")).toBeUndefined();
     expect(button("Run Review")).toBeUndefined();
     expect(button("Re-review")).toBeUndefined();
-    expect(byTestIdOptional("next-action-recommendation")).toBeUndefined();
+    expect(byTestIdOptional("task-answer")).toBeUndefined();
     expect(byTestIdOptional("pr-off-branch")).toBeUndefined();
   });
 
