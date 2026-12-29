@@ -6,6 +6,7 @@
  *   [edit NAME]        asks to run a command, writes NAME when allowed, then answers
  *   [background MS]    answers, then MS later its background command ends and Claude starts a turn of its own,
  *                      which asks to run a command and writes own.txt when allowed
+ *   [background-until FILE]  the same, but its command ends when FILE exists
  *   [own-hold]         with [background]: that turn goes on until it is stopped or a [join] message reaches it
  *   [own-says TEXT]    with [background]: what that turn answers with
  *   [join]             sent during a turn: taken into it. Any other message waits for the turn to end
@@ -15,7 +16,7 @@
  * that was killed with a background command running, and ends that turn before it begins on the message.
  * MERIDIAN_FAKE_EDIT=NAME: every message is answered as [edit NAME].
  */
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const session = process.argv[2] || `turns-${process.pid}`;
@@ -70,14 +71,23 @@ function work({ id, text }) {
   const file = process.env.MERIDIAN_FAKE_EDIT || /\[edit ([^\]]+)\]/.exec(text)?.[1];
   if (file) return edit(file, (allowed) => { say(allowed ? `wrote ${file}` : `refused ${file}`); end(); });
   const after = /\[background (\d+)\]/.exec(text)?.[1];
-  say(after ? "started" : `answer:${text.trim().split("\n").at(-1)}`);
+  const until = /\[background-until ([^\]]+)\]/.exec(text)?.[1];
+  say(after || until ? "started" : `answer:${text.trim().split("\n").at(-1)}`);
   end();
-  if (after) setTimeout(() => {
+  const ended = () => {
     out({ type: "system", subtype: "task_notification", status: "completed", summary: "Background command completed (exit code 0)" });
     begin([], true);
     if (text.includes("[own-hold]")) return say("The command ended. Working on it.");
     edit("own.txt", (allowed) => { say(/\[own-says ([^\]]+)\]/.exec(text)?.[1] ?? (allowed ? "own turn wrote own.txt" : "own turn was refused")); end(); });
-  }, Number(after));
+  };
+  if (after) setTimeout(ended, Number(after));
+  if (until) {
+    const look = setInterval(() => {
+      if (!existsSync(until)) return;
+      clearInterval(look);
+      ended();
+    }, 10);
+  }
 }
 
 createInterface({ input: process.stdin }).on("line", (line) => {

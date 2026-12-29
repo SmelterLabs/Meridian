@@ -12,7 +12,12 @@ const fixture = fileURLToPath(new URL("./project-chat/fake-claude-turns.mjs", im
 
 type Live = {
   turn: { id: string; own?: boolean; driver: unknown; permission: { visible: { id: string } } | null } | null;
-  conversation?: { messages: { role: string; text: string }[] };
+  editing: boolean;
+  conversation?: {
+    messages: { role: string; text: string }[];
+    /** What Claude did in a turn of its own that the chat does not follow yet. */
+    own?: { passed: unknown[] };
+  };
 };
 
 describe("ProjectChat: turns Claude starts by itself", () => {
@@ -124,6 +129,50 @@ describe("ProjectChat: turns Claude starts by itself", () => {
     expect(await committed()).toContain("own.txt");
     // The first turn ended into the second, so the task was at rest once.
     expect(settled).toHaveLength(1);
+  });
+
+  // Each holds the chat without a turn, so nothing but its own end can let Claude's turn in.
+  it.each([
+    ["the person's OK for changed checks is committing", "allow"],
+    ["the task's branch is being checked out", "return"],
+    ["a model change is refused", "model"],
+  ] as const)("follows a turn that starts while %s, without waiting for a message", async (_what, action) => {
+    autoApprove = false;
+    const { project, live, says, rest, committed } = await newTask();
+    const go = join(root, "command-ended");
+    chat.send(project, `[background-until ${go}]`, []);
+    await until("the first reply to be over", () => says().length === 1 && !live().turn);
+
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let holding = false;
+    const hold = async () => { holding = true; await held; };
+    beforeGit = async () => { if (live().editing && !holding) await hold(); };
+    const conversation = live().conversation!;
+    const running = action === "allow" ? chat.allowChecks(project, "0".repeat(64))
+      : action === "return" ? chat.returnToTaskBranch(project)
+      : (() => {
+        // Held where the chat opens, then refused with the CLI still running.
+        const inner = chat as unknown as { open: (...args: unknown[]) => Promise<unknown> };
+        const open = inner.open.bind(chat);
+        inner.open = async (...args) => { inner.open = open; await hold(); return open(...args); };
+        return chat.edit(project, "claude/no-such-model").then(() => "changed", (error: Error) => error.message);
+      })();
+    await until("the chat to be held", () => holding);
+    await writeFile(go, "");
+    await until("Claude's request to be kept", () => Boolean(conversation.own?.passed.length));
+    expect(live().turn).toBeNull();
+    release();
+    const result = await running;
+    if (action === "model") expect(result).toBe("Unknown model.");
+
+    await until("the request", () => Boolean(live().turn?.permission));
+    expect(live().turn?.own).toBe(true);
+    chat.permission(project, live().turn!.permission!.visible.id, "allow");
+    await until("the answer", () => says().length === 2);
+    await rest();
+    expect(says()[1]).toBe("own turn wrote own.txt");
+    expect(await committed()).toContain("own.txt");
   });
 
   it("takes a message sent during Claude's own turn, and stops that turn like any other", async () => {

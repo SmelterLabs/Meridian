@@ -3914,9 +3914,10 @@ export class ProjectChat {
    *  and saved, its requests follow the approval setting, its edits are committed, and the chat is busy until
    *  it ends, which is what keeps a review or a merge from starting under it.
    *
-   *  A chat has one turn at a time. While another holds it (the last one still committing, a message about to
-   *  be sent, a plan between two steps), what the CLI does is kept in order in `own.passed`: the message about
-   *  to be sent takes it over (`passOwnTurn`), or this is called again when the chat is free. */
+   *  A chat has one turn at a time. While something else holds it (the last one still committing, a message
+   *  about to be sent, a plan between two steps, `state.editing`), what the CLI does is kept in order in
+   *  `own.passed`: the message about to be sent takes it over (`passOwnTurn`), or this is called again when
+   *  the chat is free. */
   private startOwnTurn(project: Project, state: ProjectState): void {
     const own = state.conversation?.own;
     if (!own) return;
@@ -3931,6 +3932,13 @@ export class ProjectChat {
     }
     // The task is over: there is nothing to show it in, and every request is refused.
     this.passOwnTurn(own.conversation);
+  }
+
+  /** Lets go of a chat held by `state.editing`. The CLI may have started a turn of its own meanwhile, and
+   *  nothing else would follow it: its words and its requests would wait for the next message. */
+  private endEditing(project: Project, state: ProjectState): void {
+    state.editing = false;
+    this.startOwnTurn(project, state);
   }
 
   /** Hands what the CLI did in a turn of its own to the turn the chat has now, and everything after it directly. */
@@ -5538,7 +5546,7 @@ export class ProjectChat {
       const reason = error instanceof ChatBackendError ? failureReason(error) : "";
       throw new ProjectChatError(503, reason ? `Could not change the model or effort: ${reason}` : UNAVAILABLE);
     }).finally(() => {
-      state.editing = false;
+      this.endEditing(project, state);
       this.operations.delete(operation);
       if (!this.disposed && state.conversation && !state.turn && !this.closing.has(editKey)) {
         state.conversation.lastUsedAt = ++this.useSeq;
@@ -7098,7 +7106,7 @@ export class ProjectChat {
       }
       await this.note(key, said);
     } finally {
-      state.editing = false;
+      this.endEditing(project, state);
     }
   }
 
@@ -7148,7 +7156,7 @@ export class ProjectChat {
     try {
       await this.checkOutTaskBranch(key, task, git);
     } finally {
-      state.editing = false;
+      this.endEditing(project, state);
     }
   }
 
