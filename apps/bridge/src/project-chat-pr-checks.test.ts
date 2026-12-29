@@ -168,7 +168,7 @@ const aRecheck = () => new Promise((r) => setTimeout(r, RECHECK_MS * 2));
 
 /** The part of the Bridge that makes a remembered merge: it is told when something happens to a task, as
  *  the running Bridge tells it. No review is ever read for a merge a person asked for, so none is offered. */
-function attach(chat: ProjectChat, timing: { recheckMs?: number; settleMs?: number } = {}) {
+function attach(chat: ProjectChat, timing: { recheckMs?: number; settleMs?: number; baseRecheckMs?: number } = {}) {
   const noReviews = {
     activeRuns: 0,
     snapshot: async () => { throw new Error("a merge a person asked for reads no review"); },
@@ -954,9 +954,9 @@ describe("a failed check is judged before the task is asked to fix it", () => {
     }
   }, 60_000);
 
-  it("goes straight to the base branch when GitHub refuses the rerun; a check that fails there too is not the task's, and the merge goes on when it passes", async () => {
-    const { chat, github, target, row, head, start, notices, id } = await setUp({ automation: { autoSendFindings: "blockers" } });
-    const automation = attach(chat);
+  it("goes straight to the base branch when GitHub refuses the rerun; a check that fails there too makes the merge wait for the base, across a restart, and it goes on by itself when the base passes", async () => {
+    const { chat, github, target, row, head, start, notices, moveBase, id } = await setUp({ automation: { autoSendFindings: "blockers" } });
+    const automation = attach(chat, { baseRecheckMs: RECHECK_MS });
     let restarted: ProjectChat | undefined;
     try {
       github.rollup = [actionsRun("unit tests", null)];
@@ -969,42 +969,56 @@ describe("a failed check is judged before the task is asked to fix it", () => {
         { oid: "c".repeat(40), checks: [run("unit tests", "FAILURE"), run("lint", "SUCCESS")] },
       ];
       github.rollup = [actionsRun("unit tests", "FAILURE"), run("lint", "SUCCESS")];
-      await until("the stop", async () => Boolean((await row())?.automationPaused));
+      await until("the wait for the base", async () => (await row())?.automationStatus?.state === "waiting_base");
       expect(github.reruns).toHaveLength(1);
-      const stopped = await row();
-      expect(stopped?.automationPaused).toMatchObject({
-        by: "automation",
-        reason: "The check “unit tests” failed on pull request #21 and already fails on main, so the task was not asked to fix it. Merge anyway, or wait for a fix there?",
-        cause: { kind: "checks_failed", pr: 21, head: at, failed: ["unit tests"] },
-      });
-      // Nothing was sent to the task although sending back is on, and the merge is still asked for.
-      expect(stopped?.pr?.checksSent).toBeUndefined();
-      expect(stopped?.pr?.checksOnBase).toEqual({ headSha: at, base: "main", failed: ["unit tests"] });
-      expect(stopped?.mergeWhenChecksPass).toMatchObject({ head: at });
-      expect(notices().some((text) => text.includes("sent the failed checks"))).toBe(false);
-      expect(said(notices, "Automation paused for this task: The check “unit tests” failed")).toHaveLength(1);
+      const waiting = await row();
+      // Nobody is asked anything: no pause, no question, and nothing was sent to the task although sending
+      // back is on. The merge is still asked for.
+      expect(waiting?.automationPaused ?? null).toBeNull();
+      expect(waiting?.pr?.checksSent).toBeUndefined();
+      expect(waiting?.pr?.checksOnBase).toEqual({ headSha: at, base: "main", failed: ["unit tests"], waiting: expect.any(String) });
+      expect(waiting?.automationStatus).toEqual({ state: "waiting_base", detail: "main" });
+      expect(waiting?.mergeWhenChecksPass).toMatchObject({ head: at });
+      expect(notices().some((text) => text.includes("sent the failed checks") || text.includes("paused"))).toBe(false);
+      const line = "Merge when checks pass: The check “unit tests” failed on pull request #21 and already fails on main, so the task was not asked to fix it. " +
+        "Nothing is needed from you: Meridian watches main and carries on when its checks pass. To merge now, press Merge PR and choose Merge anyway.";
+      expect(said(notices, "Merge when checks pass: The check “unit tests” failed on pull request #21 and already")).toEqual([line]);
       await expect(chat.sendFailedChecks(target, { by: "automation", onBase: { base: "main", failed: ["unit tests"] } })).rejects.toMatchObject({
         status: 409, detail: { checksSend: "on_base" },
         message: "Checks failed on pull request #21: unit tests. The same failure is on main, so it is not this task's to fix. Nothing was sent.",
       });
+      // The base is read again while it waits, and it is still not merged.
+      const reads = github.baseReads.length;
+      await until("another read of the base", () => github.baseReads.length > reads);
+      expect(github.merges).toBe(0);
 
-      // Said once, and kept across a restart.
+      // Said once, and the wait is kept across a restart.
       await automation.stop();
       await chat.dispose();
       restarted = start();
-      const again = attach(restarted);
+      const again = attach(restarted, { baseRecheckMs: RECHECK_MS });
       try {
         const now = async () => (await restarted!.listSessions("proj")).find((s) => s.id === id);
+        expect((await now())?.pr?.checksOnBase).toMatchObject({ headSha: at, base: "main", waiting: waiting?.pr?.checksOnBase?.waiting });
         again.notifyAll();
-        await again.idle();
-        expect((await now())?.pr?.checksOnBase).toEqual({ headSha: at, base: "main", failed: ["unit tests"] });
+        await until("the wait after the restart", async () => (await now())?.automationStatus?.state === "waiting_base");
+        expect(said(notices, "Merge when checks pass: The check “unit tests” failed on pull request #21 and already")).toEqual([line]);
         expect(github.reruns).toHaveLength(1);
         expect(github.merges).toBe(0);
-        // main is fixed and the check is run again for the task's commit: the stop lifts and it merges.
-        github.rollup = [actionsRun("unit tests", "SUCCESS"), run("lint", "SUCCESS")];
-        again.notifyAll();
+        // main is fixed by a new commit whose checks pass. Meridian brings it into the branch, the checks
+        // run on the new commit, and the merge is made for that commit, with nobody pressing anything.
+        moveBase();
+        github.base = [{ oid: "d".repeat(40), checks: [run("unit tests", "SUCCESS"), run("lint", "SUCCESS")] }];
+        github.rollupFor = (sha) => sha === at
+          ? [actionsRun("unit tests", "FAILURE"), run("lint", "SUCCESS")]
+          : [actionsRun("unit tests", "SUCCESS"), run("lint", "SUCCESS")];
         await until("the merge", () => github.merges === 1);
+        const mergedAt = github.mergeArgs[0]?.[2];
+        expect(mergedAt).toMatch(/^[0-9a-f]{40}$/);
+        expect(mergedAt).not.toBe(at);
+        expect(notices()).toContain("Merge when checks pass: the checks of main pass again, so main is being brought into the task's branch. Pull request #21 is merged once the checks of the new commit have passed.");
         await until("the task to land", async () => (await now())?.pr?.state === "merged");
+        expect(notices().some((text) => text.includes("paused"))).toBe(false);
       } finally {
         await again.stop();
       }
@@ -1036,6 +1050,130 @@ describe("a failed check is judged before the task is asked to fix it", () => {
       await until("the task to land", async () => (await row())?.pr?.state === "merged");
     } finally {
       await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+});
+
+describe("limits and records that outlast a Bridge restart", () => {
+  const actionsRun = (name: string, conclusion: string | null, runId = 555) =>
+    ({ ...run(name, conclusion), detailsUrl: `https://github.com/o/r/actions/runs/${runId}/job/9`, workflowName: "CI" });
+
+  it("brings the base into one pull request at most three times, however often the Bridge restarts", async () => {
+    const first = await setUp();
+    const { start, id } = first;
+    let chat = first.chat;
+    try {
+      expect(chat.countBaseUpdate("proj", id)).toBe(true);
+      expect(chat.countBaseUpdate("proj", id)).toBe(true);
+      await chat.dispose();
+      chat = start();
+      expect(chat.countBaseUpdate("proj", id)).toBe(true);
+      expect(chat.countBaseUpdate("proj", id)).toBe(false);
+      await chat.dispose();
+      chat = start();
+      expect(chat.countBaseUpdate("proj", id)).toBe(false);
+    } finally {
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("runs failed checks again at most twice for a commit and six times for a pull request, counted on the task's row", async () => {
+    const first = await setUp();
+    const { github, head, start, id } = first;
+    let chat = first.chat;
+    try {
+      const at = head();
+      github.rollup = [actionsRun("web", "FAILURE")];
+      const now = new Date("2026-12-01T12:00:00.000Z");
+      expect(await chat.rerunFailedChecks("proj", id, at, now)).toMatchObject({ outcome: "rerun", checks: ["web"] });
+      // Once per commit unless a second run is asked for by name; never a third.
+      expect(await chat.rerunFailedChecks("proj", id, at, now)).toEqual({ outcome: "done" });
+      expect(await chat.rerunFailedChecks("proj", id, at, now, { again: true })).toMatchObject({ outcome: "rerun" });
+      expect(await chat.rerunFailedChecks("proj", id, at, now, { again: true })).toEqual({ outcome: "done" });
+      expect(github.reruns).toHaveLength(2);
+      await chat.dispose();
+      // The count and the names are on the row.
+      chat = start();
+      const task = chat.automationTask("proj", id);
+      expect(task?.wait).toMatchObject({ head: at, rerun: { runs: 1, times: 2, checks: ["web"] } });
+      expect(await chat.rerunFailedChecks("proj", id, at, now, { again: true })).toEqual({ outcome: "done" });
+      expect(github.reruns).toHaveLength(2);
+    } finally {
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("asks GitHub to run the base's failed check again once for a base commit, and not again after a restart", async () => {
+    const first = await setUp({ automation: { autoSendFindings: "blockers" } });
+    const { github, target, head, start, notices, id } = first;
+    const automation = attach(first.chat, { baseRecheckMs: RECHECK_MS });
+    let restarted: ProjectChat | undefined;
+    try {
+      github.rollup = [actionsRun("unit tests", null)];
+      await first.chat.openPr(target, { merge: true });
+      const at = head();
+      // The pull request's own failed run cannot be run again here; the base's can.
+      github.rollup = [run("unit tests", "FAILURE")];
+      github.base = [{ oid: "c".repeat(40), checks: [actionsRun("unit tests", "FAILURE", 777), run("lint", "SUCCESS")] }];
+      await until("the rerun on the base", () => github.reruns.length === 1);
+      expect(github.reruns).toEqual([["777", "--failed", "--repo", "github.com/o/r"]]);
+      await until("the line that says so", () => notices().some((text) => text.includes("once more on main")));
+      expect(notices()).toContain("Merge when checks pass: asked GitHub to run the check “unit tests” once more on main, in case it failed there for no reason of the code's.");
+      const row = async () => (await first.chat.listSessions("proj")).find((s) => s.id === id);
+      expect((await row())?.pr?.checksOnBase).toMatchObject({ headSha: at, rerunBase: "c".repeat(40) });
+      // Read again and again while the base still fails: not asked a second time.
+      await aRecheck();
+      await aRecheck();
+      expect(github.reruns).toHaveLength(1);
+      await automation.stop();
+      await first.chat.dispose();
+      restarted = start();
+      const again = attach(restarted, { baseRecheckMs: RECHECK_MS });
+      try {
+        again.notifyAll();
+        await aRecheck();
+        await aRecheck();
+        expect(github.reruns).toHaveLength(1);
+        expect(github.merges).toBe(0);
+      } finally {
+        await again.stop();
+      }
+    } finally {
+      await automation.stop();
+      await (restarted ?? first.chat).dispose();
+    }
+  }, 60_000);
+
+  it("records a check as unreliable when it failed and then passed on the same commit, whoever ran it again", async () => {
+    const { chat, github, status, head, notices } = await setUp();
+    try {
+      github.rollup = [run("web", "FAILURE"), run("lint", "SUCCESS")];
+      expect((await status()).pr?.checks).toMatchObject({ state: "failed", headSha: head(), fixable: ["web"] });
+      expect(chat.knownUnreliableChecks("proj")).toEqual([]);
+      // Somebody ran it again on GitHub, and it passed there.
+      github.rollup = [run("web", "SUCCESS"), run("lint", "SUCCESS")];
+      expect((await status()).pr?.checks?.state).toBe("passed");
+      expect(chat.knownUnreliableChecks("proj")).toEqual(["web"]);
+      expect(notices().filter((text) => text.includes("unreliable"))).toEqual(["web failed once and passed when run again, so the test is unreliable, not this change."]);
+      // Said once for the commit, however often it is read.
+      await status();
+      expect(notices().filter((text) => text.includes("unreliable"))).toHaveLength(1);
+    } finally {
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("does not call a check unreliable when it passed on another commit, or was cancelled and then passed", async () => {
+    const { chat, github, status, notices } = await setUp();
+    try {
+      github.rollup = [run("web", "CANCELLED")];
+      await status();
+      github.rollup = [run("web", "SUCCESS")];
+      await status();
+      expect(chat.knownUnreliableChecks("proj")).toEqual([]);
+      expect(notices().some((text) => text.includes("unreliable"))).toBe(false);
+    } finally {
       await chat.dispose();
     }
   }, 60_000);

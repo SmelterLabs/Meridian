@@ -59,6 +59,18 @@ export function clearQuickTask(projectKey: string) {
   unsent.delete(projectKey);
 }
 
+const preparedListeners = new Set<() => void>();
+
+/** Puts prepared words in a project's Quick Task composer, for the person to read, change and send. Words
+ *  they had already typed are kept above it, and the same words are never added twice. */
+export function prepareQuickTask(projectKey: string, text: string) {
+  const now = unsent.get(projectKey);
+  if (!now?.text.includes(text)) {
+    unsent.set(projectKey, { text: now?.text.trim() ? `${now.text.trimEnd()}\n\n${text}` : text, files: now?.files ?? [] });
+  }
+  for (const listener of preparedListeners) listener();
+}
+
 /** Keep the preferred position for this opening only. A temporary loss of space
  * (keyboard, zoom, taller prompt) shouldn't permanently move the composer. */
 function useQuickPosition(floating: boolean) {
@@ -180,6 +192,13 @@ export function QuickTaskPopover({ dock, floating, submitted, onPopOut, project,
     setFileError(null);
     setLightbox(null);
   }, [project.key, submitted]);
+
+  // Words prepared for this project while the composer was already showing it.
+  useLayoutEffect(() => {
+    const prepared = () => setContent(unsent.get(project.key) ?? empty);
+    preparedListeners.add(prepared);
+    return () => { preparedListeners.delete(prepared); };
+  }, [project.key]);
 
   function fold(next: boolean) {
     setCollapsed(next);

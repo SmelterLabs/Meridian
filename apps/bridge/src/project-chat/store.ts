@@ -120,7 +120,11 @@ export interface PersistedSessionMeta {
    *  checks were asked to run once more on GitHub, at that time, which also starts the wait again; `runs` is
    *  how many runs GitHub accepted, 0 when none could be run again. It is there once per commit, so a
    *  failure is run again once and a Bridge restart does not ask twice. */
-  automationWait?: { head: string; since: string; rerun?: { at: string; runs: number } };
+  automationWait?: { head: string; since: string; rerun?: TaskChecksRerun };
+  /** How often automation has run failed checks again, and brought the base branch in, for one pull
+   *  request (`pr`). Both are capped per pull request, and the counts are here so that a Bridge restart
+   *  does not start them again. A new pull request starts from nothing. */
+  automationRetries?: { pr: number; reruns: number; baseUpdates: number };
   /** A person pressed Ship & Merge, or chose to merge when the checks pass: the task's pull request is merged
    *  once the checks of `head` have passed, with nobody at the screen. `head` is the commit the press was
    *  for; it is absent only while the turn that opens the pull request is still running. */
@@ -160,6 +164,19 @@ export interface PersistedSessionMeta {
 }
 
 export type RestartResume = "task" | "plan";
+
+/** The reruns asked of GitHub for the failed checks of one commit. */
+export interface TaskChecksRerun {
+  /** When the latest one was asked for. */
+  at: string;
+  /** How many runs GitHub accepted then; 0 when none could be run again. */
+  runs: number;
+  /** How many times this commit's failed checks were run again. Absent means once. */
+  times?: number;
+  /** The checks that had failed when the latest rerun was asked for, by name: one of them passing on the
+   *  same commit afterwards is a check that is unreliable. */
+  checks?: string[];
+}
 
 /** How a task's last turn ended, as far as automation needs it. */
 export interface TaskLastTurn {
@@ -563,8 +580,24 @@ export class ProjectChatStore {
                 if (wait.rerun != null) {
                   row.automationWait.rerun = rerun && limitedString(rerun.at, 64) && !Number.isNaN(Date.parse(rerun.at)) &&
                     typeof rerun.runs === "number" && Number.isInteger(rerun.runs) && rerun.runs >= 0 && rerun.runs <= 100
-                    ? { at: rerun.at, runs: rerun.runs } : { at: wait.since, runs: 0 };
+                    ? {
+                      at: rerun.at, runs: rerun.runs,
+                      ...(typeof rerun.times === "number" && Number.isInteger(rerun.times) && rerun.times > 1 && rerun.times <= 10 ? { times: rerun.times } : {}),
+                      ...(Array.isArray(rerun.checks) && rerun.checks.length <= 100 && rerun.checks.every((name) => limitedString(name, 200)) && rerun.checks.length
+                        ? { checks: [...rerun.checks] as string[] } : {}),
+                    }
+                    // Unreadable: taken as every rerun this commit may have, so nothing is asked again.
+                    : { at: wait.since, runs: 0, times: 10 };
                 }
+              }
+              // Counts that cannot be read are taken as used up: a cap is never reopened by a damaged record.
+              const retries = fields(obj.automationRetries);
+              if (obj.automationRetries != null) {
+                const count = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1000 ? value : 1000;
+                row.automationRetries = {
+                  pr: retries && typeof retries.pr === "number" && Number.isInteger(retries.pr) ? retries.pr : 0,
+                  reruns: count(retries?.reruns), baseUpdates: count(retries?.baseUpdates),
+                };
               }
               // A damaged record is dropped, never guessed at: nothing merges on what cannot be read.
               const ship = fields(obj.mergeWhenChecksPass);
@@ -631,7 +664,14 @@ export class ProjectChatStore {
                 if (row.pr.state === "open" && onBase && limitedString(onBase.headSha, 128) && limitedString(onBase.base, 250) &&
                     Array.isArray(onBase.failed) && onBase.failed.length > 0 && onBase.failed.length <= 100 &&
                     onBase.failed.every((name) => limitedString(name, 200))) {
-                  row.pr.checksOnBase = { headSha: onBase.headSha, base: onBase.base, failed: [...onBase.failed] as string[] };
+                  row.pr.checksOnBase = {
+                    headSha: onBase.headSha, base: onBase.base, failed: [...onBase.failed] as string[],
+                    // A wait that cannot be read is no wait: the failure is judged again from the start.
+                    ...(limitedString(onBase.waiting, 64) && !Number.isNaN(Date.parse(onBase.waiting)) ? { waiting: onBase.waiting } : {}),
+                    ...(onBase.overdue === true ? { overdue: true as const } : {}),
+                    ...(onBase.basePassed === true ? { basePassed: true as const } : {}),
+                    ...(limitedString(onBase.rerunBase, 128) ? { rerunBase: onBase.rerunBase } : {}),
+                  };
                 }
                 if (limitedString(pr.mergedAt, 64)) row.pr.mergedAt = pr.mergedAt;
                 if (limitedString(pr.mergeCommitSha, 128)) row.pr.mergeCommitSha = pr.mergeCommitSha;

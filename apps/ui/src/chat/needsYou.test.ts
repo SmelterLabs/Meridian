@@ -349,3 +349,44 @@ describe("a task whose only next step is its pull request's checks finishing", (
     expect(projectsToPollForDing(projects, { alpha: [waiting("t", { pr: pr({ ...running, overdue: true }) })], beta: [] })).toEqual([]);
   });
 });
+
+describe("a task that waits for its base branch", () => {
+  const HEAD = "a".repeat(40);
+  const approved = { id: "r1", round: 1, status: "completed", verdict: "approve", findingCount: 0, blockerCount: 0, warningCount: 0, stale: false, commitSha: HEAD, headSha: HEAD };
+  const failed = { state: "failed", headSha: HEAD, failed: ["test"], fixable: ["test"] };
+  const waiting = (id: string, onBase: Record<string, unknown> = { waiting: "2026-12-01T12:00:00.000Z" }, over: Partial<ChatSessionSummary> = {}) => task(id, {
+    commits: 2, latestReview: approved,
+    pr: { number: 7, url: "https://example.test/o/r/pull/7", state: "open", base: "main", mergeableHead: HEAD, checks: failed, checksOnBase: { headSha: HEAD, base: "main", failed: ["test"], ...onBase } },
+    ...over,
+  } as never);
+
+  it("is in Working, not Needs you, says what it waits on, and makes no sound", () => {
+    const row = waiting("t");
+    const status = taskStatus(row);
+    expect(status).toMatchObject({ kind: "pr", waitsOn: "checks", label: "PR #7 · waiting on main" });
+    expect(status.detail).toContain("Nothing is needed from you: Meridian watches main and carries on when its checks pass.");
+    // Merge anyway is still said as the one choice a person has.
+    expect(status.detail).toContain("To merge now, press Merge PR and choose Merge anyway.");
+    expect(sidebarState(row)).toBe("Working");
+    expect(needsYouStates(["p"], { p: [row] }, {}, null).get("p\u0000t")).toBe(false);
+    // The same failure without a wait is a person's to look at, as before.
+    expect(sidebarState(waiting("plain", {}))).toBe("Needs you");
+    expect(taskStatus(waiting("plain", {})).label).toBe("PR #7 · checks failed");
+    // Arriving in the wait from running checks does not ring.
+    const p = page();
+    p.show({ p: [task("t", { commits: 2, latestReview: approved, pr: { number: 7, state: "open", checks: { state: "pending", headSha: HEAD, failed: [] } } } as never)] });
+    p.show({ p: [row] });
+    expect(p.play).not.toHaveBeenCalled();
+    // On a phone the bar offers no button for it either.
+    expect(phoneNextStep({ row })).not.toMatchObject({ kind: "act" });
+  });
+
+  it("comes back to Needs you when the base passes and the merge is the person's, and when the wait is for another commit", () => {
+    const passed = waiting("t", { basePassed: true });
+    expect(sidebarState(passed)).toBe("Needs you");
+    expect(taskStatus(passed).detail).toContain("Press Merge PR: Meridian brings main in and merges once the checks of the new commit pass.");
+    // A wait recorded for an older commit says nothing about the checks of this one.
+    const moved = waiting("t", { waiting: "2026-12-01T12:00:00.000Z", headSha: "b".repeat(40) });
+    expect(sidebarState(moved)).toBe("Needs you");
+  });
+});

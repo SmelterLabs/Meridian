@@ -61,8 +61,8 @@ export interface TaskAutomationPause {
 /** What automation is doing for a task right now, for the task's own screen. Not saved: it is what the
  *  running Bridge last did or is waiting for, and is gone after a restart until the task is looked at again. */
 export interface TaskAutomationStatus {
-  state: "reviewing" | "sending" | "resolving" | "opening_pr" | "waiting_checks" | "merging" | "held";
-  /** One short line for `waiting_checks` (what it waits for) and `held` (which hold). */
+  state: "reviewing" | "sending" | "resolving" | "opening_pr" | "waiting_checks" | "waiting_base" | "merging" | "held";
+  /** One short line for `waiting_checks` (what it waits for), `waiting_base` (the branch) and `held` (which hold). */
   detail?: string;
 }
 

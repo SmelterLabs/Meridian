@@ -52,6 +52,17 @@ export declare function failedChecksOnBase(
   pr: { state?: string | undefined; checksOnBase?: import("./contracts/project-chat.js").ProjectChatChecksOnBase | null | undefined } | null | undefined,
   headSha?: string | null | undefined,
 ): { base: string; failed: string[] } | null;
+/** What is said of a task that waits for its base branch. */
+export declare function baseWaitingReason(base: string): string;
+/** What happens next for such a task, and the one choice a person still has. */
+export declare function baseWaitingNext(base: string): string;
+/** How a task's wait for its base branch stands for `headSha`, or `null`. */
+export declare function baseWaitFor(
+  pr: { state?: string | undefined; checksOnBase?: import("./contracts/project-chat.js").ProjectChatChecksOnBase | null | undefined } | null | undefined,
+  headSha?: string | null | undefined,
+): "waiting" | "passed" | null;
+/** "web failed once and passed when run again, so the test is unreliable, not this change." */
+export declare function unreliableChecksLine(names: readonly string[]): string;
 /** Whether the failed checks of `headSha` were already handed to the task. */
 export declare function failedChecksSentFor(
   pr: { checksSent?: readonly { headSha?: unknown; delivered?: unknown }[] | null | undefined } | null | undefined,
@@ -87,6 +98,8 @@ export interface ReviewRecommendation {
   blocked?: boolean;
   /** `send_findings` for findings that were sent before: the task stopped before it worked on them. */
   resend?: boolean;
+  /** `wait_for_checks` only: what is waited for is the base branch's checks, not this pull request's own. */
+  waits?: "base";
 }
 
 /** The latest review round, as far as the recommendation needs it. */
@@ -150,6 +163,9 @@ export interface RecommendationState {
     checksSentHere?: boolean;
     /** The base branch, when what failed here fails there too and nothing else is the task's to fix. */
     checksOnBase?: string;
+    /** With `checksOnBase`: Meridian is watching the base for this task (`waiting`), or saw it pass again
+     *  with the merge left to a person (`passed`). */
+    baseWait?: "waiting" | "passed";
     /** Set while the checks of the commit that would merge are still running: the sentence that says so. */
     runningChecks?: string;
     /** The person asked for the merge and it is remembered: Meridian makes it when the checks pass. */
