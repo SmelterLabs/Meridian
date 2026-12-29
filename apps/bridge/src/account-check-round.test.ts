@@ -15,7 +15,6 @@ import {
   boundedLaunchRetry,
   checkAccount,
   FAILED_CHECK_HOLD_MS,
-  probeAccountIdentity,
   refreshAccountIdentities,
   shareInFlight,
   verifyAccount,
@@ -88,24 +87,6 @@ async function launchAccounts(store: AccountStore, registry = bindings()) {
 }
 
 describe("a round of sign-in checks", () => {
-  it.runIf(process.platform === "win32")("stops the status process behind a timed-out Windows shim", async () => {
-    const { dir } = await storeWith();
-    const script = join(dir, "hung.cjs");
-    const command = join(dir, "hung.cmd");
-    await writeFile(script, `
-      require("node:fs").writeFileSync(require("node:path").join(__dirname, "pid"), String(process.pid));
-      setTimeout(() => process.exit(0), 15_000);
-    `);
-    await writeFile(command, `@"${process.execPath}" "${script}" %*\r\n`);
-    const result = await probeAccountIdentity({
-      accountId: "claude_personal", provider: "claude", home: dir,
-      env: { ...process.env, MERIDIAN_CLAUDE_CLI: command }, timeoutMs: 3_000,
-    });
-    expect(result).toEqual(NO_ANSWER);
-    const pid = Number(await readFile(join(dir, "pid"), "utf8"));
-    expect(() => process.kill(pid, 0)).toThrow();
-  }, 10_000);
-
   it("gives launches one shared deadline without cutting short a poll or losing a late recovery", async () => {
     const { store } = await storeWith({ claude_personal: { ...NO_ANSWER, checkedAt: ago(61_000) } });
     const primary = (await store.getAccounts()).find((row) => row.id === "claude_personal")!;

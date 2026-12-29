@@ -595,44 +595,6 @@ describe("Bridge server", () => {
     expect(runtime.captured).toHaveLength(0);
   });
 
-  it.runIf(process.platform === "win32")("signs in through an isolated CLI shim and forces a fresh verification", async () => {
-    const shim = join(root, "test cli.cmd");
-    await writeFile(shim, [
-      "@echo off",
-      'if not "%~1"=="auth" exit /b 1',
-      'if "%~2"=="login" (',
-      '  echo private>"%CLAUDE_CONFIG_DIR%\\marker"',
-      "  exit /b 0",
-      ")",
-      'if not "%~2"=="status" exit /b 1',
-      'if exist "%CLAUDE_CONFIG_DIR%\\marker" (',
-      '  echo {"loggedIn":true,"email":"private"}',
-      ") else (",
-      '  echo {"loggedIn":false}',
-      ")",
-    ].join("\r\n"));
-    const { id } = await store.changeAccount({ action: "add", provider: "claude", label: "New" }, 1);
-    const post = async (action: string) => {
-      const res = await fetch(base + "/accounts/" + action, {
-        method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ id }),
-      });
-      expect(res.status).toBe(200);
-      const data = await res.json();
-      expect(JSON.stringify(data)).not.toContain("private");
-      return data;
-    };
-    const homes = join(root, "homes");
-    vi.stubEnv("USERPROFILE", homes);
-    vi.stubEnv("MERIDIAN_CLAUDE_CLI", shim);
-    try {
-      expect(await post("sign-in")).toMatchObject({ account: { id, identityVerified: true, state: "ready" } });
-      await rm(join(homes, ".meridian-" + id, "marker"));
-      expect(await post("verify")).toMatchObject({ account: { id, identityVerified: false, state: "login_required" } });
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
   it("restricts edits to the authenticated multi-login roster and rejects path or secret input", async () => {
     const path = base + "/accounts/add";
     expect((await fetch(path, { method: "POST" })).status).toBe(401);

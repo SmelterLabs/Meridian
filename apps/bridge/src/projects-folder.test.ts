@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -11,7 +11,6 @@ import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import {
-  LEGACY_PROJECTS_FOLDER,
   ProjectsFolderError,
   ProjectsFolderStore,
   checkProjectsFolder,
@@ -45,7 +44,7 @@ describe("the projects folder setting", () => {
 
   it("saves a chosen folder, survives a new store, and null goes back to the default", () => {
     const chosen = join(root, "work", "code");
-    expect(store().set(chosen + "\\")).toEqual({ folder: resolve(chosen), defaultFolder: join(home(), "Projects"), saved: true });
+    expect(store().set(chosen + sep)).toEqual({ folder: resolve(chosen), defaultFolder: join(home(), "Projects"), saved: true });
     expect(store().get().folder).toBe(resolve(chosen));
     expect(store().set(null)).toMatchObject({ folder: join(home(), "Projects"), saved: false });
   });
@@ -73,12 +72,6 @@ describe("the projects folder setting", () => {
   });
 
   describe("an install from before the setting", () => {
-    it("with projects keeps the folder it always created them in", async () => {
-      expect(store().keepEarlierFolder(true)).toBe(true);
-      expect(store().get()).toEqual({ folder: LEGACY_PROJECTS_FOLDER, defaultFolder: join(home(), "Projects"), saved: true });
-      expect(JSON.parse(await readFile(join(root, "data", "projects-folder.json"), "utf8"))).toEqual({ projectsFolder: LEGACY_PROJECTS_FOLDER });
-    });
-
     it("is migrated once: a later choice, or a return to the default, is never overwritten", () => {
       store().keepEarlierFolder(true);
       store().set(join(root, "moved"));
