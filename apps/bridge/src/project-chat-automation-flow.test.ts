@@ -212,7 +212,7 @@ function fakeGitHub(world: World) {
 function start(
   world: World,
   automation: Partial<AutomationSettings>,
-  opts: { now?: () => number; pendingChecksRecheckMs?: number } = {},
+  opts: { now?: () => number; pendingChecksRecheckMs?: number; overdueChecksRecheckMs?: number } = {},
 ) {
   const { dataDir, repo, taskHome, scripts } = world;
   const prompts = join(scripts, "task-prompts.jsonl");
@@ -230,6 +230,7 @@ function start(
     taskHome, spawnCli: spawnTask, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
     ...(github ? { gh: github.gh, closeRetryDelayMs: 0 } : {}),
     ...(opts.pendingChecksRecheckMs !== undefined ? { pendingChecksRecheckMs: opts.pendingChecksRecheckMs } : {}),
+    ...(opts.overdueChecksRecheckMs !== undefined ? { overdueChecksRecheckMs: opts.overdueChecksRecheckMs } : {}),
   });
   const feature = createReviewFeature({
     config: { appDataDir: dataDir, maxBodyBytes: 1_000_000 },
@@ -1396,7 +1397,7 @@ describe("checks timeout recovery and task-list wakeups, end to end", () => {
   it("auto-lifts a 30-minute checks timeout without Resume once the task list sees checks pass, and auto-merges", async () => {
     const world = newWorld({ remote: true });
     let clock = Date.parse("2026-12-01T12:00:00.000Z");
-    const s = start(world, ALL, { now: () => clock, pendingChecksRecheckMs: 1 });
+    const s = start(world, ALL, { now: () => clock, pendingChecksRecheckMs: 1, overdueChecksRecheckMs: 1 });
     try {
       await s.configure();
       let passed = false;

@@ -376,6 +376,22 @@ function isWaitTimeoutReason(reason: string): boolean {
     /^Pull request #\d+ on GitHub is not at the task's latest commit\.$/.test(reason);
 }
 
+/** Whether a task's open pull request should be re-read behind a task-list poll: either its last saved
+ *  checks are unfinished (`pending`), or automation paused on `checks_timeout` for this PR while checks
+ *  are still unknown or pending (once checks finish as passed, failed or none, task-list polling stops). */
+function checksNeedReread(
+  pr: { state?: string; number?: number; checks?: { state?: string } | undefined } | null | undefined,
+  pause: TaskAutomationPause | undefined,
+): "pending" | "timeout" | null {
+  if (pr?.state !== "open") return null;
+  const state = pr.checks?.state;
+  if (pause?.by === "automation" && pause.cause?.kind === "checks_timeout" && pause.cause.pr === pr.number &&
+      (state === undefined || state === "pending")) {
+    return "timeout";
+  }
+  return state === "pending" ? "pending" : null;
+}
+
 /** Whether automation is waiting for the base branch on this task's behalf (`pr.checksOnBase.waiting`). */
 function waitsOnBase(row: PersistedProject | undefined): boolean {
   return row?.pr?.state === "open" && Boolean(row.pr.checksOnBase?.waiting);
@@ -507,6 +523,8 @@ export interface ProjectChatDeps {
   readonly mergeRetryDelayMs?: number | undefined;
   /** How often the task list re-reads unfinished checks (default `PENDING_CHECKS_RECHECK_MS`). */
   readonly pendingChecksRecheckMs?: number | undefined;
+  /** How often the task list re-reads overdue or timed-out checks (default `OVERDUE_CHECKS_RECHECK_MS`). */
+  readonly overdueChecksRecheckMs?: number | undefined;
   /** How long checks may stay unfinished before they are overdue (default `PENDING_CHECKS_OVERDUE_MS`). */
   readonly pendingChecksOverdueMs?: number | undefined;
   /** OS process check before removing a worktree (Rule 3). Defaults to `findProcessesInFolder`. */
@@ -5235,15 +5253,15 @@ export class ProjectChat {
    */
   private rereadPendingChecks(key: string, projectKey: string): void {
     const row = this.loadStore().get(key);
-    if (this.disposed || !this.isTask(key, row, projectKey) || row.landed || row.pr?.state !== "open") return;
-    const timedOut = row.automationPaused?.by === "automation" &&
-      row.automationPaused.cause?.kind === "checks_timeout" &&
-      row.automationPaused.cause.pr === row.pr.number;
-    if (row.pr.checks?.state !== "pending" && !timedOut) return;
+    if (this.disposed || !this.isTask(key, row, projectKey) || row.landed) return;
+    const reason = checksNeedReread(row.pr, row.automationPaused);
+    if (!reason) return;
     if (this.projects.get(key)?.turn || this.merging.has(key) || this.closing.has(key)) return;
     if ((row.mergeWhenChecksPass && !row.automationPaused) || this.automationActivity.get(key)?.state === "waiting_checks") return;
     const last = this.prStateReads.get(key);
-    const every = row.pr.checks?.overdue ? OVERDUE_CHECKS_RECHECK_MS : this.deps.pendingChecksRecheckMs ?? PENDING_CHECKS_RECHECK_MS;
+    const every = row.pr?.checks?.overdue || reason === "timeout"
+      ? (this.deps.overdueChecksRecheckMs ?? OVERDUE_CHECKS_RECHECK_MS)
+      : (this.deps.pendingChecksRecheckMs ?? PENDING_CHECKS_RECHECK_MS);
     if (last?.reading || Date.now() - (last?.at ?? 0) < every) return;
     const read = { reading: true, at: 0 };
     this.prStateReads.set(key, read);
@@ -5983,8 +6001,9 @@ export class ProjectChat {
       if (this.isTask(key, current, projectKey)) tasks.push(this.summary(key, current, row.session!, fallback));
     }
     for (const task of tasks) Object.assign(task, this.taskAutomation(store.get(storeKey(projectKey, task.id)), settings));
-    // Checks that were unfinished at the last reading are asked about again, behind this read.
-    for (const task of tasks) if (task.pr?.state === "open" && task.pr.checks?.state === "pending") this.rereadPendingChecks(storeKey(projectKey, task.id), projectKey);
+    // Checks that were unfinished at the last reading (or paused on checks_timeout while still unfinished)
+    // are asked about again, behind this read.
+    for (const task of tasks) if (checksNeedReread(task.pr, task.automationPaused)) this.rereadPendingChecks(storeKey(projectKey, task.id), projectKey);
     if (counted) this.trySave(projectKey);
     // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
     // exact HEAD and dirty/conflict state together, including commits made outside a turn.

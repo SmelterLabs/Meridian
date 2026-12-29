@@ -353,6 +353,8 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
     /** Runs while GitHub is being asked: something a person does while the answer is on its way. */
     duringEvidence: undefined as (() => void) | undefined,
     pauses: 0,
+    /** A merge the person asked for (Merge when checks pass). */
+    ship: undefined as { since: string; head?: string } | undefined,
     /** What Send failed checks to task answers with instead of sending: a refusal with its code, or a fault. */
     checksSendFails: undefined as Error | undefined,
   };
@@ -373,8 +375,20 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
       root: { key: "proj", folder: "/work/proj" },
       summary: { id: "task-1", commits: 2, running: task.running, latestReview: task.history[0] ?? null, pr: task.detail.pr } as never,
       overrides: undefined, paused: task.paused, lastTurn: task.lastTurn, acted: task.acted, resolves: task.resolves, planUnfinished: task.planUnfinished,
+      ship: task.ship,
       wait: task.wait,
     }),
+    cancelMergeWhenChecksPass: (_p: string, _s: string, why: string) => {
+      if (!task.ship) return false;
+      task.ship = undefined;
+      notices.push(`Merge cancelled: ${why}`);
+      return true;
+    },
+    settleMergeWhenChecksPassHead: (_p: string, _s: string, head: string) => {
+      if (!task.ship || task.ship.head || !head) return false;
+      task.ship = { ...task.ship, head };
+      return true;
+    },
     automationTasks: () => [{ project: "proj", session: "task-1" }],
     automationFor: async () => resolved(),
     claimAutomationAction: (_p: string, _s: string, key: string, extra: { resolve?: boolean } = {}) => {
@@ -1549,6 +1563,51 @@ describe("TaskAutomation: a stop whose cause is over", () => {
       "Automation resumed for this task: it stopped when checks did not finish at aaaaaaa, and the task has since finished a reply that moved pull request #7 to a new commit, ccccccc. That commit is looked at from the start.",
     );
     expect(w.calls).toEqual(["review ccccccc"]);
+  });
+
+  it("for a person's merge-when-checks-pass (ship) with every setting off, pauses with checks_timeout instead of cancelling and merges once checks pass", async () => {
+    const w = world(AUTOMATION_DEFAULTS);
+    w.task.detail = detailOf({ pr });
+    w.task.ship = { since: new Date(w.task.clock).toISOString(), head: HEAD };
+    w.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
+    await w.settle();
+    expect(w.task.activity).toEqual({ state: "waiting_checks", detail: "its checks are still running" });
+    expect(w.paused()).toBeUndefined();
+
+    // After 30 minutes of pending checks, the stop carries checks_timeout and keeps the person's merge request.
+    w.task.clock += CHECKS_TIMEOUT_MS + 60_000;
+    await w.settle();
+    expect(w.paused()).toMatchObject({
+      reason: "The checks of pull request #7 had not finished after 30 minutes.",
+      by: "automation",
+      cause: { kind: "checks_timeout", pr: 7, head: HEAD },
+    });
+    expect(w.task.ship).toEqual({ since: "2026-12-01T12:00:00.000Z", head: HEAD });
+    expect(merges(w)).toEqual([]);
+
+    // Still pending or failed: stays paused and keeps the request.
+    w.task.checks = failed();
+    await w.settle();
+    expect(w.paused()?.cause).toEqual({ kind: "checks_timeout", pr: 7, head: HEAD });
+    expect(merges(w)).toEqual([]);
+
+    // Once checks pass on the same PR and head, recover lifts the stop and ship merges without needing any setting on.
+    w.task.checks = passed();
+    await w.settle();
+    expect(w.paused()).toBeUndefined();
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+    expect(w.notices).toContain("Automation resumed for this task: the checks on pull request #7 have passed at aaaaaaa.");
+
+    // Unreadable checks past the limit have no liftable cause, so ship still cancels those for the person.
+    const unreadable = world(AUTOMATION_DEFAULTS);
+    unreadable.task.detail = detailOf({ pr });
+    unreadable.task.ship = { since: new Date(unreadable.task.clock).toISOString(), head: HEAD };
+    unreadable.task.checks = { state: "unreadable" };
+    await unreadable.settle();
+    unreadable.task.clock += CHECKS_TIMEOUT_MS + 60_000;
+    await unreadable.settle();
+    expect(unreadable.task.ship).toBeUndefined();
+    expect(unreadable.paused()).toBeUndefined();
   });
 
   it("saves no cause for a stop it could not later prove over: other reasons, and more failed checks than it keeps", async () => {

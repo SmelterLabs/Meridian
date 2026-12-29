@@ -7,9 +7,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AUTOMATION_DEFAULTS } from "../../../shared/automation-settings.js";
 import type { AutomationSettings } from "../../../shared/contracts/automation.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
-import { ProjectChat } from "./project-chat.js";
+import { OVERDUE_CHECKS_RECHECK_MS, ProjectChat } from "./project-chat.js";
 import { automationStopKey } from "./project-chat/automation.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
+import type { GitRunner } from "./sessions/worktree.js";
 
 /** A task's automation settings: its own overrides, the pause, and what the list and status report. */
 
@@ -28,7 +29,7 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
-function setup(dataDir = tempDir(), repo?: string) {
+function setup(dataDir = tempDir(), repo?: string, extra: { gh?: GitRunner; pendingChecksRecheckMs?: number } = {}) {
   if (!repo) {
     repo = tempDir();
     const git = (args: string[]) => execFileSync("git", args, { cwd: repo, stdio: ["ignore", "pipe", "pipe"] });
@@ -44,6 +45,8 @@ function setup(dataDir = tempDir(), repo?: string) {
   };
   const chat = new ProjectChat(dataDir, {
     taskHome: tempDir(), spawnCli, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    ...(extra.gh ? { gh: extra.gh } : {}),
+    ...(extra.pendingChecksRecheckMs !== undefined ? { pendingChecksRecheckMs: extra.pendingChecksRecheckMs } : {}),
     projectSettings: async () => {
       if (levels.projectFails) throw new Error("registry unavailable");
       return levels.project;
@@ -451,6 +454,67 @@ describe("a stop automation made for a cause that can be seen to be over", () =>
       expect(heard).toEqual([idle.id]);
     } finally {
       await chat.dispose();
+    }
+  });
+
+  it("throttles task-list re-reads of a checks_timeout pause to the overdue interval and stops once checks finish as failed", async () => {
+    const first = setup();
+    const pendingTask = await first.create("Still pending");
+    const failedTask = await first.create("Finished failed");
+    const pause = {
+      reason: "The checks of pull request #7 had not finished after 30 minutes.",
+      by: "automation" as const,
+      cause: { kind: "checks_timeout" as const, pr: 7, head: HEAD },
+    };
+    await first.chat.setTaskAutomationPaused("alpha", pendingTask.id, pause);
+    await first.chat.setTaskAutomationPaused("alpha", failedTask.id, { ...pause, cause: { kind: "checks_timeout" as const, pr: 8, head: HEAD } });
+    await first.chat.dispose();
+
+    const storePath = join(first.dataDir, "project-chat.json");
+    const rows = JSON.parse(readFileSync(storePath, "utf8")) as Record<string, Record<string, unknown>>;
+    rows[`alpha\u0000${pendingTask.id}`]!.pr = {
+      number: 7, url: "https://github.com/o/r/pull/7", state: "open", base: "main", headSha: HEAD,
+    };
+    rows[`alpha\u0000${failedTask.id}`]!.pr = {
+      number: 8, url: "https://github.com/o/r/pull/8", state: "open", base: "main", headSha: HEAD,
+      checks: { state: "failed", headSha: HEAD, failed: ["unit tests"] },
+    };
+    writeFileSync(storePath, JSON.stringify(rows));
+
+    const viewed: number[] = [];
+    const gh: GitRunner = async (args) => {
+      if (args[0] === "pr" && args[1] === "view") {
+        const prNum = Number(args[2]?.split("/").pop());
+        viewed.push(prNum);
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            number: prNum, url: args[2], state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE", headRefOid: HEAD,
+            statusCheckRollup: [{ __typename: "CheckRun", name: "tests", status: "IN_PROGRESS", conclusion: null }],
+          }),
+          stderr: "",
+        };
+      }
+      return { code: 1, stdout: "", stderr: `unexpected gh ${args.join(" ")}` };
+    };
+
+    // pendingChecksRecheckMs is 1 ms, while OVERDUE_CHECKS_RECHECK_MS is 10 minutes: a standing checks_timeout
+    // pause must use the 10-minute overdue interval rather than polling every minute, and a failed one never polls.
+    const second = setup(first.dataDir, first.repo, { gh, pendingChecksRecheckMs: 1 });
+    try {
+      await second.chat.listSessions("alpha");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      // Only PR #7 (undefined/pending checks) was read once; PR #8 (saved failed checks) was not polled at all.
+      expect(viewed).toEqual([7]);
+      expect(OVERDUE_CHECKS_RECHECK_MS).toBeGreaterThan(1000);
+      // A subsequent list poll past pendingChecksRecheckMs (1 ms) must NOT re-read PR #7 because it is throttled
+      // to OVERDUE_CHECKS_RECHECK_MS.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      await second.chat.listSessions("alpha");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(viewed).toEqual([7]);
+    } finally {
+      await second.chat.dispose();
     }
   });
 });
