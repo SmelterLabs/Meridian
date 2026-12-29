@@ -128,18 +128,19 @@ export function refreshDraftWaits(index: Index): boolean {
   for (const draft of index.values()) {
     if (!draft.draft || !draft.project) continue;
     const project = draft.project;
-    const parsed = statement(draft);
+    const parsed = draft.draftWait?.after?.length ? undefined : statement(draft);
     if (!parsed?.labels.length && !draft.draftWait) continue;
     const wait = { ...draft.draftWait };
     const before = JSON.stringify(draft.draftWait);
     const previous = wait.links ?? [];
-    if (wait.after) {
+    if (wait.after?.length) {
       wait.links = [...new Set(wait.after)].map(session => {
         const row = task(index, project, session);
         const label = parseTaskStep(row?.title ?? "")?.label ?? row?.title ?? session;
         const old = previous.find(link => link.session === session);
         return { ...old, session, label: old && old.label !== session ? old.label : label };
       });
+      delete wait.series;
     } else if (parsed?.labels.length) {
       const name = parseTaskStep(draft.title!)!.name;
       wait.links = parsed.labels.map(label => {
@@ -170,8 +171,9 @@ export function refreshDraftWaits(index: Index): boolean {
 
 export function draftDependency(index: Index, draft: Row): string | undefined {
   if (!draft.draft || !draft.project) return;
-  const parsed = statement(draft);
   const { links = [], after, condition } = draft.draftWait ?? {};
+  // Explicit --after prerequisites are the source of truth; do not parse line 1 of draftPrompt.
+  const parsed = after?.length ? undefined : statement(draft);
   if (!parsed && !after && !condition) return;
   const notes: string[] = [];
   const pending: string[] = [];
@@ -186,7 +188,9 @@ export function draftDependency(index: Index, draft: Row): string | undefined {
   if (pending.length) notes.unshift("Waiting for " + pending.join(" and ") + " to merge");
   if (condition) notes.push("Check: " + condition);
   if (parsed?.check && parsed.check !== condition) notes.push("Check: " + parsed.check);
-  if (parsed?.labels.some(label => !links.some(link => link.label.toLowerCase() === label)) ||
-      (parsed?.independent && after)) notes.push("Check draft prerequisites");
+  if (after?.some(id => !links.some(link => link.session === id)) ||
+      parsed?.labels.some(label => !links.some(link => link.label.toLowerCase() === label))) {
+    notes.push("Check draft prerequisites");
+  }
   return notes.join(" · ") || (links.length || parsed?.independent ? DRAFT_READY : "Check draft prerequisites");
 }

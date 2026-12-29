@@ -158,6 +158,9 @@ async function mountRail(opts: {
   onCancelMerge?: () => Promise<void>;
   onNextStep?: (facts: DetailsStepFacts) => void;
   onRevertCompleted?: (result: ProjectChatPrRevertResponse) => void;
+  onMarkTaskDone?: () => void;
+  onCloseTask?: () => void;
+  taskActionBusy?: boolean;
   runRecommendedRef?: { current: (() => boolean) | null };
 }) {
   let status = opts.status ?? makeStatus();
@@ -197,6 +200,9 @@ async function mountRail(opts: {
       signalKey={`signal-${signal}`}
       onInsertComposerText={opts.onInsertComposerText ?? (() => {})}
       onRevertCompleted={opts.onRevertCompleted}
+      onMarkTaskDone={opts.onMarkTaskDone}
+      onCloseTask={opts.onCloseTask}
+      taskActionBusy={opts.taskActionBusy}
       runRecommendedRef={opts.runRecommendedRef}
       onNextStep={opts.onNextStep}
       onFocusChat={(target) => { pressed.push(`chat:${target}`); }}
@@ -2272,6 +2278,89 @@ describe("one plain answer at the top of a task that needs you", () => {
       .map((file) => readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")).join("\n");
     expect(css).not.toMatch(/\[data-recommended[^\]]*\][^{},]*[,{][^}]*(border-color|box-shadow|font-weight)/);
     expect(css).not.toMatch(/data-primary|task-review-decision-btn-primary/);
+  });
+
+  it("explains a finished 0-commit reply and offers plain Mark done and Close task actions on the card", async () => {
+    const onMarkTaskDone = vi.fn();
+    const onCloseTask = vi.fn();
+    const replied = makeTask({ commits: 0, lastAssistantMessageId: "a-1", messageCount: 2 });
+    const rail = await mountRail({
+      task: replied,
+      status: makeStatus({ commits: [] }),
+      onMarkTaskDone,
+      onCloseTask,
+    });
+
+    expect(card()!.getAttribute("data-needs-you")).toBe("false");
+    expect(drawnAsPrimary()).toEqual([]);
+    expect(optional("task-answer-primary")).toBeUndefined();
+    expect([cardText("needed"), cardText("happened"), cardText("after")]).toEqual([
+      "Nothing needed from you.",
+      "Finished without committing code changes.",
+      "Mark it done or close it if the task is complete, or reply to continue.",
+    ]);
+    const markDone = cardChoice("mark_done")!;
+    const closeTask = cardChoice("close_task")!;
+    expect([markDone.textContent, markDone.getAttribute("class"), markDone.disabled]).toEqual([
+      "Mark done", "project-chat-pill-btn task-answer-alt-btn", false,
+    ]);
+    expect([closeTask.textContent, closeTask.getAttribute("class"), closeTask.disabled]).toEqual([
+      "Close task", "project-chat-pill-btn task-answer-alt-btn", false,
+    ]);
+
+    await press(markDone);
+    expect(onMarkTaskDone).toHaveBeenCalledTimes(1);
+    await press(closeTask);
+    expect(onCloseTask).toHaveBeenCalledTimes(1);
+
+    // Already marked done: do not offer Mark done again, keep Close task.
+    await rail.show({ task: { ...replied, done: true }, status: makeStatus({ commits: [] }) });
+    expect(card()!.getAttribute("data-needs-you")).toBe("false");
+    expect(cardText("happened")).toBe("Finished without committing code changes.");
+    expect(cardText("after")).toBe("This task is marked done. Close it to remove its copy and branch, or reply to continue.");
+    expect(cardChoice("mark_done")).toBeUndefined();
+    expect(cardChoice("close_task")?.textContent).toBe("Close task");
+
+    // No reply yet: keeps the original copy with no completion actions.
+    await rail.show({ task: makeTask({ commits: 0, lastAssistantMessageId: null }), status: makeStatus({ commits: [] }) });
+    expect([cardText("needed"), cardText("happened"), cardText("after")]).toEqual([
+      "Nothing needed from you.",
+      "This task has not committed any work yet.",
+      "Tell it what to do in the conversation whenever you like.",
+    ]);
+    expect(cardChoice("mark_done")).toBeUndefined();
+    expect(cardChoice("close_task")).toBeUndefined();
+
+    // Uncommitted edits in copy: does not claim finished without code changes or offer Mark done / Close task.
+    await rail.show({ task: replied, status: makeStatus({ commits: [], uncommitted: [" M notes.md"] }) });
+    expect(cardText("happened")).toBe("This task has not committed any work yet.");
+    expect(cardChoice("mark_done")).toBeUndefined();
+    expect(cardChoice("close_task")).toBeUndefined();
+
+    // Running turn: stays in working state with no completion actions.
+    await rail.show({ task: { ...replied, running: true }, status: makeStatus({ commits: [] }) });
+    expect(cardText("happened")).toBe("The task is working.");
+    expect(cardChoice("mark_done")).toBeUndefined();
+    expect(cardChoice("close_task")).toBeUndefined();
+
+    // Task with commits: normal review recommendation, no Mark done / Close task on the card.
+    await rail.show({ task: { ...replied, commits: 2 }, status: makeStatus() });
+    expect(card()!.getAttribute("data-needs-you")).toBe("true");
+    expect(cardPrimary()?.textContent).toBe("Run Review");
+    expect(cardChoice("mark_done")).toBeUndefined();
+    expect(cardChoice("close_task")).toBeUndefined();
+  });
+
+  it("disables Mark done and Close task on the card while a task action is busy", async () => {
+    await mountRail({
+      task: makeTask({ commits: 0, lastAssistantMessageId: "a-1", messageCount: 2 }),
+      status: makeStatus({ commits: [] }),
+      onMarkTaskDone: () => {},
+      onCloseTask: () => {},
+      taskActionBusy: true,
+    });
+    expect(cardChoice("mark_done")?.disabled).toBe(true);
+    expect(cardChoice("close_task")?.disabled).toBe(true);
   });
 });
 

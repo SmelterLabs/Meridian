@@ -183,6 +183,10 @@ export interface RecommendationState {
   hasUncommitted?: boolean;
   /** The task finished a turn after the findings were sent back. */
   repliedAfterSendBack?: boolean;
+  /** The task has received at least one assistant reply. */
+  replied?: boolean;
+  /** The task is already marked done. */
+  done?: boolean;
   /** The latest review round, or none. */
   review?: RecommendationReviewState | null;
 }
@@ -243,6 +247,8 @@ export interface TaskRecommendationInput {
   readonly behindCount?: number | undefined;
   readonly hasUncommitted?: boolean | undefined;
   readonly repliedAfterSendBack?: boolean | undefined;
+  readonly replied?: boolean | undefined;
+  readonly done?: boolean | undefined;
   readonly review?: import("./contracts/review.js").TaskReviewSummary | null | undefined;
 }
 
@@ -257,6 +263,8 @@ export declare function recommendationStateForTask(input: TaskRecommendationInpu
 export declare const RESUME_AUTOMATION_LABEL: string;
 export declare const MERGE_ANYWAY_LABEL: string;
 export declare const NOTHING_NEEDED: string;
+export declare const MARK_DONE_LABEL: string;
+export declare const CLOSE_TASK_LABEL: string;
 
 /** How a pause of a task's automation stands against the task as it is now (`stopStanding`). */
 export interface StopStanding {
@@ -296,7 +304,7 @@ export type TaskAnswerStep = ReviewNextAction | "resume_automation" | "view_chec
 
 /** A real second choice, with what it comes to in a few words. */
 export interface TaskAnswerAlternative {
-  step: "merge_anyway" | "merge_now" | "cancel_merge" | "resume_automation" | "view_checks" | "switch_model" | "ship_anyway" | "stop_rethink" | "undo_commit_change";
+  step: "merge_anyway" | "merge_now" | "cancel_merge" | "resume_automation" | "view_checks" | "switch_model" | "ship_anyway" | "stop_rethink" | "undo_commit_change" | "mark_done" | "close_task";
   label: string;
   consequence: string;
 }

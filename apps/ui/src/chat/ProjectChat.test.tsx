@@ -6056,3 +6056,63 @@ describe("mounted task-list polling across projects", () => {
     expect(chat.text()).toContain("Alpha kept");
   });
 });
+
+it("wires Mark done and Close task on the Details card to the same sidebar handlers for a 0-commit replied task", async () => {
+  const releaseTask = {
+    id: "t-release", title: "Publish v0.5.0 release", model: "codex:gpt", provider: "codex", kind: "task",
+    branch: "task/publish-v0-5-0", folder: "C:/Tasks/project-a/t-release",
+    running: false, commits: 0, pr: null, landed: false, done: false,
+    messageCount: 2, lastAssistantMessageId: "a-2",
+    createdAt: "2026-12-08T10:00:00.000Z", updatedAt: "2026-12-08T10:05:00.000Z", lastTurnAt: "2026-12-08T10:05:00.000Z",
+  };
+  const chat = await mountMainWorkspace({
+    initialStorage: {
+      "meridian.selectedTask": JSON.stringify({ projectKey: "project-a", sessionId: "t-release" }),
+      "meridian.taskDetailsOpen": "1",
+    },
+    projects: [{ key: "project-a", name: "Alpha", folder: "C:/Projects/Alpha" }],
+    tasks: [releaseTask],
+    status: {
+      project: { key: "project-a", folder: "C:/Projects/Alpha", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] },
+      task: {
+        id: "t-release", title: "Publish v0.5.0 release", branch: "task/publish-v0-5-0",
+        folder: "C:/Tasks/project-a/t-release", landed: false, pr: null, headSha: "abcdef1234567890",
+        commits: [], changedFiles: [], uncommitted: [], behindCount: 0,
+      },
+    },
+    reviewSnapshot: {
+      latest: null, history: [], suggestedModel: "codex:gpt", authorModel: "codex:gpt",
+      headSha: "abcdef1234567890", uiFilesTouched: false, stale: false,
+    },
+  });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+  const card = () => chat.find((node) => node.attributes.get("data-testid") === "task-answer");
+  const choice = (step: string) => chat.find((node) => node.attributes.get("data-testid") === "task-answer-alt" && node.attributes.get("data-step") === step);
+
+  expect(card()?.attributes.get("data-needs-you")).toBe("false");
+  expect(card()?.textContent).toContain("Finished without committing code changes.");
+  expect(card()?.textContent).toContain("Mark it done or close it if the task is complete, or reply to continue.");
+  expect(choice("mark_done")?.textContent).toBe("Mark done");
+  expect(choice("close_task")?.textContent).toBe("Close task");
+
+  // Click Mark done: calls the same /project-chat/session/done endpoint and hides Mark done once marked done.
+  await chat.click(choice("mark_done")!);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(chat.requests.filter((r) => r.url.endsWith("/project-chat/session/done")).map((r) => r.body))
+    .toEqual([{ project: "project-a", session: "t-release", done: true }]);
+  expect(choice("mark_done")).toBeUndefined();
+  expect(choice("close_task")?.textContent).toBe("Close task");
+
+  // Click Close task: opens the standard confirmation dialog, and confirming calls /project-chat/session/close.
+  await chat.click(choice("close_task")!);
+  await act(async () => { await Promise.resolve(); });
+  const confirmDialog = chat.find((node) => node.attributes.get("role") === "alertdialog");
+  expect(confirmDialog?.textContent).toContain("Close “Publish v0.5.0 release”?");
+  expect(confirmDialog?.textContent).toContain("Its copy of the project and its branch are deleted.");
+  const confirmBtn = confirmDialog!.find((node) => node.nodeName === "BUTTON" && node.textContent === "Close task")!;
+  await chat.click(confirmBtn);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(chat.requests.filter((r) => r.url.endsWith("/project-chat/session/close")).map((r) => r.body))
+    .toEqual([{ project: "project-a", session: "t-release" }]);
+});

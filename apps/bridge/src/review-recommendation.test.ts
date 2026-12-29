@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  answerNextStep,
+  CLOSE_TASK_LABEL,
   DEFAULT_MAX_REVIEW_ROUNDS,
+  MARK_DONE_LABEL,
+  NOTHING_NEEDED,
   RESUME_AUTOMATION_LABEL,
   REVIEW_NEXT_ACTIONS,
+  answerNextStep,
   checksFailedReason,
   failedChecksSentFor,
   fixableFailedChecks,
@@ -671,5 +674,87 @@ describe("stopStanding and answerNextStep for a checks_timeout stop", () => {
     expect(passed).toMatchObject({ needsYou: true, step: "ship_merge", label: "Merge PR" });
     expect(passed.happened).not.toContain("30 minutes");
     expect(passed.detail.some((line) => line.includes("30 minutes"))).toBe(true);
+  });
+});
+
+describe("answerNextStep for 0-commit tasks", () => {
+  const answerFor = (overrides: Partial<TaskRecommendationInput> = {}) => {
+    const recState = recommendationStateForTask({ commits: 0, ...overrides });
+    return answerNextStep({
+      state: recState,
+      recommendation: recommendNextAction(recState),
+    });
+  };
+
+  it("explains a finished 0-commit reply and offers Mark done and Close task while staying out of Needs you", () => {
+    const answer = answerFor({ replied: true });
+    expect(answer).toMatchObject({
+      needsYou: false,
+      step: null,
+      label: null,
+      where: "none",
+      needed: NOTHING_NEEDED,
+      happened: "Finished without committing code changes.",
+      after: "Mark it done or close it if the task is complete, or reply to continue.",
+      alternatives: [
+        { step: "mark_done", label: MARK_DONE_LABEL, consequence: "moves the task to Done" },
+        { step: "close_task", label: CLOSE_TASK_LABEL, consequence: "deletes its copy and branch" },
+      ],
+    });
+  });
+
+  it("keeps the original copy when a 0-commit task has not replied yet", () => {
+    for (const overrides of [{}, { replied: false }]) {
+      const answer = answerFor(overrides);
+      expect(answer).toMatchObject({
+        needsYou: false,
+        needed: NOTHING_NEEDED,
+        happened: "This task has not committed any work yet.",
+        after: "Tell it what to do in the conversation whenever you like.",
+        alternatives: [],
+      });
+    }
+  });
+
+  it("does not offer Mark done again when the task is already marked done", () => {
+    const answer = answerFor({ replied: true, done: true });
+    expect(answer).toMatchObject({
+      needsYou: false,
+      needed: NOTHING_NEEDED,
+      happened: "Finished without committing code changes.",
+      after: "This task is marked done. Close it to remove its copy and branch, or reply to continue.",
+      alternatives: [
+        { step: "close_task", label: CLOSE_TASK_LABEL, consequence: "deletes its copy and branch" },
+      ],
+    });
+  });
+
+  it("leaves running, uncommitted, open-PR, merged, and committed tasks unchanged", () => {
+    expect(answerFor({ replied: true, taskRunning: true })).toMatchObject({
+      needsYou: false,
+      happened: "The task is working.",
+      alternatives: [],
+    });
+    expect(answerFor({ replied: true, hasUncommitted: true })).toMatchObject({
+      needsYou: false,
+      happened: "This task has not committed any work yet.",
+      alternatives: [],
+    });
+    expect(answerFor({ replied: true, pr: { state: "open", number: 4 } })).toMatchObject({
+      needsYou: true,
+      step: "check_work",
+      label: "View PR",
+      alternatives: [],
+    });
+    expect(answerFor({ replied: true, merged: true })).toMatchObject({
+      needsYou: false,
+      happened: "This task has not committed any work yet.",
+      alternatives: [],
+    });
+    expect(answerFor({ commits: 2, replied: true })).toMatchObject({
+      needsYou: true,
+      step: "run_review",
+      alternatives: [],
+    });
   });
 });

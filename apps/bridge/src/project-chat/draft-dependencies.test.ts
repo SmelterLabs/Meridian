@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ProjectChat } from "../project-chat.js";
+import { draftDependency } from "./draft-dependencies.js";
 import { ProjectChatStore, type PersistedSessionMeta } from "./store.js";
 
 let dir: string;
@@ -187,4 +188,71 @@ it("binds explicit IDs even outside the series and keeps a manual condition afte
   const next = await reload();
   expect(next("manual").draftDependency).toBe("Check: Confirm deployment");
   expect(next("wait").draftDependency).toBe("Ready to start");
+});
+
+it("ignores line 1 of draftPrompt when explicit --after prerequisites are set, while still honoring --condition", async () => {
+  task("release", "Release 1/2: Cut v0.5.0", { pr: pr("open") });
+  task("natural", "Release 2/2: Post-release cleanup", {
+    draft: true,
+    draftPrompt: "Wait for the 'Release v0.5.0: Cut v0.5.0' PR to merge to 'main' first.\nThen clean up old branches.",
+    draftWait: { after: ["release"] },
+  });
+  task("natural-with-condition", "Release 2b/2: Deploy follow-up", {
+    draft: true,
+    draftPrompt: "Wait for the 'Release v0.5.0: Cut v0.5.0' PR to merge to 'main' first.\nThen deploy.",
+    draftWait: { after: ["release"], condition: "Confirm staging signoff" },
+  });
+  task("unnumbered", "Follow-up task", {
+    draft: true,
+    draftPrompt: "Wait for PR #42 to merge to main first.\nThen verify.",
+    draftWait: { after: ["release"] },
+  });
+  task("contradictory", "Release 2c/2: Extra prose", {
+    draft: true,
+    draftPrompt: "No dependency; can run now.\nBody.",
+    draftWait: { after: ["release"] },
+  });
+  task("unverified-prose", "Release 2d/2: Parenthetical prose", {
+    draft: true,
+    draftPrompt: "Step 2d/2. Wait for step 1 (pending approval) to merge.\nBody.",
+    draftWait: { after: ["release"] },
+  });
+
+  const before = await reload();
+  expect(before("natural").draftDependency).toBe("Waiting for 1/2 to merge");
+  expect(before("natural-with-condition").draftDependency).toBe("Waiting for 1/2 to merge · Check: Confirm staging signoff");
+  expect(before("unnumbered").draftDependency).toBe("Waiting for 1/2 to merge");
+  expect(before("contradictory").draftDependency).toBe("Waiting for 1/2 to merge");
+  expect(before("unverified-prose").draftDependency).toBe("Waiting for 1/2 to merge");
+
+  store.load().get(key("release"))!.pr = pr("merged");
+  const afterMerge = await reload();
+  expect(afterMerge("natural").draftDependency).toBe("Ready to start");
+  expect(afterMerge("unnumbered").draftDependency).toBe("Ready to start");
+  expect(afterMerge("contradictory").draftDependency).toBe("Ready to start");
+  expect(afterMerge("unverified-prose").draftDependency).toBe("Ready to start");
+  expect(afterMerge("natural-with-condition").draftDependency).toBe("Check: Confirm staging signoff");
+
+  expect(store.deleteSession(key("release"))).toBe(true);
+  const afterClear = await reload();
+  expect(afterClear("natural").draftDependency).toBe("Ready to start");
+  expect(afterClear("natural-with-condition").draftDependency).toBe("Check: Confirm staging signoff");
+});
+
+it("keeps legacy line-1 parsing when only --condition is set (no --after) and fails closed if --after links are unpopulated", async () => {
+  task("first", "Series 1/2: First", { pr: pr("open") });
+  task("cond-only", "Series 2/2: Second", {
+    draft: true,
+    draftPrompt: "Wait for step 1 to merge.",
+    draftWait: { condition: "Confirm rollout" },
+  });
+  const rows = await reload();
+  expect(rows("cond-only").draftDependency).toBe("Waiting for 1/2 to merge · Check: Confirm rollout");
+
+  const unrefreshed = task("raw-after", "Series 2b/2: Direct", {
+    draft: true,
+    draftPrompt: "Wait for the 'Series 1/2' PR to merge to 'main' first.",
+    draftWait: { after: ["first"] },
+  });
+  expect(draftDependency(store.load(), unrefreshed)).toBe("Check draft prerequisites");
 });
