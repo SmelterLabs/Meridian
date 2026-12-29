@@ -196,7 +196,7 @@ A task is under **Needs you** in the task list only when there is something for 
 | **No account left**, **Review could not run**, **Checks did not finish**, **Automation stopped** | Automation stopped itself for a reason the task's state does not show. The card gives the reason in full. | The step for the work as it is, or **Resume automation** once the cause is put right |
 | **Resume automation** | Automation stopped over something that has since changed, and nothing else will carry the task on. | **Resume automation** |
 
-A row whose words do not fit on one line continues on a second; the whole sentence is also the row's tooltip. A task that is only waiting (for its checks, for a review that is running, for the task's own reply) is not in Needs you, and its card says **Nothing needed from you** and what is happening.
+A row whose words do not fit on one line continues on a second; the whole sentence is also the row's tooltip. A task that is only waiting (for its checks, for a review that is running, for the task's own reply) is not in Needs you, and its card says **Nothing needed from you** and what is happening. A task that finished replying without committing code changes stays in **Idle** rather than Needs you; its card says **Finished without committing code changes** and offers **Mark done** and **Close task** right on the card (once marked done, only **Close task** remains).
 
 ## Review a change
 

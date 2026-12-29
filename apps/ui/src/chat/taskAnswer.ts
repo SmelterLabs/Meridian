@@ -7,7 +7,7 @@ import {
   type NextStepInput, type StopStanding, type TaskAnswer,
 } from "../../../../shared/review-recommendation.js";
 import { automationLine, readResolvedAutomation } from "../automation/automationText";
-import type { ChatSessionSummary } from "./chatClient";
+import { isTaskDone, type ChatSessionSummary } from "./chatClient";
 import { recommendForTask, type ShownRecommendation, type TaskRecommendationInput } from "./reviewRecommendation";
 
 export type { TaskAnswer };
@@ -55,6 +55,11 @@ export function rowStopStanding(row: Row, headSha: string | null = rowHeadSha(ro
   return stopStanding(row.automationPaused, { headSha, pr: row.pr?.state === "open" ? row.pr : null, workedSince: workedSince(row) });
 }
 
+/** Whether the task has received an assistant reply in its conversation. */
+function hasAssistantReply(row: Row): boolean {
+  return typeof row.lastAssistantMessageId === "string" && row.lastAssistantMessageId.trim().length > 0;
+}
+
 /** The rule's input as a task's row alone gives it: the same reduced input its status is worked out from. */
 export function rowRecommendationInput(row: Row): TaskRecommendationInput {
   const open = row.pr?.state === "open" ? row.pr : null;
@@ -63,6 +68,7 @@ export function rowRecommendationInput(row: Row): TaskRecommendationInput {
     workUnknown: Boolean(row.workUnknown), hasUncommitted: row.hasUncommitted, hasLocalConflicts: row.hasLocalConflicts,
     offBranch: Boolean(row.offBranch), taskRunning: row.running, merging: Boolean(row.merging),
     repliedAfterSendBack: row.latestReview?.repliedAfterSendBack, mergeWaiting: Boolean(row.mergeWhenChecksPass),
+    replied: hasAssistantReply(row), done: isTaskDone({ landed: Boolean(row.landed), done: row.done }),
   };
 }
 
@@ -133,7 +139,12 @@ export function taskAnswer(row: Row, details?: AnswerDetails): TaskAnswer {
   const headSha = details?.headSha ?? input.headSha ?? rowHeadSha(row);
 
   const answer = answerNextStep({
-    state: recommendationStateForTask({ ...input, review: input.review ?? null }),
+    state: recommendationStateForTask({
+      ...input,
+      replied: input.replied ?? hasAssistantReply(row),
+      done: input.done ?? isTaskDone({ landed: Boolean(row.landed), done: row.done }),
+      review: input.review ?? null,
+    }),
     recommendation,
     label: recommendation?.label ?? null,
     pause: row.automationPaused ?? null,
