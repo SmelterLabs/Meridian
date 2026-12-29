@@ -5,6 +5,7 @@ import { taskStatus, taskStatusText, taskStatusTone, type ChatSessionSummary } f
 import { sidebarState } from "./needsYou";
 import { phoneNextStep, type DetailsStepFacts } from "./phoneNextStep";
 import { recommendForTask, recommendationSection, type ShownRecommendation } from "./reviewRecommendation";
+import { taskAnswer } from "./taskAnswer";
 
 /*
  * Every task in "Needs you" with nothing running says what to do next.
@@ -200,5 +201,94 @@ describe("every task in Needs you says what to do next", () => {
     expect(taskStatusText(taskStatus(task), 2)).toBe("No fix committed · re-review");
     expect(taskStatusTone(taskStatus(task))).toBe("attention");
     expect(detailsRecommendation(task)).toMatchObject({ action: "re_review", label: "Review updates" });
+  });
+});
+
+/*
+ * The card at the top of Details, the task's row and the phone's bar are three readings of one answer
+ * (`taskAnswer`). For every combination above, with and without a stop or a pause of automation, the test
+ * asks all three and fails where they disagree: a row in "Needs you" whose card names nothing to press, a
+ * card that asks for something while the row says the task is at work, a sentence with a commit id in it,
+ * or a stop's reason said as the problem of a commit it was not made for.
+ */
+describe("the card, the row and the phone's bar say the same thing", () => {
+  const OLD = "c".repeat(40);
+  const STOP = "Checks failed on pull request #12: unit tests.";
+  const ON = {
+    values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off" },
+    sources: { autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", holdUiChanges: "global", holdDeepLane: "global" },
+  };
+  const PAUSES = {
+    none: null,
+    // Automation stopped itself for failed checks at a commit the task has since gone past.
+    older: { reason: STOP, at: "2026-12-08T10:01:00Z", by: "automation" as const, cause: { kind: "checks_failed" as const, pr: 12, head: OLD, failed: ["unit tests"] } },
+    person: { reason: "Paused by you.", at: "2026-12-08T10:01:00Z" },
+  };
+  const withPause = (task: ChatSessionSummary, pause: keyof typeof PAUSES): ChatSessionSummary => ({
+    ...task, automation: ON,
+    ...(task.pr?.state === "open" ? { pr: { ...task.pr, checks: { state: "pending" as const, headSha: task.latestReview?.headSha ?? HEAD, failed: [] } } } : {}),
+    ...(PAUSES[pause] ? { automationPaused: PAUSES[pause] } : {}),
+  } as ChatSessionSummary);
+  const sentences = (task: ChatSessionSummary) => {
+    const answer = taskAnswer(task);
+    return [answer.happened, answer.needed, answer.after].join(" ");
+  };
+
+  it("names one step on the card for every row in Needs you, and says nothing is needed for every other row", () => {
+    const holes = new Map<string, { count: number; example: unknown }>();
+    const hole = (key: string, example: unknown) => {
+      const seen = holes.get(key);
+      if (seen) seen.count += 1;
+      else holes.set(key, { count: 1, example });
+    };
+    let checked = 0;
+    for (const facts of everyCombination()) for (const pause of Object.keys(PAUSES) as (keyof typeof PAUSES)[]) {
+      const task = withPause(row(facts), pause);
+      const answer = taskAnswer(task);
+      const state = sidebarState(task);
+      const words = taskStatusText(taskStatus(task), task.commits);
+      checked += 1;
+      if (state === "Needs you" && !task.running) {
+        if (!answer.needsYou) hole(`${words} [${pause}]: the row needs you and the card says nothing is needed`, facts);
+        else if (!answer.label) hole(`${words} [${pause}]: the card names no button`, facts);
+        if (!answer.happened || !answer.needed || !answer.after) hole(`${words} [${pause}]: a sentence is missing`, facts);
+      } else if (answer.needsYou) {
+        hole(`${words} [${pause}]: the row is ${state} and the card asks for “${answer.label}”`, facts);
+      } else if (answer.needed !== "Nothing needed from you.") {
+        hole(`${words} [${pause}]: the card does not say nothing is needed`, facts);
+      }
+      // Plain words: no commit id, and none of the executor's own phrases.
+      if (/\b[0-9a-f]{7,40}\b|Automation resumes once|confirms that/.test(sentences(task))) hole(`${words} [${pause}]: jargon in “${sentences(task)}”`, facts);
+      // A reason that belongs to an older commit is never the problem, on the card or on the row.
+      if (pause === "older" && /unit tests|Checks failed/.test(`${sentences(task)} ${words}`)) hole(`${words} [older]: the old stop is said as the problem`, facts);
+      // Where the step is in the conversation, the bar's button is the card's.
+      const bar = phoneNextStep({ row: task });
+      if (bar?.kind === "chat" && answer.where === "chat" && bar.label !== answer.label) hole(`${words} [${pause}]: the bar says “${bar.label}” and the card “${answer.label}”`, facts);
+      const barLabel = bar && bar.kind !== "quiet" ? bar.label : null;
+      if (answer.step === "resume_automation" && barLabel !== "Resume automation") hole(`${words} [${pause}]: the card says Resume automation and the bar “${barLabel}”`, facts);
+    }
+    expect(checked).toBeGreaterThan(3000);
+    expect([...holes].map(([key, { count, example }]) => `${key} ×${count} e.g. ${JSON.stringify(example)}`)).toEqual([]);
+  });
+
+  it("puts a task whose stop is over, and that nothing else will carry on, in Needs you with Resume automation", () => {
+    const facts: Facts = { review: "approved", sent: "not_sent", newCommit: false, uncommitted: false, pr: "open", localConflict: false, plan: "none", fast: false, commits: 2 };
+    const waiting = withPause(row(facts), "none");
+    expect(sidebarState(waiting)).toBe("Working");
+    expect(taskAnswer(waiting)).toMatchObject({ needsYou: false, needed: "Nothing needed from you.", after: "When they pass, Meridian merges it." });
+    const stopped = withPause(row(facts), "older");
+    expect(sidebarState(stopped)).toBe("Needs you");
+    expect(taskStatusText(taskStatus(stopped), 2)).toBe("Resume automation");
+    expect(taskAnswer(stopped)).toMatchObject({ needsYou: true, step: "resume_automation", label: "Resume automation" });
+    // A pause the person made is theirs: it is said, never called out of date, and asks nothing of them.
+    // Resuming is offered as a choice, with what it comes to.
+    const paused = withPause(row(facts), "person");
+    expect(taskAnswer(paused)).toMatchObject({
+      needsYou: false, label: null, needed: "Nothing needed from you.",
+      happened: "You paused automation for this task. Waiting for this pull request's checks.",
+      after: "Meridian carries on when you press Resume automation.",
+      alternatives: expect.arrayContaining([{ step: "resume_automation", label: "Resume automation", consequence: "Meridian carries on with what is automatic" }]),
+    });
+    expect(sidebarState(paused)).toBe("Working");
   });
 });

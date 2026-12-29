@@ -60,7 +60,7 @@ function HeldFile({ file, line, onShowDiff }: { file: string; line: string; onSh
  * what changed in it, and Allow and commit as the main button. Allowing is the person's alone; the other button
  * drafts a request to the task to undo the changes.
  */
-export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDiff, allowing = false, disabled = false }: {
+export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDiff, allowing = false, disabled = false, step = true }: {
   failure: TaskCommitFailure;
   onSendToTask?: ((text: string) => void) | undefined;
   onAllow?: ((stamp: string) => void) | undefined;
@@ -68,6 +68,8 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
   onShowDiff?: ((file: string, stamp: string) => Promise<string>) | undefined;
   allowing?: boolean;
   disabled?: boolean;
+  /** Settling this is the task's next step: its main button is marked for the answer card and the phone's bar to press. */
+  step?: boolean;
 }) {
   if (isCommitHold(failure)) {
     // The task list's own entry says a commit waits before the files are read: the question is shown at once,
@@ -104,7 +106,7 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
               <button
                 type="button"
                 className="project-chat-pill-btn"
-                data-recommended="true"
+                data-recommended={step ? "true" : undefined}
                 data-testid="pr-commit-hold-allow"
                 disabled={disabled || allowing}
                 title="Allows these files as they are now and commits. If the task changes them again, Meridian asks again."
@@ -148,6 +150,7 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
             type="button"
             className="project-chat-pill-btn"
             data-testid="pr-commit-blocked-send"
+            data-recommended={step ? "true" : undefined}
             title="Puts a ready message in the task's composer. Nothing is sent until you send it."
             onClick={() => onSendToTask(commitFailureMessage(failure))}
           >

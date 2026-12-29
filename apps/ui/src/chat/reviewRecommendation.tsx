@@ -52,7 +52,7 @@ export interface ReviewEvidence {
   earlierRounds?: readonly string[];
 }
 
-/** Explicit choices shown on the Escalation Decision Card when automated review stops at the round cap or deadlock. */
+/** The choices of a decision (the round cap or a deadlock), as the answer card offers them. */
 export interface DecisionCardActions {
   readonly onTargetedFix?: (() => void) | undefined;
   readonly onSwitchModelAndFix?: (() => void) | undefined;
@@ -150,108 +150,35 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
   return { ...recommendation, label, text: `Recommended: ${label}. ${recommendation.reason}`, severity };
 }
 
-/** One visible decision, including when the target section is collapsed. */
-export function RecommendationLine({
-  recommendation,
-  className,
-  evidence,
-  decisionActions,
-}: {
-  evidence?: ReviewEvidence | undefined;
-  recommendation: ShownRecommendation | null | undefined;
-  className?: string | undefined;
-  decisionActions?: DecisionCardActions | undefined;
-}) {
-  if (!recommendation) return null;
-  const cls = className ? `project-chat-recommendation ${className}` : "project-chat-recommendation";
-  const busy = Boolean(decisionActions?.busyAction);
-  const actionsDisabled = Boolean(decisionActions?.disabled || busy);
+/** What a decision is about: the latest round first, then how each earlier round ended and what the task
+ *  said of them. Drawn inside the answer card, between its words and its buttons. */
+export function DecisionEvidence({ evidence, severity }: { evidence?: ReviewEvidence | undefined; severity: ReviewSeverity }) {
   const lead = evidence?.latestRound;
   return (
-    <div
-      role="status"
-      className={cls}
-      data-testid="next-action-recommendation"
-      data-action={recommendation.action}
-      data-source={recommendation.source}
-      data-blocked={recommendation.blocked ? "true" : undefined}
-      data-severity={recommendation.severity}
-      title={recommendation.text}
-    >
-      <span className="project-chat-recommendation-label">Recommended: {recommendation.label}.</span>
-      {" "}
-      <span className="project-chat-recommendation-reason">{recommendation.reason}</span>
-      {recommendation.action === "decide" && (
-        <div className="task-review-deadlock" data-testid="review-deadlock-callout" data-severity={recommendation.severity}>
-          {/* Newest first: what the latest round found leads; earlier rounds and the reply to them follow, muted. */}
-          {lead ? (
-            <p className="task-review-deadlock-body" data-testid="review-round-lead">
-              {lead.severity !== "none" && (
-                <><span className="task-review-severity" data-severity={lead.severity}>{lead.severity}</span>{" "}</>
-              )}
-              <strong>{reviewRoundName(lead.kind, lead.round)} · {lead.headline}</strong>
-              {(lead.location || lead.title) && ": "}
-              {lead.location && <><span className="task-review-finding-loc">{lead.location}</span>{" "}</>}
-              {lead.title}
-            </p>
-          ) : (
-            <p className="task-review-deadlock-body" data-testid="review-round-lead"><strong>Reviewer</strong> · {evidence?.reviewer || "No specific finding is available."}</p>
+    <div className="task-review-deadlock" data-testid="review-deadlock-callout" data-severity={severity}>
+      {/* Newest first: what the latest round found leads; earlier rounds and the reply to them follow, muted. */}
+      {lead ? (
+        <p className="task-review-deadlock-body" data-testid="review-round-lead">
+          {lead.severity !== "none" && (
+            <><span className="task-review-severity" data-severity={lead.severity}>{lead.severity}</span>{" "}</>
           )}
-          {evidence?.earlierRounds?.map((line) => (
-            <p key={line} className="task-review-deadlock-body task-review-deadlock-earlier" data-testid="review-round-earlier">{line}</p>
-          ))}
-          {evidence?.coder ? (
-            <p className="task-review-deadlock-body task-review-deadlock-earlier"><strong>{evidence.priorOnly ? "Coder on prior findings" : "Coder"}</strong> · {evidence.coder}</p>
-          ) : (
-            <p className="task-review-deadlock-body task-review-deadlock-earlier"><strong>Reply history</strong> · {evidence?.unanswered
-              ? "No finished reply to the prior findings yet."
-              : "Missing or ambiguous history for the prior findings."}</p>
-          )}
-          {decisionActions && (
-            <div className="task-review-decision-actions" data-testid="review-decision-actions">
-              <button
-                type="button"
-                className="task-review-decision-btn task-review-decision-btn-primary"
-                data-testid="decision-targeted-fix"
-                disabled={actionsDisabled || !decisionActions.onTargetedFix}
-                onClick={() => decisionActions.onTargetedFix?.()}
-              >
-                One more targeted fix
-              </button>
-              <button
-                type="button"
-                className="task-review-decision-btn"
-                data-testid="decision-switch-model-fix"
-                disabled={actionsDisabled || !decisionActions.onSwitchModelAndFix}
-                title={decisionActions.switchModelLabel ? `Switch task model to ${decisionActions.switchModelLabel} and draft fix` : "No alternate model available"}
-                onClick={() => decisionActions.onSwitchModelAndFix?.()}
-              >
-                {decisionActions.busyAction === "switch" ? "Switching…" : "Switch model & fix"}
-              </button>
-              <button
-                type="button"
-                className="task-review-decision-btn task-review-decision-btn-danger"
-                data-testid="decision-ship-anyway"
-                disabled={actionsDisabled || !decisionActions.onShipAnyway}
-                onClick={() => decisionActions.onShipAnyway?.()}
-              >
-                {decisionActions.busyAction === "ship" ? "Shipping…" : (decisionActions.shipLabel || "Ship anyway")}
-              </button>
-              <button
-                type="button"
-                className="task-review-decision-btn"
-                data-testid="decision-stop-rethink"
-                disabled={actionsDisabled || !decisionActions.onStopAndRethink}
-                onClick={() => decisionActions.onStopAndRethink?.()}
-              >
-                Stop &amp; rethink
-              </button>
-            </div>
-          )}
-          {decisionActions?.error && (
-            <p className="task-review-decision-error" role="alert">{decisionActions.error}</p>
-          )}
-        </div>
+          <strong>{reviewRoundName(lead.kind, lead.round)} · {lead.headline}</strong>
+          {(lead.location || lead.title) && ": "}
+          {lead.location && <><span className="task-review-finding-loc">{lead.location}</span>{" "}</>}
+          {lead.title}
+        </p>
+      ) : (
+        <p className="task-review-deadlock-body" data-testid="review-round-lead"><strong>Reviewer</strong> · {evidence?.reviewer || "No specific finding is available."}</p>
+      )}
+      {evidence?.earlierRounds?.map((line) => (
+        <p key={line} className="task-review-deadlock-body task-review-deadlock-earlier" data-testid="review-round-earlier">{line}</p>
+      ))}
+      {evidence?.coder ? (
+        <p className="task-review-deadlock-body task-review-deadlock-earlier"><strong>{evidence.priorOnly ? "Coder on prior findings" : "Coder"}</strong> · {evidence.coder}</p>
+      ) : (
+        <p className="task-review-deadlock-body task-review-deadlock-earlier"><strong>Reply history</strong> · {evidence?.unanswered
+          ? "No finished reply to the prior findings yet."
+          : "Missing or ambiguous history for the prior findings."}</p>
       )}
     </div>
   );

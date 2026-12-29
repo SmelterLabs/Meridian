@@ -1541,6 +1541,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onReviewSummaryChange={handleTaskReviewSummaryChange}
           onRevertCompleted={handleRevertCompleted}
           onAutomationChanged={() => { if (projects) void refreshAll(projects); }}
+          onFocusChat={(target) => {
+            // On a phone the conversation is another page: it is shown first, then the place in it.
+            if (!phone) { focusChatTarget(target); return; }
+            showDetails(false);
+            setTimeout(() => focusChatTarget(target), 0);
+          }}
           onClose={phone ? () => showDetails(false) : toggleDetails}
         />
       )}

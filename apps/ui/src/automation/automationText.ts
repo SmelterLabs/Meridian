@@ -156,6 +156,17 @@ export function automationLine(task: AutomationFacts): AutomationLine {
   return manual ? { tone: "manual", text: manual, also: automatic } : { tone: "on", text: automatic };
 }
 
+/** What the settings come to for a task, and nothing about what the task is doing: the strip under the
+ *  answer card in Details. Why automation is not going on, and what to press, are the card's to say. */
+export function automationSettingsLine(task: Pick<AutomationFacts, "automation" | "automationPaused">): { tone: "off" | "on" | "paused"; text: string } {
+  const resolved = readResolvedAutomation(task.automation);
+  const values = resolved?.values ?? AUTOMATION_DEFAULTS;
+  const on = AUTOMATION_ACTIONS.filter((key) => values[key] !== "off").map((key) => SHORT_NAMES[key]);
+  if (!on.length) return { tone: "off", text: "Automation off" };
+  if (task.automationPaused) return { tone: "paused", text: "Automation paused" };
+  return { tone: "on", text: `Automatic: ${on.join(", ")}` };
+}
+
 /** Whether automation may act for the task: something is on and nothing has paused or stopped it. */
 export function automationActive(task: AutomationFacts): boolean {
   const resolved = readResolvedAutomation(task.automation);

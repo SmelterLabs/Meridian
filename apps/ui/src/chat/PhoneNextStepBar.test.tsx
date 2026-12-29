@@ -147,8 +147,10 @@ describe("the section with the recommended button is open", () => {
       expect(folded("pr")).toBe(false);
       expect(section("pr").getAttribute("data-recommended-section")).toBe("true");
       expect(byTestId("pr-ship-btn").getAttribute("data-recommended")).toBe("true");
-      // Shown inside the open section, not as a bare line above the folded ones.
-      expect(findOptional(section("pr"), (node) => node.getAttribute("data-testid") === "next-action-recommendation")).toBeDefined();
+      // The step is said once, on the card above the sections, and its own button is in the open section.
+      expect(findAll(container, (node) => node.getAttribute("data-testid") === "task-answer")).toHaveLength(1);
+      expect(byTestId("task-answer-primary").textContent).toBe("Ship & Merge");
+      expect(findOptional(section("pr"), (node) => node.getAttribute("data-testid") === "task-answer")).toBeUndefined();
       expect(savedFold()).toEqual({ pr: true });
     });
 

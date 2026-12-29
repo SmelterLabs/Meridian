@@ -4587,7 +4587,7 @@ it("shows a current Standard approval in the sidebar and recommends Ship & Merge
   });
   const row = chat.find(n => n.nodeName === "LI" && n.textContent.includes(task.title));
   expect(row?.find(byClass("project-chat-task-stand"))?.textContent).toBe("Approved · ready to merge");
-  expect(chat.find(n => n.attributes.get("data-testid") === "next-action-recommendation")?.textContent).toContain("Ship & Merge");
+  expect(chat.find(n => n.attributes.get("data-testid") === "task-answer-primary")?.textContent).toBe("Ship & Merge");
   expect(chat.requests.filter(r => /review\/start|ship|merge/.test(r.url))).toHaveLength(0);
 });
 
@@ -4632,7 +4632,7 @@ it("keeps Round 2 on the row through an old poll, then follows a conflict merge 
   chat.setSessions([{ ...row, latestReview: { ...row.latestReview, headSha: snapshot.headSha, stale: true } }]);
   await chat.tickPoll();
   expect(result()).toEqual(["attention", "PR #15 · review out of date · re-review", "stale"]);
-  expect(chat.find((n) => n.attributes.get("data-testid") === "next-action-recommendation")?.textContent).toContain("Review updates");
+  expect(chat.find((n) => n.attributes.get("data-testid") === "task-answer-primary")?.textContent).toBe("Review updates");
 });
 
 it("shows each review outcome on a task's sidebar row, and never shows a stale approval as approved", async () => {

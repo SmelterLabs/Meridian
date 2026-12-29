@@ -11,6 +11,8 @@ import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contr
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
+import { answerLine, rowStopStanding, taskAnswer } from "./taskAnswer";
+import { RESUME_AUTOMATION_LABEL } from "../../../../shared/review-recommendation.js";
 import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
 import { COMMIT_BLOCKED_LABEL, COMMIT_HOLD_LABEL, isCommitFailure, isCommitHold } from "./commitBlocked";
@@ -1001,8 +1003,25 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   // above, which name the same trouble more exactly (a conflict, a refused commit, a failed step).
   const stopped = automationStopReason(row);
   if (stopped) {
-    const reason = stopped.replace(/\.$/, "");
-    return { kind: "waiting", automation: "stopped", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
+    // The row names what the card in Details names (`taskAnswer`). A reason that belongs to an older commit
+    // is never the row's words: the row then says Resume automation when that is the step, and the task's
+    // own state otherwise. A stop over failed checks or a conflict that still stands is the task's own
+    // state already, in the row's usual words.
+    const answer = taskAnswer(row);
+    const said = answerLine(answer);
+    const standing = rowStopStanding(row);
+    const stale = Boolean(standing?.stale);
+    // A stop that says something the task's own state does not (the review failed twice, a limit was
+    // reached) leads the card's words, and stays the row's.
+    const leads = Boolean(standing && !stale && standing.kind === null && !standing.aboutChecks);
+    if (answer.step === "resume_automation" || leads) {
+      if (stale) return { kind: "waiting", automation: "stopped", label: RESUME_AUTOMATION_LABEL, detail: said };
+      const reason = stopped.replace(/\.$/, "");
+      return { kind: "waiting", automation: "stopped", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
+    }
+    const { automationPaused: _stop, ...unstopped } = row;
+    const under = taskStatus(unstopped, opts);
+    return { ...under, automation: "stopped", detail: said };
   }
   // A person paused automation for this task (Stop, or Pause in Details): the row says so, with the reason,
   // because nothing else on it explains why a task automation was carrying is at rest. The task's own state

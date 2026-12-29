@@ -53,10 +53,8 @@ import {
   type ShownImage,
 } from "./chatShared";
 import {
-  RecommendationLine,
   recommendForTask,
   SEND_AGAIN_LABEL,
-  type DecisionCardActions,
   type ReviewEvidence,
   type ReviewRoundLead,
   type ShownRecommendation,
@@ -942,14 +940,11 @@ export interface TaskReviewPanelProps {
    *  list entry decides; `null` says the drawer looked and the copy is on its branch. */
   readonly offBranch?: TaskOffBranch | null | undefined;
   /** The task's one recommended next action, computed by the drawer from the whole task state.
-   *  Shown above this panel's buttons when `showRecommendation` is true; the button it names gets a quiet emphasis. */
+   *  It is said once, on the card at the top of Details: here it only marks the button it names
+   *  (`data-recommended`), which the card and the phone's bar press. No button here is highlighted. */
   readonly recommendation?: ShownRecommendation | null | undefined;
-  /** Whether to render the recommendation line inside this panel (defaults to true). */
-  readonly showRecommendation?: boolean | undefined;
   /** The task's screenshots, read by the drawer. Shown first, above every review control. */
   readonly visualProof?: TaskVisualProof | null | undefined;
-  /** Optional Decision Card action handlers when rendered standalone or with drawer actions. */
-  readonly decisionActions?: DecisionCardActions | undefined;
   readonly availableModels?: readonly ProjectChatModel[];
   readonly onSendFindings?: ((formattedText: string, reviewId?: string) => void) | undefined;
 }
@@ -965,9 +960,7 @@ export function TaskReviewPanel({
   offBranch: offBranchProp,
   advisoryShip,
   recommendation,
-  showRecommendation = true,
   visualProof,
-  decisionActions,
   availableModels = [],
   onSendFindings,
   statusHead,
@@ -1435,20 +1428,6 @@ export function TaskReviewPanel({
     });
   }
 
-  const effectiveDecisionActions: DecisionCardActions | undefined = decisionActions ?? (
-    recommendation?.action === "decide" && !isMerged
-      ? {
-        onTargetedFix: latestRun && onSendFindings
-          ? () => onSendFindings(formatTargetedFixForTask(latestRun), latestRun.id)
-          : undefined,
-        onStopAndRethink: onSendFindings
-          ? () => onSendFindings(formatRethinkPrompt(latestRun, evidence.issue))
-          : undefined,
-        disabled: Boolean(task.running || task.merging || isMerged),
-      }
-      : undefined
-  );
-
   const lifecycle = useMemo(
     () => describeReviewLifecycle(snapshot, {
       taskRunning: Boolean(task.running),
@@ -1782,7 +1761,7 @@ export function TaskReviewPanel({
             <button
               type="button"
               className={isRunBtnPrimary
-                ? "project-chat-pill-btn project-chat-pr-primary task-review-run-btn"
+                ? "project-chat-pill-btn task-review-run-btn"
                 : "project-chat-pill-btn task-review-run-btn task-review-run-btn-secondary"}
               data-testid="review-run-btn"
               data-prominence={isRunBtnPrimary ? "primary" : "secondary"}
@@ -1847,15 +1826,6 @@ export function TaskReviewPanel({
         </div>
       )}
 
-      {showRecommendation && (!selectedRun || isViewingLatest) &&
-        !(advisory && recommendation?.action === "ship_merge") &&
-        !(latestRun?.resultIssue && lifecycle?.stage === "comment" && recommendsReview && canStart) && (
-        <RecommendationLine
-          recommendation={recommendation}
-          evidence={evidence}
-          decisionActions={effectiveDecisionActions}
-        />
-      )}
       {/* Top Review Lifecycle Banner */}
       {isViewingLatest && lifecycle && (
         <section
@@ -1907,7 +1877,7 @@ export function TaskReviewPanel({
             {lifecycle.showRerun && (
               <button
                 type="button"
-                className="project-chat-pill-btn project-chat-pr-primary task-review-lifecycle-btn"
+                className="project-chat-pill-btn task-review-lifecycle-btn"
                 data-testid="review-stale-rerun-btn"
                 data-prominence="primary"
                 data-recommended={recommendsReview && canStart ? "true" : undefined}
@@ -1946,7 +1916,7 @@ export function TaskReviewPanel({
                 type="button"
                 className={demoteSend
                   ? "project-chat-pill-btn task-review-lifecycle-btn task-review-run-btn-secondary"
-                  : "project-chat-pill-btn project-chat-pr-primary task-review-lifecycle-btn"}
+                  : "project-chat-pill-btn task-review-lifecycle-btn"}
                 data-testid="review-lifecycle-send-back-btn"
                 data-prominence={demoteSend ? "secondary" : "primary"}
                 data-recommended={recommendsSend ? "true" : undefined}
@@ -2290,7 +2260,7 @@ export function TaskReviewPanel({
                 ? "project-chat-pill-btn task-review-send-btn task-review-sent-back-btn"
                 : sendDemoted
                   ? "project-chat-pill-btn task-review-send-btn task-review-run-btn-secondary"
-                  : "project-chat-pill-btn project-chat-pr-primary task-review-send-btn";
+                  : "project-chat-pill-btn task-review-send-btn";
               const sendTitle = sendSuperseded
                 ? (!isViewingLatest
                   ? "A newer review round exists. View the latest round before sending findings."
@@ -2451,7 +2421,7 @@ export function TaskReviewPanel({
           <div className="task-review-followup-actions">
             <button
               type="submit"
-              className="project-chat-pill-btn project-chat-pr-primary task-review-followup-send"
+              className="project-chat-pill-btn task-review-followup-send"
               data-testid="review-followup-send-btn"
               disabled={!canSendFollowUp}
             >

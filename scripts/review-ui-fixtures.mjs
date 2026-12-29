@@ -471,7 +471,9 @@ const SESSIONS = [
   }),
   session(TASK_AUTO_CHECKS, "Loyalty tiers", {
     commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(16), autoBase: AUTOMATION_ALL, latestReview: AUTO_APPROVED_SUMMARY,
-    pr: { number: 231, url: "https://example.com/orchard/pull/231", state: "open", base: "main", mergeableHead: REVIEW_RUN.commitSha },
+    // The checks are running, as the Bridge reports them with the status it saved.
+    pr: { number: 231, url: "https://example.com/orchard/pull/231", state: "open", base: "main", mergeableHead: REVIEW_RUN.commitSha,
+      checks: { state: "pending", headSha: REVIEW_RUN.commitSha, failed: [] } },
     automationStatus: { state: "waiting_checks", detail: "its checks are still running" },
   }),
   session(TASK_AUTO_PAUSED, "Size guide on product pages", {
@@ -1811,20 +1813,46 @@ async function choose(page, testId, value, within = "") {
   })()`);
 }
 
+/**
+ * What the shared rule recommends, as the answer card at the top of Details carries it: the rule's button
+ * label on the card, and the rule's own reason as the first line behind its disclosure. An expression for
+ * the page, read back in the rule's form (`Recommended: <label>. <reason>`).
+ */
+const RULE_LINE = `(() => {
+  const card = document.querySelector("[data-testid='task-answer'][data-action]");
+  return card ? "Recommended: " + card.getAttribute("data-label") + ". " + (card.querySelector("[data-testid='task-answer-rule']")?.textContent ?? "") : "";
+})()`;
+
+/** What the answer card says and offers, and every control in Details drawn as the one to press. An expression for the page. */
+const ANSWER_SEEN = `(() => {
+  const card = document.querySelector("[data-testid='task-answer']");
+  const said = (part) => card?.querySelector("[data-testid='task-answer-" + part + "']")?.textContent?.trim() ?? "";
+  return {
+    needsYou: card?.getAttribute("data-needs-you") ?? "",
+    happened: said("happened"), needed: said("needed"), after: said("after"), primary: said("primary"),
+    choices: [...(card?.querySelectorAll(".task-answer-alt") ?? [])].map((el) => el.textContent.trim()).join(" | "),
+    highlighted: [...document.querySelectorAll(".project-chat-details .project-chat-pr-primary, .project-chat-details .is-primary, .project-chat-details [data-primary='true']")]
+      .map((el) => el.textContent.trim()).join(" | "),
+  };
+})()`;
+
 /** What is wrong, if anything, at the top of Details for a task that waits for a review nobody started
  *  while its pull request's checks run: the words, and that none of them is cut short or off the screen. */
 const MANUAL_REVIEW_FAULT = `(() => {
-  const card = document.querySelector("[data-testid='task-automation']");
-  const line = card?.querySelector("[data-testid='task-automation-line']");
-  const also = card?.querySelector("[data-testid='task-automation-also']");
+  const card = document.querySelector("[data-testid='task-answer']");
+  const strip = document.querySelector("[data-testid='task-automation']");
+  const line = strip?.querySelector("[data-testid='task-automation-line']");
+  const said = ["happened", "needed", "after"].map((part) => card?.querySelector("[data-testid='task-answer-" + part + "']"));
+  const primary = card?.querySelector("[data-testid='task-answer-primary']");
   const badges = [...document.querySelectorAll(".project-chat-pr-review-row > *")];
   const words = badges.map((el) => el.textContent.trim());
-  if (card?.getAttribute("data-tone") !== "manual" || line?.textContent.trim() !== "Review is manual: press Run Review") return "the automation line reads '" + (line?.textContent ?? "") + "'";
-  if (also?.textContent !== "Automatic: send findings back") return "under the line it reads '" + (also?.textContent ?? "") + "'";
+  if (said[1]?.textContent.trim() !== "Review is manual: press Run Review.") return "the card asks '" + (said[1]?.textContent ?? "") + "'";
+  if (primary?.textContent.trim() !== "Run Review") return "the card's button reads '" + (primary?.textContent ?? "") + "'";
+  if (line?.textContent.trim() !== "Automatic: send findings back") return "the strip under the card reads '" + (line?.textContent ?? "") + "'";
   if (words.join(" | ") !== "Checks running | Not reviewed | Standard lane") return "the badges read '" + words.join(" | ") + "'";
-  const step = document.querySelector("[data-testid='next-action-recommendation']")?.textContent ?? "";
+  const step = ${RULE_LINE};
   if (!step.startsWith("Recommended: Run Review.")) return "the recommendation reads '" + step + "'";
-  for (const el of [line, also, ...badges, ...card.querySelectorAll("button")]) {
+  for (const el of [...said, primary, line, ...badges, ...strip.querySelectorAll("button")]) {
     const box = el.getBoundingClientRect();
     if (!box.width || box.left < 0 || box.right > innerWidth + 1) return "'" + el.textContent.trim() + "' is off the screen";
     if (el.scrollWidth > el.clientWidth + 1) return "'" + el.textContent.trim() + "' is cut short";
@@ -1833,14 +1861,17 @@ const MANUAL_REVIEW_FAULT = `(() => {
   return "";
 })()`;
 
-/** What a task's automation shows: its line and buttons in Details, and its row in the sidebar. */
+/** What a task's automation shows: the card's answer, the strip's line and buttons in Details, and its row in the sidebar. */
 async function automationSeen(page, title) {
   return page.evaluate(`(() => {
     const card = document.querySelector("[data-testid='task-automation']");
     const row = [...document.querySelectorAll(".project-chat-session")]
       .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)});
     const stand = row?.querySelector(".project-chat-task-stand");
+    const answer = ${ANSWER_SEEN};
     return {
+      answer,
+      said: (answer.needsYou === "true" ? [answer.happened, answer.needed, answer.after] : [answer.needed, answer.happened, answer.after]).filter(Boolean).join(" "),
       tone: card?.getAttribute("data-tone") ?? "",
       line: card?.querySelector("[data-testid='task-automation-line']")?.textContent?.trim() ?? "",
       buttons: [...(card?.querySelectorAll(".task-automation-head button") ?? [])].map((el) => el.textContent.trim()).join(", "),
@@ -2683,7 +2714,7 @@ export const SHOTS = [
         const marked = [...document.querySelectorAll("[data-recommended='true']")].map((el) => el.textContent.trim() + " -> " + (el.getAttribute("href") ?? "button"));
         const link = document.querySelector("[data-testid='pr-checks-link']");
         return {
-          line: document.querySelector("[data-testid='next-action-recommendation']")?.textContent ?? "",
+          line: ${RULE_LINE},
           marked: marked.join(" | "),
           link: link ? link.textContent.trim() + " -> " + link.getAttribute("href") : "missing",
           merge: document.querySelector("[data-testid='pr-merge-btn']")?.className ?? "missing",
@@ -2739,7 +2770,7 @@ export const SHOTS = [
       await page.waitFor("[data-testid='pr-checks-line']");
       const seen = await page.evaluate(`(() => ({
         line: document.querySelector("[data-testid='pr-checks-line']")?.textContent ?? "",
-        advice: document.querySelector("[data-testid='next-action-recommendation']")?.textContent ?? "",
+        advice: ${RULE_LINE},
         marked: document.querySelectorAll(".project-chat-details [data-recommended='true']").length,
         merge: document.querySelector("[data-testid='pr-merge-btn']")?.className ?? "missing",
         row: [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Store pickup")?.textContent ?? "",
@@ -2874,7 +2905,7 @@ export const SHOTS = [
       await page.waitFor("[data-testid='pr-checks-on-base']");
       const seen = await page.evaluate(`(() => ({
         line: document.querySelector("[data-testid='pr-checks-line']")?.textContent ?? "",
-        advice: document.querySelector("[data-testid='next-action-recommendation']")?.textContent ?? "",
+        advice: ${RULE_LINE},
         marked: [...document.querySelectorAll(".project-chat-details [data-recommended='true']")].map((el) => el.textContent.trim()).join(" | "),
         send: Boolean(document.querySelector("[data-testid='pr-send-checks-btn']")),
         merge: Boolean(document.querySelector("[data-testid='pr-merge-btn']")),
@@ -2937,21 +2968,21 @@ export const SHOTS = [
       resetStepScene();
       await page.waitFor(".project-chat-transcript");
       await tapTask(page, "Checkout: Cart API");
-      await page.waitFor("[data-testid='review-decision-actions']");
+      await page.waitFor("[data-testid='task-answer'][data-step='decide']");
       await onePhonePane(page, ".project-chat-details");
       await tapPhoneTab(page, "Chat");
       await expectStepBar(page, { kind: "details", label: "Decide", tone: "failed", details: false });
       await page.tap("[data-testid='phone-next-step-action']");
-      await page.waitFor("[data-testid='review-decision-actions']");
+      await page.waitFor("[data-testid='task-answer'][data-step='decide']");
       await onePhonePane(page, ".project-chat-details");
       const fault = await page.evaluate(`(() => {
         const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 }).top;
-        const first = document.querySelector("[data-testid='decision-targeted-fix']").getBoundingClientRect();
+        const first = document.querySelector("[data-testid='task-answer-primary']").getBoundingClientRect();
         if (first.top < 0 || first.bottom > bar) return "its first choice is not on screen on arrival";
         // Every choice is reached by scrolling the page, never cut off inside a box of its own.
-        const card = document.querySelector(".project-chat-recommendation-rail-top");
+        const card = document.querySelector(".task-answer");
         if (card.scrollHeight > card.clientHeight + 1) return "the card scrolls inside itself";
-        const last = document.querySelector("[data-testid='decision-stop-rethink']");
+        const last = document.querySelector("[data-testid='task-answer-alt'][data-step='stop_rethink']");
         last.scrollIntoView({ block: "nearest" });
         const box = last.getBoundingClientRect();
         const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
@@ -3251,7 +3282,7 @@ export const SHOTS = [
       await page.click(".plan-track-actions .is-primary");
       await page.waitFor("[data-testid='pr-plan-incomplete'] button:disabled");
       const locked = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions, .plan-recovery-actions")]
-        .filter(group => group.querySelector(".is-primary")?.textContent === "Retrying…" && !group.querySelector("button:enabled")).length`);
+        .filter(group => group.querySelector("button")?.textContent === "Retrying…" && !group.querySelector("button:enabled")).length`);
       if (locked !== 3) throw new Error("Retry did not lock the track and both Details cards.");
     },
   },
@@ -3326,9 +3357,10 @@ export const SHOTS = [
       if (off) throw new Error(`Still enabled while the copy is off its branch: ${off}.`);
       const back = await page.evaluate(`document.querySelector("[data-testid='pr-return-branch-btn']").textContent.trim()`);
       if (back !== "Return to task branch") throw new Error(`The button reads "${back}".`);
-      await page.waitFor("[data-testid='next-action-recommendation']");
-      const advice = await page.evaluate(`document.querySelector("[data-testid='next-action-recommendation']").textContent`);
-      if (!advice.startsWith("Recommended: Return to task branch.")) throw new Error(`The recommendation reads "${advice}".`);
+      await page.waitFor("[data-testid='task-answer-primary']");
+      const advice = await page.evaluate(ANSWER_SEEN);
+      if (advice.primary !== "Return to task branch" || advice.highlighted !== "Return to task branch") throw new Error(`The card's button reads "${advice.primary}", and "${advice.highlighted}" is highlighted.`);
+      if (advice.happened !== "The task's copy of the project is not on the task's own branch.") throw new Error(`The card says "${advice.happened}".`);
       const row = await page.evaluate(`(() => {
         const row = [...document.querySelectorAll(".project-chat-session")]
           .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Gift wrap option");
@@ -3363,27 +3395,34 @@ export const SHOTS = [
     },
   },
   ...[
-    ["30-automation-reviewing.png", "Gift notes at checkout", "busy", "Reviewing automatically"],
-    ["31-automation-waiting-checks.png", "Loyalty tiers", "waiting", "Waiting for checks"],
-    ["32-automation-paused.png", "Size guide on product pages", "paused", "Paused: you stopped the task"],
-    ["33-automation-stopped.png", "Delivery slots", "stopped", "Stopped: Checks failed on pull request #233: unit tests."],
-    ["34-automation-held.png", "Wishlist badge in the header", "held", "Ready to merge, held: UI files changed"],
-  ].map(([file, title, tone, words]) => ({
+    // What the card at the top of Details says for each, the strip under it, the one highlighted button, and the row.
+    ["30-automation-reviewing.png", "Gift notes at checkout", "busy", "Nothing needed from you. A review of this task is running. Meridian sends what it finds back to the task.", "", "Reviewing…"],
+    ["31-automation-waiting-checks.png", "Loyalty tiers", "waiting", "Nothing needed from you. Waiting for this pull request's checks. When they pass, Meridian merges it.", "", "PR #231 · checks running"],
+    ["32-automation-paused.png", "Size guide on product pages", "paused", "This task has finished work that nobody has reviewed yet. Press Run Review. A reviewer model checks the work as it is now and says what it found.", "Run Review", "Paused: you stopped the task"],
+    ["33-automation-stopped.png", "Delivery slots", "stopped", "The check “unit tests” failed on this pull request. Press View failed checks to see why. Then ask the task for a fix, or run it again on GitHub. Once the checks pass here, the merge is yours to press.", "View failed checks", "PR #233 · checks failed"],
+    ["34-automation-held.png", "Wishlist badge in the header", "held", "The review approved and the branch is up to date with main. Meridian left the merge to you: UI files changed. Press Ship & Merge. Meridian opens a pull request and merges it into main once its checks pass.", "Ship & Merge", "Approved · ready to merge"],
+  ].map(([file, title, tone, said, highlighted, row]) => ({
     file,
     async prepare(page) {
       resetAutomation();
       await openTask(page, title);
       await page.waitFor("[data-testid='task-automation']");
+      await page.waitFor("[data-testid='task-answer']");
+      await page.settle();
       const seen = await automationSeen(page, title);
-      if (seen.tone !== tone || seen.line !== words) throw new Error(`The automation line reads "${seen.line}" (${seen.tone}).`);
-      // A stopped task is in Needs you with its reason; one automation may act for carries the quiet marker.
       const stopped = tone === "stopped";
-      if (stopped !== seen.row.startsWith("Automation stopped: Checks failed")) throw new Error(`The task's row reads "${seen.row}".`);
-      // A task a person paused says so on its row, with the reason, on a phone as well.
-      if (tone === "paused" && seen.row !== "Paused: you stopped the task") throw new Error(`The paused task's row reads "${seen.row}".`);
-      if (seen.marked !== (tone !== "paused" && tone !== "stopped")) throw new Error(`The row's automation marker is ${seen.marked ? "shown" : "missing"}.`);
-      const buttons = stopped || tone === "paused" ? "Resume automation, Change" : "Pause, Change";
-      if (seen.buttons !== buttons) throw new Error(`The line offers "${seen.buttons}".`);
+      const off = stopped || tone === "paused";
+      // The card is the one place that says what the task needs; nothing else in Details is highlighted.
+      if (seen.said !== said) throw new Error(`The card says "${seen.said}".`);
+      if (seen.answer.highlighted !== highlighted) throw new Error(`Highlighted in Details: "${seen.answer.highlighted}".`);
+      // The strip under it says only what the settings are.
+      const strip = off ? "Automation paused" : "Automatic: ";
+      if (seen.tone !== (off ? "paused" : "on") || !seen.line.startsWith(strip)) throw new Error(`The strip reads "${seen.line}" (${seen.tone}).`);
+      // The row names what the card names: a stop over checks that still fail is the checks, in the row's usual words.
+      if (seen.row !== row) throw new Error(`The task's row reads "${seen.row}".`);
+      if (seen.marked !== !off) throw new Error(`The row's automation marker is ${seen.marked ? "shown" : "missing"}.`);
+      const buttons = off ? "Resume automation, Change" : "Pause, Change";
+      if (seen.buttons !== buttons) throw new Error(`The strip offers "${seen.buttons}".`);
       // The screenshot shows the row these checks read.
       await page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
         .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)})?.scrollIntoView({ block: "center" })`);
@@ -3394,7 +3433,7 @@ export const SHOTS = [
       const step = await page.evaluate(`(() => {
         const marked = [...document.querySelectorAll("[data-recommended='true']")].map((el) => el.textContent.trim() + " -> " + (el.getAttribute("href") ?? "button"));
         return {
-          line: document.querySelector("[data-testid='next-action-recommendation']")?.textContent ?? "",
+          line: ${RULE_LINE},
           marked: marked.join(" | "),
           merge: document.querySelector("[data-testid='pr-merge-btn']")?.className ?? "missing",
           conflict: /conflict/i.test(document.querySelector("[data-testid='right-rail-section-pr']")?.textContent ?? ""),
@@ -3408,13 +3447,46 @@ export const SHOTS = [
     },
   })),
   {
+    // Automation stopped itself for failed checks at an older commit, and the task has gone past it: the
+    // pull request's checks are running on the new commit. The card does not say the old reason as the
+    // problem. It names the one step that is left, and the row names the same step.
+    file: "33b-automation-older-stop.png",
+    async prepare(page) {
+      resetAutomation();
+      automationState.paused[TASK_AUTO_CHECKS] = {
+        reason: "Checks failed on pull request #231: unit tests.", at: ago(38), by: "automation",
+        cause: { kind: "checks_failed", pr: 231, head: "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", failed: ["unit tests"] },
+      };
+      await openTask(page, "Loyalty tiers");
+      await page.waitFor("[data-testid='task-answer-primary']");
+      await page.settle();
+      const seen = await automationSeen(page, "Loyalty tiers");
+      const said = "Meridian paused itself earlier, over something that has changed since. Waiting for this pull request's checks. Press Resume automation. Meridian looks at the work as it is now, from the start.";
+      if (seen.said !== said) throw new Error(`The card says "${seen.said}".`);
+      if (seen.answer.highlighted !== "Resume automation") throw new Error(`Highlighted in Details: "${seen.answer.highlighted}".`);
+      // Resume is offered once, on the card; the strip under it keeps only its menu.
+      if (seen.line !== "Automation paused" || seen.buttons !== "Change") throw new Error(`The strip reads "${seen.line}" and offers "${seen.buttons}".`);
+      if (seen.row !== "Resume automation") throw new Error(`The task's row reads "${seen.row}".`);
+      const old = await page.evaluate(`(() => {
+        const details = document.querySelector(".project-chat-details");
+        const hidden = details.querySelector("[data-testid='task-answer-detail']")?.textContent ?? "";
+        const shown = details.textContent.replace(hidden, "");
+        return { shown: /checks failed|unit tests|0f0f0f0/i.test(shown), kept: hidden.includes("Checks failed on pull request #231: unit tests.") && hidden.includes("0f0f0f0") };
+      })()`);
+      if (old.shown) throw new Error("The older commit's reason is shown as the present problem.");
+      if (!old.kept) throw new Error("The older commit's reason is not kept behind the card's disclosure.");
+      await page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
+        .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Loyalty tiers")?.scrollIntoView({ block: "center" })`);
+    },
+  },
+  {
     // An unreviewed pull request whose checks are running, with only "send findings back" automatic: the
     // badges say Not reviewed beside Checks running, and the automation line says the review is the person's.
     file: "34b-automation-manual-review.png",
     async prepare(page) {
       resetAutomation();
       await openTask(page, "Recently viewed products");
-      await page.waitFor("[data-testid='task-automation-also']");
+      await page.waitFor("[data-testid='task-answer-primary']");
       await page.waitFor("[data-testid='pr-not-reviewed-pill']");
       await page.settle();
       const fault = await page.evaluate(MANUAL_REVIEW_FAULT);
@@ -3446,13 +3518,13 @@ export const SHOTS = [
       await page.waitFor(".project-chat-transcript");
       await tapTask(page, "Recently viewed products");
       await tapPhoneTab(page, "Details");
-      await page.waitFor("[data-testid='task-automation-also']");
+      await page.waitFor("[data-testid='task-answer-primary']");
       await page.waitFor("[data-testid='pr-not-reviewed-pill']");
       await page.settle();
       const fault = await page.evaluate(MANUAL_REVIEW_FAULT);
       if (fault) throw new Error(`A task waiting for a review nobody started, on a phone: ${fault}.`);
       // Details opens at the recommended button, further down: the picture is of the top, where the line is.
-      await page.evaluate(`document.querySelector("[data-testid='task-automation']").scrollIntoView({ block: "start" })`);
+      await page.evaluate(`document.querySelector("[data-testid='task-answer']").scrollIntoView({ block: "start" })`);
       await page.settle();
     },
   },
@@ -3466,7 +3538,7 @@ export const SHOTS = [
       await page.waitFor(".project-chat-transcript");
       await tapTask(page, "Recently viewed products");
       await tapPhoneTab(page, "Details");
-      await page.waitFor("[data-testid='task-automation-also']");
+      await page.waitFor("[data-testid='task-answer-primary']");
       await page.waitFor("[data-testid='pr-not-reviewed-pill']");
       await page.settle();
       const fault = await page.evaluate(MANUAL_REVIEW_FAULT);
@@ -3503,7 +3575,7 @@ export const SHOTS = [
       await choose(page, "automation-autoSendFindings", "blockers_and_warnings");
       await expect("Automatic: review, send findings back", "Pause, Done");
       await page.click("[data-testid='task-automation-pause']");
-      await expect("Paused: paused by you", "Resume automation, Done");
+      await expect("Automation paused", "Resume automation, Done");
       await page.click("[data-testid='task-automation-resume']");
       await expect("Automatic: review, send findings back", "Pause, Done");
       // Back to the default for one of them: the task follows the level above again.

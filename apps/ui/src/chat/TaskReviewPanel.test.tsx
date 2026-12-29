@@ -31,7 +31,9 @@ import {
   formatTargetedFixForTask,
   summaryFromSnapshot,
   mergeReviewSnapshot,
+  type LiveReview,
 } from "./TaskReviewPanel";
+import { recommendForTask } from "./reviewRecommendation";
 function byTestId(root: TestNode, id: string): TestNode {
   return findOne(root, (n) => n.getAttribute("data-testid") === id);
 }
@@ -691,7 +693,14 @@ describe("TaskDetailsDrawer stacked sections and advisory pill", () => {
     expect(banner.textContent).toContain("Approved with 1 advisory warning");
     expect(banner.textContent).toContain("Minor edge case");
     expect(byTestId(banner, "review-advisory-ship").textContent).toBe("Ship & Merge");
-    expect(byTestIdOptional(container, "next-action-recommendation")).toBeUndefined();
+    // The card at the top names the same step once, and holds the only highlighted button; the banner's
+    // own button is that step, drawn plain.
+    const answer = byTestId(container, "task-answer");
+    expect(answer.getAttribute("data-step")).toBe("ship_merge");
+    expect(findAll(container, (n) => (n.getAttribute("class") ?? "").split(" ").includes("project-chat-pr-primary")).map((n) => [n.getAttribute("data-testid"), n.textContent]))
+      .toEqual([["task-answer-primary", "Ship & Merge"]]);
+    expect(byTestId(banner, "review-advisory-ship").getAttribute("class")).toBe("project-chat-pill-btn");
+    expect(container.textContent).not.toContain("Recommended:");
     const send = byTestId(banner, "review-lifecycle-send-back-btn");
     expect(send.textContent).toBe("Send warnings to task");
     click(send);
@@ -704,7 +713,7 @@ describe("TaskDetailsDrawer stacked sections and advisory pill", () => {
     await flush();
     expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-stage")).toBe("approved");
     expect(byTestIdOptional(container, "review-lifecycle-send-back-btn")).toBeUndefined();
-    expect(byTestId(container, "next-action-recommendation").textContent).toContain("Ship & Merge");
+    expect(byTestId(container, "task-answer-primary").textContent).toBe("Ship & Merge");
     stream.close();
   });
 
@@ -3022,7 +3031,15 @@ describe("Review deadlock detection & stale send-back protection", () => {
     id: "r2", round: 2, commitSha: "bbb33334444", verdict: "changes_requested",
     findings: endpointBlocker("Still removed."), ...extra,
   });
+  // The panel says what to do next nowhere itself: the card at the top of Details does, from what the panel
+  // reports (`onLiveChange`). `advised()` is the shared rule on that report, as Details asks it.
+  let roundsLive: LiveReview | null = null;
+  const advised = () => roundsLive ? recommendForTask({
+    commits: roundsLive.latestRun?.round ?? 1, lane: roundsLive.lane, reviewerAvailable: roundsLive.reviewerAvailable, sendAvailable: true,
+    repliedAfterSendBack: roundsLive.repliedAfterSendBack, review: roundsLive.summary, evidence: roundsLive.evidence,
+  }) : null;
   async function mountRounds(history: TaskReviewRun[], sent: string[] = []) {
+    roundsLive = null;
     vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
     vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(
       makeSnapshot({ latest: history[0]!, history, headSha: history[0]!.commitSha, stale: false }),
@@ -3036,6 +3053,7 @@ describe("Review deadlock detection & stale send-back protection", () => {
         task={makeTask({ commits: history.length })}
         availableModels={SAMPLE_MODELS}
         onSendFindings={(text) => { sent.push(text); }}
+        onLiveChange={(live) => { if (live) roundsLive = live; }}
       />,
     );
     await flush();
@@ -3046,15 +3064,15 @@ describe("Review deadlock detection & stale send-back protection", () => {
     const sent: string[] = [];
     const stream = await mountRounds([repeatR2(), repeatR1()], sent);
 
-    expect(byTestIdOptional(container, "review-deadlock-callout")).toBeUndefined();
-    const advice = byTestId(container, "next-action-recommendation");
-    expect(advice.getAttribute("data-action")).toBe("send_findings");
-    expect(advice.textContent).toContain("Recommended: Send findings to task.");
-    expect(advice.textContent).toContain("Round 2: the reviewer still sees “Restore deleted legacy endpoint” after the fix.");
-    expect(advice.textContent).toContain("looks for a different cause");
-    // Sending stays the primary action, and the message says the last fix did not work.
+    const advice = advised()!;
+    expect(advice.action).toBe("send_findings");
+    expect(advice.text).toContain("Recommended: Send findings to task.");
+    expect(advice.text).toContain("Round 2: the reviewer still sees “Restore deleted legacy endpoint” after the fix.");
+    expect(advice.text).toContain("looks for a different cause");
+    // Sending is the step: its button is the one marked for the card to press, and the message says the last fix did not work.
     const sendBtn = byTestId(container, "review-lifecycle-send-back-btn");
     expect(sendBtn.getAttribute("data-prominence")).toBe("primary");
+    expect(sendBtn.getAttribute("data-recommended")).toBe("true");
     click(sendBtn);
     await flush();
     expect(sent).toHaveLength(1);
@@ -3076,10 +3094,10 @@ describe("Review deadlock detection & stale send-back protection", () => {
   it("shows the decision card at once when the task's reply disputes a finding repeated in round 2", async () => {
     const disputed = repeatR2({ coderReply: "I disagree: restore deleted legacy endpoint is not needed, clients moved to v2." });
     const stream = await mountRounds([disputed, repeatR1()]);
-    const advice = byTestId(container, "next-action-recommendation");
-    expect(advice.textContent).toContain("Recommended: Decide in chat.");
-    expect(advice.textContent).toContain("disputed behavior");
-    expect(byTestId(container, "review-deadlock-callout").textContent).toContain("I disagree");
+    const advice = advised()!;
+    expect(advice.text).toContain("Recommended: Decide in chat.");
+    expect(advice.text).toContain("disputed behavior");
+    expect(roundsLive!.evidence.coder).toContain("I disagree");
     expect(byTestId(container, "review-lifecycle-send-back-btn").getAttribute("data-prominence")).toBe("secondary");
     stream.close();
   });
@@ -3090,12 +3108,14 @@ describe("Review deadlock detection & stale send-back protection", () => {
     });
     const stream = await mountRounds([r3, repeatR2({ sentBackAt: "2026-12-08T11:00:00Z" }), repeatR1()]);
 
-    const callout = byTestId(container, "review-deadlock-callout");
-    const advice = byTestId(container, "next-action-recommendation");
-    expect(advice.textContent).toContain("Recommended: Decide in chat.");
-    expect(advice.textContent).toContain("Round 3 still flags");
-    expect(callout.textContent).toContain("Missing or ambiguous history");
-    expect(callout.textContent).toContain("Restore deleted legacy endpoint");
+    const advice = advised()!;
+    expect(advice.text).toContain("Recommended: Decide in chat.");
+    expect(advice.text).toContain("Round 3 still flags");
+    // What the decision is about, as the panel reports it for the card: the finding, and no reply it can
+    // read (the card then says the history is missing or ambiguous).
+    expect(roundsLive!.evidence.latestRound?.title).toContain("Restore deleted legacy endpoint");
+    expect(roundsLive!.evidence.coder).toBeFalsy();
+    expect(roundsLive!.evidence.unanswered).toBeFalsy();
     // Replaces the softer churn notice
     expect(byTestIdOptional(container, "review-churn-notice")).toBeUndefined();
 

@@ -5,9 +5,10 @@ import { useConfirmDialog } from "../components/ConfirmDialog";
 import { usePlanActions } from "./PlanActions";
 import { PlanGapCallout, planGap, planGapConfirm, stalledPlanGap } from "./planGap";
 import { CommitBlockedCallout, isCommitFailure, nothingCommitted } from "./commitBlocked";
+import { commitChecksUndoMessage } from "../../../../shared/commit-failure.js";
 import { OFF_BRANCH_DISABLED, OffBranchCallout, OutsideMergeCallout } from "./taskBranch";
 import { taskWorkingReason } from "../../../../shared/review-coverage.js";
-import type { DetailsSection, DetailsStepFacts } from "./phoneNextStep";
+import type { ChatTarget, DetailsSection, DetailsStepFacts } from "./phoneNextStep";
 import { providerDisplayName } from "../../../../shared/model-display.js";
 import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
@@ -19,11 +20,10 @@ import {
 } from "./DetailsDisclosureList";
 import {
   cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, sendChatFailedChecks, fetchChecksDiff, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
-  revertChatPullRequest, setChatSessionModel, shipChatPullRequest, cancelChatMergeWhenChecksPass, taskProgress,
+  revertChatPullRequest, setChatSessionModel, setTaskAutomationPaused, shipChatPullRequest, cancelChatMergeWhenChecksPass, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
 import {
-  readRightPanelSectionsState,
   RightRailSectionStack,
   type RightRailFocusRequest,
   type RightRailOpenFor,
@@ -32,11 +32,15 @@ import {
 import type { LiveSubagent } from "./subagents";
 import { TaskPreviewControl } from "./TaskPreview";
 import { hasCurrentVisualProof, useTaskVisualProof } from "./VisualProof";
-import { pullRequestChecksUrl, RecommendationLine, recommendationSection, recommendForTask, VIEW_CHECKS_LABEL, type DecisionCardActions } from "./reviewRecommendation";
+import { DecisionEvidence, pullRequestChecksUrl, recommendationSection, recommendForTask, VIEW_CHECKS_LABEL, type DecisionCardActions, type TaskRecommendationInput } from "./reviewRecommendation";
+import { TaskAnswerCard, type AnswerPress } from "./TaskAnswerCard";
+import { answerBlock, rowStopStanding, taskAnswer, type TaskAnswer } from "./taskAnswer";
+
+type TaskAnswerAlternativeStep = TaskAnswer["alternatives"][number]["step"];
 import { reviewFindingCounts } from "./reviewStatus";
 import { TaskAutomation } from "./TaskAutomation";
-import { automationStopReason } from "../automation/automationText";
-import { failedChecksOnBase, failedChecksSentFor, isChecksFailedReason, SEND_FAILED_CHECKS_LABEL } from "../../../../shared/review-recommendation.js";
+import { automationRecoveryText } from "../automation/automationText";
+import { failedChecksOnBase, failedChecksSentFor, SEND_FAILED_CHECKS_LABEL } from "../../../../shared/review-recommendation.js";
 import { explainMergeRefusal, mergeOverChecksQuestion, pullRequestChecksSaid, WAITING_FOR_CHECKS_LABEL } from "../../../../shared/merge-refusal.js";
 import type { TaskPullRequest } from "./chatClient";
 import {
@@ -188,7 +192,7 @@ export interface DetailsArrival {
 
 export type LiveRowChecks = Pick<ChatSessionSummary, "pr" | "suggestedLane" | "reviewLaneOverride" | "hasUncommitted" | "hasLocalConflicts" | "offBranch">;
 
-export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, phone = false, arrival = null, onNextStep, runRecommendedRef, onPlanUpdated, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onClose }: {
+export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, phone = false, arrival = null, onNextStep, runRecommendedRef, onPlanUpdated, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onFocusChat, onClose }: {
   project: RegisteredProject;
   sessionId: string;
   /** The task's row from the list: what it offers to do with its pull request. None for the project chat. */
@@ -215,13 +219,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   onRevertCompleted?: ((result: ProjectChatPrRevertResponse) => void) | undefined;
   /** The task’s automation settings or pause changed: the task list is worth reading again. */
   onAutomationChanged?: (() => void) | undefined;
+  /** Takes the person to where a step in the conversation is taken: the message box, an approval, the plan. */
+  onFocusChat?: ((target: ChatTarget) => void) | undefined;
   onClose: () => void;
 }) {
   const [live, setLive] = useState<(LiveReview & { sessionKey: string }) | null>(null);
-  const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>(
-    () => readRightPanelSectionsState().collapsed,
-  );
   const [focusRequest, setFocusRequest] = useState<RightRailFocusRequest | null>(null);
+  const [resuming, setResuming] = useState(false);
+  const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
   const { confirm: confirmPr, choose: choosePr, dialog: prConfirmDialog } = useConfirmDialog();
   const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, prefersReducedMotion);
   const [statusRead, setStatusRead] = useState<{ key: string; data: ProjectChatStatus } | null>(null);
@@ -459,9 +464,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const planStalled = stalledPlanGap(planIncomplete);
   const mergeRefused = Boolean(pr?.state === "open" && pr.mergeError && !pr.conflicted);
   const planActions = usePlanActions(project.key, sessionId, planStalled ? task?.plan : undefined, !canAct || !!offBranch, onPlanUpdated);
-  const recommendPlan = !!planActions.primary && !commitFailure && !mergeRefused && !offBranch;
-  const ruleSays = task && !planInProgress && !planIncomplete && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
-    ? recommendForTask({
+  const planOffered = !!planActions.primary && !commitFailure && !mergeRefused && !offBranch;
+  const ruleInput: TaskRecommendationInput | null = task && !planInProgress && !planIncomplete && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
+    ? {
       headSha: taskStatusData.headSha,
       commits: task.commits,
       lane: currentLive.lane,
@@ -484,8 +489,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       hasUncommitted,
       repliedAfterSendBack,
       review: effectiveReviewSummary,
-    })
+    }
     : null;
+  const ruleSays = ruleInput ? recommendForTask(ruleInput) : null;
   // A refused merge is answered in the Pull Request section and nothing else is advised over it, except
   // looking at failed checks: they are the likeliest reason GitHub refused, and where to read why.
   const aboutChecks = ruleSays?.action === "inspect_checks" || ruleSays?.action === "send_failed_checks" || ruleSays?.action === "wait_for_checks";
@@ -558,16 +564,28 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     ...task, pr, latestReview: effectiveReviewSummary, hasUncommitted, hasLocalConflicts: conflictingFiles.length > 0,
     offBranch: offBranch ?? undefined,
   })) : "rest";
+  // The one answer for the task (`taskAnswer`): the card at the top says it, and it is the only place in
+  // Details that says what to press. The row is the list's, with what Details has read since.
+  const liveRow = task && !task.draft && !isMerged ? {
+    ...task, pr, latestReview: effectiveReviewSummary, hasUncommitted, hasLocalConflicts: conflictingFiles.length > 0,
+    offBranch: offBranch ?? undefined, commitFailure: commitFailure ?? undefined,
+  } : null;
+  const answerDetails = {
+    ...(ruleInput ? { input: ruleInput, recommendation } : {}),
+    headSha: taskStatusData?.headSha,
+    planAction: planOffered ? planActions.primary : undefined,
+  };
+  const answer = liveRow ? taskAnswer(liveRow, answerDetails) : null;
+  // Something to settle before the recommendation means anything (a question, a held commit, a stopped plan):
+  // its own button is the step, so no other button is marked as it.
+  const block = liveRow ? answerBlock(liveRow, recommendation, answerDetails) : null;
+  const marks = block ? null : recommendation;
+  // The plan's own button is the step only when the plan is what stands in the way.
+  const recommendPlan = planOffered && block?.kind === "plan";
   // The pull request buttons act on the branch through the copy, so they wait until the copy is back on it.
   const canShip = canAct && !offBranch;
   const shipTitle = offBranch ? OFF_BRANCH_DISABLED : undefined;
   const mergeBlocked = planIncomplete || planInProgress || commitFailure || offBranch || mergeRefused;
-  // Only legacy stops rely on the reason text. TaskAutomation uses the latest settings for saved causes.
-  const stoppedForChecks = isChecksFailedReason(task ? automationStopReason(task) : null) && statusCurrent && pr?.state === "open"
-    && pr.checks && (!taskStatusData?.headSha || pr.checks.headSha === taskStatusData.headSha) ? pr.checks.state : null;
-  const automationSince = stoppedForChecks === "passed" ? "Those checks have passed since. Resume automation to let it go on, or merge it yourself."
-    : stoppedForChecks === "pending" ? "Those checks are running again. Resume automation to let it go on when they pass."
-    : null;
   // What GitHub's checks say of the commit the task is on, whenever that is known: shown in the section
   // whatever else is, and asked about before a merge that would go over them.
   const checksSaid = isMerged || !pr ? null : pullRequestChecksSaid(pr, statusCurrent ? taskStatusData?.headSha : undefined);
@@ -582,7 +600,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const waitingForChecks = mergeWaiting && checksHold?.state !== "failed" && !pr?.conflicted;
   // A merge GitHub refused, in Meridian's words; what GitHub said stays beside it.
   const refusal = mergeRefused && pr ? explainMergeRefusal(pr.mergeError, { pr: pr.number, base: pr.base }) : null;
-  const recommendsMerge = !mergeBlocked && !advisory && !checksHold && recommendation?.action === "ship_merge" && !recommendation.blocked;
+  const recommendsMerge = !mergeBlocked && !advisory && !checksHold && marks?.action === "ship_merge" && !marks.blocked;
   // Blockers the latest review left open on the commit the task is on, sent back or not: merging now ships them.
   const reviewedHere = !isMerged && effectiveReviewSummary?.status === "completed" && !effectiveReviewSummary.stale
     ? effectiveReviewSummary : null;
@@ -590,29 +608,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const openBlockerTitle = openBlockers > 0 && currentLive?.latestRun?.id === reviewedHere?.id
     ? currentLive?.latestRun?.findings.find((finding) => finding.severity === "blocker")?.title.trim() || null
     : null;
-  // The merge button looks like the thing to press only when it is: the recommendation names it, or there
-  // is no recommendation and the work is approved (or on the Fast lane, where a review is optional). With
-  // no recommendation and a blocker open it used to be the one highlighted button on the screen.
-  const mergeEarned = Boolean(reviewedHere && reviewedHere.verdict === "approve" && openBlockers === 0)
-    || Boolean(!effectiveReviewSummary && effectiveLane === "fast");
-  const mergeBtnClass = recommendsMerge || (!mergeBlocked && !checksHold && !mergeWaiting && !recommendation && mergeEarned)
-    ? "project-chat-pill-btn project-chat-pr-primary"
-    : "project-chat-pill-btn";
-  // The step the task waits for, for the automation line: it says when that step is left to the person.
-  // Nothing is recommended while the task works, reviews or merges, so nothing is claimed then.
-  const automationNext = recommendation && task && !task.running
-    ? { action: recommendation.action, label: recommendation.label, blocked: Boolean(recommendation.blocked), unreviewed: !effectiveReviewSummary }
-    : null;
   // Committed work no review has looked at. Said among the badges, where "Checks running" alone read as
   // if nothing were needed. Amber like the row, except on the Fast lane, where a review is optional.
   const notReviewed = Boolean(isWorktreeTask && task && !task.draft && !isMerged && task.commits > 0 && !effectiveReviewSummary);
   const recSection = recommendation ? recommendationSection(recommendation.action, Boolean(offBranch)) : null;
-  const prCollapsed = Boolean(sectionCollapsed.pr);
-  const reviewCollapsed = Boolean(sectionCollapsed.review);
-  const prActionsVisible = Boolean(status?.task && progress?.action && progress.action !== "view");
-  const showRecommendationInPr = Boolean(!advisory && recommendation && recSection === "pr" && !prCollapsed && prActionsVisible);
-  const showRecommendationInReview = Boolean(recommendation && recommendation.action !== "decide" && recSection === "review" && !reviewCollapsed && isWorktreeTask && task);
-  const showRecommendationAtRailTop = Boolean(!advisory && recommendation && !showRecommendationInPr && !showRecommendationInReview);
 
   // The section that holds what the person is asked to press. It is shown open whatever the saved fold says
   // (`RightRailSectionStack`), so a recommended button is never inside a folded section.
@@ -645,8 +644,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   // (a task just opened), the landing follows it once.
   const arrivalSeen = useRef<{ nonce: number; at: number; id: string | null }>({ nonce: arrival?.nonce ?? 0, at: 0, id: null });
   const arrivalNonce = arrival?.nonce ?? 0;
-  // A decision is made on its card, which is drawn above the sections: that is where an arrival lands.
-  const decisionCardShown = recommendation?.action === "decide" && showRecommendationAtRailTop;
+  // A decision is made on the answer card, which is drawn above the sections: that is where an arrival lands.
+  const decisionCardShown = answer?.where === "decision";
   const arrivalTarget = decisionCardShown ? DECISION_CARD : openFor?.id ?? arrival?.section ?? null;
   const [cardArrived, setCardArrived] = useState(false);
   useEffect(() => {
@@ -659,7 +658,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       setFocusRequest((prev) => ({ id: arrivalTarget, nonce: (prev?.nonce ?? 0) + 1, arrival: true }));
       return;
     }
-    const card = railRef.current?.querySelector?.(".project-chat-recommendation-rail-top") as HTMLElement | null | undefined;
+    const card = railRef.current?.querySelector?.(".task-answer") as HTMLElement | null | undefined;
     card?.scrollIntoView?.({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
     setCardArrived(true);
     const timer = setTimeout(() => setCardArrived(false), 900);
@@ -680,33 +679,35 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     };
     setRecommendedButton((prev) => prev.present === next.present && prev.disabled === next.disabled && prev.reason === next.reason ? prev : next);
   }, []);
-  const wantsNextStep = Boolean(onNextStep);
+  // The answer card presses it too, so it is read on every screen and not only for the phone's bar.
   useLayoutEffect(() => {
-    if (wantsNextStep) readRecommendedButton();
+    readRecommendedButton();
   });
   // The Review section keeps state of its own (a review being started), which does not draw this component again.
   useEffect(() => {
     const rail = railRef.current;
-    if (!wantsNextStep || !rail || typeof MutationObserver === "undefined") return;
+    if (!rail || typeof MutationObserver === "undefined") return;
     const observer = new MutationObserver(readRecommendedButton);
     observer.observe(rail as unknown as Node, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "data-recommended", "data-next-step", "title"] });
     return () => observer.disconnect();
-  }, [wantsNextStep, readRecommendedButton]);
+  }, [readRecommendedButton]);
+  /** Presses the task's own button for the step: the same click as a finger on it, so its questions and refusals are its own. */
+  const pressRecommended = useCallback(() => {
+    const button = recommendedButtons(railRef.current).find((candidate) => !candidate.disabled);
+    if (!button) return false;
+    if (typeof button.click === "function") button.click();
+    else button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+    return true;
+  }, []);
   useEffect(() => {
     if (!runRecommendedRef) return;
-    runRecommendedRef.current = () => {
-      const button = recommendedButtons(railRef.current).find((candidate) => !candidate.disabled);
-      if (!button) return false;
-      if (typeof button.click === "function") button.click();
-      else button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
-      return true;
-    };
+    runRecommendedRef.current = pressRecommended;
     return () => { runRecommendedRef.current = null; };
-  }, [runRecommendedRef]);
+  }, [runRecommendedRef, pressRecommended]);
   const actingLabel = currentActing ? PR_ACTIONS[currentActing.action].busy : null;
   const stepFacts: DetailsStepFacts = {
     sessionKey,
-    recommendation: recommendation ? { action: recommendation.action, label: recommendation.label, blocked: Boolean(recommendation.blocked) } : null,
+    recommendation: marks ? { action: marks.action, label: marks.label, blocked: Boolean(marks.blocked) } : null,
     section: actionSection,
     button: recommendedButton,
     busy: actingLabel ?? planActions.busyLabel,
@@ -1195,6 +1196,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               {commitFailure && (
                 <CommitBlockedCallout
                   failure={commitFailure}
+                  step={block?.kind === "commit_hold" || block?.kind === "commit_refused"}
                   onAllow={(stamp) => void act("allow", stamp)}
                   allowing={currentActing?.action === "allow"}
                   disabled={!canAct}
@@ -1206,6 +1208,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 <OffBranchCallout
                   branch={task.branch}
                   offBranch={offBranch}
+                  step={block?.kind === "off_branch" || marks?.action === "check_work"}
                   busy={currentActing?.action === "return"}
                   disabled={!canAct}
                   onReturn={() => void act("return")}
@@ -1216,16 +1219,13 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               {!planInProgress && !advisory && !hasUncommitted && progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
               )}
-              {showRecommendationInPr && (
-                <RecommendationLine recommendation={recommendation} />
-              )}
               {progress?.action && progress.action !== "view" && (
                 <div className="project-chat-pr-actions">
                   {progress.action === "ship" && (
                     <>
                       <button
                         type="button"
-                        className={mergeBtnClass}
+                        className="project-chat-pill-btn"
                         data-testid="pr-ship-btn"
                         data-recommended={recommendsMerge ? "true" : undefined}
                         disabled={!canShip}
@@ -1242,7 +1242,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   {progress.action === "merge" && (
                     <button
                       type="button"
-                      className={mergeBtnClass}
+                      className="project-chat-pill-btn"
                       data-testid="pr-merge-btn"
                       data-recommended={recommendsMerge ? "true" : undefined}
                       disabled={!canShip}
@@ -1257,7 +1257,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                       type="button"
                       className="project-chat-pill-btn project-chat-pr-danger"
                       data-testid="pr-resolve-btn"
-                      data-recommended={recommendation?.action === "resolve_conflicts" && !recommendation.blocked ? "true" : undefined}
+                      data-recommended={(marks?.action === "resolve_conflicts" && !marks.blocked) || block?.kind === "conflict" ? "true" : undefined}
                       disabled={!canAct}
                       onClick={() => void act("resolve")}
                     >
@@ -1267,9 +1267,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   {sendChecks && (
                     <button
                       type="button"
-                      className="project-chat-pill-btn project-chat-pr-primary"
+                      className="project-chat-pill-btn"
                       data-testid="pr-send-checks-btn"
-                      data-recommended="true"
+                      data-recommended={marks ? "true" : undefined}
                       disabled={!canShip}
                       title={shipTitle}
                       onClick={() => void act("sendChecks")}
@@ -1278,7 +1278,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                     </button>
                   )}
                   {inspectChecks ? (
-                    <a className="project-chat-pill-btn project-chat-pr-primary" data-testid="pr-checks-link" data-recommended="true" href={inspectChecks} target="_blank" rel="noreferrer">{VIEW_CHECKS_LABEL}</a>
+                    <a className="project-chat-pill-btn" data-testid="pr-checks-link" data-recommended={marks ? "true" : undefined} href={inspectChecks} target="_blank" rel="noreferrer">{VIEW_CHECKS_LABEL}</a>
                   ) : failedChecksUrl ? (
                     <a className="project-chat-pill-btn" data-testid="pr-checks-link" href={failedChecksUrl} target="_blank" rel="noreferrer">{VIEW_CHECKS_LABEL}</a>
                   ) : pr?.url && pr.state === "open" && (
@@ -1475,13 +1475,12 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           hasUncommitted={hasUncommitted}
           commitFailure={commitFailure}
           offBranch={offBranch}
-          recommendation={recommendation}
+          recommendation={marks}
           advisoryShip={advisory && canAct && (progress?.action === "ship" || progress?.action === "merge") ? {
-            label: recommendation.label,
+            label: recommendation?.label ?? "",
             onClick: () => void act(progress.action === "merge" ? "merge" : "ship"),
             ...(behindCount ? { baseUpdate: `Merging brings in newer work from ${prBase} first.` } : {}),
           } : undefined}
-          showRecommendation={showRecommendationInReview}
           visualProof={visualProof}
           availableModels={models}
           onSendFindings={onInsertComposerText}
@@ -1552,6 +1551,77 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       ),
     });
   }
+
+  // How the card's buttons act. Each presses what the task's own screen already offers: the button the step
+  // names, a link, the conversation, or the same calls the Pull Request section makes.
+  const focusSection = (id: string) => setFocusRequest((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }));
+  const resumeAutomation = () => {
+    if (!task || resuming) return;
+    const key = sessionKey;
+    setResuming(true);
+    setAnswerErrors((prev) => { const { [key]: _gone, ...rest } = prev; return rest; });
+    void setTaskAutomationPaused(project.key, task.id, false)
+      .then(() => onAutomationChanged?.())
+      .catch((failure: unknown) => {
+        setAnswerErrors((prev) => ({ ...prev, [key]: failure instanceof Error && failure.message ? failure.message : "Couldn’t resume automation." }));
+      })
+      .finally(() => setResuming(false));
+  };
+  const answerError = answerErrors[sessionKey] ?? null;
+  const openPrUrl = pr?.state === "open" && pr.url ? pr.url : null;
+  let answerPrimary: AnswerPress | null = null;
+  if (answer?.needsYou) {
+    switch (answer.where) {
+      case "button":
+        answerPrimary = recommendedButton.present
+          ? { onPress: () => { if (!pressRecommended() && actionSection) focusSection(actionSection); }, disabled: recommendedButton.disabled, title: recommendedButton.reason }
+          : { disabled: true, title: loading ? "Details is still reading this task." : "This step is not available right now." };
+        break;
+      case "decision":
+        answerPrimary = { onPress: decisionActions?.onTargetedFix, disabled: Boolean(decisionActions?.disabled || decisionActions?.busyAction) };
+        break;
+      case "chat":
+        answerPrimary = onFocusChat ? { onPress: () => onFocusChat(answer.chat ?? "composer") } : null;
+        break;
+      case "link": {
+        const href = answer.link === "checks" ? (openPrUrl ? pullRequestChecksUrl(openPrUrl) : null) : openPrUrl;
+        answerPrimary = href ? { href } : null;
+        break;
+      }
+      case "refresh":
+        answerPrimary = { onPress: () => setTick((n) => n + 1), disabled: loading };
+        break;
+      case "section":
+        answerPrimary = { onPress: () => focusSection("review") };
+        break;
+      case "resume":
+        answerPrimary = { onPress: resumeAutomation, disabled: resuming };
+        break;
+      default:
+        break;
+    }
+  }
+  const canMergeHere = canShip && progress?.action === "merge";
+  const decisionOff = Boolean(decisionActions?.disabled || decisionActions?.busyAction);
+  // Resume automation is offered once: on the card when it is the step, otherwise on the strip under it,
+  // beside the words that say automation is paused, where Pause was pressed.
+  const answerAlternatives: Partial<Record<TaskAnswerAlternativeStep, AnswerPress>> = {
+    ...(canMergeHere ? { merge_anyway: { onPress: () => void act("merge") }, merge_now: { onPress: () => void act("merge") } } : {}),
+    ...(mergeWaiting && canAct ? { cancel_merge: { onPress: () => void act("cancelMerge") } } : {}),
+    ...(openPrUrl ? { view_checks: { href: pullRequestChecksUrl(openPrUrl) } } : {}),
+    ...(decisionActions?.onSwitchModelAndFix ? { switch_model: { onPress: decisionActions.onSwitchModelAndFix, disabled: decisionOff, title: decisionActions.switchModelLabel ? `Switch task model to ${decisionActions.switchModelLabel} and draft fix` : undefined } } : {}),
+    ...(decisionActions?.onShipAnyway ? { ship_anyway: { onPress: decisionActions.onShipAnyway, disabled: decisionOff } } : {}),
+    ...(decisionActions?.onStopAndRethink ? { stop_rethink: { onPress: decisionActions.onStopAndRethink, disabled: decisionOff } } : {}),
+    ...(commitFailure && onInsertComposerText ? { undo_commit_change: { onPress: () => onInsertComposerText(commitChecksUndoMessage(commitFailure)) } } : {}),
+  };
+  // The technical lines, behind the card's disclosure: what lifts a stop, and the commits the words are about.
+  const stop = liveRow ? rowStopStanding(liveRow, taskStatusData?.headSha ?? null) : null;
+  const recovery = liveRow && stop && !stop.stale ? automationRecoveryText(liveRow, pr?.state === "open" ? pr.number : undefined) : null;
+  const answerDetail = [
+    ...(recovery ? [recovery] : []),
+    ...(stop?.commit ? [`Automation stopped at commit ${stop.commit.slice(0, 7)}.`] : []),
+    ...(taskStatusData?.headSha ? [`The task is on commit ${taskStatusData.headSha.slice(0, 7)}.`] : []),
+  ];
 
   // On a phone Details is one page, so the section to act in comes first and its button needs no scrolling.
   if (phone && openFor) {
@@ -1657,27 +1727,28 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         {!isWorktreeTask && !status && loading && (
           <p className="project-chat-details-muted project-chat-details-loading" role="status">Loading…</p>
         )}
-        {isWorktreeTask && task && !task.draft && !isMerged && (
+        {answer && task && (
+          <TaskAnswerCard
+            answer={answer}
+            primary={answerPrimary}
+            alternatives={answerAlternatives}
+            busy={actingLabel ?? planActions.busyLabel ?? (resuming ? "Resuming automation…" : null)}
+            rule={marks && !advisory ? { action: marks.action, source: marks.source, blocked: Boolean(marks.blocked), severity: marks.severity, label: marks.label, reason: marks.reason } : null}
+            detail={answerDetail}
+            evidence={answer.where === "decision" && recommendation
+              ? <DecisionEvidence evidence={currentLive?.evidence} severity={recommendation.severity} /> : undefined}
+            error={answerError ?? decisionActions?.error}
+            arrived={cardArrived}
+          />
+        )}
+        {liveRow && task && (
           <TaskAutomation
             project={project.key}
             session={task.id}
             automation={task.automation}
             automationPaused={task.automationPaused}
-            automationStatus={task.automationStatus}
-            mergeWhenChecksPass={task.mergeWhenChecksPass}
-            next={automationNext}
-            openPr={pr?.state === "open" ? pr.number : undefined}
-            checksRerunning={stoppedForChecks === "pending"}
-            since={automationSince}
+            resumeAbove={answer?.step === "resume_automation"}
             onChanged={onAutomationChanged}
-          />
-        )}
-        {showRecommendationAtRailTop && (
-          <RecommendationLine
-            recommendation={recommendation}
-            evidence={currentLive?.evidence}
-            decisionActions={decisionActions}
-            className={cardArrived ? "project-chat-recommendation-rail-top project-chat-recommendation-arrived" : "project-chat-recommendation-rail-top"}
           />
         )}
         {sections.length > 0 && (
@@ -1686,7 +1757,6 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
             focusRequest={focusRequest}
             openFor={openFor}
             reducedMotion={reducedMotion}
-            onCollapsedChange={setSectionCollapsed}
           />
         )}
       </div>
