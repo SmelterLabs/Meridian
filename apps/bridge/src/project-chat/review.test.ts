@@ -3589,11 +3589,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
     // 1. Run Round 1 review
     const started = await runner1.start("proj", "sess-1");
-    for (let i = 0; i < 60; i++) {
-      const snap = await runner1.snapshot("proj", "sess-1");
-      if (snap.latest?.status === "completed") break;
-      await new Promise((r) => setTimeout(r, 40));
-    }
+    // The reviewer is a real child process: a busy machine can take seconds to start it.
+    await vi.waitFor(async () => {
+      expect((await runner1.snapshot("proj", "sess-1")).latest?.status).toBe("completed");
+    }, { timeout: 20_000, interval: 40 });
     const afterR1 = await runner1.snapshot("proj", "sess-1");
     expect(afterR1.latest?.id).toBe(started.reviewId);
     expect(afterR1.latest?.status).toBe("completed");

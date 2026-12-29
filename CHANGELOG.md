@@ -6,6 +6,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Changed
 
+- **See design options without opening a task.** Project Chat now makes throwaway mockups and visual previews itself, in a temporary folder outside your project, while you decide what to build. Nothing in the project changes, and no empty task is left to clean up. Once you pick an option, building it becomes a task as before. Existing Project Chats hear the new rule with their next message.
 - **Details offers Mark done and Close task for finished 0-commit tasks.** When an operational, release or research task finishes replying without committing code changes, the top card in Details now says **Finished without committing code changes** and offers plain **Mark done** and **Close task** buttons (using the same confirmation and cleanup path as the sidebar), instead of saying it has not committed any work yet with no actions. The task stays calmly in **Idle** (not Needs you), tasks that have not replied yet keep the original wording, and tasks already marked done omit **Mark done**.
 
 ### Fixed

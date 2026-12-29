@@ -1953,8 +1953,8 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
     await chat.dispose();
     const stored = JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { briefed?: string }>;
     const mainKey = Object.keys(stored).find((key) => stored[key]!.briefed?.startsWith("project-"))!;
-    expect(stored[mainKey]!.briefed).toMatch(/^project-6:/);
-    stored[mainKey]!.briefed = stored[mainKey]!.briefed!.replace("project-6:", "project-5:");
+    expect(stored[mainKey]!.briefed).toMatch(/^project-7:/);
+    stored[mainKey]!.briefed = stored[mainKey]!.briefed!.replace("project-7:", "project-6:");
     await writeFile(storePath(data), JSON.stringify(stored));
     chat = new ProjectChat(data, { spawnCli });
     await say(chat, { key: "alpha", folder: alpha }, "to a chat told the old rules");
@@ -2012,6 +2012,14 @@ describe("Project Chat's standing instructions", () => {
     expect(briefing).toContain("answer questions, diagnose with read-only inspection, plan, check status, review and merge finished tasks when asked, and coordinate");
   });
 
+  it("makes throwaway mockups itself, outside every project, and hands the chosen one to a task", () => {
+    const direct = briefing.split("\n").find((line) => line.startsWith("Do directly, without a task:"))!;
+    expect(direct).toContain("throwaway mockups, option previews and scratch explorations that will never be committed");
+    expect(direct).toContain("write them only to a temp folder outside any project");
+    expect(direct).toContain("touch no project file, git or GitHub");
+    expect(direct).toContain("Once the user picks one, building it is a task.");
+  });
+
   it("defaults multi-step work to Grouped Plan Runs and keeps separate-PR task rules", () => {
     expect(briefing).toContain("Multi-step work (default): create ONE Grouped Plan Run");
     expect(briefing).toContain("--steps-file <json>");
@@ -2037,7 +2045,7 @@ describe("Project Chat's standing instructions", () => {
 
   it("stays short, because it is paid for in every Project Chat session", () => {
     // The helper's own path is part of the text, so the count varies a little with where the checkout is.
-    expect(briefing.length).toBeLessThan(2920);
+    expect(briefing.length).toBeLessThan(3150);
   });
 });
 
@@ -2171,7 +2179,7 @@ describe("Clear chat in a Project Chat", () => {
       expect(seen.prompts[1]).toBe("second");
       const before = await row(data);
       expect(before.sessionId).toBe("cli-session-1");
-      expect(before.briefed).toBe("project-6:cli-session-1");
+      expect(before.briefed).toBe("project-7:cli-session-1");
 
       const chunks = await open(chat);
       await chat.edit(project());
@@ -2200,7 +2208,7 @@ describe("Clear chat in a Project Chat", () => {
       expect(seen.prompts[2]).toBe(projectChatBriefing("alpha", alpha) + "third");
       await say(chat, "fourth");
       expect(seen.prompts[3]).toBe("fourth");
-      expect((await row(data)).briefed).toBe("project-6:cli-session-2");
+      expect((await row(data)).briefed).toBe("project-7:cli-session-2");
 
       // A restart resumes the new session and still lists the earlier one.
       await chat.dispose();
