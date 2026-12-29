@@ -944,6 +944,12 @@ export function waitingForTestsText(slots: ChatSessionSummary["testSlots"]): str
   return `Waiting for a test slot${usage ? `: ${usage} by other test runs` : ""}. Tests start automatically when one opens.`;
 }
 
+/** What a row says while its task waits for the base branch to pass: "waiting on main". */
+export function waitingOnBaseLabel(base: string | null | undefined): string {
+  const name = (base ?? "").replace(/\s+/g, " ").trim();
+  return `waiting on ${name.length > 24 ? `${name.slice(0, 23)}…` : name || "the base branch"}`;
+}
+
 /** What a row says once its pull request's checks have been unfinished for half an hour. */
 export const CHECKS_OVERDUE_LABEL = "checks still running";
 const CHECKS_OVERDUE_DETAIL = "They have not finished in half an hour: open the pull request to see what they are waiting for.";
@@ -1038,6 +1044,11 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
       // Ready but for checks that have not finished: nothing to press, and not yet "approved".
       // A merge the person asked for is remembered: the row says what the task is doing about it.
       // Either way the next thing that happens is GitHub's, so the row waits on the checks, not on a person.
+      // The checks failed for a reason the base branch has too, and Meridian is watching the base: the
+      // next thing that happens is the base's, so the row waits, and is not a person's to look at.
+      if (action === "wait_for_checks" && recommendation?.waits === "base") {
+        return { kind: "pr", waitsOn: "checks", label: `PR #${open.number} · ${waitingOnBaseLabel(open.checksOnBase?.base)}`, review: "check", detail: recommendation.reason };
+      }
       if (action === "wait_for_checks" && row.mergeWhenChecksPass) {
         return { kind: "pr", waitsOn: "checks", label: `PR #${open.number} · ${WAITING_FOR_CHECKS_LABEL.toLowerCase()}`, review: "check", detail: recommendation?.reason };
       }

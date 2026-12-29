@@ -1387,12 +1387,29 @@ describe("what the checks say of a base branch", () => {
       { oid: "c".repeat(40), checks: [check("unit tests", "FAILURE"), check("lint", "SUCCESS"), check("deploy", "CANCELLED"), { __typename: "StatusContext", context: "license", state: "FAILURE" }] },
       { oid: "d".repeat(40), checks: [check("unit tests", "SUCCESS")] },
     ]), asked);
-    expect(found).toEqual({ headSha: "c".repeat(40), failed: ["unit tests", "license"], succeeded: ["lint"] });
+    expect(found).toMatchObject({ headSha: "c".repeat(40), failed: ["unit tests", "license"], succeeded: ["lint"] });
+    // A newer commit is still being checked: what the branch's tip will say is not known yet.
+    expect(found?.newerRunning).toBe(true);
+    // What failed the code there, with where it ran, is what could be run again on the base.
+    expect(found?.details.map((detail) => detail.name)).toEqual(["unit tests", "license"]);
     // One question, to the pull request's own host and repository, with every value passed as plain text.
     expect(asked).toHaveLength(1);
     expect(asked[0]!.slice(0, 4)).toEqual(["api", "graphql", "--hostname", "github.com"]);
     expect(asked[0]).toEqual(expect.arrayContaining(["owner=example-owner", "name=shop", "ref=refs/heads/main"]));
     expect(asked[0]).not.toContain("-F");
+  });
+
+  it("names the checks that failed on any recent commit, so one that passes now and failed lately is known", async () => {
+    const found = await read(answer([
+      { oid: "a".repeat(40), checks: [check("unit tests", "SUCCESS"), check("lint", "SUCCESS")] },
+      { oid: "b".repeat(40), checks: [check("unit tests", "FAILURE"), check("deploy", "CANCELLED")] },
+      { oid: "c".repeat(40), checks: [check("unit tests", null), check("e2e", "FAILURE")] },
+      { oid: "d".repeat(40), checks: [check("lint", "FAILURE")] },
+    ]));
+    // The latest finished commit passes; nothing newer is running.
+    expect(found).toMatchObject({ headSha: "a".repeat(40), failed: [], newerRunning: false });
+    // Failed the code on a finished commit: yes. Cancelled, or on a commit still being checked: no.
+    expect(found?.recent).toEqual(["unit tests", "lint"]);
   });
 
   it("is unknown, never failing, when it cannot be read or nothing has finished", async () => {
@@ -1404,7 +1421,7 @@ describe("what the checks say of a base branch", () => {
     expect(await read(answer([
       { oid: "a".repeat(40), checks: [check("unit tests", "SOMETHING_NEW")] },
       { oid: "b".repeat(40), checks: [check("unit tests", "SUCCESS")] },
-    ]))).toEqual({ headSha: "b".repeat(40), failed: [], succeeded: ["unit tests"] });
+    ]))).toMatchObject({ headSha: "b".repeat(40), failed: [], succeeded: ["unit tests"], recent: [], newerRunning: false });
     expect(await baseBranchChecks("/work/project", url, "main", async () => ({ code: 1, stdout: "", stderr: "gh: not signed in" }))).toBeNull();
     expect(await baseBranchChecks("/work/project", url, "main", async () => { throw new Error("spawn failed"); })).toBeNull();
     // Nothing is asked for a pull request address or a branch name that is not plainly one.

@@ -109,7 +109,8 @@ export function TaskAutomation({ project, session, automation, automationPaused,
         </button>
       </div>
       {line.also && <p className="task-automation-detail" data-testid="task-automation-also">{line.also}</p>}
-      {line.tone === "waiting" && line.reason && <p className="task-automation-detail">Merges once {line.reason === "its checks are still running" ? "its checks have passed" : `${line.reason} is settled`}.</p>}
+      {line.tone === "waiting" && line.detail && <p className="task-automation-detail">{line.detail}</p>}
+      {line.tone === "waiting" && !line.detail && line.reason && <p className="task-automation-detail">Merges once {line.reason === "its checks are still running" ? "its checks have passed" : `${line.reason} is settled`}.</p>}
       {line.tone === "stopped" && detail && (
         <p className="task-automation-detail" data-testid="task-automation-since" role="status">
           {checksRerunning && paused?.cause?.kind === "checks_failed" && "Checks are running again. "}{detail}

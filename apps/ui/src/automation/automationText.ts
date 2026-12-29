@@ -60,6 +60,8 @@ export interface AutomationLine {
   readonly reason?: string;
   /** What is automatic, when the line itself names the step that is left to the person. */
   readonly also?: string;
+  /** A waiting line's own second sentence, when "merges once … is settled" would not say it. */
+  readonly detail?: string;
 }
 
 /** The task's recommended next step, as the shared rule gave it and as its button is labelled on screen. */
@@ -90,6 +92,7 @@ const STATUS_WORDS: Record<TaskAutomationStatus["state"], string> = {
   resolving: "Resolving conflicts",
   opening_pr: "Opening the pull request",
   waiting_checks: "Waiting for checks",
+  waiting_base: "Waiting for the base branch",
   merging: "Merging",
   held: "Ready to merge, held",
 };
@@ -144,6 +147,14 @@ export function automationLine(task: AutomationFacts): AutomationLine {
     }
     if (status.state === "waiting_checks") {
       return { tone: "waiting", text: STATUS_WORDS.waiting_checks, ...(status.detail ? { reason: status.detail } : {}) };
+    }
+    // The failed check fails on the base too: the task waits for that branch, and nobody is asked anything.
+    if (status.state === "waiting_base") {
+      const branch = status.detail ?? "the base branch";
+      return {
+        tone: "waiting", text: status.detail ? `Waiting for ${status.detail}` : STATUS_WORDS.waiting_base, reason: "the failed check fails there too",
+        detail: `The failed check fails on ${branch} too, so it is not this change. Carries on by itself once ${branch} passes.`,
+      };
     }
     return { tone: "busy", text: STATUS_WORDS[status.state] };
   }

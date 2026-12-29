@@ -48,7 +48,8 @@ import {
   type ChatTarget, type DetailsSection, type DetailsStepFacts,
 } from "./phoneNextStep";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
-import { QuickTaskPopover, clearQuickTask, isQuickTaskShortcut, quickTaskTarget } from "./QuickTaskPopover";
+import { QuickTaskPopover, clearQuickTask, isQuickTaskShortcut, prepareQuickTask, quickTaskTarget } from "./QuickTaskPopover";
+import { baseFixBrief } from "./baseTrouble";
 import { PhonePaneBar, type PhonePane } from "./PhonePaneBar";
 import { PlanProgressTrack } from "./PlanProgressTrack";
 import { PlanStepInspector } from "./PlanStepInspector";
@@ -1408,6 +1409,11 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         onSelectTask={(...task) => { selectTask(...task); openTaskPane(task[0], task[1]); }}
         onOpenNewTask={(...target) => { openNewTask(...target); setPhonePane("chat"); }}
         onOpenQuickTask={(projectKey) => openQuickTask({ kind: "row", projectKey })}
+        onPrepareBaseFix={(trouble) => {
+          // The brief is put in the composer and nothing is started: the person reads it and presses Go.
+          prepareQuickTask(trouble.projectKey, baseFixBrief(trouble));
+          openQuickTask({ kind: "row", projectKey: trouble.projectKey });
+        }}
         onRenameTask={(proj, row) => void renameTask(proj, row)}
         onPreviewTask={(proj, row) => void previewTaskFromSidebar(proj, row)}
         onCopyTaskBranch={copyTaskBranch}

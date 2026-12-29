@@ -15,6 +15,16 @@ import type { FailedCheck, pullRequestState, TaskChecksSent } from "../sessions/
 /** What the message to the task begins with. */
 export const FAILED_CHECKS_SEND_PREFIX = "GitHub's checks failed on this task's pull request";
 
+/** How many times the failed checks of one commit are run again on GitHub. Every failure gets the first;
+ *  the second is only for a check that is known to be unreliable or has been failing on the base lately. */
+export const MAX_RERUNS_PER_COMMIT = 2;
+/** How many reruns one pull request gets in all, over every commit it has. After these a failure is judged
+ *  as it stands. Kept on the task's row, so a Bridge restart does not start the count again. */
+export const MAX_AUTOMATIC_RERUNS = 6;
+/** How many times the base branch is brought into one pull request because the base's checks passed again.
+ *  After these the pull request is a person's to look at. Kept on the task's row like the reruns. */
+export const MAX_AUTOMATIC_BASE_UPDATES = 3;
+
 /** Most checks named in one message; the rest are counted. */
 export const MAX_SENT_CHECKS = 12;
 const MAX_CHECK_TEXT = 80;

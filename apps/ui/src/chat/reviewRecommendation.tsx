@@ -89,6 +89,11 @@ export function pullRequestChecksUrl(url: string): string {
 /** What is advised while a pull request's checks have not finished. It names no button: there is nothing to press. */
 export const WAIT_FOR_CHECKS_LABEL = "Wait for the checks";
 
+/** What is advised while a task waits for its base branch: "Wait for main". Nothing to press here either. */
+export function waitForBaseLabel(base: string | null | undefined): string {
+  return `Wait for ${(base ?? "").trim() || "the base branch"}`;
+}
+
 /** The send button of findings that were sent before, when the task stopped before it worked on them. */
 export const SEND_AGAIN_LABEL = "Send findings again";
 
@@ -141,7 +146,9 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
   const review = input.review ?? null;
   const recommendation = recommendNextAction(recommendationStateForTask(input));
   if (!recommendation) return null;
-  const label = recommendedButtonLabel(recommendation.action, input, Boolean(recommendation.blocked), Boolean(recommendation.resend));
+  const label = recommendation.waits === "base"
+    ? waitForBaseLabel(input.pr?.checksOnBase?.base)
+    : recommendedButtonLabel(recommendation.action, input, Boolean(recommendation.blocked), Boolean(recommendation.resend));
   const open = recommendation.action === "decide" || recommendation.action === "send_findings"
     ? reviewSeverity(review) : "none";
   // Findings that were sent and not worked on are amber: the blocker is said in words, and red is kept
