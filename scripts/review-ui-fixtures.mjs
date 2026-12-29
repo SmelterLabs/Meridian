@@ -551,7 +551,7 @@ const SESSIONS = [
  * `review` its latest review, `status` what Details reads beyond the row; `words` is what the row must say
  * and `press` the one highlighted button. An entry with `base` is one of the usual tasks, kept as it is.
  */
-const walkScene = { on: false };
+const walkScene = { on: false, refuseSend: "" };
 const WALK_HEAD = REVIEW_RUN.commitSha;
 const WALK_OLD = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
 const walkPr = (number, extra = {}) => ({ number, url: `https://example.com/orchard/pull/${number}`, state: "open", base: "main", mergeableHead: WALK_HEAD, ...extra });
@@ -619,7 +619,9 @@ const WALK = [
       autoPaused: walkStop("The pull request still conflicts after 2 automatic attempts to resolve it.", { kind: "conflict", pr: 308, head: WALK_HEAD }),
     },
     words: "PR #308 · conflict", press: "Resolve conflicts" },
-  { slug: "conflict-in-the-copy", title: "Basket in the header", row: { commits: 2, hasLocalConflicts: true }, status: { conflictingFiles: ["src/header/Basket.tsx"] }, words: "Merge conflict", press: "Reply" },
+  { slug: "conflict-in-the-copy", title: "Basket in the header", row: { commits: 2, hasLocalConflicts: true }, status: { conflictingFiles: ["src/header/Basket.tsx"] }, words: "Merge conflict", press: "Ask the task to fix conflicts" },
+  { slug: "uncommitted-edits", title: "Loyalty tier badges", row: { commits: 2, hasUncommitted: true }, status: { uncommitted: [" M src/loyalty/Badge.tsx", "?? src/loyalty/tiers.ts"] },
+    words: "Uncommitted edits · ask to finish", press: "Ask the task to finish" },
   { slug: "merge-refused", title: "Guest checkout", review: walkApproved("walk-review-guest"),
     row: { commits: 2, pr: walkPr(309, { checks: walkChecks("passed"), mergeError: "Pull request #309 is not mergeable: the base branch policy prohibits the merge." }) },
     words: "PR #309 · blocked by a branch rule", press: "View PR" },
@@ -1263,6 +1265,7 @@ export function resetStepScene() {
   stepScene.mergeWaiting = false;
   stepScene.checksOnBase = false;
   walkScene.on = false;
+  walkScene.refuseSend = "";
   stepScene.baseWaiting = false;
 }
 const finishedStepReview = { ...STEP_REVIEWING_RUN, status: "completed", verdict: "approve", summary: "A scan finds the product, and an unknown code offers to create it.", finishedAt: ago(0) };
@@ -1327,6 +1330,7 @@ export function answerRequest(method, url, postData) {
     stepScene.mergeWaiting = false;
     return { body: { ok: true, cancelled: true } };
   }
+  if (method === "POST" && path === "/project-chat/send" && walkScene.refuseSend) return { status: 409, body: { error: walkScene.refuseSend } };
   if (method === "POST") {
     // Nothing else is changed by a capture run: every other write is accepted and forgotten.
     return { body: { ok: true } };
@@ -1437,15 +1441,21 @@ export const FIXTURE_STORAGE = {
  * A fixture answer is a whole body, so a chat stream ends as soon as it is read and the page shows the chat
  * as reconnecting, with everything that needs a live chat disabled. For a state that needs one, the chat
  * streams opened after this call are held open once their fixture lines have been read, as the Bridge's are.
+ * A message the page then sends comes back on the open stream with the turn it starts, as it does from the Bridge.
  */
 async function holdChatStreamsOpen(page, { running = false } = {}) {
   await page.evaluate(`(() => {
     const real = window.fetch;
     // With "running", each held stream ends on a reply that has started and not finished.
     let more = ${running ? `[JSON.stringify({ type: "turn", turnId: "fixture-turn", state: "running" }) + "\\n"]` : "[]"};
+    let open = null;
     window.fetch = async (input, init) => {
       const response = await real(input, init);
       const url = String(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (url.endsWith("/project-chat/send") && response.ok) for (const event of [
+        { type: "message", mode: "replace", message: { id: "sent-" + Date.now(), role: "user", text: JSON.parse(init.body).text } },
+        { type: "turn", turnId: "sent-turn", state: "running" },
+      ]) open?.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\\n"));
       if (!url.includes("/project-chat/stream") || !response.body) return response;
       const reader = response.body.getReader();
       const after = [...more];
@@ -1454,6 +1464,7 @@ async function holdChatStreamsOpen(page, { running = false } = {}) {
           const { done, value } = await reader.read();
           if (!done) return controller.enqueue(value);
           if (after.length) return controller.enqueue(new TextEncoder().encode(after.shift()));
+          open = controller;
           return new Promise(() => {});
         },
       });
@@ -2261,6 +2272,17 @@ const walkStart = (entry) => () => {
   walkScene.on = true;
   if (entry.permission) setPhoneScene({ permission: true });
 };
+/** Opens a task of the walk with its chat connected, so that a message can be sent to it. */
+async function openWithLiveChat(page, title) {
+  await page.waitFor(".project-chat-transcript");
+  await holdChatStreamsOpen(page);
+  if (page.touch) await tapTask(page, title);
+  else await openTask(page, title);
+  // On a phone a task whose step is in Details opens there; the message box is on the Chat page.
+  if (await page.evaluate(`matchMedia("(max-width: 600px)").matches`)) await phoneTab(page, "Chat");
+  // The model can be changed only while the chat is connected and nothing runs.
+  await page.waitFor(".project-chat-shell .project-chat-composer .chat-model-trigger:enabled");
+}
 const showWalkRow = (page, title) => page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
   .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)})?.scrollIntoView({ block: "center" })`);
 
@@ -4800,6 +4822,106 @@ export const SHOTS = [
       },
     ];
   }),
+  // The card's button for a step in the conversation does something that is seen. One press asks the task to
+  // finish: a real double click sends one message, the card changes at once, the message is in the conversation
+  // and what was being typed is still in the box.
+  ...[["", { wideOnly: true }], ["phone-", { ...PHONE, upright: true }]].map(([on, device]) => ({
+    file: `73-${on}ask-the-task.png`,
+    ...device,
+    scene: walkStart({}),
+    async prepare(page) {
+      resetAutomation();
+      await openWithLiveChat(page, "Loyalty tier badges");
+      await typeMessage(page, "Also check the badge");
+      const button = device.phone ? "[data-testid='phone-next-step-action']" : "[data-testid='task-answer-primary']";
+      await page.waitFor(button);
+      if (!device.phone) await page.snap("73-before-the-press");
+      await page.settle();
+      const label = await page.evaluate(`document.querySelector("${button}").textContent.trim()`);
+      if (label !== "Ask the task to finish") throw new Error(`The button reads "${label}".`);
+      await page.tap(button);
+      // Where it was, if it is still there: the second click of a double click.
+      await page.evaluate(`document.querySelector("${button}")?.click()`);
+      await page.settle();
+      if (postedTo("/project-chat/send") !== 1) throw new Error(`A double press sent ${postedTo("/project-chat/send")} messages.`);
+      const seen = await page.evaluate(`(() => ({
+        card: document.querySelector("[data-testid='task-answer-happened']")?.textContent ?? "",
+        bar: document.querySelector("[data-testid='phone-next-step-words']")?.textContent.trim() ?? "",
+        draft: document.querySelector(".project-chat-shell textarea[aria-label='Message']").value,
+        said: document.querySelector(".project-chat-shell .project-chat-message[data-role='user']")?.textContent ?? "",
+      }))()`);
+      if (seen.card !== "Asking the task to finish…") throw new Error(`After the press the card says "${seen.card}".`);
+      if (device.phone && seen.bar !== "Asking the task to finish…") throw new Error(`After the press the bar says "${seen.bar}".`);
+      if (!seen.said.includes("Finish the work those edits belong to")) throw new Error(`The conversation shows "${seen.said}".`);
+      if (seen.draft !== "Also check the badge") throw new Error(`The message box holds "${seen.draft}".`);
+    },
+  })),
+  {
+    // A message the Bridge refuses: the card says why in the Bridge's words, and the button is still there.
+    file: "73-ask-refused.png",
+    wideOnly: true,
+    scene() { walkScene.on = true; walkScene.refuseSend = "This task is closing."; },
+    async prepare(page) {
+      resetAutomation();
+      await openWithLiveChat(page, "Loyalty tier badges");
+      await page.tap("[data-testid='task-answer-primary']");
+      await page.waitFor(".task-answer-error");
+      const seen = await page.evaluate(`document.querySelector(".task-answer-error").textContent + " | " + document.querySelector("[data-testid='task-answer-primary']")?.textContent`);
+      if (seen !== "This task is closing. | Ask the task to finish") throw new Error(`After a refusal the card shows "${seen}".`);
+    },
+  },
+  {
+    // A question only the person can answer: the message box takes the focus and is marked, then the mark goes.
+    file: "73-reply-to-a-question.png",
+    wideOnly: true,
+    scene: walkStart({}),
+    async prepare(page) {
+      resetAutomation();
+      await openWithLiveChat(page, "Delivery estimates");
+      const look = `(() => {
+        const box = document.querySelector(".project-chat-shell .project-chat-composer-card");
+        const style = getComputedStyle(box);
+        return { focus: document.activeElement === box.querySelector("textarea"), ring: style.outlineStyle === "none" ? 0 : parseFloat(style.outlineWidth), moves: style.animationName !== "none" };
+      })()`;
+      const before = await page.evaluate(look);
+      if (before.focus || before.ring) throw new Error("The message box is marked before anything is pressed.");
+      await page.tap("[data-testid='task-answer-primary']");
+      const after = await page.evaluate(look);
+      if (!after.focus) throw new Error("Reply did not move the focus into the message box.");
+      if (after.ring !== 2) throw new Error(`Reply left the message box with a ${after.ring}px ring.`);
+      if (after.moves) throw new Error("The ring moves although motion is reduced.");
+      await page.snap("73-reply-pressed");
+      await new Promise((done) => setTimeout(done, 1_900));
+      const later = await page.evaluate(look);
+      if (later.ring || !later.focus) throw new Error("The mark on the message box did not go away, or took the focus with it.");
+      if (postedTo("/project-chat/send")) throw new Error("Reply sent something.");
+    },
+  },
+  // Held down, the card's buttons look pressed in every theme: the highlighted one, and a second choice.
+  ...["celestial", "night-circuit", "dusk"].map((theme) => ({
+    file: `73-pressed-${theme}.png`,
+    wideOnly: true,
+    storage: { "meridian.theme": theme },
+    scene: walkStart({}),
+    async prepare(page) {
+      resetAutomation();
+      await openTask(page, "Shipping cost preview");
+      const look = (selector) => page.evaluate(`(() => { const s = getComputedStyle(document.querySelector("${selector}")); return [s.backgroundColor, s.boxShadow, s.transform]; })()`);
+      for (const selector of ["[data-testid='task-answer-primary']", "[data-testid='task-answer-alt'][data-step='merge_anyway']", "[data-testid='task-answer-alt'][data-step='view_checks']"]) {
+        await page.waitFor(selector);
+        await page.mouseTo(1, 1);
+        await page.settle();
+        const rest = await look(selector);
+        const letGo = await page.holdDown(selector);
+        await page.settle();
+        const down = await look(selector);
+        if (selector.includes("primary")) await page.snap(`73-pressed-${theme}`);
+        await letGo();
+        const same = rest.filter((value, index) => value === down[index]).length;
+        if (same) throw new Error(`In ${theme}, ${selector} held down looks as it does at rest: ${JSON.stringify([rest, down])}.`);
+      }
+    },
+  })),
   // The same tasks as rows of the list, on a phone: every row's words are whole.
   ...[0, 1, 2, 3].map((screen) => ({
     file: `72-phone-needs-you-rows-${screen + 1}.png`,

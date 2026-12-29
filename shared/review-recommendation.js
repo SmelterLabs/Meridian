@@ -746,6 +746,28 @@ export const NOTHING_NEEDED = "Nothing needed from you.";
 export const MARK_DONE_LABEL = "Mark done";
 export const CLOSE_TASK_LABEL = "Close task";
 
+/**
+ * What the card can ask the task for in one press, because nobody has to decide anything first: the button's
+ * name and the message it sends as if the person had typed it. A question the task asked is never one of
+ * these: only the person knows the answer.
+ */
+export const ASK_TO_FINISH = Object.freeze({
+  label: "Ask the task to finish",
+  message: "Your copy of the project has edits that are not committed, and a review only checks committed work. Finish the work those edits belong to, then commit them. Discard any edit that should not be kept. When you are done, no uncommitted edits should be left.",
+});
+export const ASK_TO_FIX_CONFLICTS = Object.freeze({
+  label: "Ask the task to fix conflicts",
+  message: "Your copy of the project has merge conflicts that are not resolved yet. Finish resolving them, keeping what both sides were for, run the checks that cover the files you touched, and commit the result.",
+});
+
+/** The answer for merge conflicts left in the task's own copy. */
+const LOCAL_CONFLICTS = Object.freeze({
+  label: ASK_TO_FIX_CONFLICTS.label, where: "send", message: ASK_TO_FIX_CONFLICTS.message,
+  happened: "The task's copy of the project has merge conflicts that are not resolved yet.",
+  needed: `Press ${ASK_TO_FIX_CONFLICTS.label}.`,
+  after: "The task gets a message asking it to finish resolving them and commit the result. The work can then be reviewed and merged.",
+});
+
 /** @param {unknown} text */
 function oneSentence(text) {
   const said = String(text ?? "").replace(/\s+/g, " ").trim();
@@ -861,12 +883,7 @@ function recommendedAnswer(input) {
       });
     case "resolve_conflicts":
       if (recommendation.blocked) {
-        return answer({
-          where: "chat", label: "Reply", chat: "composer",
-          happened: "The task's copy of the project has merge conflicts that are not resolved yet.",
-          needed: "Press Reply and ask the task to finish resolving them.",
-          after: "Once they are resolved and committed, the work can be reviewed and merged.",
-        });
+        return answer(LOCAL_CONFLICTS);
       }
       return answer({
         happened: `This task's changes clash with newer work on ${base}, so it cannot merge yet.`,
@@ -985,10 +1002,10 @@ function recommendedAnswer(input) {
       }
       if (state.hasUncommitted) {
         return answer({
-          where: "chat", label: "Reply", chat: "composer",
+          where: "send", label: ASK_TO_FINISH.label, message: ASK_TO_FINISH.message,
           happened: "The task has edits it has not committed, and a review only checks committed work.",
-          needed: "Ask the task in the conversation to commit or discard them.",
-          after: "Once they are committed, the work can be reviewed.",
+          needed: `Press ${ASK_TO_FINISH.label}.`,
+          after: "The task gets a message asking it to finish, then commit or discard its edits. The work can then be reviewed.",
         });
       }
       if (state.commits <= 0 && prOpen) {
@@ -1110,10 +1127,7 @@ function blockAnswer(block) {
         needed: `Press ${block.label || "Resolve conflicts"}.`,
         after: "The task brings in the newer work and settles the clashes. How it settled them is checked before anything merges." };
     case "local_conflicts":
-      return { ...base, step: "resolve_conflicts", label: "Reply", where: "chat", chat: "composer",
-        happened: "The task's copy of the project has merge conflicts that are not resolved yet.",
-        needed: "Press Reply and ask the task to finish resolving them.",
-        after: "Once they are resolved and committed, the work can be reviewed and merged." };
+      return { ...base, step: "resolve_conflicts", ...LOCAL_CONFLICTS };
     case "plan":
       return { ...base, step: "plan", label: block.label || "Show plan", where: block.label ? "button" : "chat", chat: "plan",
         happened: said || "This task's plan has steps left to run.",

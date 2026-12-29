@@ -26,6 +26,8 @@ export interface DetailsStepFacts {
   readonly button: { readonly present: boolean; readonly disabled: boolean; readonly reason?: string | undefined };
   /** The words of a pull request action that is running (`Shipping…`), or `null`. */
   readonly busy: string | null;
+  /** The step is a message the card sends in one press: its button, and why the last press sent nothing. */
+  readonly ask?: { readonly label: string; readonly error?: string | undefined } | undefined;
   /** A conflict fix is running in the task's chat. */
   readonly resolving: boolean;
 }
@@ -120,6 +122,9 @@ export function phoneNextStep({ row, details = null }: {
   // Waiting only for the pull request's checks: nothing to press, here or in Details. The words stay amber.
   if (status.waitsOn === "checks") return { kind: "quiet", ...said };
   if (status.kind === "idle" || status.kind === "replied") return null;
+  // The card sends this step's message itself, and so does the bar. A press that sent nothing says why here,
+  // because the card that also says it is behind the Details tab.
+  if (details?.ask) return { kind: "action", ...said, words: details.ask.error ?? said.words, label: details.ask.label, disabled: false, section: null };
   const recommendation = details?.recommendation ?? null;
   if (recommendation && details) {
     const { action, label, blocked } = recommendation;

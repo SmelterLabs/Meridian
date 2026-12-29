@@ -581,14 +581,14 @@ export class ChatSession {
       // The Bridge has the message. A mid-turn send starts no turn, so no stream event would release it.
       if (route === "send" && this.state.pending === pending) this.update({ pending: null });
     } catch (failure) {
+      // The Bridge's own sentence says why a message, a model change or a new session was refused.
+      const error = (route === "send" || route === "model" || route === "new") && failure instanceof HttpTransportError && !failure.message.startsWith("Daemon HTTP")
+        ? failure.message : actionError[route];
       if (route === "send") {
-        if (pending && this.state.pending === pending) this.update({ pending: null, error: actionError.send });
+        if (pending && this.state.pending === pending) this.update({ pending: null, error });
         return false;
       }
       if (signal.aborted || !this.isSelected()) return true;
-      // The Bridge's own sentence says why a model change or a new session was refused.
-      const error = (route === "model" || route === "new") && failure instanceof HttpTransportError && !failure.message.startsWith("Daemon HTTP")
-        ? failure.message : actionError[route];
       if (route === "cancel" && this.cancelAttempt === cancelAttempt) {
         this.cancelAttempt = undefined;
         this.update({ interrupting: false, error });
@@ -955,6 +955,9 @@ export function waitingOnBaseLabel(base: string | null | undefined): string {
   return `waiting on ${name.length > 24 ? `${name.slice(0, 23)}…` : name || "the base branch"}`;
 }
 
+/** What a row says of a task at rest over edits it has not committed: the card's button asks it to finish. */
+export const UNCOMMITTED_EDITS_LABEL = "Uncommitted edits · ask to finish";
+
 /** What a row says once its pull request's checks have been unfinished for half an hour. */
 export const CHECKS_OVERDUE_LABEL = "checks still running";
 const CHECKS_OVERDUE_DETAIL = "They have not finished in half an hour: open the pull request to see what they are waiting for.";
@@ -1052,6 +1055,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
       mergeWaiting: Boolean(row.mergeWhenChecksPass),
     });
     const action = recommendation?.action;
+    if (row.hasUncommitted && action === "check_work" && !row.workUnknown) return { kind: "waiting", label: UNCOMMITTED_EDITS_LABEL, detail: recommendation?.reason };
     // An open pull request over a branch with no commits of its own: the step is to look at the pull request.
     if (action === "check_work" && open && commits <= 0 && !row.workUnknown) {
       return { kind: "pr", label: `PR #${open.number} · check PR`, review: "check", detail: recommendation?.reason };

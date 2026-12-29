@@ -501,6 +501,23 @@ async function openPage(port, appOrigin) {
       }
       await sleep(80);
     },
+    /** The mouse button held down on the middle of the element, for what a control looks like while it is
+     *  pressed. The function it returns lets go beside the element, so nothing is clicked. */
+    async holdDown(selector) {
+      await page.waitFor(selector);
+      const at = await evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        el.scrollIntoView({ block: "center" });
+        const rect = el.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", buttons: 1, clickCount: 1 });
+      return async () => {
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1, buttons: 1 });
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "left", clickCount: 1 });
+      };
+    },
     /** Moves the mouse itself, so the page's own hover rules apply at that point. */
     async mouseTo(x, y) {
       await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
