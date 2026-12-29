@@ -61,17 +61,24 @@ export interface ChatDriverCallbacks {
   /** The CLI is gone. `reason` says why when it ended on its own (see `describeCliExit`). `resumeRefused`:
    *  it would not resume the session it was started with, so that session id is of no further use. */
   onClose(reason?: string | undefined, info?: { resumeRefused?: boolean | undefined }): void;
+  /** The CLI began a turn nobody asked it for: Claude does when a background command or agent it left running
+   *  ends, and when a mid-turn message reached it too late for the turn it was meant for. Called before
+   *  anything of that turn is passed on, and only while no `send` is waiting for its answer. `ended` settles
+   *  as `send` does. */
+  onOwnTurn?(ended: Promise<TurnOutcome>): void;
   /** Whether automatic approval is on for this CLI right now. A driver can start a process long after it was
    *  made; `false` starts that one asking, whatever `ChatSpawnRequest.autoApprove` said when it was made. */
   autoApproves?(): boolean;
 }
 
+/** `cut-short`: the CLI did not say the model ended the reply itself (it ran out of tokens or requests, it
+ *  refused, or it gave no reason at all). A chat shows such a reply like any other; nothing is published from it. */
+export type TurnOutcome = "finished" | "interrupted" | "cut-short";
+
 export interface ChatDriver {
   readonly provider: ChatProvider;
   readonly exited: Promise<void>;
-  /** `cut-short`: the CLI did not say the model ended the reply itself (it ran out of tokens or requests, it
-   *  refused, or it gave no reason at all). A chat shows such a reply like any other; nothing is published from it. */
-  send(text: string, attachments: PreparedAttachment[]): Promise<"finished" | "interrupted" | "cut-short">;
+  send(text: string, attachments: PreparedAttachment[]): Promise<TurnOutcome>;
   steer(text: string): Promise<void>;
   cancel(): void;
   setModel(modelId: string, effort?: string): Promise<void>;
@@ -204,6 +211,31 @@ function rejectsReviewOptions(diagnostic: string): boolean {
       /\b(?:invalid|unsupported|unknown|not allowed|must be one of)\b/i.test(diagnostic));
 }
 
+/** How long Claude may stay silent when it owes a turn that has not begun. Its next turn begins within
+ *  milliseconds of the last one's result, so this only ends a wait for something that is not coming. */
+export const CLAUDE_OWED_TURN_MS = 60_000;
+
+interface ClaudeTurn {
+  resolve: (r: TurnOutcome) => void;
+  reject: (e: Error) => void;
+  interrupted: boolean;
+}
+
+/** The turn of a message Meridian sent. */
+interface ClaudeSentTurn extends ClaudeTurn {
+  /** The id the message was sent with. Claude names it on what answers the message. */
+  id: string;
+  /** Claude has begun on the message: in a turn of its own, or taken into the one that was running. */
+  taken: boolean;
+  /** Stop took the message out of Claude's queue before it was begun: no result will name it. */
+  withdrawn: boolean;
+}
+
+/** Whether a frame says it belongs to the message with this id. */
+function namesMessage(frame: Fields, id: string): boolean {
+  return frame.user_message_uuid === id || (Array.isArray(frame.user_message_uuids) && frame.user_message_uuids.includes(id));
+}
+
 export class ClaudeDriver implements ChatDriver {
   readonly provider = "claude" as const;
   readonly exited: Promise<void>;
@@ -213,7 +245,14 @@ export class ClaudeDriver implements ChatDriver {
   private closed = false;
   private sessionId: string | undefined;
   private modelId: string;
-  private currentTurn: { resolve: (r: "finished" | "interrupted" | "cut-short") => void; reject: (e: Error) => void; interrupted: boolean } | null = null;
+  private currentTurn: ClaudeSentTurn | null = null;
+  /** The turn Claude started by itself, while the caller follows it (`onOwnTurn`). */
+  private ownTurn: ClaudeTurn | null = null;
+  /** Claude's main loop is in a turn, whoever started it: its result has yet to come. */
+  private working = false;
+  /** This CLI says when it queues, begins and drops a message (`command_lifecycle`). */
+  private reportsMessages = false;
+  private owedTimer: ReturnType<typeof setTimeout> | null = null;
   private currentReplyKey = "";
   private streamedReplies = new Set<string>();
   private resolveExited!: () => void;
@@ -289,11 +328,7 @@ export class ClaudeDriver implements ChatDriver {
         ? new ClaudeReviewOptionsError()
         : new ChatExitError(diagnostic, launch.refused || (launch.resumed && !launch.spoke && exitedWithError));
       const { said, resumeRefused } = failure;
-      if (this.currentTurn) {
-        const turn = this.currentTurn;
-        this.currentTurn = null;
-        turn.reject(failure);
-      }
+      this.dropTurns(failure);
       if (!this.closed) {
         this.closed = true;
         this.cb.onClose(said, { resumeRefused });
@@ -339,9 +374,104 @@ export class ClaudeDriver implements ChatDriver {
     child.stdin.write(JSON.stringify(frame) + "\n");
   }
 
+  /** The process is gone or let go of: whatever was waiting for its answer gets none. */
+  private dropTurns(error: Error): void {
+    this.clearOwed();
+    this.working = false;
+    const turns = [this.currentTurn, this.ownTurn];
+    this.currentTurn = null;
+    this.ownTurn = null;
+    for (const turn of turns) turn?.reject(error);
+  }
+
+  private clearOwed(): void {
+    if (this.owedTimer) clearTimeout(this.owedTimer);
+    this.owedTimer = null;
+  }
+
+  /** Nothing is running and something is still waited for. If Claude begins nothing, the wait ends: a turn
+   *  never hangs on a result that is not coming. What Claude says after that opens a turn of its own. */
+  private expectTurn(): void {
+    this.clearOwed();
+    this.owedTimer = setTimeout(() => {
+      this.owedTimer = null;
+      const { currentTurn: sent, ownTurn: own } = this;
+      this.currentTurn = null;
+      this.ownTurn = null;
+      sent?.resolve(sent.interrupted ? "interrupted" : "cut-short");
+      own?.resolve(own.interrupted ? "interrupted" : "finished");
+    }, CLAUDE_OWED_TURN_MS);
+    this.owedTimer.unref();
+  }
+
+  /** Follows whose turn is running, before the frame itself is passed on. */
+  private noteTurn(frame: Fields): void {
+    const sent = this.currentTurn;
+    if (sent && namesMessage(frame, sent.id)) sent.taken = true;
+    const { type } = frame;
+    // A subagent's frames (`parent_tool_use_id`) can come while the main loop is at rest.
+    const main = frame.parent_tool_use_id === null || frame.parent_tool_use_id === undefined;
+    const init = type === "system" && frame.subtype === "init";
+    const speaks = main && (type === "assistant" || (type === "stream_event" && fields(frame.event)?.type === "message_start"));
+    const asks = type === "control_request" && fields(frame.request)?.subtype === "can_use_tool";
+    if (init || speaks) {
+      this.working = true;
+      this.clearOwed();
+    }
+    if ((init || speaks || asks) && !sent && !this.ownTurn && this.cb.onOwnTurn) {
+      const ended = new Promise<TurnOutcome>((resolve, reject) => { this.ownTurn = { resolve, reject, interrupted: false }; });
+      ended.catch(() => {});
+      this.cb.onOwnTurn(ended);
+      if (init) this.expectTurn();
+    }
+    // A background agent asked for something and all background work has since ended: Claude reports on it
+    // in a turn, which begins at once or not at all.
+    if (type === "system" && frame.subtype === "background_tasks_changed" && Array.isArray(frame.tasks) && !frame.tasks.length &&
+        this.ownTurn && !this.working) this.expectTurn();
+  }
+
+  /** What Claude says about a message in its queue. */
+  private onMessageState(child: ChildProcessWithoutNullStreams, frame: Fields): void {
+    this.reportsMessages = true;
+    const sent = this.currentTurn;
+    if (!sent || frame.command_uuid !== sent.id) return;
+    if (frame.state === "started") {
+      sent.taken = true;
+      this.clearOwed();
+      // Stop reached a CLI that cannot withdraw a queued message, and it has now begun on it.
+      if (sent.interrupted) this.interrupt(child);
+    } else if (frame.state === "cancelled") {
+      sent.withdrawn = true;
+      if (this.working) return;
+      this.currentTurn = null;
+      this.clearOwed();
+      sent.resolve("interrupted");
+    }
+  }
+
+  /** Whether a result ends the turn of the message Meridian sent. Claude starts turns by itself (a background
+   *  command's notice) and each ends with a result too. A message that arrives during such a turn is taken
+   *  into it, and then the one result, which still says `origin: task-notification`, answers both: so what
+   *  the result names decides, and its origin only when it names nothing. */
+  private answersSent(frame: Fields, sent: ClaudeSentTurn): boolean {
+    if (sent.withdrawn) return true;
+    if (Array.isArray(frame.user_message_uuids) && frame.user_message_uuids.length) return namesMessage(frame, sent.id);
+    const origin = fields(frame.origin)?.kind;
+    if (typeof origin !== "string" || origin === "human") return true;
+    return sent.taken || (sent.interrupted && !this.reportsMessages);
+  }
+
   private onFrame(child: ChildProcessWithoutNullStreams, frame: Fields): void {
     const type = frame.type;
-    if (type !== "result") this.launch.spoke = true;
+    // About the message queue only: it says nothing about whether the session was resumed.
+    if (type === "command_lifecycle") {
+      this.onMessageState(child, frame);
+      return;
+    }
+    if (type !== "result") {
+      this.launch.spoke = true;
+      this.noteTurn(frame);
+    }
     if (type === "system" && frame.subtype === "init" && limitedString(frame.session_id, 256)) {
       this.sessionId = frame.session_id;
       this.cb.onSessionId(frame.session_id);
@@ -490,19 +620,27 @@ export class ClaudeDriver implements ChatDriver {
       // Any other result, failed or not, is the process speaking about something else (a quota, a sign-in):
       // its exit afterwards is not a refused resume.
       if (!refused) this.launch.spoke = true;
-      const turn = this.currentTurn;
-      this.currentTurn = null;
+      this.working = false;
+      this.clearOwed();
       this.streamedReplies.clear();
-      if (turn) {
-        // In streaming input mode result.usage is per turn. modelUsage is session-wide.
-        const usage = turnCounts(frame.usage);
-        if (usage && !refused) this.cb.onUsage?.(usage);
-        // Claude names the model's window only here, when the reply ends: the request it belongs to came earlier.
-        const window = refused ? null : claudeContextWindow(frame.modelUsage, this.contextModel);
-        if (window !== null) {
-          this.contextWindow = window;
-          if (this.contextRequest) this.cb.onContext?.({ ...this.contextRequest, window });
-        }
+      const sent = this.currentTurn;
+      const answered = sent !== null && this.answersSent(frame, sent);
+      const own = this.ownTurn;
+      this.ownTurn = null;
+      if (answered) this.currentTurn = null;
+      else if (sent) this.expectTurn();
+      // In streaming input mode result.usage is per turn, whoever started it. modelUsage is session-wide.
+      const usage = turnCounts(frame.usage);
+      // A result with no turn open repeats one already counted; a notice that asked the model nothing used nothing.
+      if (usage && !refused && (answered || ((sent || own) && usage.total !== 0))) this.cb.onUsage?.(usage);
+      // Claude names the model's window only here, when the reply ends: the request it belongs to came earlier.
+      const window = refused ? null : claudeContextWindow(frame.modelUsage, this.contextModel);
+      if (window !== null) {
+        this.contextWindow = window;
+        if (this.contextRequest) this.cb.onContext?.({ ...this.contextRequest, window });
+      }
+      for (const turn of [answered ? sent : null, own]) {
+        if (!turn) continue;
         if (failed && !turn.interrupted) {
           const reason = said || "Claude turn failed.";
           if (unsupported) turn.reject(new ClaudeReviewOptionsError());
@@ -536,23 +674,34 @@ export class ClaudeDriver implements ChatDriver {
       content = blocks;
     }
     return new Promise((resolve, reject) => {
-      this.currentTurn = { resolve, reject, interrupted: false };
-      this.write(child, { type: "user", message: { role: "user", content } });
+      const id = randomUUID();
+      this.currentTurn = { id, resolve, reject, interrupted: false, taken: false, withdrawn: false };
+      this.write(child, { type: "user", uuid: id, message: { role: "user", content } });
     });
   }
 
   async steer(text: string): Promise<void> {
-    if (!this.child || !this.currentTurn) throw new Error("No active Claude turn.");
-    this.write(this.child, { type: "user", message: { role: "user", content: text } });
+    if (!this.child || !(this.currentTurn ?? this.ownTurn)) throw new Error("No active Claude turn.");
+    // Named too, so the result of a turn this message ends up in is never read as another message's.
+    this.write(this.child, { type: "user", uuid: randomUUID(), message: { role: "user", content: text } });
   }
 
   cancel(): void {
-    if (!this.child || !this.currentTurn) return;
-    this.currentTurn.interrupted = true;
-    this.write(this.child, {
+    const turn = this.currentTurn ?? this.ownTurn;
+    if (!this.child || !turn) return;
+    turn.interrupted = true;
+    this.interrupt(this.child);
+    // A turn Claude started may have ended or not have begun: then the interrupt is answered with nothing.
+    if (turn === this.ownTurn) this.expectTurn();
+  }
+
+  /** Stops what is running. `cancel_queued` drops the messages still waiting behind it as well: without it
+   *  Claude goes on to the next one after the person pressed Stop. An older CLI ignores the field. */
+  private interrupt(child: ChildProcessWithoutNullStreams): void {
+    this.write(child, {
       type: "control_request",
       request_id: randomUUID(),
-      request: { subtype: "interrupt" },
+      request: { subtype: "interrupt", cancel_queued: true },
     });
   }
 
@@ -572,6 +721,7 @@ export class ClaudeDriver implements ChatDriver {
     if (old) {
       this.child = null;
       this.childClosed = undefined;
+      this.dropTurns(new Error("Claude's model was changed."));
       void this.killChild(old, oldClosed);
     }
   }
@@ -583,11 +733,7 @@ export class ClaudeDriver implements ChatDriver {
     const oldClosed = this.childClosed;
     this.child = null;
     this.childClosed = undefined;
-    if (this.currentTurn) {
-      const turn = this.currentTurn;
-      this.currentTurn = null;
-      turn.reject(new Error("Claude chat closed."));
-    }
+    this.dropTurns(new Error("Claude chat closed."));
     if (old) {
       this.killChild(old, oldClosed);
     }

@@ -137,6 +137,24 @@ describe("a step that is more than one tap opens Details at its section", () => 
   });
 });
 
+describe("a step that is one message to the task", () => {
+  const row = task({ hasUncommitted: true });
+  const facts = (ask: DetailsStepFacts["ask"]) => details(row, { ask, button: { present: false, disabled: false } });
+
+  it("is pressed from the bar, with the card's own button name", () => {
+    const step = phoneNextStep({ row, details: facts({ label: "Ask the task to finish" }) });
+    expect(step).toMatchObject({ kind: "action", words: "Uncommitted edits · ask to finish", label: "Ask the task to finish", disabled: false });
+    expect(details(row).recommendation?.label).toBe("Ask the task to finish");
+  });
+
+  it("is quiet while the message is sent, and says why a press sent nothing", () => {
+    expect(phoneNextStep({ row, details: { ...facts({ label: "Ask the task to finish" }), busy: "Asking the task to finish…" } }))
+      .toMatchObject({ kind: "quiet", words: "Asking the task to finish…" });
+    expect(phoneNextStep({ row, details: facts({ label: "Ask the task to finish", error: "This task is closing." }) }))
+      .toMatchObject({ kind: "action", words: "This task is closing.", label: "Ask the task to finish" });
+  });
+});
+
 describe("a step that is in the conversation", () => {
   it("an approval prompt is answered there", () => {
     const step = phoneNextStep({ row: task({ running: true, needsAttention: true }) });

@@ -320,6 +320,22 @@ describe("project chat browser session", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  it("says why the Bridge refused a message, and falls back to its own words when nothing said why", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(wire.body))
+      .mockResolvedValueOnce(Response.json({ error: "This task is closing." }, { status: 409 }))
+      .mockResolvedValueOnce(new Response("", { status: 502 })));
+    const session = open("project-a");
+    wire.event({ ...snapshot, turnId: null });
+    await vi.waitFor(() => expect(session.getState().connection).toBe("connected"));
+    const send = () => session.act({ route: "send", body: { text: "Continue", attachments: [] } });
+    expect(await send()).toBe(false);
+    expect(session.getState()).toMatchObject({ pending: null, error: "This task is closing." });
+    expect(await send()).toBe(false);
+    expect(session.getState()).toMatchObject({ pending: null, error: "Couldn’t send the message. Try again." });
+  });
+
   it("keeps what a CLI said on screen when the turn ends", async () => {
     const wire = stream();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
@@ -1008,7 +1024,9 @@ describe("a task's pull request", () => {
       ["PR #101 · merge refused · see Details", { pr: { ...pr, mergeError: "Refused" } }, "failed", null],
       ["PR #101 · not merged · try again", { pr: { ...pr, mergeError: "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)" } }, "attention", null],
       ["Merge conflict", { hasLocalConflicts: true }, "failed", null],
-      ["Check task changes", { hasUncommitted: true }, "attention", null],
+      ["Uncommitted edits · ask to finish", { hasUncommitted: true }, "attention", null],
+      ["Uncommitted edits · ask to finish", { commits: 0, hasUncommitted: true, pr }, "attention", null],
+      ["Check task changes", { hasUncommitted: true, workUnknown: true }, "attention", null],
       ["Check task changes", { workUnknown: true }, "attention", null],
       ["Start plan", { plan: plan("idle") }, "attention", null],
       ["Plan paused · resume", { plan: plan("paused") }, "attention", null],

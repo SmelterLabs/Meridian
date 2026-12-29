@@ -263,6 +263,9 @@ export declare function recommendationStateForTask(input: TaskRecommendationInpu
 export declare const RESUME_AUTOMATION_LABEL: string;
 export declare const MERGE_ANYWAY_LABEL: string;
 export declare const NOTHING_NEEDED: string;
+/** What the card asks the task for in one press: the button's name, and the message it sends. */
+export declare const ASK_TO_FINISH: { readonly label: string; readonly message: string };
+export declare const ASK_TO_FIX_CONFLICTS: { readonly label: string; readonly message: string };
 export declare const MARK_DONE_LABEL: string;
 export declare const CLOSE_TASK_LABEL: string;
 
@@ -316,9 +319,12 @@ export interface TaskAnswer {
   step: TaskAnswerStep | null;
   /** The one highlighted button, or `null` when there is nothing to press. */
   label: string | null;
-  /** Where the step is taken: a task's own button, the conversation, a link, the card itself. */
-  where: "button" | "chat" | "link" | "refresh" | "section" | "resume" | "decision" | "merge" | "none";
+  /** Where the step is taken: a task's own button, the conversation, a link, the card itself. `send` puts
+   *  `message` in the conversation at the press; `chat` takes the person there to write or answer. */
+  where: "button" | "send" | "chat" | "link" | "refresh" | "section" | "resume" | "decision" | "merge" | "none";
   chat?: "composer" | "approval" | "plan";
+  /** With `where: "send"`: what the press sends to the task. */
+  message?: string;
   link?: "checks" | "pr";
   /** What happened, in plain words: no commit ids. */
   happened: string;

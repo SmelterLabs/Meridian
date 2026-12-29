@@ -1,6 +1,8 @@
 import type { ProjectChatPullRequest } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewKind, TaskReviewLane } from "../../../../shared/contracts/review";
 import {
+  ASK_TO_FINISH,
+  ASK_TO_FIX_CONFLICTS,
   recommendNextAction,
   recommendationStateForTask,
   SEND_FAILED_CHECKS_LABEL,
@@ -106,13 +108,14 @@ export function recommendedButtonLabel(
 ): string {
   if (blocked) {
     if (action === "run_review" || action === "re_review") return "Add a reviewer model";
-    if (action === "resolve_conflicts") return "Resolve conflicts in chat";
+    if (action === "resolve_conflicts") return ASK_TO_FIX_CONFLICTS.label;
   }
   switch (action) {
     case "decide":
       return "Decide in chat";
     case "check_work":
-      return input.offBranch ? RETURN_TO_BRANCH_LABEL : "Check task changes";
+      if (input.offBranch) return RETURN_TO_BRANCH_LABEL;
+      return input.hasUncommitted && !input.workUnknown ? ASK_TO_FINISH.label : "Check task changes";
     case "run_review":
       return "Run Review";
     case "re_review": {

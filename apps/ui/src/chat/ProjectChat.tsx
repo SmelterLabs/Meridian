@@ -1,6 +1,6 @@
 import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
-  type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type TouchEvent, type UIEvent, type WheelEvent,
+  type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode, type TouchEvent, type UIEvent, type WheelEvent,
 } from "react";
 import type { ProjectChatAttachment, ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
@@ -47,6 +47,8 @@ import {
   createPhoneArrivalTracker, phoneNextStep, phoneOpenDestination, phoneSwitchBlocked, probePhoneBusy, stepInDetails,
   type ChatTarget, type DetailsSection, type DetailsStepFacts,
 } from "./phoneNextStep";
+import { CONVERSATION_NOT_READY, type SendMessage } from "./askTask";
+import { showChatTarget } from "./chatTarget";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
 import { QuickTaskPopover, clearQuickTask, isQuickTaskShortcut, prepareQuickTask, quickTaskTarget } from "./QuickTaskPopover";
 import { baseFixBrief } from "./baseTrouble";
@@ -606,17 +608,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     return () => clearTimeout(timer);
   }, [phoneAnnouncement]);
   const focusChatTarget = (target: ChatTarget) => {
-    const root = workspaceRef.current;
-    if (!root) return;
-    const smooth = { behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" } as const;
-    if (target === "composer") {
-      root.querySelector<HTMLTextAreaElement>(".project-chat-shell textarea")?.focus();
-      return;
-    }
-    const region = root.querySelector<HTMLElement>(target === "approval" ? ".project-chat-approval" : '[data-testid="plan-progress-track"]');
-    region?.scrollIntoView?.(smooth);
-    region?.querySelector<HTMLElement>("button:not([disabled])")?.focus({ preventScroll: true });
+    showChatTarget(workspaceRef.current, target, prefersReducedMotion());
   };
+  /** The open conversation's own send, for a message a button in Details sends. */
+  const sendMessageRef = useRef<SendMessage | null>(null);
+  const sendToOpenTask = useCallback<SendMessage>(
+    async (text) => sendMessageRef.current ? sendMessageRef.current(text) : CONVERSATION_NOT_READY,
+    [],
+  );
   const actOnNextStep = () => {
     if (!nextStep || nextStep.kind === "quiet") return;
     if (nextStep.kind === "chat") focusChatTarget(nextStep.target);
@@ -1494,6 +1493,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onListStreamConnected={handleListStreamConnected}
           composerInsert={composerInsert?.key === activeConversationKey ? composerInsert : undefined}
           onComposerInsertConsumed={handleComposerInsertConsumed}
+          sendMessageRef={sendMessageRef}
           onSessionContextMenu={sessionMenu.onContextMenu}
           composerNotice={nextStep ? (
             <PhoneNextStepBar
@@ -1554,6 +1554,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onCloseTask={currentTask && !isViewingProjectChat && !currentTask.draft
             ? () => void closeTask(activeProject, currentTask)
             : undefined}
+          onSendMessage={sendToOpenTask}
           onFocusChat={(target) => {
             // On a phone the conversation is another page: it is shown first, then the place in it.
             if (!phone) { focusChatTarget(target); return; }
@@ -1971,7 +1972,7 @@ function isScrollbarPointerDown(area: HTMLDivElement, event: PointerEvent<HTMLDi
   return event.clientX >= rect.left + area.clientWidth || event.clientX < rect.left;
 }
 
-function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, onListChanged, onListStreamConnected, composerInsert, onComposerInsertConsumed, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
+function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, onListChanged, onListStreamConnected, composerInsert, onComposerInsertConsumed, sendMessageRef, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
   project: { key: string; name: string };
   session?: string;
   taskTitle?: string | undefined;
@@ -1997,6 +1998,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   onListStreamConnected?: ((connected: boolean) => void) | undefined;
   composerInsert?: { text: string; seq: number; reviewId?: string } | undefined;
   onComposerInsertConsumed?: ((seq: number) => void) | undefined;
+  /** Filled with this conversation's send while it is open (`sendMessage` below). */
+  sendMessageRef?: MutableRefObject<SendMessage | null> | undefined;
   /** Answers a right-click in this conversation; it is given the lookup for this conversation's messages. */
   onSessionContextMenu?: SessionContextMenuHandler | undefined;
   /** Drawn directly above the message box: on a phone, the task's next step. */
@@ -2359,6 +2362,29 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     snapToBottom();
     void session.act({ route: "send", body: { text: RESUME_INTERRUPTED_PROMPT, attachments: [] } });
   }, [idle, isMerging, session, snapToBottom]);
+  /**
+   * Sends one message for a button elsewhere on the task's screen, as if it had been typed and sent here: the
+   * same request, the same place in the conversation. What is in the message box is neither sent nor changed.
+   * It starts a turn or does nothing, so unlike the message box it never adds to a reply that is under way.
+   * Resolves to `null` once the Bridge has the message, or to why it was not sent.
+   */
+  const sendMessage: SendMessage = async (text) => {
+    // Read now and not as last drawn: a second press can come before the first is on the screen.
+    const now = session.getState();
+    if (readOnly) return "This task is merged, so nothing more can be sent to it.";
+    if (isMerging) return "Meridian is merging this task. Nothing was sent.";
+    if (now.connection !== "connected") return CONVERSATION_NOT_READY;
+    if (now.turnId !== null || now.permission) return "The task is already working. Nothing was sent.";
+    if (now.pending || now.interrupting || reading) return "Something else is being sent to the task. Try again in a moment.";
+    snapToBottom();
+    if (await session.act({ route: "send", body: { text, attachments: [] } })) return null;
+    return session.getState().error ?? "Couldn’t send the message. Try again.";
+  };
+  useEffect(() => {
+    if (!sendMessageRef) return;
+    sendMessageRef.current = sendMessage;
+    return () => { sendMessageRef.current = null; };
+  });
   const activeProvider = providerName(state.model);
   const lastAssistantMessageId = useMemo(() => {
     for (let i = state.messages.length - 1; i >= 0; i--) {

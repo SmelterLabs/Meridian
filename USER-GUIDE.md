@@ -147,6 +147,7 @@ Right-clicking in Meridian opens a menu in Meridian's own style. Everything in i
 
 - **Enter** sends; **Shift+Enter** adds a line. Use **Attach files**, paste images or drop files into the composer. The limit is six files and 4 MB total. Inspect an image preview or remove a file before sending.
 - Pictures in a conversation are loaded once and then kept by your browser, so opening the chat again does not download them again. A picture that is still loading shows an empty box. If it cannot be loaded the box says **Couldn’t load image**: select it to try again. Closing a task deletes its conversation and its pictures from Meridian, but a browser that already showed a picture may keep its own copy until you clear that browser's cached files; this matters on a shared or borrowed device.
+- Claude can carry on by itself when a command it left running in the background finishes. The chat shows it as a normal reply: you can answer its requests, send a message or press **Stop**. A task's changes are committed when it ends.
 - Send plain text during a turn to steer it when supported. If the tool says **Not delivered**, send the correction again when idle. Wait for the turn to finish to send files or review findings. A pending attachment is not a delivery receipt.
 - **Stop** or Escape in the message box interrupts the turn. This is not an undo: files or commands may already have changed something. If an approval appears, read the requested action before deciding.
 - Each tool call is one line: a tick, a cross (failed), a spinner (running) or a warning triangle (interrupted), the tool, what it was called on, and how long it took. Click a line to see that call's command, output or diff. A run of more than ten calls scrolls inside its own short list. Copy a message, code block or tool output with its copy control, or right-click it. Select an image to enlarge it; Escape closes it. Scroll up to read without chasing new text, then use **Jump to latest message**.
@@ -184,7 +185,8 @@ A task is under **Needs you** in the task list only when there is something for 
 | **Approved · ready to merge** | The review approved the work. | **Ship & Merge** |
 | **PR #n · checks failed** | A check failed on the pull request. | **Send failed checks to task**, or **View failed checks** when the failure is not the task's to fix (it fails on the base branch too, or was cancelled), or **Merge PR** once the base branch passes again |
 | **PR #n · checks still running** | The checks have not finished in half an hour. | **View checks** |
-| **PR #n · conflict**, **Merge conflict** | The task's changes clash with newer work. | **Resolve conflicts**, or **Reply** when the clash is in the task's own copy |
+| **PR #n · conflict**, **Merge conflict** | The task's changes clash with newer work. | **Resolve conflicts**, or **Ask the task to fix conflicts** when the clash is in the task's own copy |
+| **Uncommitted edits · ask to finish** | The task stopped with edits it has not committed, and a review only checks committed work. | **Ask the task to finish** |
 | **PR #n · blocked by a branch rule** and the like | GitHub refused the merge. | **View PR** |
 | **Needs your OK** | The task changed a script that runs when it commits. | **Allow and commit** |
 | **Commit blocked** | One of the project's checks refused the task's commit. | **Send to task** |
@@ -195,6 +197,8 @@ A task is under **Needs you** in the task list only when there is something for 
 | **Paused by you** | You paused automation; the step is yours meanwhile. | The step's own button, with **Resume automation** as the other choice |
 | **No account left**, **Review could not run**, **Checks did not finish**, **Automation stopped** | Automation stopped itself for a reason the task's state does not show. The card gives the reason in full. | The step for the work as it is, or **Resume automation** once the cause is put right |
 | **Resume automation** | Automation stopped over something that has since changed, and nothing else will carry the task on. | **Resume automation** |
+
+**Ask the task to finish** and **Ask the task to fix conflicts** send the task a message for you, in one press. The message appears in the conversation like one you typed, the card says the task is being asked, and anything you are writing in the message box stays there, unsent. If nothing could be sent (the conversation is not connected, or the task has already started working), the card says why and you can press again. **Reply**, **Answer** and **Show plan** are for what only you can do: they take you to the message box, the approval or the plan's controls and put a ring around it for a moment.
 
 A row whose words do not fit on one line continues on a second; the whole sentence is also the row's tooltip. A task that is only waiting (for its checks, for a review that is running, for the task's own reply) is not in Needs you, and its card says **Nothing needed from you** and what is happening. A task that finished replying without committing code changes stays in **Idle** rather than Needs you; its card says **Finished without committing code changes** and offers **Mark done** and **Close task** right on the card (once marked done, only **Close task** remains).
 
@@ -515,8 +519,9 @@ On a phone every button is finger-sized and nothing waits for a mouse:
 **The next step on a phone.** When the open task needs you, a bar directly above the message box says where it stands in a few words and has one large button with the recommended action: **Not reviewed · 2 commits** with **Run Review**, **Changes requested** with **Send findings to task**, **Approved · ready to merge** with **Ship & Merge**, **PR #12 · conflict** with **Resolve conflicts**. The words are the same as on the task's row in the list.
 
 - **The button is the button in Details.** It asks the same questions first and is off for the same reasons, which the bar then says. **Details** beside it opens the rest: the findings, the reviewer model, the lane.
+- **Ask the task to finish** and **Ask the task to fix conflicts** send their message from the bar in one tap. If nothing could be sent, the bar says why.
 - **A step with a choice opens Details where the choice is.** A decision after the third review, a commit that needs your OK, a failed review and a copy off its branch are not one tap, so the button takes you to that section.
-- **A task that is waiting for your answer says so**, on its row (**Waiting for your answer**, on every screen size) and in the bar. The button is **Reply** (the cursor goes to the message box), **Answer** for an approval prompt, or **Retry step**, **Resume** or **Start plan** for a stalled plan. Open **Details** for the other plan actions.
+- **A task that is waiting for your answer says so**, on its row (**Waiting for your answer**, on every screen size) and in the bar. The button is **Reply** (the cursor goes to the message box, which gets a ring for a moment), **Answer** for an approval prompt, or **Retry step**, **Resume** or **Start plan** for a stalled plan. Open **Details** for the other plan actions.
 - **While a review, a merge or a conflict fix runs** the bar says so quietly and has no button. A task that is only waiting for its pull request's checks says so in amber, also without a button: there is nothing to press until they finish. When nothing is needed there is no bar. Red is only for a blocker or a real failure.
 - **With the keyboard up** the bar is one line, so the last message and the message box keep their room.
 
