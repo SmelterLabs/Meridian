@@ -1573,9 +1573,14 @@ export class ProjectChat {
   async setTaskAutomationPaused(
     projectKey: string, session: string, pause: { reason?: unknown; by?: "person" | "automation"; cause?: unknown } | null,
   ): Promise<TaskAutomationResponse> {
-    const row = this.automationRow(projectKey, session);
+    this.automationRow(projectKey, session);
     // A pause a person makes ends the merge they had asked for: it was theirs to give and is theirs to take back.
     if (pause && pause.by !== "automation") this.cancelMergeWhenChecksPass(projectKey, session, "you paused the task.");
+    // A paused task is not carried on, so it does not say that it waits for its base branch either.
+    if (pause) this.endBaseWait(projectKey, session);
+    // Read after those two: what they say and save can replace the row, and a pause written on the row as
+    // it was before would be lost.
+    const row = this.automationRow(projectKey, session);
     const before = { automationPaused: row.automationPaused, updatedAt: row.updatedAt };
     if (pause && (!row.automationPaused || (pause.by !== "automation" && liftsItself(row.automationPaused)))) {
       const cause = pause.by === "automation" ? readAutomationPauseCause(pause.cause) : undefined;
@@ -1611,6 +1616,9 @@ export class ProjectChat {
       if (this.disposed || !this.isTask(key, row, projectKey) || isTaskMerged(row)) return;
       // Stop also ends a merge that was waiting for checks, whatever the automation settings are.
       this.cancelMergeWhenChecksPass(projectKey, session, "you stopped the task.");
+      // Stop ends a wait for the base branch too, whatever is switched on: resuming, or the next thing that
+      // happens to the task, starts it again if the base still fails.
+      this.endBaseWait(projectKey, session);
       if (row.automationPaused && !liftsItself(row.automationPaused)) return;
       if (!row.automationPaused) {
         const settings = this.taskAutomation(row, await this.projectSettings(projectKey).catch(() => null)).automation.values;
@@ -1715,7 +1723,18 @@ export class ProjectChat {
     this.automationActivity.delete(key);
     this.automationNotice(projectKey, session, `${MERGE_WAIT_CANCELLED} ${why}`, status);
     this.listChanged(projectKey);
+    // The merge was what kept a wait for the base branch going. Automation looks again: with nothing left
+    // switched on it ends the wait, and with automatic merging on it keeps it as its own.
+    if (waitsOnBase(row)) this.emitTaskSettled(projectKey, session);
     return true;
+  }
+
+  /** Ends a task's wait for its base branch: the record goes back to saying only where the checks fail, so
+   *  no screen says Meridian is watching the base for a task nobody is carrying on. */
+  private endBaseWait(projectKey: string, session: string): void {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    const record = waitsOnBase(row) ? row?.pr?.checksOnBase : undefined;
+    if (record) this.recordChecksOnBase(projectKey, session, record.headSha, record.base, record.failed, "none");
   }
 
   /** The Cancel button beside "Waiting for checks", and `POST /project-chat/pr/merge/cancel`. */

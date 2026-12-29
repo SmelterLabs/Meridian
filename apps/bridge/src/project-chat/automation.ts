@@ -573,14 +573,17 @@ export class TaskAutomation {
     if (lifted) this.chat.releaseAutomationAction(projectKey, session, stopKey(cause.head, pause.reason));
   }
 
-  /** A task that was waiting for its base branch, with nothing left that would carry it on: every setting
-   *  is off and no merge was asked for. The wait ends, so the task's screen stops saying that Meridian is
+  /** A task that was waiting for its base branch, with nothing left that would carry it on: it is paused,
+   *  or every setting is off and no merge was asked for. The wait ends, so the task's screen stops saying that Meridian is
    *  watching the base, and the failed checks are the person's to look at as before. */
   private async endUnwatchedBaseWait(projectKey: string, session: string): Promise<void> {
     const task = this.chat.automationTask(projectKey, session);
     const record = task?.summary.pr?.state === "open" ? task.summary.pr.checksOnBase : undefined;
-    if (!task || !record?.waiting || task.ship || this.stopped) return;
-    if (anyAutomationOn((await this.chat.automationFor(projectKey, session)).values)) return;
+    if (!task || !record?.waiting || this.stopped) return;
+    if (!task.paused) {
+      if (task.ship) return;
+      if (anyAutomationOn((await this.chat.automationFor(projectKey, session)).values)) return;
+    }
     this.chat.recordChecksOnBase(projectKey, session, record.headSha, record.base, record.failed, "none");
   }
 
@@ -806,6 +809,16 @@ export class TaskAutomation {
     const checks = await this.chat.taskPullRequestChecks(projectKey, session);
     const verdict = judgeChecks(checks, head, waited(), pr, this.settleMs);
     if (!verdict.go) {
+      // An answer that cannot be read is neither a pass nor a failure. A task that waits for its base has
+      // usually waited longer than a wait for checks may last, so the time limit does not end it here:
+      // it goes on waiting for the base and is read again.
+      const open = this.chat.automationTask(projectKey, session)?.summary.pr;
+      const onBase = open?.state === "open" ? open.checksOnBase : undefined;
+      if (!verdict.wait && checks.state === "unreadable" && onBase?.headSha === head && onBase.waiting) {
+        this.chat.setAutomationActivity(projectKey, session, { state: "waiting_base", detail: plainCheckText(onBase.base, 30) || "the base branch" });
+        this.recheckLater(projectKey, session, this.baseRecheckMs);
+        return;
+      }
       if (verdict.wait) {
         this.chat.setAutomationActivity(projectKey, session, { state: "waiting_checks", detail: verdict.why });
         // A commit with no checks reported is only being given time to show some: it is read again when

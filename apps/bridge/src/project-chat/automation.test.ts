@@ -2300,4 +2300,56 @@ describe("TaskAutomation: an unreliable test or a failing base branch needs no p
     expect(w.task.detail.pr?.checksOnBase).toEqual({ headSha: HEAD, base: "main", failed: ["test"], rerunBase: "base1" });
     expect(advice(w)).toMatchObject({ action: "inspect_checks" });
   });
+
+  it("an answer about the pull request that cannot be read, long into a wait for the base, is neither a pass nor a failure", async () => {
+    for (const s of [settings, on({ autoSendFindings: "blockers" })]) {
+      const w = await waiting(s);
+      // Longer than a wait for checks may last: the time limit is not what ends a wait for the base.
+      w.task.clock += CHECKS_TIMEOUT_MS + minutes(15);
+      w.task.checks = { state: "unreadable" };
+      await w.settle();
+      expect(w.paused()).toBeUndefined();
+      expect(w.task.pauses).toBe(0);
+      expect(w.calls).toEqual([]);
+      expect(w.task.detail.pr?.checksOnBase?.waiting).toBeDefined();
+      expect(w.notices.some((text) => text.includes("could not be read"))).toBe(false);
+    }
+    // The next answer that can be read is acted on: the base passes, so the work carries on.
+    const w = await waiting();
+    w.task.clock += CHECKS_TIMEOUT_MS + minutes(15);
+    w.task.checks = { state: "unreadable" };
+    await w.settle();
+    expect(w.task.activity).toEqual({ state: "waiting_base", detail: "main" });
+    w.task.clock += minutes(5);
+    w.task.checks = failedOn(HEAD, "test");
+    w.task.base = greenBase();
+    w.task.syncTo = NEXT;
+    await w.settle();
+    expect(w.task.detail.headSha).toBe(NEXT);
+    expect(w.paused()).toBeUndefined();
+  });
+
+  it("a paused task found waiting for the base stops saying so, and keeps where the check fails", async () => {
+    const w = await waiting();
+    w.task.paused = { reason: "Paused by you.", at: new Date(w.task.clock).toISOString() };
+    w.task.clock += minutes(5);
+    await w.settle();
+    const record = w.task.detail.pr?.checksOnBase;
+    expect(record).toMatchObject({ headSha: HEAD, base: "main", failed: ["test"] });
+    expect(record?.waiting).toBeUndefined();
+    expect(record?.overdue).toBeUndefined();
+    // The row no longer waits on anything: the failed check is the person's to look at.
+    expect(advice(w)).toMatchObject({ action: "inspect_checks" });
+    expect(advice(w)?.waits).toBeUndefined();
+    expect(w.calls).toEqual([]);
+    // Resumed while the base still fails, the wait is taken up again, with nothing said twice.
+    const said = w.notices.length;
+    w.task.paused = undefined;
+    w.task.clock += minutes(5);
+    await w.settle();
+    expect(w.task.detail.pr?.checksOnBase?.waiting).toBeDefined();
+    expect(advice(w)).toMatchObject({ action: "wait_for_checks", waits: "base" });
+    expect(w.notices).toHaveLength(said);
+    expect(w.calls).toEqual([]);
+  });
 });

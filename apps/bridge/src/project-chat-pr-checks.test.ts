@@ -820,6 +820,8 @@ describe("a merge a person asked for waits for the pull request's checks", () =>
       await chat.setTaskAutomationPaused("proj", id, { reason: "Paused by you." });
       expect((await row())?.mergeWhenChecksPass).toBeUndefined();
       expect(notices()).toContain(`${MERGE_WAIT_CANCELLED} you paused the task.`);
+      // The pause itself is kept, not only the cancelled merge.
+      expect((await row())?.automationPaused?.reason).toBe("Paused by you.");
 
       await chat.setTaskAutomationPaused("proj", id, null);
       await chat.openPr(target, { merge: true });
@@ -1175,6 +1177,74 @@ describe("limits and records that outlast a Bridge restart", () => {
       expect(notices().some((text) => text.includes("unreliable"))).toBe(false);
     } finally {
       await chat.dispose();
+    }
+  }, 60_000);
+
+  /** A merge a person asked for that waits on a base branch failing the same check. */
+  const waitingOnBase = async (opts: Parameters<typeof setUp>[0] = {}) => {
+    const made = await setUp(opts);
+    const automation = attach(made.chat, { baseRecheckMs: RECHECK_MS });
+    made.github.rollup = [actionsRun("unit tests", null)];
+    await made.chat.openPr(made.target, { merge: true });
+    made.github.rerunRefused = true;
+    made.github.base = [{ oid: "c".repeat(40), checks: [run("unit tests", "FAILURE")] }];
+    made.github.rollup = [actionsRun("unit tests", "FAILURE")];
+    await until("the wait for the base", async () => (await made.row())?.automationStatus?.state === "waiting_base");
+    expect((await made.row())?.pr?.checksOnBase?.waiting).toEqual(expect.any(String));
+    return { ...made, automation };
+  };
+  /** The record says where the check fails and no longer that Meridian waits; it stays so over later reads. */
+  const waitEnded = async (made: Awaited<ReturnType<typeof waitingOnBase>>) => {
+    await until("the wait to end", async () => !(await made.row())?.pr?.checksOnBase?.waiting);
+    const reads = made.github.baseReads.length;
+    await new Promise((done) => setTimeout(done, RECHECK_MS * 3));
+    const row = await made.row();
+    // The base commit already asked to run again stays on record, so it is not asked a second time.
+    expect(row?.pr?.checksOnBase).toEqual({ headSha: made.head(), base: "main", failed: ["unit tests"], rerunBase: "c".repeat(40) });
+    expect(row?.automationStatus?.state).not.toBe("waiting_base");
+    expect(row?.mergeWhenChecksPass).toBeUndefined();
+    expect(made.github.merges).toBe(0);
+    return reads;
+  };
+
+  it("a person's Pause ends the wait for the base at once, and the pause is kept", async () => {
+    const made = await waitingOnBase({ automation: { autoSendFindings: "blockers" } });
+    const { chat, github, row, id, automation } = made;
+    try {
+      await chat.setTaskAutomationPaused("proj", id, { reason: "Paused by you." });
+      expect((await row())?.automationPaused?.reason).toBe("Paused by you.");
+      // Before anything else looks at the task: the pause itself ended the wait.
+      expect((await row())?.pr?.checksOnBase?.waiting).toBeUndefined();
+      const reads = await waitEnded(made);
+      // A paused task is not watched: the base is not asked about for it.
+      expect(github.baseReads.length).toBe(reads);
+      expect((await row())?.automationPaused?.reason).toBe("Paused by you.");
+    } finally {
+      await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("Stop ends the wait for the base with every automation setting off", async () => {
+    const made = await waitingOnBase();
+    try {
+      await made.chat.pauseAutomationForPerson("proj", made.id, "You stopped the task.");
+      expect((await made.row())?.pr?.checksOnBase?.waiting).toBeUndefined();
+      await waitEnded(made);
+    } finally {
+      await made.automation.stop();
+      await made.chat.dispose();
+    }
+  }, 60_000);
+
+  it("cancelling the merge ends the wait for the base when nothing else would carry the task on", async () => {
+    const made = await waitingOnBase();
+    try {
+      expect(made.chat.cancelMergeByPerson(made.target)).toBe(true);
+      await waitEnded(made);
+    } finally {
+      await made.automation.stop();
+      await made.chat.dispose();
     }
   }, 60_000);
 });
