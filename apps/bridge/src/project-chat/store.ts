@@ -18,9 +18,10 @@ import { readAutomationPause, readStoredAutomation } from "../../../../shared/au
 import { isAccountId, type AccountId } from "../account-types.js";
 import { MAX_CHECKS_SENT_KEPT, type SeededFile, type TaskChecksSent, type TaskPullRequest } from "../sessions/worktree.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
-import { failWaitingPlanStep, persistedPlanWasRunning, PLAN_STEP_COMMIT_GONE, readPersistedPlanRun } from "./plan-run.js";
+import { readCommitSends, readKeptCommitFailure, type CommitSend, type KeptCommitFailure } from "./commit-refusal.js";
+import { failUncommittedPlanStep, persistedPlanWasRunning, readPersistedPlanRun } from "./plan-run.js";
 import { fields, limitedString } from "./acp.js";
-import { clipCommitOutput, isCommitHold } from "../../../../shared/commit-failure.js";
+import { clipCommitOutput, isCommitHold, waitingPlanStepIndex } from "../../../../shared/commit-failure.js";
 import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
 import { parseContextUsage } from "../usage/context-usage.js";
 
@@ -135,7 +136,10 @@ export interface PersistedSessionMeta {
   cleanupError?: string;
   /** The end-of-reply commit that was refused, with everything it wrote. Removed when a later commit goes
    *  through or the copy has no changes left. */
-  lastCommitFailure?: TaskCommitFailure;
+  lastCommitFailure?: KeptCommitFailure;
+  /** Each time a refused commit was sent to the task since a commit last went through. Written before the
+   *  message is sent, so a Bridge that stops in between neither forgets one nor sends it again. */
+  commitSends?: CommitSend[];
   /** What `outsideHooks` said when the task's copy was made. */
   hooksAtStart?: string;
   /** Whether any turn of this task ran a tool that was held back: one that asks before every command, or one
@@ -725,6 +729,7 @@ export class ProjectChatStore {
                 row.lastCommitFailure = {
                   at: refused.at, step: refused.step, reason: refused.reason, files: refused.files,
                   ...(typeof refused.output === "string" && refused.output ? { output: clipCommitOutput(refused.output) } : {}),
+                  ...readKeptCommitFailure(refused),
                   ...(checks && typeof checks.stamp === "string" && /^[0-9a-f]{64}$/.test(checks.stamp) && Array.isArray(checks.files)
                     ? { checks: {
                         stamp: checks.stamp, files: checks.files.filter((file): file is string => typeof file === "string").slice(0, 400),
@@ -733,6 +738,8 @@ export class ProjectChatStore {
                       } } : {}),
                 };
               }
+              const commitSends = readCommitSends(obj.commitSends);
+              if (commitSends) row.commitSends = commitSends;
               const outside = fields(obj.outsideMerge);
               if (outside && typeof outside.number === "number" && Number.isInteger(outside.number) && limitedString(outside.url, 1024) &&
                   typeof outside.missingCount === "number" && Number.isInteger(outside.missingCount) && outside.missingCount > 0 &&
@@ -765,8 +772,10 @@ export class ProjectChatStore {
               if (obj.plan !== undefined) {
                 const plan = readPersistedPlanRun(obj.plan);
                 if (plan) row.plan = plan;
-                // A step waits only while the question it waits for is there to answer.
-                if (!isCommitHold(row.lastCommitFailure)) failWaitingPlanStep(row.plan, PLAN_STEP_COMMIT_GONE);
+                // A step lacks only its commit while the question or the refusal that says so is there.
+                if (isCommitHold(row.lastCommitFailure) !== (waitingPlanStepIndex(row.plan) !== -1) || !row.lastCommitFailure) {
+                  failUncommittedPlanStep(row.plan);
+                }
               }
               if (obj.restartResumed === true) row.restartResumed = true;
               if (Array.isArray(obj.earlier)) {

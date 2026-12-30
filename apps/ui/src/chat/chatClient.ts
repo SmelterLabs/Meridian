@@ -12,6 +12,7 @@ export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
 import { planCommitWait, planCommitWaitSentence } from "../../../../shared/commit-failure.js";
+import { COMMIT_FIXING_LABEL, commitBeingFixed, commitGoesBack, commitRefusedDetail, isRefusedStep, planHasRefusedStep } from "./commitRefusal";
 import { answerLine, rowStopStanding, taskAnswer } from "./taskAnswer";
 import { RESUME_AUTOMATION_LABEL } from "../../../../shared/review-recommendation.js";
 import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
@@ -708,7 +709,8 @@ const taskPlanStep = (value: unknown): value is TaskPlanStep =>
   (value.commitSha === undefined || string(value.commitSha)) &&
   (value.error === undefined || string(value.error)) &&
   (value.blocked === undefined || typeof value.blocked === "boolean") &&
-  (value.commitWaiting === undefined || typeof value.commitWaiting === "boolean");
+  (value.commitWaiting === undefined || typeof value.commitWaiting === "boolean") &&
+  (value.commitRefused === undefined || typeof value.commitRefused === "boolean");
 
 /** Where a task's copy is when it is not on its own branch, as the Bridge sends it. */
 export function isOffBranch(value: unknown): value is TaskOffBranch {
@@ -780,21 +782,27 @@ export function planProgressLabel(plan: TaskPlanRun): string {
 }
 
 /** A step's status as it is shown. One that only waits for the person's OK to commit is kept as `failed` with a
- *  flag, and is shown as waiting: nothing failed. */
+ *  flag, and is shown as waiting: nothing failed. One whose commit was refused is shown as running while that is
+ *  being put right (`fixing`, see `commitBeingFixed`). */
 export type ShownPlanStepStatus = TaskPlanStep["status"] | "waiting";
-export function shownPlanStepStatus(step: Pick<TaskPlanStep, "status" | "commitWaiting">): ShownPlanStepStatus {
+export function shownPlanStepStatus(step: Pick<TaskPlanStep, "status" | "commitWaiting" | "commitRefused">, fixing = false): ShownPlanStepStatus {
+  if (isRefusedStep(step)) return fixing ? "running" : "failed";
   return step.status === "failed" && step.commitWaiting ? "waiting" : step.status;
 }
-/** A plan's state as it is shown: waiting while one of its steps waits for that OK. */
-export function shownPlanState(plan: TaskPlanRun): TaskPlanRun["state"] | "waiting" {
+/** A plan's state as it is shown: waiting while one of its steps waits for that OK. A refused commit that needs
+ *  the person is said before that the plan is paused; one that is being put right is not. */
+export function shownPlanState(plan: TaskPlanRun, fixing = false): TaskPlanRun["state"] | "waiting" {
+  if (planHasRefusedStep(plan)) return !fixing ? "failed" : plan.state === "paused" ? "paused" : "running";
   return planCommitWait(plan) ? "waiting" : plan.state;
 }
 
 /** The progress pill in words, for its tooltip and screen readers. */
-export function planProgressTitle(plan: TaskPlanRun): string {
+export function planProgressTitle(plan: TaskPlanRun, fixing = false): string {
   const parallel = planParallelProgress(plan);
   if (parallel) return `${parallel.running} running in parallel · ${parallel.completed} of ${parallel.total} done`;
-  return `Plan: ${planProgressLabel(plan)} (${planCommitWait(plan) ? "needs your OK" : plan.state})`;
+  const state = planHasRefusedStep(plan) ? (fixing ? COMMIT_FIXING_LABEL : COMMIT_BLOCKED_LABEL).toLowerCase()
+    : planCommitWait(plan) ? "needs your OK" : plan.state;
+  return `Plan: ${planProgressLabel(plan)} (${state})`;
 }
 
 /** Where a task's work stands: a word or two for its row, a sentence for the Pull Request rail, and what the
@@ -1002,6 +1010,10 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   // own state would name. The card in Details says the same (`answerBlock`), on every width.
   const asked = typeof row.waitingFor === "string" ? row.waitingFor.trim() : "";
   if (asked) return { kind: "waiting", label: WAITING_FOR_ANSWER, detail: asked };
+  // Automation is about to send the refused commit to the task, whatever else the task's state would name.
+  if (commitGoesBack(row) && commitBeingFixed(row)) {
+    return { kind: "working", label: COMMIT_FIXING_LABEL, detail: "Meridian is sending what the check said back to the task." };
+  }
   const recovery = automationRecoveryText(row, open?.number);
   if (open?.conflicted) return { kind: "pr", label: `PR #${open.number} · conflict`, ...(recovery ? { detail: recovery } : {}) };
   if (row.hasLocalConflicts) return { kind: "failed", label: "Merge conflict" };
@@ -1022,7 +1034,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   if (isCommitHold(row.commitFailure) || (held && !row.commitFailure)) {
     return { kind: "waiting", label: COMMIT_HOLD_LABEL, ...(held ? { detail: planCommitWaitSentence(held) } : {}) };
   }
-  if (row.commitFailure) return { kind: "failed", label: COMMIT_BLOCKED_LABEL };
+  if (row.commitFailure) return { kind: "failed", label: COMMIT_BLOCKED_LABEL, detail: commitRefusedDetail({ ...row, commitFailure: row.commitFailure }) };
   // The copy is somewhere else: no review, pull request or plan step can act on the branch from there.
   if (row.offBranch) return { kind: "waiting", label: OFF_BRANCH_LABEL };
   const failedStep = plan?.steps.find((step) => step.status === "failed");
@@ -1412,6 +1424,12 @@ export async function returnChatTaskBranch(project: string, session: string): Pr
  *  refuses, with the reason, anything short of checks that failed the commit the task is on. */
 export async function sendChatFailedChecks(project: string, session: string): Promise<void> {
   await postSession("pr/checks/send", { project, session }, "Couldn’t send the failed checks to the task.");
+}
+
+/** Sends what refused the task's last commit to the task. `at` names the refusal on screen: the Bridge refuses,
+ *  with the reason, when that is no longer the one that stands. */
+export async function sendChatRefusedCommit(project: string, session: string, at: string): Promise<void> {
+  await postSession("commit/send", { project, session, at }, "Couldn’t send the refused commit to the task.");
 }
 
 /** Allows the commit checks a task changed, exactly as `stamp` has them, and commits what waited for it. */

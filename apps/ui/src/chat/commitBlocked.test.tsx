@@ -66,13 +66,13 @@ it("tries a read that failed again", async () => {
 
 it("asks in amber before the changed files are known, and never shows a waiting commit as a refusal", () => {
   // The task list's entry says a commit waits, without the files; the status read brings them.
-  render(<CommitBlockedCallout failure={held("", false)} onAllow={() => {}} onSendToTask={() => {}} />);
+  render(<CommitBlockedCallout failure={held("", false)} onAllow={() => {}} onUndo={() => {}} />);
   expect(findOptional(container, byTestId("pr-commit-blocked"))).toBeUndefined();
   const ask = findOne(container, byTestId("pr-commit-hold"));
   expect(ask.textContent).toContain("OK to commit?");
   expect(ask.textContent).not.toMatch(/blocked|refused|Send to task/i);
   expect(findAll(ask, (n) => n.tagName === "BUTTON")).toEqual([]);
 
-  render(<CommitBlockedCallout failure={held("a".repeat(64))} onAllow={() => {}} onSendToTask={() => {}} />);
+  render(<CommitBlockedCallout failure={held("a".repeat(64))} onAllow={() => {}} onUndo={() => {}} />);
   expect(findAll(container, (n) => n.tagName === "BUTTON").map((n) => n.textContent)).toEqual(["Allow and commit", "Ask the task to undo it"]);
 });

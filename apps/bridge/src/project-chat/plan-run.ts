@@ -5,7 +5,7 @@ import type {
   TaskPlanStepInput,
   TaskPlanStepStatus,
 } from "../../../../shared/contracts/project-chat.js";
-import { PLAN_STEP_COMMIT_WAITING, waitingPlanStepIndex } from "../../../../shared/commit-failure.js";
+import { PLAN_STEP_COMMIT_REFUSED, PLAN_STEP_COMMIT_WAITING, refusedPlanStepIndex, waitingPlanStepIndex } from "../../../../shared/commit-failure.js";
 import { fields, limitedString } from "./acp.js";
 
 export const MIN_PLAN_STEPS = 2;
@@ -172,6 +172,7 @@ export function readPersistedPlanRun(raw: unknown): TaskPlanRun | undefined {
     // A plan saved before this field has the words alone. That version also wrote them for a step whose reply
     // was cut short or blocked, and kept nothing that tells the two apart.
     else if (recoveredStatus === "failed" && (item.commitWaiting === true || item.error === PLAN_STEP_COMMIT_WAITING)) step.commitWaiting = true;
+    else if (recoveredStatus === "failed" && item.commitRefused === true) step.commitRefused = true;
     steps.push(step);
   }
   const rawIndex = typeof obj.currentStepIndex === "number" && Number.isInteger(obj.currentStepIndex)
@@ -323,6 +324,7 @@ export function clearPlanStepOutcome(step: TaskPlanStep): void {
   delete step.error;
   delete step.blocked;
   delete step.commitWaiting;
+  delete step.commitRefused;
 }
 
 /** Marks a step whose reply finished cleanly and whose changes only wait for the person's OK to commit. */
@@ -333,18 +335,47 @@ export function waitPlanStepForCommit(step: TaskPlanStep): void {
   step.error = PLAN_STEP_COMMIT_WAITING;
 }
 
+/** Marks a step whose reply finished cleanly and whose only fault is that its commit was refused. */
+export function refusePlanStepCommit(step: TaskPlanStep, error: string = PLAN_STEP_COMMIT_REFUSED): void {
+  clearPlanStepOutcome(step);
+  step.status = "failed";
+  step.commitRefused = true;
+  step.error = error.slice(0, 400);
+}
+
+/** The step whose finished work only lacks its commit, whether that waits for the person's OK or was refused, or
+ *  -1. The commit that is made next is that step's. */
+export function uncommittedPlanStepIndex(plan: TaskPlanRun | undefined): number {
+  const waiting = waitingPlanStepIndex(plan);
+  return waiting !== -1 ? waiting : refusedPlanStepIndex(plan);
+}
+
+/** Keeps such a step in line with what the task's commit now stands at: `hold` for the person's OK, or refused.
+ *  True when that changed the step. `error` is what a step that is refused now, and was not before, says. */
+export function matchPlanStepToCommit(plan: TaskPlanRun | undefined, hold: boolean, error?: string): boolean {
+  const step = plan?.steps[uncommittedPlanStepIndex(plan)];
+  if (!step || Boolean(step.commitWaiting) === hold) return false;
+  if (hold) waitPlanStepForCommit(step); else refusePlanStepCommit(step, error);
+  return true;
+}
+
+/** Said of a step whose commit was refused, once nothing is left of the refusal and Meridian made no commit. */
+export const PLAN_STEP_REFUSED_GONE =
+  "Its changes are not in the task's copy any more, and Meridian did not commit them: they were committed or thrown away. Mark the step done if its work is on the branch, or retry it.";
+
 /** Said of a waiting step whose question went away without Meridian making its commit. */
 export const PLAN_STEP_COMMIT_GONE =
   "Its changes no longer wait for your OK: they were committed or thrown away outside Meridian. Mark the step done if its work is on the branch, or retry it.";
 
-/** A step that waited and does not any more, without its changes being committed: an ordinary failed step with
- *  the reason, which stops the plan. False when no step waits. */
-export function failWaitingPlanStep(plan: TaskPlanRun | undefined, reason: string): boolean {
-  const index = waitingPlanStepIndex(plan);
+/** A step that only lacked its commit and lacks nothing any more, without its changes being committed: an
+ *  ordinary failed step with the reason, which stops the plan. False when there is no such step. */
+export function failUncommittedPlanStep(plan: TaskPlanRun | undefined): boolean {
+  const index = uncommittedPlanStepIndex(plan);
   if (!plan || index === -1) return false;
   const step = plan.steps[index]!;
+  const reason = step.commitRefused ? PLAN_STEP_REFUSED_GONE : PLAN_STEP_COMMIT_GONE;
   clearPlanStepOutcome(step);
-  step.error = reason.slice(0, 400);
+  step.error = reason;
   plan.state = "failed";
   plan.currentStepIndex = index;
   return true;

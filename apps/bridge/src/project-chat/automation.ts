@@ -7,11 +7,12 @@ import {
   formatFindingsForTask, previousCompletedRound, reviewDecisionEvidence, summaryFromSnapshot,
 } from "../../../../shared/review-evidence.js";
 import {
-  baseWaitingNext, checksFailedReason, DEFAULT_MAX_REVIEW_ROUNDS, isChecksFailedReason, MAX_AUTOMATIC_CHECK_SENDS, recommendationStateForTask, recommendNextAction,
+  baseWaitingNext, checksFailedReason, DEFAULT_MAX_REVIEW_ROUNDS, isChecksFailedReason, MAX_AUTOMATIC_CHECK_SENDS, MAX_AUTOMATIC_COMMIT_SENDS, recommendationStateForTask, recommendNextAction,
   type RecommendationState, type ReviewRecommendation,
 } from "../../../../shared/review-recommendation.js";
 import type { ProjectChat } from "../project-chat.js";
 import type { PullRequestChecks, PullRequestSeen } from "../sessions/worktree.js";
+import { COMMIT_STOP_NEXT, commitSentBecause, commitStopQuestion } from "./commit-refusal.js";
 import { checksInWords, countedChecksSent, MAX_AUTOMATIC_BASE_UPDATES, MAX_RERUNS_PER_COMMIT, plainCheckText } from "./failed-checks.js";
 import type { TaskReviewRunner } from "./review.js";
 import type { TaskLastTurn } from "./store.js";
@@ -424,7 +425,7 @@ type Chat = Pick<ProjectChat,
   "rerunFailedChecks" | "taskBaseChecks" | "recordChecksOnBase" | "rerunBaseChecks" | "countBaseUpdate" |
   "noteUnreliableChecks" | "knownUnreliableChecks" |
   "projectStatus" |
-  "sessionFolder" | "sendReviewFindings" | "sendFailedChecks" | "openPr">;
+  "sessionFolder" | "sendReviewFindings" | "sendFailedChecks" | "sendCommitFailure" | "openPr">;
 type Reviews = Pick<TaskReviewRunner, "snapshot" | "start" | "activeRuns">;
 
 export interface TaskAutomationOptions {
@@ -654,6 +655,8 @@ export class TaskAutomation {
   private async evaluate(projectKey: string, session: string): Promise<void> {
     await this.recover(projectKey, session);
     await this.endUnwatchedBaseWait(projectKey, session);
+    // Work that could not be committed comes before everything that builds on it, a plan with steps left too.
+    if (await this.sendRefusedCommit(projectKey, session)) return;
     // A merge a person asked for comes first, and is theirs: while it waits, nothing else is started for the
     // task unasked except the resolution of a conflict that stands in its way.
     const shipped = await this.ship(projectKey, session);
@@ -1313,6 +1316,50 @@ export class TaskAutomation {
     }
   }
 
+  /**
+   * Presses Send to task for a commit that was refused when the task's reply ended, when sending findings back is
+   * on (either value: work that is not committed cannot be reviewed at all). The rule is `commitRefusalNext`: at
+   * most `MAX_AUTOMATIC_COMMIT_SENDS` times in a row without a commit going through, never twice for the same
+   * work, and never for a commit that waits for the person's OK. What the task cannot settle, or has had its
+   * tries at, is one question to the person.
+   *
+   * True when it was sent or a stop was made, or the task moved on meanwhile: nothing else is looked at then.
+   */
+  private async sendRefusedCommit(projectKey: string, session: string): Promise<boolean> {
+    const first = this.chat.automationTask(projectKey, session);
+    if (!first?.refusedCommit || first.refusedCommit.next === "person") return false;
+    const resolved = await this.chat.automationFor(projectKey, session);
+    if (resolved.values.autoSendFindings === "off") return false;
+    // Read again after the wait: never while the task is busy, and never over a pause.
+    const task = this.chat.automationTask(projectKey, session);
+    const refused = task?.refusedCommit;
+    if (!task || !refused || task.paused || task.summary.running || task.summary.merging || this.stopped) return false;
+    const { failure, next, sent } = refused;
+    if (next === "person") return false;
+    if (next !== "send") {
+      // Named by the refusal: resumed with nothing changed, the task is left alone, and a new refusal is a new stop.
+      if (this.chat.claimAutomationAction(projectKey, session, `commit-stop:${failure.at}`)) {
+        await this.pause(projectKey, session, commitStopQuestion(failure, next, sent), { refusedCommit: true, ask: COMMIT_STOP_NEXT });
+      }
+      return true;
+    }
+    this.chat.setAutomationActivity(projectKey, session, { state: "sending" });
+    try {
+      const folder = await this.chat.sessionFolder(task.root, session);
+      // The same call as the Send to task button.
+      const { sends } = await this.chat.sendCommitFailure({ key: projectKey, folder, session }, { by: "automation", at: failure.at });
+      // Said once it is in the task's conversation, never before.
+      this.chat.automationNotice(projectKey, session,
+        `Automation: sent the refused commit back to the task, because ${commitSentBecause(failure)} (${settingSource(resolved, "autoSendFindings")}; attempt ${sends} of ${MAX_AUTOMATIC_COMMIT_SENDS}).`);
+    } catch (error) {
+      this.chat.setAutomationActivity(projectKey, session, null);
+      // The task or its copy moved on between the two reads: nothing was sent and nothing is wrong.
+      if (typeof (error as { detail?: { commitSend?: unknown } } | null)?.detail?.commitSend === "string") return true;
+      await this.pause(projectKey, session, `Could not send the refused commit to the task: ${oneLine(error instanceof Error ? error.message : String(error))}`, { refusedCommit: true });
+    }
+    return true;
+  }
+
   /** Runs one service call. A refusal is never worked around: it is said in the transcript and the task
    *  waits for a person. `claim` is the record made for the action, taken back when the call was refused
    *  only because the task had started working (`stepAside`). */
@@ -1334,15 +1381,19 @@ export class TaskAutomation {
    *  task is left alone, not paused again with the same words. */
   private async stopOnce(projectKey: string, session: string, head: string, reason: string, cause?: TaskAutomationPauseCause, next?: string): Promise<void> {
     if (!this.chat.claimAutomationAction(projectKey, session, stopKey(head, reason))) return;
-    await this.pause(projectKey, session, reason, cause, next);
+    await this.pause(projectKey, session, reason, { cause, ask: next });
   }
 
-  /** `cause`: saved with the pause when the stop is one GitHub can later show to be over (`recover`). */
-  private async pause(projectKey: string, session: string, reason: string, cause?: TaskAutomationPauseCause, ask?: string): Promise<void> {
+  /** `cause`: saved with the pause when the stop is one GitHub can later show to be over (`recover`).
+   *  `refusedCommit`: the stop is over a refused commit, and ends when nothing of it is left. */
+  private async pause(
+    projectKey: string, session: string, reason: string,
+    { cause, ask, refusedCommit }: { cause?: TaskAutomationPauseCause | undefined; ask?: string | undefined; refusedCommit?: boolean } = {},
+  ): Promise<void> {
     // A reason that is a question to the person is kept whole, up to what a pause keeps.
     const line = oneLine(reason, ask ? MAX_AUTOMATION_PAUSE_REASON : undefined);
     try {
-      const answer = await this.chat.setTaskAutomationPaused(projectKey, session, { reason: line, by: "automation", ...(cause ? { cause } : {}) });
+      const answer = await this.chat.setTaskAutomationPaused(projectKey, session, { reason: line, by: "automation", ...(cause ? { cause } : {}), ...(refusedCommit ? { commitRefused: true } : {}) });
       // Said once: a task that was already paused keeps its first reason.
       if (answer.automationPaused?.reason === line) {
         // What is left for the person is said as it is: nothing, if GitHub comes to show the cause gone.

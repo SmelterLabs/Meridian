@@ -296,6 +296,9 @@ export const SEND_FAILED_CHECKS_LABEL = "Send failed checks to task";
 /** How many commits in a row automation sends failed checks back for, on one pull request. One more
  *  failing commit after these is a person's to look at. A person's own press is never counted out. */
 export const MAX_AUTOMATIC_CHECK_SENDS = 2;
+/** How many times in a row a refused commit is sent to its task without a commit going through, before
+ *  automation asks the person. A press by the person counts too. */
+export const MAX_AUTOMATIC_COMMIT_SENDS = 2;
 
 /** @param {string} action @param {string} reason @param {"reviewer" | "rule"} [source] @param {boolean} [blocked] */
 function rec(action, reason, source = "rule", blocked = false) {
@@ -743,6 +746,8 @@ export function recommendationStateForTask(input) {
 export const RESUME_AUTOMATION_LABEL = "Resume automation";
 export const MERGE_ANYWAY_LABEL = "Merge anyway";
 export const NOTHING_NEEDED = "Nothing needed from you.";
+/** Sends a refused commit to the task: the button, and what automation presses. */
+export const SEND_TO_TASK_LABEL = "Send to task";
 export const MARK_DONE_LABEL = "Mark done";
 export const CLOSE_TASK_LABEL = "Close task";
 
@@ -1123,11 +1128,17 @@ function blockAnswer(block) {
         needed: `Look at what it changed below, then press ${block.label || "Allow and commit"} if that is what you asked for.`,
         after: block.plan ? afterPlanCommit(block.plan) : "The work is committed as it is, and can then be reviewed.",
         alternatives: [alt("undo_commit_change", "Ask the task to undo it", "drafts a message asking the task to put the files back")] };
-    case "commit_refused":
-      return { ...base, step: "commit_refused", label: block.label || "Send to task", where: block.label ? "button" : "section",
+    case "commit_refused": {
+      const label = block.label || SEND_TO_TASK_LABEL;
+      return { ...base, step: "commit_refused", label, where: "send",
         happened: said || "One of the project's own checks refused the task's last commit, so its work is not committed.",
-        needed: `Press ${block.label || "Send to task"}: it sends what the check said to the task, so it can fix the cause.`,
-        after: "The task fixes it and commits again; nothing can be reviewed or merged until then." };
+        needed: block.fault
+          ? `Put that right on this computer first. Then press ${label}: Meridian commits again when the task's reply ends.`
+          : `Press ${label}: it sends what the check said to the task, so it can fix the cause.`,
+        after: block.plan ? `${block.fault ? "" : "The task fixes the cause. "}${afterPlanCommit(block.plan)}`
+          : block.fault ? "The work is committed as it is, and can then be reviewed."
+          : "The task fixes it and commits again; nothing can be reviewed or merged until then." };
+    }
     case "off_branch":
       return { ...base, step: "check_work", label: block.label || "Return to task branch", where: "button",
         happened: "The task's copy of the project is not on the task's own branch.",
@@ -1244,7 +1255,7 @@ export function answerNextStep(input) {
     detail.push(`Automation paused itself earlier, for something that has changed since: ${stop.reason}`);
     if (pressable(answer)) {
       // Pressing one of the task's own buttons ends the pause; a link or the conversation does not.
-      const ends = answer.where === "button" && carries;
+      const ends = (answer.where === "button" || answer.step === "commit_refused") && carries;
       return {
         ...answer, detail, after: `${answer.after}${ends ? " Automation carries on from there." : ""}`.trim(),
         alternatives: carries && !ends ? [...answer.alternatives, resume] : answer.alternatives,
@@ -1258,6 +1269,10 @@ export function answerNextStep(input) {
 
   // The stop is about the work as it is.
   detail.push(`Automation paused itself: ${stop.reason}`);
+  if (input.block?.kind === "commit_refused" && input.pause?.commitRefused) {
+    // The stop is the question this card answers, so the card asks it. A fault is said once, as it is.
+    return { ...answer, detail, ...(input.block.fault ? {} : { happened: stop.reason }), after: `${answer.after}${carries ? " Automation carries on from there." : ""}` };
+  }
   if (input.block) return { ...answer, detail };
   if (pressable(answer)) {
     const happened = stop.kind === "conflict" ? `Meridian asked the task to settle the clash with newer work and it still clashes. ${answer.happened}`

@@ -148,11 +148,12 @@ export function readAutomationPause(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const { reason, at } = /** @type {Record<string, unknown>} */ (raw);
   if (typeof at !== "string" || !at || at.length > 64 || Number.isNaN(Date.parse(at))) return undefined;
-  const { by, cause } = /** @type {Record<string, unknown>} */ (raw);
+  const { by, cause, commitRefused } = /** @type {Record<string, unknown>} */ (raw);
   if (by !== "automation") return { reason: automationPauseReason(reason), at };
   // A cause that cannot be read is dropped and the pause kept: without one it is a person's to lift.
   const known = readAutomationPauseCause(cause);
-  return { reason: automationPauseReason(reason), at, by: /** @type {const} */ ("automation"), ...(known ? { cause: known } : {}) };
+  return { reason: automationPauseReason(reason), at, by: /** @type {const} */ ("automation"), ...(known ? { cause: known } : {}),
+    ...(commitRefused === true ? { commitRefused: /** @type {const} */ (true) } : {}) };
 }
 
 /** Most failed checks kept with a pause, and the longest name of one. */

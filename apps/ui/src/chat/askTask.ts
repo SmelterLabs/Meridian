@@ -9,15 +9,16 @@ export const CONVERSATION_NOT_READY = "The conversation is not connected right n
 /** How long a sent message may take to show as the task working before the button is offered again. */
 export const ASK_SETTLE_MS = 15_000;
 
-/** A step that is one message to the task: the button's name and what it sends. */
-export interface AskStep { readonly label: string; readonly message: string }
+/** A step that is one message to the task: the button's name and what it sends. `send` stands in for the
+ *  conversation when the Bridge writes the message itself. */
+export interface AskStep { readonly label: string; readonly message: string; readonly send?: (() => Promise<void>) | undefined }
 
 type Ask =
   | { readonly state: "asking"; readonly label: string; readonly lastTurnAt: string | null }
   | { readonly state: "failed"; readonly label: string; readonly error: string };
 
 /** "Ask the task to finish" while it is being done: "Asking the task to finish…". */
-const askingWords = (label: string) => `${label.replace(/^Ask\b/, "Asking")}…`;
+const askingWords = (label: string) => `${label.replace(/^Ask\b/, "Asking").replace(/^Send\b/, "Sending")}…`;
 
 /**
  * The one press that sends a task its step's message. `busy` is set by the press itself, so the card changes at
@@ -62,12 +63,14 @@ export function useAskTask({ sessionKey, task, step, send, onSettled }: {
     if (ask && (running || (ask.state === "asking" && lastTurnAt !== ask.lastTurnAt))) settle(sessionKey);
   }, [ask, running, lastTurnAt, sessionKey, settle]);
 
-  const press = step && send ? () => {
+  const own = step?.send;
+  const deliver = own ? () => own().then(() => null) : send && step ? () => send(step.message) : null;
+  const press = step && deliver ? () => {
     const key = sessionKey;
     if (held.current.has(key)) return;
     held.current.set(key, null);
     setAsks((prev) => ({ ...prev, [key]: { state: "asking", label: step.label, lastTurnAt } }));
-    void send(step.message)
+    void deliver()
       .catch((failure: unknown) => failure instanceof Error && failure.message ? failure.message : "Couldn’t send the message. Try again.")
       .then((refused) => {
         // Already settled: the task was seen working, or Details is closed.

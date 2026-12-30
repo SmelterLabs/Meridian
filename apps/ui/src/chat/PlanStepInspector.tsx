@@ -4,6 +4,8 @@ import {
   fetchPlanStep, planParallelProgress, planProgressLabel, planProgressTitle, shownPlanStepStatus, type ChatSessionSummary, type ShownPlanStepStatus,
 } from "./chatClient";
 import { COMMIT_HOLD_LABEL, planCommitWait } from "../../../../shared/commit-failure.js";
+import { COMMIT_BLOCKED_LABEL } from "./commitBlocked";
+import { COMMIT_FIXING_LABEL, isRefusedStep, planHasRefusedStep } from "./commitRefusal";
 import { usePlanActions } from "./PlanActions";
 import { providerName } from "./ChatModelPicker";
 import { MessageRow, ToolActivity, groupTranscript } from "./TranscriptView";
@@ -18,8 +20,10 @@ export const STEP_STATUS_LABELS: Record<ShownPlanStepStatus, string> = {
 };
 
 /** A step's status in words. A failed step its own session declared blocked reads Blocked, not Failed, and one
- *  that waits for the person's OK to commit reads Needs your OK. */
-export function stepStatusLabel(step: Pick<TaskPlanStep, "status" | "blocked" | "commitWaiting">): string {
+ *  that waits for the person's OK to commit reads Needs your OK. One whose commit was refused reads Commit
+ *  blocked, or Fixing the commit while that is being put right. */
+export function stepStatusLabel(step: Pick<TaskPlanStep, "status" | "blocked" | "commitWaiting" | "commitRefused">, fixing = false): string {
+  if (isRefusedStep(step)) return fixing ? COMMIT_FIXING_LABEL : COMMIT_BLOCKED_LABEL;
   const shown = shownPlanStepStatus(step);
   return shown === "failed" && step.blocked ? "Blocked" : STEP_STATUS_LABELS[shown];
 }
@@ -78,6 +82,7 @@ export function PlanStepInspector({
   runningTurn,
   readOnly = false,
   isDraft = false,
+  fixing = false,
   onBack,
   onPlanUpdated,
 }: {
@@ -90,6 +95,8 @@ export function PlanStepInspector({
   runningTurn: boolean;
   readOnly?: boolean;
   isDraft?: boolean;
+  /** The task's refused commit is being put right (`commitBeingFixed`). */
+  fixing?: boolean;
   onBack: () => void;
   onPlanUpdated?: ((session: ChatSessionSummary) => void) | undefined;
 }) {
@@ -143,15 +150,16 @@ export function PlanStepInspector({
   const dependencies = (step.dependsOn ?? []).map((id) => {
     const index = plan.steps.findIndex((other) => other.id === id);
     const found = plan.steps[index];
-    return found ? { id, label: `${index + 1}. ${found.title}`, status: shownPlanStepStatus(found) } : { id, label: id, status: undefined };
+    return found ? { id, label: `${index + 1}. ${found.title}`, status: shownPlanStepStatus(found, fixing) } : { id, label: id, status: undefined };
   });
   // The step is finished and only waits for the person's OK: a question, not a failure. The plan's track above
   // has its one button, and no step can be run again until it is answered.
-  const shown = shownPlanStepStatus(step);
-  const wait = planCommitWait(plan);
-  const error = shown === "failed" ? (step.error ?? log?.error) : undefined;
+  const shown = shownPlanStepStatus(step, fixing);
+  const lacksCommit = planCommitWait(plan) !== null || planHasRefusedStep(plan);
+  const refused = isRefusedStep(step);
+  const error = shown === "failed" && !refused ? (step.error ?? log?.error) : undefined;
   const showBrief = briefOpen ?? items.length === 0;
-  const canAct = !readOnly && !isDraft && !wait && (status === "failed" || status === "done");
+  const canAct = !readOnly && !isDraft && !lacksCommit && (status === "failed" || status === "done");
   const emptyText = isDraft || status === "pending" && !log?.attempt
     ? "This step has not run yet."
     : status === "skipped" && !log?.attempt
@@ -194,7 +202,7 @@ export function PlanStepInspector({
           <span className="plan-step-inspector-num">Step {stepIndex + 1}/{total}</span>
           <h3 className="plan-step-inspector-title">{step.title}</h3>
           <span className="plan-step-badge" data-status={shown}>
-            <span aria-hidden="true">{stepStatusGlyph(shown)}</span> {stepStatusLabel(step)}
+            <span aria-hidden="true">{stepStatusGlyph(shown)}</span> {stepStatusLabel(step, fixing)}
           </span>
           {isLive && <span className="plan-step-live" role="status">Live</span>}
         </header>
@@ -232,7 +240,7 @@ export function PlanStepInspector({
           )}
         </dl>
 
-        {shown === "waiting" && (
+        {(shown === "waiting" || (refused && !fixing)) && (
           <div className="plan-step-error-box" role="status" data-waiting="true">
             <strong>This step is finished</strong>
             <p className="plan-step-blocked-note">{step.error}</p>

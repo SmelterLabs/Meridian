@@ -63,11 +63,15 @@ import {
 import { ProjectKnowledge } from "./project-chat/project-knowledge.js";
 import { draftDependency, refreshDraftWaits } from "./project-chat/draft-dependencies.js";
 import {
-  blockPlanStep, clearPlanStepOutcome, clonePlanRun, createPlanRun, failWaitingPlanStep, firstFailedPlanStepIndex, formatPlanStepPrompt,
-  isParallelPlan, isPlanAllFinished, MAX_PARALLEL_PLAN_STEPS, nextPendingStepIndex, onlyBlockedPlanSteps,
-  parsePlanStepBlocked, parseTaskWaiting, PLAN_STEP_COMMIT_GONE, TASK_WAITING_INSTRUCTION, planStepCommitMessage, readyPlanStepIndices, runningPlanStepIndices, settlePlanAfterManualStep,
-  waitPlanStepForCommit,
+  blockPlanStep, clearPlanStepOutcome, clonePlanRun, createPlanRun, failUncommittedPlanStep, firstFailedPlanStepIndex, formatPlanStepPrompt,
+  isParallelPlan, isPlanAllFinished, MAX_PARALLEL_PLAN_STEPS, matchPlanStepToCommit, nextPendingStepIndex, onlyBlockedPlanSteps,
+  parsePlanStepBlocked, parseTaskWaiting, TASK_WAITING_INSTRUCTION, planStepCommitMessage, readyPlanStepIndices, refusePlanStepCommit, runningPlanStepIndices, settlePlanAfterManualStep,
+  uncommittedPlanStepIndex, waitPlanStepForCommit,
 } from "./project-chat/plan-run.js";
+import {
+  commitRefusalNext, deliveredSends, MAX_COMMIT_SENDS_KEPT, shownCommitFailure, type CommitRefusalNext, type CommitSend, type KeptCommitFailure,
+} from "./project-chat/commit-refusal.js";
+import { workFingerprint } from "./sessions/commit-fault.js";
 import {
   composePlanStepLog, planStepClosingReply, planStepMergedNotice, PlanStepRecorder, readPersistedPlanStepLog,
 } from "./project-chat/plan-step-log.js";
@@ -378,7 +382,7 @@ export function isTaskMerged(
  *  and the only kind a person's own pause replaces. A pause with no saved cause (a person's, any other
  *  failure, one saved before causes were) is never either. */
 function liftsItself(pause: TaskAutomationPause): boolean {
-  return pause.by === "automation" && Boolean(pause.cause);
+  return pause.by === "automation" && Boolean(pause.cause || pause.commitRefused);
 }
 
 /** Whether a stop's reason is one written when waiting for pull request checks timed out. */
@@ -959,8 +963,15 @@ function commitFailureNote(failure: TaskCommitFailure): string {
 }
 
 /** The record as the task list carries it: the output is read with the task's status, not on every poll. */
-function withoutOutput({ at, step, reason, files }: TaskCommitFailure): TaskCommitFailure {
-  return { at, step, reason, files };
+function withoutOutput({ output: _output, checks: _checks, ...failure }: TaskCommitFailure): TaskCommitFailure {
+  return failure;
+}
+
+/** Whether the turn before one the CLI started ended with nothing left for the person: no question, not stopped,
+ *  and no failure but a refused commit. */
+function leftNothingOpen(row: PersistedProject | undefined): boolean {
+  if (row?.lastCommitFailure) return Boolean(row.lastCommitFailure.finished);
+  return !row?.lastTurn || (row.lastTurn.outcome === "finished" && !row.lastTurn.waiting);
 }
 
 function sessionKind(session: string, row?: PersistedProject): ProjectChatSessionKind {
@@ -1617,7 +1628,7 @@ export class ProjectChat {
    *  must stay until they end it. `cause` is kept only with a stop automation made, and only when every
    *  part of it can be read. */
   async setTaskAutomationPaused(
-    projectKey: string, session: string, pause: { reason?: unknown; by?: "person" | "automation"; cause?: unknown } | null,
+    projectKey: string, session: string, pause: { reason?: unknown; by?: "person" | "automation"; cause?: unknown; commitRefused?: boolean } | null,
   ): Promise<TaskAutomationResponse> {
     this.automationRow(projectKey, session);
     // A pause a person makes ends the merge they had asked for: it was theirs to give and is theirs to take back.
@@ -1641,6 +1652,7 @@ export class ProjectChat {
         reason: automationPauseReason(pause.reason ?? "Paused by you."), at: new Date().toISOString(),
         ...(pause.by === "automation" ? { by: "automation" as const } : {}),
         ...(cause ? { cause } : {}),
+        ...(pause.by === "automation" && pause.commitRefused ? { commitRefused: true as const } : {}),
       };
       this.automationActivity.delete(key);
     } else if (!pause && row.automationPaused) {
@@ -1875,6 +1887,9 @@ export class ProjectChat {
     planUnfinished: boolean;
     /** The merge a person asked for, waiting for the pull request's checks. */
     ship: { since: string; head?: string } | undefined;
+    /** The commit that was refused when the task's last reply ended, how often it was sent to the task since a
+     *  commit went through, and what automation may do about it. */
+    refusedCommit: { failure: TaskCommitFailure; sent: number; next: CommitRefusalNext } | undefined;
     /** The commit whose checks a merge is waiting for, with the rerun asked for its failed checks, if any. */
     wait: { head: string; since: string; rerun?: TaskChecksRerun } | undefined;
   } | null {
@@ -1893,8 +1908,29 @@ export class ProjectChat {
       // Read from the steps, like the cockpit's warning: a plan is finished when none is left to run or fix.
       planUnfinished: Boolean(row.plan && row.plan.steps.some((step) => step.status !== "done" && step.status !== "skipped")),
       ship: row.mergeWhenChecksPass ? { ...row.mergeWhenChecksPass } : undefined,
+      refusedCommit: row.lastCommitFailure
+        ? { failure: this.shownRefusal(row)!, sent: deliveredSends(row.commitSends).length, next: this.refusalNext(row)! } : undefined,
       wait: row.automationWait ? { ...row.automationWait } : undefined,
     };
+  }
+
+  /** What automation may do about the row's refused commit. A task that is about to go on with the reply a
+   *  restart cut off is still at work on it. */
+  private refusalNext(row: PersistedProject): CommitRefusalNext | undefined {
+    if (!row.lastCommitFailure) return undefined;
+    return row.resumeOnRestart || row.restartResumed ? "person" : commitRefusalNext(row.lastCommitFailure, row.commitSends);
+  }
+
+  private shownRefusal(row: PersistedProject): TaskCommitFailure | undefined {
+    return row.lastCommitFailure && shownCommitFailure(row.lastCommitFailure, this.refusalNext(row)!);
+  }
+
+  /** Ends a stop automation made over a refused commit, once nothing of that commit is left to refuse. Only the
+   *  row is changed: the caller saves it and says so. False when there was no such stop. */
+  private endCommitStop(row: PersistedProject): boolean {
+    if (row.automationPaused?.by !== "automation" || !row.automationPaused.commitRefused) return false;
+    delete row.automationPaused;
+    return true;
   }
 
   /** Every task that could still be acted on, for a pass over all of them. */
@@ -3976,6 +4012,9 @@ export class ProjectChat {
         /** The turn that carried the message is over. `finished`: its reply ended by itself. */
         ended?: (finished: boolean) => void;
       };
+      /** With `delivery`: the message is the refusal of the task's own commit, so it is not told that twice.
+       *  `repair`: the commit it fixes was a repair for the task's open pull request. */
+      refusedCommit?: { repair: boolean };
     } = {},
   ): void {
     this.assertNotMerged(project);
@@ -4017,7 +4056,7 @@ export class ProjectChat {
       pr: Boolean(opts.pr), merge: Boolean(opts.merge),
       ...(opts.resolvingConflicts ? { resolvingConflicts: true, resolveStep: opts.resolveStep ?? "Resolving conflicts…" } : {}),
       ...(opts.planStepIndex !== undefined ? { planStepIndex: opts.planStepIndex } : {}),
-      ...(opts.delivery ? { repair: true } : {}),
+      ...(opts.delivery && (opts.refusedCommit?.repair ?? true) ? { repair: true } : {}),
       ...(own ? { own: true } : {}),
       // Findings sent back are accepted by their own rules, so they are not shown before they are.
       ...(own || opts.handoff || opts.delivery ? {} : { waiting: { id: "", role: opts.notice ? "notice" as const : "user" as const, text } }),
@@ -4048,7 +4087,11 @@ export class ProjectChat {
     let commitFailed = false;
     /** The commit was not refused: it waits for the person's OK. Still nothing a plan or automation can build on. */
     let commitWaiting = false;
-    /** The plan step this turn's commit settled: it had waited for the person's OK, and the plan goes on after the turn. */
+    /** The reply ended cleanly and its commit was refused: nothing else is wrong with the step it was for. */
+    let onlyCommitRefused = false;
+    /** What this turn left was looked at, so the row's record of a refused commit is about this turn. */
+    let commitLooked = false;
+    /** The plan step this turn's commit settled: it had only lacked its commit, and the plan goes on after the turn. */
     let releasedStep = -1;
     let commitShaAfter: string | undefined;
     /** The reason a plan step's own session gave for not completing it (its reply's closing blocked line). */
@@ -4192,10 +4235,10 @@ export class ProjectChat {
             ? taskBriefing(project.key, before.task, project.session ? ensureVisualProofDropDir(this.dataDir, project.key, project.session) : null, live.gateCommand)
             : projectChatBriefing(project.key, project.folder))
           : "";
-        // A task whose last commit was refused is told so with the person's next message, and only then:
-        // nothing is sent to it unasked. Not in a turn that writes a pull request or resolves conflicts,
-        // whose reply has another job, nor in one Meridian started itself after a restart.
-        const refused = before && !turn.pr && !turn.resolvingConflicts && !opts.notice
+        // A task whose last commit was refused is told so with the next message it gets, unless that message
+        // is the refusal itself (`sendCommitFailure`). Not in a turn that writes a pull request or resolves
+        // conflicts, whose reply has another job, nor in one Meridian started itself after a restart.
+        const refused = before && !turn.pr && !turn.resolvingConflicts && !opts.notice && !opts.refusedCommit
           ? this.loadStore().get(turnKey)?.lastCommitFailure : undefined;
         // A commit that waits for the person's OK is not the task's to fix, so it is told nothing about it.
         const prefix = opening + handoff + (refused && !isCommitHold(refused) ? commitFailureNote(refused) : "") + (shouldAutoTitle ? autoTitleInstruction() : "");
@@ -4409,8 +4452,10 @@ export class ProjectChat {
             const git = this.deps.git ?? runGit;
             const currentRowForCommit = this.loadStore().get(key);
             const currentTitle = currentRowForCommit?.title || task.title || "Task";
-            const commitMessage = turn.planStepIndex !== undefined && currentRowForCommit?.plan
-              ? planStepCommitMessage(currentTitle, currentRowForCommit.plan, turn.planStepIndex)
+            // Work a finished step could not commit is still that step's when a later reply gets it through.
+            const stepToCommit = turn.planStepIndex ?? uncommittedPlanStepIndex(currentRowForCommit?.plan);
+            const commitMessage = stepToCommit !== -1 && currentRowForCommit?.plan
+              ? planStepCommitMessage(currentTitle, currentRowForCommit.plan, stepToCommit)
               : `${currentTitle} (work in progress)`;
             if (turn.resolvingConflicts) {
               turn.resolveClosing = "committing";
@@ -4418,6 +4463,8 @@ export class ProjectChat {
             }
             const held = await this.checksToAllow(key, task);
             const done = await commitTaskWork(task.folder, before.stand, commitMessage, this.deps.git, broughtIn(currentRowForCommit), { held });
+            /** The reply ended by itself, with nothing asked, blocked or failed: only its commit is left to judge. */
+            const cleanEnd = terminal === "finished" && !cutShort && !turn.interrupting && !turn.failure && !taskWaiting && !stepBlocked;
             const notices: ProjectChatMessage[] = [];
             const say = (text: string, status?: "failed" | "commit-wait") => notices.push({ id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) });
             /** The commit, or the push of one the tool made itself, waits for the person's OK. Nothing failed. */
@@ -4432,8 +4479,15 @@ export class ProjectChat {
             if ("failed" in done) commitFailed = true;
             if ("failed" in done && done.blocked && isCommitHold(done.blocked)) commitWaiting = true;
             /** What refused this turn's commit, when changes were left loose behind it. */
-            const refusedCommit: TaskCommitFailure | undefined = "failed" in done && done.blocked
-              ? { at: new Date().toISOString(), reason: done.failed, ...done.blocked } : undefined;
+            const refusedCommit: KeptCommitFailure | undefined = "failed" in done && done.blocked
+              ? {
+                  at: new Date().toISOString(), reason: done.failed, ...done.blocked,
+                  ...(isCommitHold(done.blocked) ? {} : await workFingerprint(task.folder, git)),
+                  // A turn the CLI started settles nothing the turn before it left open.
+                  ...(cleanEnd && (!turn.own || leftNothingOpen(currentRowForCommit)) ? { finished: true as const } : {}),
+                  ...(turn.resolvingConflicts || turn.repair ? { repair: true as const } : {}),
+                } : undefined;
+            onlyCommitRefused = Boolean(refusedCommit?.finished) && !isCommitHold(refusedCommit);
             // A merge can bring in older base commits or leave an identical tree. Neither
             // counts as files committed by the turn, but both move the review head.
             if (!("failed" in done)) {
@@ -4564,29 +4618,37 @@ export class ProjectChat {
             // Kept on the row until a commit goes through: the Pull Request and Review sections, the task's
             // row and the task's own next prompt all read it from there. A commit that went through leaves
             // the copy clean, so whatever was refused before is settled.
-            if (row && (refusedCommit ?? waits)) {
-              row.lastCommitFailure = (refusedCommit ?? waits)!;
+            const refusal = refusedCommit ?? waits;
+            if (row && refusal) {
+              row.lastCommitFailure = refusal;
+              // A finished step that lacked its commit lacks it still, for the reason this turn found.
+              matchPlanStepToCommit(row.plan, isCommitHold(refusal), `Its changes could not be committed: ${refusal.reason}`);
               changed = true;
             } else if (row?.lastCommitFailure && !("failed" in done)) {
               delete row.lastCommitFailure;
               changed = true;
             }
-            // A finished plan step was waiting for this very commit, and an ordinary message settled it: the
-            // task put its scripts back, so there is nothing left to allow. The plan goes on by itself after a
-            // reply that ended cleanly. After one that was stopped, failed, asked something or opened a pull
-            // request, the step is done all the same and the next one waits for Resume.
-            if (row && turn.planStepIndex === undefined) {
-              if (refusedCommit && !isCommitHold(refusedCommit)) {
-                if (failWaitingPlanStep(row.plan, `Its changes could not be committed: ${refusedCommit.reason}`)) changed = true;
-              } else if (!("failed" in done) && !waits) {
-                releasedStep = this.releaseWaitingPlanStep(key, row, commitShaAfter,
-                  terminal === "finished" && !cutShort && !turn.interrupting && !turn.failure && !taskWaiting && !turn.pr);
-                if (releasedStep !== -1) {
-                  say(`Step ${releasedStep + 1}/${row.plan!.steps.length} (${row.plan!.steps[releasedStep]!.title}) is done: nothing waits for your OK any more.`);
-                  changed = true;
-                }
+            // A commit that went through starts the count of refusals again.
+            if (row?.commitSends && !("failed" in done) && commitShaAfter) { delete row.commitSends; changed = true; }
+            // A finished plan step had only lacked its commit (it waited for the person's OK, or was refused) and
+            // this turn settled that. The plan goes on by itself after a reply that ended cleanly. After one that
+            // was stopped, failed, asked something or opened a pull request, the step is done all the same and
+            // the next one waits for Resume.
+            if (row && !refusal && !("failed" in done)) {
+              const refused = Boolean(row.plan?.steps[uncommittedPlanStepIndex(row.plan)]?.commitRefused);
+              const settled = this.releasePlanStep(key, row, commitShaAfter, turn.planStepIndex !== undefined || (cleanEnd && !turn.pr));
+              if (settled !== -1) {
+                say(`Step ${settled + 1}/${row.plan!.steps.length} (${row.plan!.steps[settled]!.title}) is done: ${refused ? "its changes are committed." : "nothing waits for your OK any more."}`);
+                changed = true;
+                // The end of a step's own turn carries the plan on by itself.
+                if (turn.planStepIndex === undefined) releasedStep = settled;
+              }
+              if (this.endCommitStop(row)) {
+                say("Automation resumed for this task: no refused commit is left.");
+                changed = true;
               }
             }
+            commitLooked = true;
             // How this turn ended, for whatever decides what happens to the task next. A plan step's turn is
             // judged by its plan, not here.
             if (row && turn.planStepIndex === undefined) {
@@ -4681,6 +4743,8 @@ export class ProjectChat {
             ...(!turn.interrupting && turn.failure ? { failure: turn.failure.replace(/\s+/g, " ").trim().slice(0, 300) } : {}),
           };
         }
+        // The same goes for a refused commit the turn was to fix: whatever is wrong now is not only the commit.
+        if (!commitLooked && endRow?.lastCommitFailure?.finished) delete endRow.lastCommitFailure.finished;
         // A Ship & Merge turn that never opened its pull request leaves nothing to merge later.
         if (turn.merge && endRow?.mergeWhenChecksPass && !endRow.mergeWhenChecksPass.head) delete endRow.mergeWhenChecksPass;
         // The turn is over, however it ended: the row settles once, here.
@@ -4708,6 +4772,7 @@ export class ProjectChat {
                 interrupting: turn.interrupting,
                 commitFailed,
                 commitWaiting,
+                commitRefused: onlyCommitRefused,
                 commitSha: commitShaAfter,
                 blocked: stepBlocked,
                 failure: turn.failure,
@@ -5825,7 +5890,7 @@ export class ProjectChat {
         latestReview: row?.project ? (this.latestReviewProvider?.(row.project, session, row.lastCommitSha ?? null) ?? null) : null,
         ...(row?.reviewLane ? { reviewLaneOverride: row.reviewLane } : {}),
         ...(row?.cleanupError ? { cleanupError: row.cleanupError } : {}),
-        ...(row?.lastCommitFailure && !isTaskMerged(row) ? { commitFailure: withoutOutput(row.lastCommitFailure) } : {}),
+        ...(row?.lastCommitFailure && !isTaskMerged(row) ? { commitFailure: withoutOutput(this.shownRefusal(row)!) } : {}),
         ...(row && outsideMergeOf(row) ? { outsideMerge: outsideMergeOf(row)! } : {}),
         ...(row?.plan ? { plan: clonePlanRun(row.plan) } : {}),
       } : {}),
@@ -6164,7 +6229,7 @@ export class ProjectChat {
           }
           // A copy with nothing left to commit is not waiting behind a refused commit any more, however it
           // got there (the changes were committed by hand, or thrown away).
-          if (!entries.length && row.commitFailure && this.clearCommitFailure(rowKey, row.commitFailure.at)) {
+          if (!entries.length && row.commitFailure && this.clearCommitFailure(rowKey, row.commitFailure.at, head)) {
             delete row.commitFailure;
             const plan = store.get(rowKey)?.plan;
             if (plan) row.plan = clonePlanRun(plan);
@@ -6298,7 +6363,7 @@ export class ProjectChat {
           commits.push(...derived.commits);
           changedFiles.push(...derived.changedFiles);
           taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
-          if (!reused && !rawCopyStatus.trim() && refusedBefore) this.clearCommitFailure(key, refusedBefore);
+          if (!reused && !rawCopyStatus.trim() && refusedBefore) this.clearCommitFailure(key, refusedBefore, headSha);
         } else if (copyExists) {
           offBranch = await this.offTaskBranch(row);
           // The count the list, the cards and the recommendation read is the branch's own, taken again here.
@@ -6334,7 +6399,7 @@ export class ProjectChat {
             rawCopyStatus = copyStatus.stdout;
             taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
             // Nothing left to commit: the refused commit is settled (see `listSessions`).
-            if (!rawCopyStatus.trim() && refusedBefore) this.clearCommitFailure(key, refusedBefore);
+            if (!rawCopyStatus.trim() && refusedBefore) this.clearCommitFailure(key, refusedBefore, headSha);
           }
         }
         // An open pull request's mergeability is GitHub's: asked here, and kept on the row so the task list
@@ -6400,7 +6465,7 @@ export class ProjectChat {
           ...(conflictingFiles && conflictingFiles.length > 0 ? { conflictingFiles } : {}),
           resolvingConflicts,
           ...(now.cleanupError ? { cleanupError: now.cleanupError } : {}),
-          ...(now.lastCommitFailure && !isTaskMerged(now) ? { commitFailure: now.lastCommitFailure } : {}),
+          ...(now.lastCommitFailure && !isTaskMerged(now) ? { commitFailure: this.shownRefusal(now)! } : {}),
           ...(offBranch && !isTaskMerged(now) && seenOutside?.found !== "merged" ? { offBranch } : {}),
           // GitHub is still being asked behind this read: the panel reads again shortly for its answer.
           ...(background && (this.prStateReads.get(key)?.reading || (outsidePending && this.outsidePrLookups.has(key))) ? { githubPending: true } : {}),
@@ -6559,22 +6624,8 @@ export class ProjectChat {
     /** `onBase`: failed checks the caller found failing on the base branch too. They are not asked of the task. */
     opts: { by?: "person" | "automation"; expectedHead?: string; onBase?: { base: string; failed: readonly string[] } } = {},
   ): Promise<{ pr: number; head: string; failed: string[]; sends: number }> {
-    if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
-      throw new ProjectChatError(400, "Only a task has a pull request.");
-    }
-    this.assertNotMerged(project);
-    const { session } = project;
-    if (this.draftRow(project.key, session)) throw new ProjectChatError(409, "Start this draft task first.");
-    const key = storeKey(project.key, session);
-    const state = this.state(project);
     const refuse = (code: string, reason: string) => new ProjectChatError(409, reason, { checksSend: code });
-    const busy = () => {
-      if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
-      if (state.turn || state.editing || this.hasParallelPlanWorkers(key)) throw refuse("busy", "Wait for the current task reply before sending the failed checks.");
-      if (this.merging.has(key)) throw refuse("busy", "This task is merging.");
-      if (this.closing.has(key)) throw refuse("busy", "This task is closing.");
-    };
-    busy();
+    const { key, session, busy } = this.handOverTo(project, refuse, "Only a task has a pull request.", "the failed checks");
     const task = this.taskRow(project.key, session);
     if (task.pr?.state !== "open") throw refuse("not_open", "This task has no open pull request.");
     const pr = { number: task.pr.number, url: task.pr.url };
@@ -6614,34 +6665,115 @@ export class ProjectChat {
       setSent(kept);
       throw new ProjectChatError(503, "The hand-over could not be recorded, so nothing was sent.");
     }
+    const takeBack = () => setSent((this.loadStore().get(key)?.pr?.checksSent ?? []).filter((item) => !same(item)));
+    await this.handOver(project, failedChecksMessage(verdict), "The failed checks", {
+      delivered: () => setSent((this.loadStore().get(key)?.pr?.checksSent ?? [])
+        .map((item) => same(item) ? { ...item, delivered: true as const } : item)),
+      takeBack,
+      // A turn that failed or was stopped did not work on them: the record goes, so they can be sent
+      // again, by a person. Nothing stands as handed over that the task did not get to act on.
+      ended: (finished) => { if (!finished) takeBack(); },
+    });
+    return { pr: pr.number, head: verdict.head, failed: entry.failed, sends: kept.length + 1 };
+  }
+
+  /** What every message Meridian sends a task for the person begins with: the task has to be one that can take
+   *  it. `busy` is asked again after everything slow, because the task may have moved meanwhile. */
+  private handOverTo(project: Project, refuse: (code: string, reason: string) => ProjectChatError, only: string, what: string) {
+    const { session } = project;
+    if (!session || session === MAIN_SESSION || this.projectChatRow(project.key, session)) throw new ProjectChatError(400, only);
+    this.assertNotMerged(project);
+    if (this.draftRow(project.key, session)) throw new ProjectChatError(409, "Start this draft task first.");
+    const key = storeKey(project.key, session);
+    const state = this.state(project);
+    const busy = () => {
+      if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+      if (state.turn || state.editing || this.hasParallelPlanWorkers(key)) throw refuse("busy", `Wait for the current task reply before sending ${what}.`);
+      if (this.merging.has(key)) throw refuse("busy", "This task is merging.");
+      if (this.closing.has(key)) throw refuse("busy", "This task is closing.");
+    };
+    busy();
+    return { key, session, busy };
+  }
+
+  /** Sends such a message, whose record the caller has already saved. `delivered`: it is in the conversation, and
+   *  from there it is a hand-over whatever becomes of the turn. `takeBack`: the task never saw it, so the record
+   *  goes, it can be sent again, and the caller is told. */
+  private async handOver(
+    project: Project, text: string, what: string,
+    record: { delivered: () => void; takeBack: () => void; ended?: (finished: boolean) => void },
+    opts: { refusedCommit?: { repair: boolean } } = {},
+  ): Promise<void> {
+    const key = storeKey(project.key, project.session);
     try {
       await new Promise<void>((resolve, reject) => {
-        this.send(project, failedChecksMessage(verdict), [], {
-          delivery: {
-            resolve: () => {
-              // In the conversation: from here it is a hand-over, whatever becomes of the turn.
-              const sent = this.loadStore().get(key)?.pr?.checksSent ?? [];
-              setSent(sent.map((item) => same(item) ? { ...item, delivered: true as const } : item));
-              resolve();
-            },
-            reject,
-            // A turn that failed or was stopped did not work on them: the record goes, so they can be sent
-            // again, by a person. Nothing stands as handed over that the task did not get to act on.
-            ended: (finished) => {
-              if (!finished) setSent((this.loadStore().get(key)?.pr?.checksSent ?? []).filter((item) => !same(item)));
-            },
-          },
+        this.send(project, text, [], {
+          ...opts,
+          delivery: { resolve: () => { record.delivered(); resolve(); }, reject, ...(record.ended ? { ended: record.ended } : {}) },
         });
       });
     } catch (error) {
-      // The task never saw it: the record goes, so it can be sent again, and the caller is told.
-      setSent((this.loadStore().get(key)?.pr?.checksSent ?? []).filter((item) => !same(item)));
-      this.listChanged(key);
+      record.takeBack();
       if (error instanceof ProjectChatError) throw error;
-      throw new ProjectChatError(502, `The failed checks did not reach the task: ${failureReason(error) || "its session could not be started"}.`);
+      throw new ProjectChatError(502, `${what} did not reach the task: ${failureReason(error) || "its session could not be started"}.`);
+    } finally {
+      this.listChanged(key);
     }
-    this.listChanged(key);
-    return { pr: pr.number, head: verdict.head, failed: entry.failed, sends: kept.length + 1 };
+  }
+
+  /**
+   * Sends what refused the task's last commit to the task, as a message of its own: the Send to task button, and
+   * what automation presses. The message tells the task to fix its changes and never to edit or bypass the check.
+   *
+   * A commit that waits for the person's OK is refused here whoever asks: that is a question to them. `at` names
+   * the refusal the caller looked at, so a second press or an older screen sends nothing. For automation the
+   * rule in `commitRefusalNext` is asked again with everything as it is now.
+   *
+   * The send is on the row before the message is on its way, and is taken back only when the message never
+   * arrived. It counts until a commit goes through, also when the reply to it failed or was stopped.
+   */
+  async sendCommitFailure(project: Project, opts: { by?: "person" | "automation"; at?: string } = {}): Promise<{ sends: number }> {
+    const refuse = (code: string, reason: string) => new ProjectChatError(409, reason, { commitSend: code });
+    const { key, session, busy } = this.handOverTo(project, refuse, "Only a task's commit can be sent back to it.", "it the refused commit");
+    /** The refusal as it is now, when it is still the one that was asked about. */
+    const standing = () => {
+      const row = this.taskRow(project.key, session);
+      const failure = row.lastCommitFailure;
+      if (!failure) throw refuse("gone", "This task has no refused commit any more. Nothing was sent.");
+      if (isCommitHold(failure)) throw refuse("hold", "This commit waits for your OK. There is nothing for the task to fix.");
+      if (opts.at !== undefined && opts.at !== failure.at) throw refuse("changed", "The commit was tried again since this was shown. Nothing was sent.");
+      if (opts.by === "automation" && this.refusalNext(row) !== "send") throw refuse("not_automatic", "This refusal is not automation's to send.");
+      return { row, failure };
+    };
+    const seen = standing().failure;
+    const status = await (this.deps.git ?? runGit)(["status", "--porcelain", "--untracked-files=normal"], this.taskRow(project.key, session).folder, 30_000);
+    busy();
+    this.assertNotMerged(project);
+    if (status.code === 0 && !status.stdout.trim()) {
+      this.clearCommitFailure(key, seen.at);
+      throw refuse("gone", "This task has no uncommitted changes any more. Nothing was sent.");
+    }
+    const { row, failure } = standing();
+    const kept = deliveredSends(row.commitSends);
+    const entry: CommitSend = {
+      at: new Date().toISOString(), by: opts.by === "automation" ? "automation" : "person", ...(failure.work ? { work: failure.work } : {}),
+    };
+    const setSends = (sends: CommitSend[]): boolean => {
+      const now = this.loadStore().get(key);
+      if (!now) return false;
+      if (sends.length) now.commitSends = sends.slice(-MAX_COMMIT_SENDS_KEPT); else delete now.commitSends;
+      return this.trySave(key);
+    };
+    // Recorded before anything is sent. A record that cannot be saved means nothing is sent.
+    if (!setSends([...kept, entry])) {
+      setSends(kept);
+      throw new ProjectChatError(503, "Sending it could not be recorded, so nothing was sent.");
+    }
+    await this.handOver(project, commitFailureMessage(failure), "The refused commit", {
+      delivered: () => setSends([...kept, { ...entry, delivered: true }]),
+      takeBack: () => setSends(kept),
+    }, { refusedCommit: { repair: failure.repair === true } });
+    return { sends: kept.length + 1 };
   }
 
   /** Runs `fn` inside a per-project FIFO chain so same-project PR merges and post-merge cleanup
@@ -6888,17 +7020,24 @@ export class ProjectChat {
 
   /** Forgets a task's refused commit once its copy has no changes left. True when there was one. A turn in
    *  flight, or a commit the person has just allowed, is left alone: it settles the record when it ends. `at`
-   *  names the record the caller saw before it read the copy, so an older look never drops a newer question. */
-  private clearCommitFailure(key: string, at: string): boolean {
+   *  names the record the caller saw before it read the copy, so an older look never drops a newer question.
+   *  `head` is the commit the copy is on now: a newer one than the refusal's means a commit went through. */
+  private clearCommitFailure(key: string, at: string, head?: string | null): boolean {
     const row = this.loadStore().get(key);
     const live = this.projects.get(key);
     if (row?.lastCommitFailure?.at !== at || live?.turn || live?.editing) return false;
     // A push that waits for the person's OK has nothing loose in the copy to begin with.
     if (isCommitHold(row.lastCommitFailure) && row.lastCommitFailure.files === 0) return false;
+    if (head && row.lastCommitFailure.head && head !== row.lastCommitFailure.head) delete row.commitSends;
     delete row.lastCommitFailure;
     // Whether its work was committed by hand or thrown away cannot be told, so the step is not called done.
-    failWaitingPlanStep(row.plan, PLAN_STEP_COMMIT_GONE);
+    failUncommittedPlanStep(row.plan);
+    const resumed = this.endCommitStop(row);
     this.trySave();
+    if (resumed && row.project && row.session) {
+      this.automationNotice(row.project, row.session, "Automation resumed for this task: no refused commit is left.");
+      this.emitTaskSettled(row.project, row.session);
+    }
     return true;
   }
 
@@ -7118,6 +7257,8 @@ export class ProjectChat {
     state.editing = true;
     this.beginCopyWork(key);
     let released = -1;
+    /** What automation has to look at again: the commit was refused after all, or its stop has ended. */
+    let lookAgain = false;
     try {
       const held = await this.checksToAllow(key, task);
       if (held && held.stamp !== stamp) {
@@ -7126,15 +7267,21 @@ export class ProjectChat {
       if (held) task.allowedChecks = stamp;
       const tip = await taskBranchTip(task, this.deps.git);
       const title = task.title || "Task";
-      const waiting = waitingPlanStepIndex(task.plan);
+      const waiting = uncommittedPlanStepIndex(task.plan);
       const message = task.plan && waiting !== -1 ? planStepCommitMessage(title, task.plan, waiting) : `${title} (work in progress)`;
       const done = await commitTaskWork(task.folder, await taskStand(task.folder, this.deps.git), message, this.deps.git, broughtIn(task));
+      const work = "failed" in done ? await workFingerprint(task.folder, this.deps.git ?? runGit) : undefined;
       const row = this.taskRow(project.key, project.session);
       if (held) row.allowedChecks = stamp;
       if ("failed" in done) {
         // The question is answered, so what is left is why git did not commit, also when it said little.
-        row.lastCommitFailure = { at: new Date().toISOString(), reason: done.failed, ...(done.blocked ?? { step: "other", files: 0 }) };
-        failWaitingPlanStep(row.plan, `You allowed the changed scripts, and its changes could still not be committed: ${done.failed}`);
+        lookAgain = true;
+        const { finished, repair } = row.lastCommitFailure ?? {};
+        row.lastCommitFailure = {
+          at: new Date().toISOString(), reason: done.failed, ...(done.blocked ?? { step: "other", files: 0 }), ...work,
+          ...(finished ? { finished } : {}), ...(repair ? { repair } : {}),
+        };
+        matchPlanStepToCommit(row.plan, false, `You allowed the changed scripts, and its changes could still not be committed: ${done.failed}`);
         await this.note(key, `You allowed the changed scripts. This task's changes could still not be committed: ${done.failed}`, "failed");
         return;
       }
@@ -7142,10 +7289,12 @@ export class ProjectChat {
       const moved = Boolean(now && now !== tip);
       // One write for the answer and the step it settles: a Bridge that stops here finds both or neither.
       delete row.lastCommitFailure;
+      if (moved) delete row.commitSends;
+      const resumed = this.endCommitStop(row);
       if (moved) { row.lastCommitSha = now; this.countTips.delete(key); this.counted.delete(key); }
       // The reviewer is chosen to be another model than the author, so the commit's author is recorded here too.
       if (done.files) row.lastCommitModel = latestReplyModel(state.conversation?.messages ?? this.chatStore.getMessages(key)) || row.lastCommitModel || row.model;
-      released = this.releaseWaitingPlanStep(key, row, moved ? now : undefined);
+      released = this.releasePlanStep(key, row, moved ? now : undefined);
       let said = `You allowed the changed scripts.${done.files ? ` Committed ${done.files} file${done.files === 1 ? "" : "s"}.` : ""}`;
       if (released !== -1) said += ` Step ${released + 1}/${row.plan!.steps.length} (${row.plan!.steps[released]!.title}) is done.`;
       // A commit the tool made itself may have waited with its push.
@@ -7153,12 +7302,14 @@ export class ProjectChat {
         const refused = await pushTaskBranch(task, this.deps.git);
         said += refused ? ` The branch could not be pushed to pull request #${row.pr.number}: ${refused}` : ` Pushed to pull request #${row.pr.number}.`;
       }
+      if (resumed) { said += " Automation resumed for this task."; lookAgain = true; }
       await this.note(key, said);
     } finally {
       state.editing = false;
       // In the same breath as letting go of the chat, so that nothing else can start in between.
       if (released !== -1) this.advancePlan(project, key, released);
       this.endEditing(project, state);
+      if (lookAgain) this.emitTaskSettled(project.key, project.session);
     }
   }
 
@@ -8738,6 +8889,8 @@ export class ProjectChat {
       interrupting: boolean;
       commitFailed: boolean;
       commitWaiting?: boolean;
+      /** The commit was refused, and that is the only thing wrong. */
+      commitRefused?: boolean;
       commitSha?: string | undefined;
       /** The reason the step's own session gave for not completing it. */
       blocked?: string | undefined;
@@ -8766,11 +8919,13 @@ export class ProjectChat {
       return;
     }
 
-    // The reply finished cleanly and only the person's OK to commit is left. Nothing failed: the question is on
-    // the task, the transcript has its one quiet line, and answering it carries the plan on (`allowChecks`). A
-    // plan the person paused meanwhile stays paused. A step with anything else wrong is judged for that below.
-    if (outcome.terminal === "finished" && !outcome.cutShort && !outcome.blocked && outcome.commitWaiting) {
-      waitPlanStepForCommit(step);
+    // The reply finished cleanly and only its commit is left: it waits for the person's OK, or it was refused.
+    // The question or the refusal is on the task, the transcript has its line, and the commit that goes through
+    // carries the plan on (`releasePlanStep`). A plan the person paused meanwhile stays paused. A step with
+    // anything else wrong is judged for that below.
+    const waits = outcome.terminal === "finished" && !outcome.cutShort && !outcome.blocked && outcome.commitWaiting;
+    if (waits || outcome.commitRefused) {
+      if (waits) waitPlanStepForCommit(step); else refusePlanStepCommit(step);
       if (plan.state !== "paused") plan.state = "failed";
       plan.currentStepIndex = stepIndex;
       row.updatedAt = now;
@@ -8819,16 +8974,21 @@ export class ProjectChat {
     this.advancePlan(project, key, stepIndex);
   }
 
-  /** The plan step that waited for the person's OK has its work committed: it is done. Only the row is changed,
-   *  so that the caller saves it together with the answered question; `advancePlan` then starts what is next.
-   *  Until then the plan reads as running, which is also how a Bridge that stops in between finds it and
-   *  resumes it. `goOn` false leaves the next step to Resume, as a plan the person paused always does.
-   *  Returns the step's index, or -1 when none waited. */
-  private releaseWaitingPlanStep(key: string, row: PersistedProject, commitSha?: string, goOn = true): number {
+  /** The plan step that only lacked its commit (it waited for the person's OK, or was refused) lacks it no more:
+   *  it is done. Only the row is changed, so that the caller saves it together with the settled commit;
+   *  `advancePlan` then starts what is next. Until then the plan reads as running, which is also how a Bridge
+   *  that stops in between finds it and resumes it. `goOn` false leaves the next step to Resume, as a plan the
+   *  person paused always does. A refused step whose changes went away without a commit is not done, but failed.
+   *  Returns the step's index, or -1 when none was settled. */
+  private releasePlanStep(key: string, row: PersistedProject, commitSha?: string, goOn = true): number {
     const { plan } = row;
-    const index = waitingPlanStepIndex(plan);
+    const index = uncommittedPlanStepIndex(plan);
     if (!plan || index === -1) return -1;
     const step = plan.steps[index]!;
+    if (step.commitRefused && !commitSha) {
+      failUncommittedPlanStep(plan);
+      return -1;
+    }
     step.status = "done";
     clearPlanStepOutcome(step);
     if (commitSha) step.commitSha = commitSha;

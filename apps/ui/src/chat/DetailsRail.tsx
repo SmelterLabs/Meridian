@@ -4,12 +4,13 @@ import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { usePlanActions } from "./PlanActions";
 import { PlanGapCallout, planGap, planGapConfirm, stalledPlanGap } from "./planGap";
+import { commitBeingFixed } from "./commitRefusal";
 import { CommitBlockedCallout, isCommitFailure, nothingCommitted } from "./commitBlocked";
-import { commitChecksUndoMessage, planCommitWait } from "../../../../shared/commit-failure.js";
+import { commitChecksUndoMessage, planCommitRefused, planCommitWait } from "../../../../shared/commit-failure.js";
 import { OFF_BRANCH_DISABLED, OffBranchCallout, OutsideMergeCallout } from "./taskBranch";
 import { taskWorkingReason } from "../../../../shared/review-coverage.js";
 import type { ChatTarget, DetailsSection, DetailsStepFacts } from "./phoneNextStep";
-import { useAskTask, type SendMessage } from "./askTask";
+import { useAskTask, type AskStep, type SendMessage } from "./askTask";
 import { providerDisplayName } from "../../../../shared/model-display.js";
 import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
@@ -20,7 +21,7 @@ import {
   UNCOMMITTED_EXPANDED_KEY,
 } from "./DetailsDisclosureList";
 import {
-  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, sendChatFailedChecks, fetchChecksDiff, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskDone, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
+  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, sendChatFailedChecks, sendChatRefusedCommit, fetchChecksDiff, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskDone, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
   revertChatPullRequest, setChatSessionModel, setTaskAutomationPaused, shipChatPullRequest, cancelChatMergeWhenChecksPass, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
@@ -594,7 +595,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   // Something to settle before the recommendation means anything (a question, a held commit, a stopped plan):
   // its own button is the step, so no other button is marked as it.
   const block = liveRow ? answerBlock(liveRow, recommendation, answerDetails) : null;
-  const marks = block ? null : recommendation;
+  const fixingCommit = liveRow ? commitBeingFixed(liveRow) : false;
+  const marks = block || fixingCommit ? null : recommendation;
   // The plan's own button is the step only when the plan is what stands in the way.
   const recommendPlan = planOffered && block?.kind === "plan";
   // The pull request buttons act on the branch through the copy, so they wait until the copy is back on it.
@@ -634,6 +636,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   // (`RightRailSectionStack`), so a recommended button is never inside a folded section.
   const actionSection: DetailsSection | null = !task || isMerged ? null
     // A commit that waits for the person's OK, or was refused, and a refused merge are answered in Pull Request.
+    // Nothing is asked while the refused commit is being put right.
+    : fixingCommit ? null
     : commitFailure || mergeRefused || planStalled ? "pr"
     // An approval with warnings offers its ship button in the Review section, beside the warnings.
     : recommendation ? (advisory ? "review" : recSection)
@@ -717,7 +721,11 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     return true;
   }, []);
   // A step that is one message to the task (`where: "send"`), sent by the press itself.
-  const askStep = answer?.where === "send" && answer.label && answer.message ? { label: answer.label, message: answer.message } : null;
+  // A refused commit is written up by the Bridge, from the refusal this screen shows.
+  const refusedAt = answer?.step === "commit_refused" ? commitFailure?.at : undefined;
+  const askStep: AskStep | null = answer?.where !== "send" || !answer.label ? null
+    : refusedAt ? { label: answer.label, message: "", send: () => sendChatRefusedCommit(project.key, sessionId, refusedAt) }
+    : answer.message ? { label: answer.label, message: answer.message } : null;
   const asking = useAskTask({ sessionKey, task, step: askStep, send: onSendMessage, onSettled: () => setTick((n) => n + 1) });
   /** Presses the task's step for the phone's bar: what the card's own button does. */
   const pressStepRef = useRef<() => boolean>(() => false);
@@ -1229,12 +1237,15 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 <CommitBlockedCallout
                   failure={commitFailure}
                   step={block?.kind === "commit_hold" || block?.kind === "commit_refused"}
-                  plan={planCommitWait(task?.plan)}
+                  plan={planCommitWait(task?.plan) ?? planCommitRefused(task?.plan)}
+                  fixing={fixingCommit}
+                  onSend={refusedAt && asking.press ? asking.press : undefined}
+                  sending={refusedAt ? asking.busy : null}
                   onAllow={(stamp) => void act("allow", stamp)}
                   allowing={currentActing?.action === "allow"}
                   disabled={!canAct}
                   onShowDiff={(file, stamp) => fetchChecksDiff(project.key, sessionId, file, stamp)}
-                  onSendToTask={onInsertComposerText ? (text) => onInsertComposerText(text) : undefined}
+                  onUndo={onInsertComposerText ? (text) => onInsertComposerText(text) : undefined}
                 />
               )}
               {offBranch && task?.branch && (

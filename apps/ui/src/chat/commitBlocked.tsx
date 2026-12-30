@@ -1,11 +1,13 @@
 import { useState } from "react";
 import type { TaskCommitFailure } from "../../../../shared/contracts/project-chat";
 import {
-  ALLOW_COMMIT_LABEL, COMMIT_HOLD_HEADING, COMMIT_HOLD_LABEL, NOTHING_COMMITTED, commitChecksUndoMessage, commitFailureMessage, commitFailureOutput, commitFailureSentence,
-  isCommitHold, nothingCommitted, planCommitWaitSentence, type PlanCommitWait,
+  ALLOW_COMMIT_LABEL, COMMIT_HOLD_HEADING, COMMIT_HOLD_LABEL, NOTHING_COMMITTED, commitChecksUndoMessage, commitFailureOutput, commitFailureSentence,
+  isCommitHold, nothingCommitted, planCommitRefusedSentence, planCommitWaitSentence, type PlanCommitWait,
 } from "../../../../shared/commit-failure.js";
+import { SEND_TO_TASK_LABEL } from "../../../../shared/review-recommendation.js";
+import { COMMIT_FIXING_LABEL } from "./commitRefusal";
 
-export { COMMIT_HOLD_LABEL, NOTHING_COMMITTED, commitFailureMessage, commitFailureSentence, isCommitHold, nothingCommitted };
+export { COMMIT_HOLD_LABEL, NOTHING_COMMITTED, commitFailureSentence, isCommitHold, nothingCommitted };
 
 /** What the task's row says while its commits are refused. */
 export const COMMIT_BLOCKED_LABEL = "Commit blocked";
@@ -16,10 +18,12 @@ const texts = (value: unknown): value is string[] => Array.isArray(value) && val
 /** A commit that was not made, as the Bridge sends it. Anything else is dropped rather than failing the whole read. */
 export function isCommitFailure(value: unknown): value is TaskCommitFailure {
   if (typeof value !== "object" || value === null) return false;
-  const { at, step, reason, files, output, checks } = value as Record<string, unknown>;
+  const { at, step, reason, files, output, checks, fault, automatic } = value as Record<string, unknown>;
   const { files: changed, lines, stamp } = (checks ?? {}) as Record<string, unknown>;
   return typeof at === "string" && typeof step === "string" && STEPS.has(step) && typeof reason === "string" &&
     typeof files === "number" && (output === undefined || typeof output === "string") &&
+    (fault === undefined || (typeof fault === "object" && fault !== null && typeof (fault as { kind?: unknown }).kind === "string")) &&
+    (automatic === undefined || automatic === true) &&
     (checks === undefined || (typeof stamp === "string" && texts(changed) && (lines === undefined || texts(lines))));
 }
 
@@ -53,16 +57,23 @@ function HeldFile({ file, line, onShowDiff }: { file: string; line: string; onSh
  * A commit that was not made, in the Pull Request card. It is one of two things, and they must not look alike.
  *
  * A refusal: a check of the project said no. Red, "Commits blocked", what the check wrote behind a disclosure,
- * and a button that drafts the same thing for the task (it only fills the composer; the person sends it).
+ * and Send to task, which sends the same thing to the task in one press. While the task or automation is already
+ * on it (`fixing`), the same facts in a quiet card with nothing to press.
  *
  * A hold (`isCommitHold`): the task changed a script that runs with the person's rights at a commit, and Meridian
  * asks first. Nothing failed, so it is a question, in amber: each changed file after the check that leads to it,
  * what changed in it, and Allow and commit as the main button. Allowing is the person's alone; the other button
  * drafts a request to the task to undo the changes.
  */
-export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDiff, allowing = false, disabled = false, step = true, plan = null }: {
+export function CommitBlockedCallout({ failure, onUndo, onSend, sending = null, fixing = false, onAllow, onShowDiff, allowing = false, disabled = false, step = true, plan = null }: {
   failure: TaskCommitFailure;
-  onSendToTask?: ((text: string) => void) | undefined;
+  /** Puts a message in the task's composer that asks it to undo a change the person did not ask for. */
+  onUndo?: ((text: string) => void) | undefined;
+  /** Sends the refusal to the task. */
+  onSend?: (() => void) | undefined;
+  /** The words while it is being sent. */
+  sending?: string | null;
+  fixing?: boolean;
   onAllow?: ((stamp: string) => void) | undefined;
   /** Reads what the task changed in one of the listed files, as `stamp` has them. */
   onShowDiff?: ((file: string, stamp: string) => Promise<string>) | undefined;
@@ -70,7 +81,7 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
   disabled?: boolean;
   /** Settling this is the task's next step: its main button is marked for the answer card and the phone's bar to press. */
   step?: boolean;
-  /** The plan step the question is about, when it is what the task's plan waits for. */
+  /** The plan step the question or the refusal is about, when it is what the task's plan waits for. */
   plan?: PlanCommitWait | null | undefined;
 }) {
   if (isCommitHold(failure)) {
@@ -103,7 +114,7 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
             />
           ))}
         </ul>
-        {known && (onSendToTask || onAllow) && (
+        {known && (onUndo || onAllow) && (
           <div className="project-chat-pr-actions">
             {onAllow && (
               <button
@@ -118,13 +129,13 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
                 {allowing ? "Allowing…" : ALLOW_COMMIT_LABEL}
               </button>
             )}
-            {onSendToTask && (
+            {onUndo && (
               <button
                 type="button"
                 className="project-chat-pill-btn"
                 data-testid="pr-commit-hold-undo"
                 title="For changes you did not ask for. Puts a message in the task's composer that asks it to put these files back. Nothing is sent until you send it."
-                onClick={() => onSendToTask(commitChecksUndoMessage(failure))}
+                onClick={() => onUndo(commitChecksUndoMessage(failure))}
               >
                 Ask the task to undo it
               </button>
@@ -135,29 +146,31 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
     );
   }
   return (
-    <div className="project-chat-pr-conflict" role="alert" data-testid="pr-commit-blocked">
+    <div className="project-chat-pr-conflict" role={fixing ? "status" : "alert"} data-testid="pr-commit-blocked" data-fixing={fixing ? "true" : undefined}>
       <div className="project-chat-pr-conflict-head">
-        <span className="project-chat-conflict-badge" aria-hidden="true">!</span>
+        <span className="project-chat-conflict-badge" aria-hidden="true">{fixing ? "…" : "!"}</span>
         <div className="project-chat-pr-conflict-summary">
-          <strong>Commits blocked</strong>
+          <strong>{fixing ? COMMIT_FIXING_LABEL : "Commits blocked"}</strong>
           <span>{commitFailureSentence(failure)}</span>
+          {plan && !fixing && <span data-testid="pr-commit-blocked-plan">{planCommitRefusedSentence(plan)}</span>}
         </div>
       </div>
       <details className="project-chat-commit-blocked-output">
         <summary>What the commit said</summary>
         <pre data-testid="pr-commit-blocked-output">{commitFailureOutput(failure)}</pre>
       </details>
-      {onSendToTask && (
+      {onSend && !fixing && (
         <div className="project-chat-pr-actions">
           <button
             type="button"
             className="project-chat-pill-btn"
             data-testid="pr-commit-blocked-send"
             data-recommended={step ? "true" : undefined}
-            title="Puts a ready message in the task's composer. Nothing is sent until you send it."
-            onClick={() => onSendToTask(commitFailureMessage(failure))}
+            disabled={disabled || sending !== null}
+            title="Sends what the check said to the task, so it can fix the cause. A message you are writing stays as it is."
+            onClick={onSend}
           >
-            Send to task
+            {sending ?? SEND_TO_TASK_LABEL}
           </button>
         </div>
       )}

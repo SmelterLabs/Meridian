@@ -13,7 +13,11 @@ import { programPath } from "../program-path.js";
  * repository first does not help, because its settings can change before git reads them. The rule is that git
  * never goes in: `nested-repos.ts` has the calls that need more than an option for that.
  */
-export type GitRunner = (args: string[], cwd: string, timeoutMs?: number) => Promise<{ code: number; stdout: string; stderr: string }>;
+export type GitRunner = (args: string[], cwd: string, timeoutMs?: number) => Promise<{
+  code: number; stdout: string; stderr: string;
+  /** The command was stopped because it had not finished in the time it was given. */
+  timedOut?: true;
+}>;
 
 /** Makes git show the history as it was committed. A repository can hold stand-ins for its commits
  *  (`git replace`, and the older grafts file), which every git command then shows in place of the real ones;
@@ -91,7 +95,9 @@ const execute = (command: string): Exec => (args, cwd, timeoutMs = 60_000, env) 
     const code = failure ? (typeof failure.code === "number" ? Number(failure.code) : 1) : 0;
     const said = String(stderr) || (failure?.code === "ENOENT" ? `${command} was not found on this computer.`
       : failure?.killed || controller?.signal.aborted ? `${command} did not answer in time.` : "");
-    resolve({ code, stdout: String(stdout), stderr: said });
+    // Only a command stopped for its time has no code of its own; one that wrote too much has one.
+    const timedOut = Boolean(controller?.signal.aborted || (failure?.killed && !failure.code));
+    resolve({ code, stdout: String(stdout), stderr: said, ...(timedOut ? { timedOut: true as const } : {}) });
   });
 });
 

@@ -464,6 +464,14 @@ export function createProjectChatFeature(
           sendJson(res, 200, { ok: true, ...sent });
           return true;
         }
+        case "/project-chat/commit/send": {
+          // `at` names the refusal on screen; the message is written here from the one that is kept.
+          if (typeof body.at !== "string" || !body.at || body.at.length > 64) throw new ProjectChatError(400, "at is required.");
+          const sent = await chat.sendCommitFailure(project, { at: body.at });
+          void chat.resumeAutomationForAction(key, session);
+          sendJson(res, 200, { ok: true, ...sent });
+          return true;
+        }
         case "/project-chat/branch/return":
           await chat.returnToTaskBranch(project);
           break;

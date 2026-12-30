@@ -2038,21 +2038,78 @@ describe("Merge confirmation during active review", () => {
       stream.close();
     });
 
-    it("drafts a message for the task from Send to task, and only drafts it", async () => {
+    it("sends the refusal to the task in one press, once however often it is pressed, and leaves a draft alone", async () => {
       vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus());
-      const send = vi.spyOn(chatClient, "sendChatMessage");
+      let arrive = () => {};
+      const send = vi.spyOn(chatClient, "sendChatRefusedCommit").mockImplementation(() => new Promise((resolve) => { arrive = resolve; }));
       const inserted: string[] = [];
       const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: refused }), (text) => inserted.push(text));
 
+      // The card and the section name one step, and the card's words are what the press does.
+      const card = byTestId(container, "task-answer");
+      expect(card.textContent).toContain("Press Send to task: it sends what the check said to the task, so it can fix the cause.");
+      const button = byTestId(container, "pr-commit-blocked-send");
+      act(() => {
+        for (let press = 0; press < 2; press++) button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+      });
+      expect(send.mock.calls).toEqual([["meridian", "sess-1", refused.at]]);
+      expect(byTestId(container, "pr-commit-blocked-send").textContent).toBe("Sending to task…");
+      expect(byTestId(container, "pr-commit-blocked-send").disabled).toBe(true);
+      arrive();
+      await flush();
+      // Taken, and the task not seen working yet: still not offered again.
       click(byTestId(container, "pr-commit-blocked-send"));
-      expect(inserted).toHaveLength(1);
-      expect(inserted[0]).toContain("The project's pre-commit check refused the last commit, so 15 changed files are not on the branch.");
-      expect(inserted[0]).toContain("    private-terms check\n    notes.md: matches a private term");
-      expect(inserted[0]).toContain("Fix the cause in the changed files; do not edit or bypass the check (no --no-verify).");
-      expect(send).not.toHaveBeenCalled();
-      // Text already in the composer is kept, and the message goes after it.
-      expect(mergeComposerInsert("", inserted[0]!)).toBe(inserted[0]);
-      expect(mergeComposerInsert("Also rename the file.", inserted[0]!)).toBe(`Also rename the file.\n\n${inserted[0]}`);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(inserted).toEqual([]);
+      stream.close();
+    });
+
+    it("shows why it could not be sent, and offers it again", async () => {
+      vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus());
+      const send = vi.spyOn(chatClient, "sendChatRefusedCommit").mockRejectedValue(new Error("This task is merging."));
+      const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: refused }));
+      click(byTestId(container, "pr-commit-blocked-send"));
+      await flush();
+      expect(byTestId(container, "task-answer").textContent).toContain("This task is merging.");
+      expect(byTestId(container, "pr-commit-blocked-send").textContent).toBe("Send to task");
+      click(byTestId(container, "pr-commit-blocked-send"));
+      expect(send).toHaveBeenCalledTimes(2);
+      await flush();
+      stream.close();
+    });
+
+    it("asks for one press when a finished plan step's commit was refused, and offers no Retry, Mark done or Skip", async () => {
+      vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus());
+      const plan = {
+        state: "failed" as const, currentStepIndex: 1,
+        steps: [
+          { id: "a", title: "Prepare", prompt: "p", status: "done" as const },
+          { id: "b", title: "Add a sample", prompt: "p", status: "failed" as const, commitRefused: true, error: "Its work is finished, but its commit was refused (see Pull Request)." },
+          { id: "c", title: "Finish", prompt: "p", status: "pending" as const },
+        ],
+      };
+      const stream = await mountBlocked(makeTask({ commits: 1, commitFailure: refused, plan }));
+      const said = "Step 2/3 (“Add a sample”) is finished, but its commit was refused.";
+      expect(byTestId(container, "pr-commit-blocked-plan").textContent).toContain(said);
+      expect(byTestId(container, "review-plan-incomplete").textContent).toContain(said);
+      expect(findAll(container, (n) => n.tagName === "BUTTON" && /Retry|Mark done|Skip|Resume/.test(n.textContent ?? ""))).toEqual([]);
+      expect(findAll(container, (n) => n.getAttribute?.("data-recommended") === "true").map((n) => n.textContent)).toEqual(["Send to task"]);
+      stream.close();
+    });
+
+    it("asks for nothing while automation is on it", async () => {
+      vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus({ ...refused, output, automatic: true }));
+      const automation = {
+        values: { autoReview: "off", autoSendFindings: "blockers", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "off", holdDeepLane: "off" },
+        sources: { autoReview: "default", autoSendFindings: "task", autoResolveConflicts: "default", autoMerge: "default", holdUiChanges: "default", holdDeepLane: "default" },
+      } as never;
+      const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: { ...refused, automatic: true }, automation }));
+      const callout = byTestId(container, "pr-commit-blocked");
+      expect(callout.getAttribute("role")).toBe("status");
+      expect(callout.textContent).toContain("Fixing the commit");
+      expect(byTestIdOptional(container, "pr-commit-blocked-send")).toBeUndefined();
+      expect(byTestId(container, "task-answer").textContent).toContain("Nothing needed from you.");
+      expect(findAll(container, (n) => n.getAttribute?.("data-recommended") === "true")).toEqual([]);
       stream.close();
     });
 
@@ -2102,7 +2159,7 @@ describe("Merge confirmation during active review", () => {
       stream.close();
     });
 
-    it("offers no Send to task where there is no composer to fill, and is gone once the read says so", async () => {
+    it("is gone once the read says so", async () => {
       // The list still carries the record; the newer status read does not.
       vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus(null));
       const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: refused }));
