@@ -284,7 +284,8 @@ describe("AcpDriver process-tree termination", () => {
     await driver.exited;
 
     expect(isPidAlive(parentPid)).toBe(false);
-    expect(isPidAlive(grandchildPid)).toBe(false);
+    // Killed with its group, but still listed until the system has collected it.
+    expect(await waitForPidDead(grandchildPid)).toBe(true);
   });
 
   it("terminates the spawned process tree when ACP initialize fails", async () => {
@@ -367,7 +368,8 @@ describe("AcpDriver process-tree termination", () => {
     await driver.exited;
 
     expect(isPidAlive(parentPid)).toBe(false);
-    expect(isPidAlive(grandchildPid)).toBe(false);
+    // Killed with its group, but still listed until the system has collected it.
+    expect(await waitForPidDead(grandchildPid)).toBe(true);
   });
 });
 
