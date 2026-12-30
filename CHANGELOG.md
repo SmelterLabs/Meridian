@@ -24,6 +24,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Fixed
 
+- **Tool updates work when Meridian was started from PowerShell 7.** Before it replaces a coding tool that is in use, Meridian has Windows check the download's signature. Started from PowerShell 7, that check could not run, so the update was refused with "could not be checked". It now runs either way.
 - **Automation keeps to two reviews at once.** When several tasks finished in the same moment, or a setting changed for many of them, Meridian could start more automatic reviews than its limit of two. The rest now wait in line, and move up when a review ends, is cancelled or fails.
 - **Work in progress is not drawn as an error.** In Celestial and Dusk, the Pull Request notice shown while a task resolves conflicts had the red box of a problem. It is now neutral, as it already was in Night Circuit.
 - **Reply, Answer and Show plan show where they take you.** The message box, the approval or the plan's controls scroll into view and get a ring for a moment, as well as the focus. With reduced motion the ring is still. Every button on the card, and in the phone's bar, now looks pressed while it is held down, in all three themes.

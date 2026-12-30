@@ -330,7 +330,9 @@ describe("updating a tool whose program file is running", () => {
     const signed = join(systemRoot, "System32", "cmd.exe");
     const changed = join(dir, "changed.exe");
     writeFileSync(changed, Buffer.concat([readFileSync(signed), Buffer.from("changed")]));
-    const read = await readSignatures([signed, changed], { runner: spawnBoundedProcess, env: process.env });
+    // As when the Bridge was started from PowerShell 7: module folders Windows PowerShell cannot use.
+    const env = { ...process.env, PSModulePath: dir };
+    const read = await readSignatures([signed, changed], { runner: spawnBoundedProcess, env });
     expect(read).not.toBeNull();
     expect(read!.get(signed)).toMatchObject({ status: "valid" });
     expect(read!.get(signed)!.signer).toMatch(/Microsoft/);

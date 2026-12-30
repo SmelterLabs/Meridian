@@ -55,6 +55,9 @@ export const readSignatures: SignatureReader = async (files, deps) => {
   if (files.length === 0) return new Map();
   const systemRoot = deps.env.SystemRoot ?? "C:\\Windows";
   const powershell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  // A Bridge started from PowerShell 7 hands down that version's module folders, where Windows PowerShell
+  // finds a signature command it cannot load. Without the variable it uses its own.
+  const { PSModulePath: _modules, ...env } = scrubChildEnv(deps.env, { stripHarnessNesting: true });
   try {
     const result = await deps.runner(
       powershell,
@@ -69,7 +72,7 @@ export const readSignatures: SignatureReader = async (files, deps) => {
         stdin: JSON.stringify(files),
         timeoutMs: SIGNATURE_TIMEOUT_MS,
         maxOutputBytes: 1024 * 1024,
-        env: scrubChildEnv(deps.env, { stripHarnessNesting: true }),
+        env,
         ...(deps.signal ? { signal: deps.signal } : {}),
       },
     );
