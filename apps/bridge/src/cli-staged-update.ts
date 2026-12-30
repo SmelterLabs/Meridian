@@ -57,7 +57,9 @@ export const readSignatures: SignatureReader = async (files, deps) => {
   const powershell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   // A Bridge started from PowerShell 7 hands down that version's module folders, where Windows PowerShell
   // finds a signature command it cannot load. Without the variable it uses its own.
-  const { PSModulePath: _modules, ...env } = scrubChildEnv(deps.env, { stripHarnessNesting: true });
+  // Windows matches the name whatever its case, and a copied environment can spell it any way.
+  const env = scrubChildEnv(deps.env, { stripHarnessNesting: true });
+  for (const name of Object.keys(env)) if (name.toUpperCase() === "PSMODULEPATH") delete env[name];
   try {
     const result = await deps.runner(
       powershell,

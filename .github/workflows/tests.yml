@@ -29,6 +29,8 @@ jobs:
           node-version: 24
       - run: npm install --global pnpm@11.8.0
       - run: pnpm install --frozen-lockfile
+      # Several tests make commits; a new machine has no name to put on them.
+      - run: git config --global user.name tests && git config --global user.email tests@example.test
       - run: pnpm typecheck
       # Only one suite runs at a time on this machine, so it may use the whole of it.
       - run: node --input-type=module -e "import { setCapacity } from './shared/test-capacity.mjs'; setCapacity(1)"
@@ -55,6 +57,8 @@ jobs:
       - run: New-Item -ItemType Directory -Force $env:TEMP
       - run: npm install --global pnpm@11.8.0
       - run: pnpm install --frozen-lockfile
+      # Several tests make commits; a new machine has no name to put on them.
+      - run: git config --global user.name tests; git config --global user.email tests@example.test
       - run: pnpm --filter @meridian/ui exec vitest run --project windows
       - run: pnpm --filter @meridian/bridge exec vitest run --project windows
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
