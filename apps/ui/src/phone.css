@@ -72,6 +72,9 @@
   :root .meridian-titlebar-clock { display: none; }
   :root .meridian-titlebar { min-height: 48px; height: auto; align-items: center; }
   :root .meridian-titlebar :is(.meridian-titlebar-chat, .meridian-titlebar-diagnostics) { padding-inline: 10px; font-size: 13.5px; }
+  :root .meridian-app-update-pill { font-size: 13.5px; }
+  /* Its own box is 44px here; the area a tablet adds around it would reach past the bar. */
+  :root .meridian-app-update-pill::after { content: none; }
 
   /* With the app's own update on offer there is no room for the name beside three buttons. */
   :root .meridian-titlebar:has(.meridian-app-update-pill) .meridian-brand-mark { display: none; }

@@ -290,6 +290,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Opt into shared Rust compilation caching for supported child launches.
 - Select Stable or Main and compare checkout position against both channels. [Check for updates](USER-GUIDE.md#update-meridian-itself) and inspect the target before applying it ([updater tests](apps/bridge/src/app-updater.test.ts)).
 - Check for Meridian updates and inspect target, notes, restarts and work in flight. Checks run every 5 minutes, on returning to the page and when a task merges.
+- Notice an update from the title bar: **Update available** is the one filled button there and glows softly once per update, never with reduced motion ([glow tests](apps/ui/src/appUpdate/updateGlow.test.tsx)).
 - Receive merged changes to Meridian itself as **Update available**, never as a silent pull and rebuild; a checkout moved ahead of the running build is still offered. Verify with the [updater](apps/bridge/src/app-updater.test.ts) and [landing](apps/bridge/src/project-chat.test.ts) tests.
 - Apply a rechecked update or explicitly switch back to a release when eligible.
 - Identify changed layers after a landing and coordinate builds and pending actions.

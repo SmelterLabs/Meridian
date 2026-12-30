@@ -109,6 +109,20 @@ describe("appearance swatches", () => {
   });
 });
 
+describe("filled controls", () => {
+  it.each([
+    ["celestial", celestialValues],
+    ["night-circuit", nightValues],
+    ["dusk", tokenValues(readFileSync(new URL("./dusk.css", import.meta.url), "utf8"))],
+  ])("keep their label at 4.5:1, at rest, under the pointer and held down, in %s", (_theme, values) => {
+    expectPair(values, "--glass-on-fill", "--glass-fill", 4.5);
+    expectPair(values, "--glass-on-fill", "--glass-fill-hover", 4.5);
+    // Held down, the title bar's update button is 74% fill and 26% text colour.
+    const { red, green, blue } = composite({ ...parseColor(values.get("--glass-fill")!), alpha: 0.74 }, parseColor(values.get("--text")!));
+    expect(ratio(values.get("--glass-on-fill")!, `rgb(${red},${green},${blue})`)).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
 describe("Celestial contrast", () => {
   it("keeps normal shell text at 4.5:1 and active/focus signals at 3:1", () => {
     expectPair(celestialValues, "--text", "--bg", 4.5);
