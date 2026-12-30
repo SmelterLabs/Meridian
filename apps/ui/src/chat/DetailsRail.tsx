@@ -5,7 +5,7 @@ import { useConfirmDialog } from "../components/ConfirmDialog";
 import { usePlanActions } from "./PlanActions";
 import { PlanGapCallout, planGap, planGapConfirm, stalledPlanGap } from "./planGap";
 import { CommitBlockedCallout, isCommitFailure, nothingCommitted } from "./commitBlocked";
-import { commitChecksUndoMessage } from "../../../../shared/commit-failure.js";
+import { commitChecksUndoMessage, planCommitWait } from "../../../../shared/commit-failure.js";
 import { OFF_BRANCH_DISABLED, OffBranchCallout, OutsideMergeCallout } from "./taskBranch";
 import { taskWorkingReason } from "../../../../shared/review-coverage.js";
 import type { ChatTarget, DetailsSection, DetailsStepFacts } from "./phoneNextStep";
@@ -184,6 +184,10 @@ function recommendedButtons(root: HTMLElement | null): HTMLButtonElement[] {
   return root?.querySelectorAll ? Array.from(root.querySelectorAll<HTMLButtonElement>(RECOMMENDED_BUTTON)) : [];
 }
 
+/** Presses the task's recommended button, and says whether there was one to press. With `step`, only when that
+ *  is the step Details asks for now. */
+export type RunRecommended = (step?: TaskAnswer["step"]) => boolean;
+
 /** An arrival in Details from elsewhere (the phone's bar, a task opened from the list, a finished review). */
 export interface DetailsArrival {
   readonly nonce: number;
@@ -215,7 +219,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   /** Told what Details recommends and how its button stands, for the phone's bar above the message box. */
   onNextStep?: ((facts: DetailsStepFacts) => void) | undefined;
   /** Filled with a function that presses the recommended button: the same click as a finger on it. */
-  runRecommendedRef?: MutableRefObject<(() => boolean) | null> | undefined;
+  runRecommendedRef?: MutableRefObject<RunRecommended | null> | undefined;
   onPlanUpdated?: (updated: ChatSessionSummary) => void;
   onInsertComposerText?: ((text: string, reviewId?: string) => void) | undefined;
   onReviewSummaryChange?: ((projectKey: string, sessionId: string, summary: TaskReviewSummary | null, checks?: LiveRowChecks) => void) | undefined;
@@ -717,6 +721,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const asking = useAskTask({ sessionKey, task, step: askStep, send: onSendMessage, onSettled: () => setTick((n) => n + 1) });
   /** Presses the task's step for the phone's bar: what the card's own button does. */
   const pressStepRef = useRef<() => boolean>(() => false);
+  const answerStepRef = useRef<TaskAnswer["step"]>(null);
+  answerStepRef.current = answer?.step ?? null;
   pressStepRef.current = () => {
     if (!asking.press) return pressRecommended();
     asking.press();
@@ -724,7 +730,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   };
   useEffect(() => {
     if (!runRecommendedRef) return;
-    runRecommendedRef.current = () => pressStepRef.current();
+    runRecommendedRef.current = (step) => (!step || answerStepRef.current === step) && pressStepRef.current();
     return () => { runRecommendedRef.current = null; };
   }, [runRecommendedRef]);
   const actingLabel = currentActing ? PR_ACTIONS[currentActing.action].busy : asking.busy;
@@ -1223,6 +1229,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 <CommitBlockedCallout
                   failure={commitFailure}
                   step={block?.kind === "commit_hold" || block?.kind === "commit_refused"}
+                  plan={planCommitWait(task?.plan)}
                   onAllow={(stamp) => void act("allow", stamp)}
                   allowing={currentActing?.action === "allow"}
                   disabled={!canAct}
@@ -1241,7 +1248,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 />
               )}
               {outsideMerge && <OutsideMergeCallout gap={outsideMerge} />}
-              {planStalled && task?.plan && <PlanGapCallout gap={planStalled} plan={task.plan} actions={planActions} recommend={recommendPlan} />}
+              {/* The question above says what the plan waits for: one card for one thing to press. */}
+              {planStalled && task?.plan && !(planStalled.waiting && commitFailure) && <PlanGapCallout gap={planStalled} plan={task.plan} actions={planActions} recommend={recommendPlan} />}
               {!planInProgress && !advisory && !hasUncommitted && progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
               )}

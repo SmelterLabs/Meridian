@@ -353,6 +353,49 @@ describe("PlanProgressTrack", () => {
     expect(onSelectStep).toHaveBeenLastCalledWith(null);
   });
 
+  describe("with a finished step that waits for the person's OK to commit", () => {
+    const waitingPlan = (state: TaskPlanRun["state"] = "failed") => makePlan({
+      state, currentStepIndex: 1,
+      steps: [
+        { id: "step-1", title: "Build schema", prompt: "Create contract", status: "done" },
+        { id: "step-2", title: "Wire UI", prompt: "Render progress", status: "failed", commitWaiting: true, error: "Its changes wait for your OK to commit (see Pull Request)." },
+        { id: "step-3", title: "Update docs", prompt: "Write guide", status: "pending" },
+      ],
+    });
+    const labels = () => findAll(host, (n) => n.tagName === "BUTTON" && /plan-track-(btn|step-retry)/.test(n.getAttribute("class") ?? "")).map((n) => n.textContent);
+    const draw = (props: Partial<Parameters<typeof PlanProgressTrack>[0]>) => act(() => {
+      root.render(<PlanProgressTrack projectKey="meridian" sessionId="plan-1" plan={waitingPlan()} runningTurn={false} {...props} />);
+    });
+
+    it.each(["failed", "paused"] as const)("says Needs your OK in amber with one button, and none of Retry, Mark done, Skip and Resume (%s)", (state) => {
+      const onAllowCommit = vi.fn();
+      draw({ plan: waitingPlan(state), onAllowCommit, onSelectStep: () => {} });
+      expect(findAll(host, hasClass("plan-track-state")).map((n) => [n.textContent, n.getAttribute("data-state")])).toEqual([["Needs your OK", "waiting"]]);
+      expect(findAll(host, hasClass("plan-track-pill"))[0]!.getAttribute("data-state")).toBe("waiting");
+      expect(labels()).toEqual(["Allow and commit"]);
+      expect(host.textContent).not.toMatch(/Stopped|Failed|Paused/);
+      act(() => clickNode(findAll(host, (n) => n.getAttribute("data-testid") === "plan-allow-commit")[0]!));
+      expect(onAllowCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it("marks the step itself as waiting and not as failed", () => {
+      draw({ onSelectStep: () => {} });
+      expect(findAll(host, (n) => n.tagName === "LI").map((n) => n.getAttribute("data-status"))).toEqual(["done", "waiting", "pending"]);
+      expect(stepRows()[1]!.getAttribute("aria-label")).toBe("Step 2 of 3: Wire UI (Needs your OK)");
+      expect(stepRows()[1]!.textContent).toContain("Its changes wait for your OK to commit");
+      // Where another bar has the button (on a phone) the track does not repeat it.
+      expect(labels()).toEqual([]);
+    });
+
+    it("keeps Stopped with Retry, Mark done and Skip for a step that failed", () => {
+      const plan = waitingPlan();
+      delete plan.steps[1]!.commitWaiting;
+      draw({ plan, onAllowCommit: () => {} });
+      expect(findAll(host, hasClass("plan-track-state")).map((n) => [n.textContent, n.getAttribute("data-state")])).toEqual([["Stopped", "failed"]]);
+      expect(labels()).toEqual(["Retry step", "Mark done", "Skip step", "Retry", "Mark done"]);
+    });
+  });
+
   it("keeps the step rows as plain text where no step can be opened (a draft's preview)", () => {
     act(() => {
       root.render(<PlanProgressTrack projectKey="meridian" sessionId="plan-1" plan={makePlan()} runningTurn={false} isDraft />);

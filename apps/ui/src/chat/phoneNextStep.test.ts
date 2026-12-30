@@ -110,8 +110,26 @@ describe("a step that is more than one tap opens Details at its section", () => 
     const hold = task({ commits: 0, commitFailure: { at: "2026-12-08T10:06:00Z", step: "checks-changed", reason: "The task changed a check.", files: 2 } });
     const held = phoneNextStep({ row: hold, details: { ...details(hold), recommendation: null, section: "pr", button: { present: false, disabled: false } } });
     expect(held).toMatchObject({ kind: "details", words: "Needs your OK", section: "pr", tone: "attention" });
+    // The button is named as Details names it. It opens Details, where the files the OK is for are listed.
+    expect(held).toMatchObject({ label: "Allow and commit" });
+    expect(phoneNextStep({ row: hold })).toEqual(held);
     const refused = task({ commits: 0, commitFailure: { at: "2026-12-08T10:06:00Z", step: "pre-commit", reason: "refused", files: 1 } });
     expect(phoneNextStep({ row: refused })).toMatchObject({ kind: "details", words: "Commit blocked", section: "pr", tone: "failed" });
+  });
+
+  it.each(["failed", "paused"] as const)("a plan step that waits for the OK, in a %s plan: not the plan's own controls", (state) => {
+    const row = task({
+      commits: 1, commitFailure: { at: "2026-12-08T10:06:00Z", step: "checks-changed", reason: "The task changed a check.", files: 2 },
+      plan: { state, currentStepIndex: 0, steps: [
+        { id: "step-1", title: "Schema", prompt: "Do it.", status: "failed", commitWaiting: true },
+        { id: "step-2", title: "Docs", prompt: "Do it.", status: "pending" },
+      ] },
+    });
+    const wanted = { kind: "details", words: "Needs your OK", label: "Allow and commit", section: "pr", tone: "attention" };
+    expect(phoneNextStep({ row })).toMatchObject(wanted);
+    expect(phoneNextStep({ row, details: { ...details(row), recommendation: null, section: "pr", button: { present: true, disabled: false } } })).toMatchObject(wanted);
+    expect(phoneOpenDestination(row)).toEqual({ pane: "details", section: "pr" });
+    expect(sidebarState(row)).toBe("Needs you");
   });
 
   it("a failed review, which comes with a choice of reviewer", () => {

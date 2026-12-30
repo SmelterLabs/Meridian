@@ -249,6 +249,12 @@ export interface TaskPlanStep {
   /** With status "failed": the step's own session said it could not complete the step, and `error` is the
    *  one-line reason it gave. Nothing went wrong with the turn itself. Absent on plans saved before the field. */
   blocked?: boolean;
+  /** With status "failed": the step's reply finished cleanly and all that is left is the person's OK to commit
+   *  its changes (the task's `commitFailure` is the question). It is not a failure: POST
+   *  /project-chat/checks/allow commits them, marks the step done and carries the plan on, and the plan's
+   *  start, retry, skip and done are refused (409) meanwhile. The status stays "failed" and `error` says it
+   *  waits, so that a page or a Bridge from before the field still reads the plan. */
+  commitWaiting?: boolean;
 }
 /** Ordered multi-step plan (with optional parallel waves via `dependsOn`) executed on one task's shared branch. */
 export interface TaskPlanRun {
@@ -580,7 +586,8 @@ export interface TaskCommitFailure {
   output?: string;
   /** With `checks-changed`: the changed files, for each the check that leads to it (`lines`, in the same
    *  order; absent on a record saved before it was kept), and what stands for them as they are now.
-   *  POST /project-chat/checks/allow takes { project, session, stamp }: allows exactly these and commits.
+   *  POST /project-chat/checks/allow takes { project, session, stamp }: allows exactly these and commits. When
+   *  a plan step was waiting for it (`TaskPlanStep.commitWaiting`), the step is then done and the plan goes on.
    *  POST /project-chat/checks/diff takes { project, session, file, stamp } with one of `files` and answers
    *  { ok, diff }: what the task changed in it. Refused (409) when `stamp` is no longer the current one. */
   checks?: { files: string[]; lines?: string[]; stamp: string };

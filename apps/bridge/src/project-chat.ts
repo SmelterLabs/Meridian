@@ -19,7 +19,7 @@ import type {
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
   ProjectChatContextUsage, ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskCommitFailure, TaskOffBranch, TaskOutsideMerge, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
 } from "../../../shared/contracts/project-chat.js";
-import { clipCommitOutput, commitFailureMessage, commitFailureSentence, COMMIT_WAITING, isCommitHold } from "../../../shared/commit-failure.js";
+import { clipCommitOutput, commitFailureMessage, commitFailureSentence, COMMIT_WAITING, isCommitHold, waitingPlanStepIndex } from "../../../shared/commit-failure.js";
 import { sandboxedWhenAutomatic } from "./project-chat/tool-access.js";
 import { copyPlace, OFF_BRANCH_FIX, offBranchSentence, outsideMergeSentence } from "../../../shared/task-branch.js";
 import { REVIEW_RUNNING_NOTICE } from "../../../shared/review-coverage.js";
@@ -63,9 +63,10 @@ import {
 import { ProjectKnowledge } from "./project-chat/project-knowledge.js";
 import { draftDependency, refreshDraftWaits } from "./project-chat/draft-dependencies.js";
 import {
-  blockPlanStep, clearPlanStepOutcome, clonePlanRun, createPlanRun, firstFailedPlanStepIndex, formatPlanStepPrompt,
+  blockPlanStep, clearPlanStepOutcome, clonePlanRun, createPlanRun, failWaitingPlanStep, firstFailedPlanStepIndex, formatPlanStepPrompt,
   isParallelPlan, isPlanAllFinished, MAX_PARALLEL_PLAN_STEPS, nextPendingStepIndex, onlyBlockedPlanSteps,
-  parsePlanStepBlocked, parseTaskWaiting, TASK_WAITING_INSTRUCTION, planStepCommitMessage, readyPlanStepIndices, runningPlanStepIndices, settlePlanAfterManualStep,
+  parsePlanStepBlocked, parseTaskWaiting, PLAN_STEP_COMMIT_GONE, TASK_WAITING_INSTRUCTION, planStepCommitMessage, readyPlanStepIndices, runningPlanStepIndices, settlePlanAfterManualStep,
+  waitPlanStepForCommit,
 } from "./project-chat/plan-run.js";
 import {
   composePlanStepLog, planStepClosingReply, planStepMergedNotice, PlanStepRecorder, readPersistedPlanStepLog,
@@ -944,6 +945,11 @@ function pushQuestion(held: ChangedChecks): TaskCommitFailure {
 /** A listed changed check that is a file of the copy. The line that says Git's hooks moved is not one. */
 function existsOrTracked(file: string): boolean {
   return !file.startsWith("Git's hooks") && !isAbsolute(file) && !file.split(/[\\/]/).includes("..");
+}
+
+/** The model that gave the newest reply of a transcript that names one. */
+function latestReplyModel(messages: readonly ProjectChatMessage[]): string | undefined {
+  return [...messages].reverse().find((message) => message.role === "assistant" && typeof message.model === "string" && message.model.length > 0)?.model;
 }
 
 function commitFailureNote(failure: TaskCommitFailure): string {
@@ -4040,6 +4046,8 @@ export class ProjectChat {
     let commitFailed = false;
     /** The commit was not refused: it waits for the person's OK. Still nothing a plan or automation can build on. */
     let commitWaiting = false;
+    /** The plan step this turn's commit settled: it had waited for the person's OK, and the plan goes on after the turn. */
+    let releasedStep = -1;
     let commitShaAfter: string | undefined;
     /** The reason a plan step's own session gave for not completing it (its reply's closing blocked line). */
     let stepBlocked: string | undefined;
@@ -4540,10 +4548,7 @@ export class ProjectChat {
             const row = this.loadStore().get(key);
             let changed = notices.length > 0;
             if (row && committedChanges) {
-              const latestAssistantModel = [...live.messages]
-                .reverse()
-                .find((m) => m.role === "assistant" && typeof m.model === "string" && m.model.length > 0)?.model;
-              const authorModel = latestAssistantModel || live.model;
+              const authorModel = latestReplyModel(live.messages) || live.model;
               if (authorModel && row.lastCommitModel !== authorModel) {
                 row.lastCommitModel = authorModel;
                 changed = true;
@@ -4564,6 +4569,22 @@ export class ProjectChat {
               delete row.lastCommitFailure;
               changed = true;
             }
+            // A finished plan step was waiting for this very commit, and an ordinary message settled it: the
+            // task put its scripts back, so there is nothing left to allow. The plan goes on by itself after a
+            // reply that ended cleanly. After one that was stopped, failed, asked something or opened a pull
+            // request, the step is done all the same and the next one waits for Resume.
+            if (row && turn.planStepIndex === undefined) {
+              if (refusedCommit && !isCommitHold(refusedCommit)) {
+                if (failWaitingPlanStep(row.plan, `Its changes could not be committed: ${refusedCommit.reason}`)) changed = true;
+              } else if (!("failed" in done) && !waits) {
+                releasedStep = this.releaseWaitingPlanStep(key, row, commitShaAfter,
+                  terminal === "finished" && !cutShort && !turn.interrupting && !turn.failure && !taskWaiting && !turn.pr);
+                if (releasedStep !== -1) {
+                  say(`Step ${releasedStep + 1}/${row.plan!.steps.length} (${row.plan!.steps[releasedStep]!.title}) is done: nothing waits for your OK any more.`);
+                  changed = true;
+                }
+              }
+            }
             // How this turn ended, for whatever decides what happens to the task next. A plan step's turn is
             // judged by its plan, not here.
             if (row && turn.planStepIndex === undefined) {
@@ -4581,6 +4602,7 @@ export class ProjectChat {
                 ...(turn.accountsOut ? { usageLimit: turn.accountsOut.replace(/\s+/g, " ").slice(0, 1000) } : {}),
                 // Why it failed, for a screen that has to say what happened to the work that was asked for.
                 ...(outcome === "failed" && turn.failure ? { failure: turn.failure.replace(/\s+/g, " ").trim().slice(0, 300) } : {}),
+                ...(outcome === "failed" && commitWaiting && terminal === "finished" && !cutShort && !turn.failure ? { commitHeld: true } : {}),
                 // The commit the turn itself moved the copy to: what tells a stop made for an older commit
                 // that the task's own work has gone past it (`automaticStopIsSuperseded`).
                 ...(commitShaAfter ? { commit: commitShaAfter } : {}),
@@ -4693,6 +4715,8 @@ export class ProjectChat {
             // A step whose plan could not be settled (the task merged or is closing, the Bridge is stopping)
             // still ends its log; one already ended above is left as it is.
             this.settlePlanStepLog(key, turn.planStepIndex);
+          } else if (releasedStep !== -1 && !mergedPr) {
+            this.advancePlan(project, key, releasedStep);
           }
           this.startOwnTurn(project, state);
           this.notifyWorkEnded();
@@ -6138,7 +6162,11 @@ export class ProjectChat {
           }
           // A copy with nothing left to commit is not waiting behind a refused commit any more, however it
           // got there (the changes were committed by hand, or thrown away).
-          if (!entries.length && row.commitFailure && this.clearCommitFailure(storeKey(projectKey, row.id))) delete row.commitFailure;
+          if (!entries.length && row.commitFailure && this.clearCommitFailure(rowKey, row.commitFailure.at)) {
+            delete row.commitFailure;
+            const plan = store.get(rowKey)?.plan;
+            if (plan) row.plan = clonePlanRun(plan);
+          }
           if (!prepare || !reviewable(row)) continue;
           if (entries.length) row.hasUncommitted = true;
           if (entries.some((entry) => entry.startsWith("u "))) row.hasLocalConflicts = true;
@@ -6243,6 +6271,7 @@ export class ProjectChat {
         // The short way first: two git processes for the copy, and the rest from what was worked out for the
         // same commits before. Anything it cannot read with certainty leaves the longer way below to answer.
         let reused = false;
+        const refusedBefore = row.lastCommitFailure?.at;
         const read = !row.lastCommitFailure && opts.poll
           ? opts.poll.runner(project.folder, git, () => { reused = true; }) : git;
         const glance = copyExists
@@ -6267,7 +6296,7 @@ export class ProjectChat {
           commits.push(...derived.commits);
           changedFiles.push(...derived.changedFiles);
           taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
-          if (!reused && !rawCopyStatus.trim() && row.lastCommitFailure && !this.projects.get(key)?.turn) this.clearCommitFailure(key);
+          if (!reused && !rawCopyStatus.trim() && refusedBefore) this.clearCommitFailure(key, refusedBefore);
         } else if (copyExists) {
           offBranch = await this.offTaskBranch(row);
           // The count the list, the cards and the recommendation read is the branch's own, taken again here.
@@ -6303,7 +6332,7 @@ export class ProjectChat {
             rawCopyStatus = copyStatus.stdout;
             taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
             // Nothing left to commit: the refused commit is settled (see `listSessions`).
-            if (!rawCopyStatus.trim() && row.lastCommitFailure && !this.projects.get(key)?.turn) this.clearCommitFailure(key);
+            if (!rawCopyStatus.trim() && refusedBefore) this.clearCommitFailure(key, refusedBefore);
           }
         }
         // An open pull request's mergeability is GitHub's: asked here, and kept on the row so the task list
@@ -6856,13 +6885,17 @@ export class ProjectChat {
   }
 
   /** Forgets a task's refused commit once its copy has no changes left. True when there was one. A turn in
-   *  flight is left alone: its own commit settles the record when it ends. */
-  private clearCommitFailure(key: string): boolean {
+   *  flight, or a commit the person has just allowed, is left alone: it settles the record when it ends. `at`
+   *  names the record the caller saw before it read the copy, so an older look never drops a newer question. */
+  private clearCommitFailure(key: string, at: string): boolean {
     const row = this.loadStore().get(key);
-    if (!row?.lastCommitFailure || this.projects.get(key)?.turn) return false;
+    const live = this.projects.get(key);
+    if (row?.lastCommitFailure?.at !== at || live?.turn || live?.editing) return false;
     // A push that waits for the person's OK has nothing loose in the copy to begin with.
     if (isCommitHold(row.lastCommitFailure) && row.lastCommitFailure.files === 0) return false;
     delete row.lastCommitFailure;
+    // Whether its work was committed by hand or thrown away cannot be told, so the step is not called done.
+    failWaitingPlanStep(row.plan, PLAN_STEP_COMMIT_GONE);
     this.trySave();
     return true;
   }
@@ -7064,7 +7097,9 @@ export class ProjectChat {
     return found && found.stamp !== this.loadStore().get(key)?.allowedChecks ? found : null;
   }
 
-  /** The person allows the checks a task changed, exactly as they are now, and the waiting work is committed. */
+  /** The person allows the checks a task changed, exactly as they are now, and the waiting work is committed.
+   *  When a finished plan step was waiting for just that, the step is done with the commit and the plan goes
+   *  on: the next step starts, or the plan completes. A commit that still fails leaves the step not done. */
   async allowChecks(project: Project, stamp: string): Promise<void> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
@@ -7080,6 +7115,7 @@ export class ProjectChat {
     const state = this.state(project);
     state.editing = true;
     this.beginCopyWork(key);
+    let released = -1;
     try {
       const held = await this.checksToAllow(key, task);
       if (held && held.stamp !== stamp) {
@@ -7087,25 +7123,39 @@ export class ProjectChat {
       }
       if (held) task.allowedChecks = stamp;
       const tip = await taskBranchTip(task, this.deps.git);
-      const done = await commitTaskWork(task.folder, await taskStand(task.folder, this.deps.git), `${task.title || "Task"} (work in progress)`, this.deps.git, broughtIn(task));
+      const title = task.title || "Task";
+      const waiting = waitingPlanStepIndex(task.plan);
+      const message = task.plan && waiting !== -1 ? planStepCommitMessage(title, task.plan, waiting) : `${title} (work in progress)`;
+      const done = await commitTaskWork(task.folder, await taskStand(task.folder, this.deps.git), message, this.deps.git, broughtIn(task));
       const row = this.taskRow(project.key, project.session);
       if (held) row.allowedChecks = stamp;
       if ("failed" in done) {
-        if (done.blocked) row.lastCommitFailure = { at: new Date().toISOString(), reason: done.failed, ...done.blocked };
+        // The question is answered, so what is left is why git did not commit, also when it said little.
+        row.lastCommitFailure = { at: new Date().toISOString(), reason: done.failed, ...(done.blocked ?? { step: "other", files: 0 }) };
+        failWaitingPlanStep(row.plan, `You allowed the changed scripts, and its changes could still not be committed: ${done.failed}`);
         await this.note(key, `You allowed the changed scripts. This task's changes could still not be committed: ${done.failed}`, "failed");
         return;
       }
-      delete row.lastCommitFailure;
       const now = await taskBranchTip(task, this.deps.git);
-      if (now && now !== tip) { row.lastCommitSha = now; this.countTips.delete(key); this.counted.delete(key); }
+      const moved = Boolean(now && now !== tip);
+      // One write for the answer and the step it settles: a Bridge that stops here finds both or neither.
+      delete row.lastCommitFailure;
+      if (moved) { row.lastCommitSha = now; this.countTips.delete(key); this.counted.delete(key); }
+      // The reviewer is chosen to be another model than the author, so the commit's author is recorded here too.
+      if (done.files) row.lastCommitModel = latestReplyModel(state.conversation?.messages ?? this.chatStore.getMessages(key)) || row.lastCommitModel || row.model;
+      released = this.releaseWaitingPlanStep(key, row, moved ? now : undefined);
       let said = `You allowed the changed scripts.${done.files ? ` Committed ${done.files} file${done.files === 1 ? "" : "s"}.` : ""}`;
+      if (released !== -1) said += ` Step ${released + 1}/${row.plan!.steps.length} (${row.plan!.steps[released]!.title}) is done.`;
       // A commit the tool made itself may have waited with its push.
-      if (row.pr?.state === "open" && now && (now !== tip || held)) {
+      if (row.pr?.state === "open" && now && (moved || held)) {
         const refused = await pushTaskBranch(task, this.deps.git);
         said += refused ? ` The branch could not be pushed to pull request #${row.pr.number}: ${refused}` : ` Pushed to pull request #${row.pr.number}.`;
       }
       await this.note(key, said);
     } finally {
+      state.editing = false;
+      // In the same breath as letting go of the chat, so that nothing else can start in between.
+      if (released !== -1) this.advancePlan(project, key, released);
       this.endEditing(project, state);
     }
   }
@@ -8714,11 +8764,22 @@ export class ProjectChat {
       return;
     }
 
-    if (outcome.terminal !== "finished" || outcome.cutShort || outcome.commitFailed) {
+    // The reply finished cleanly and only the person's OK to commit is left. Nothing failed: the question is on
+    // the task, the transcript has its one quiet line, and answering it carries the plan on (`allowChecks`). A
+    // plan the person paused meanwhile stays paused. A step with anything else wrong is judged for that below.
+    if (outcome.terminal === "finished" && !outcome.cutShort && !outcome.blocked && outcome.commitWaiting) {
+      waitPlanStepForCommit(step);
+      if (plan.state !== "paused") plan.state = "failed";
+      plan.currentStepIndex = stepIndex;
+      row.updatedAt = now;
+      this.trySave();
+      this.settlePlanStepLog(key, stepIndex);
+      return;
+    }
+
+    if (outcome.terminal !== "finished" || outcome.cutShort || (outcome.commitFailed && !outcome.commitWaiting)) {
       step.status = "failed";
-      step.error = outcome.commitWaiting
-        ? "Its changes wait for your OK to commit (see Pull Request)."
-        : outcome.commitFailed
+      step.error = outcome.commitFailed && !outcome.commitWaiting
         ? "Changes could not be committed."
         : outcome.cutShort
           ? "The model's reply was cut short."
@@ -8753,6 +8814,50 @@ export class ProjectChat {
     clearPlanStepOutcome(step);
     if (outcome.commitSha) step.commitSha = outcome.commitSha;
     this.settlePlanStepLog(key, stepIndex);
+    this.advancePlan(project, key, stepIndex);
+  }
+
+  /** The plan step that waited for the person's OK has its work committed: it is done. Only the row is changed,
+   *  so that the caller saves it together with the answered question; `advancePlan` then starts what is next.
+   *  Until then the plan reads as running, which is also how a Bridge that stops in between finds it and
+   *  resumes it. `goOn` false leaves the next step to Resume, as a plan the person paused always does.
+   *  Returns the step's index, or -1 when none waited. */
+  private releaseWaitingPlanStep(key: string, row: PersistedProject, commitSha?: string, goOn = true): number {
+    const { plan } = row;
+    const index = waitingPlanStepIndex(plan);
+    if (!plan || index === -1) return -1;
+    const step = plan.steps[index]!;
+    step.status = "done";
+    clearPlanStepOutcome(step);
+    if (commitSha) step.commitSha = commitSha;
+    if (!goOn) plan.state = "paused";
+    else if (plan.state !== "paused") plan.state = "running";
+    // A reply given while the step waited counted as failed only for the commit that has now been made.
+    if (row.lastTurn?.commitHeld) {
+      const { commitHeld: _held, ...turn } = row.lastTurn;
+      row.lastTurn = { ...turn, outcome: "finished" };
+    }
+    row.updatedAt = new Date().toISOString();
+    const log = readPersistedPlanStepLog(this.chatStore.readStepLog(key, index));
+    if (log?.stepId === step.id) {
+      log.outcome = "done";
+      delete log.error;
+      this.chatStore.trySaveStepLog(key, index, log);
+    }
+    return index;
+  }
+
+  /** After a step is done: completes the plan, stops it on a step that still failed, or starts what is ready
+   *  next, unless the plan is paused. */
+  private advancePlan(project: Project, key: string, stepIndex: number): void {
+    const row = this.loadStore().get(key);
+    const plan = row?.plan;
+    const step = plan?.steps[stepIndex];
+    // A Bridge on its way down leaves the plan running on disk, and the next one resumes it.
+    if (!row || !plan || !step || this.disposed || this.closing.has(key) || isTaskMerged(row)) return;
+    const total = plan.steps.length;
+    const stepNum = stepIndex + 1;
+    const now = new Date().toISOString();
     if (isPlanAllFinished(plan)) {
       plan.state = "completed";
       plan.currentStepIndex = total;
@@ -8790,6 +8895,8 @@ export class ProjectChat {
 
     this.trySave();
     try {
+      // A message that got in first is a turn of its own; the step must not be sent into it.
+      if (this.projects.get(key)?.turn) throw new Error("the task is working on something else. Click Resume when it has finished.");
       this.dispatchPlanWave(project, key);
     } catch (error) {
       plan.state = "paused";
@@ -8800,6 +8907,16 @@ export class ProjectChat {
     }
   }
 
+  /** Refuses to run, skip or settle steps by hand while one waits for the person's OK to commit: its work is
+   *  done and lies uncommitted in the copy, so running it again would redo it and going past it would mix it
+   *  into the next step's commit. */
+  private assertNoStepWaits(plan: TaskPlanRun): void {
+    const index = waitingPlanStepIndex(plan);
+    if (index === -1) return;
+    throw new ProjectChatError(409,
+      `Step ${index + 1}/${plan.steps.length} (${plan.steps[index]!.title}) is finished and waits for your OK to commit. Press Allow and commit in Pull Request, or ask the task to undo its change to the scripts; the plan then goes on.`);
+  }
+
   /** Starts or resumes a Grouped Plan Run from its next ready step(s) or failed step. */
   startPlan(project: { key: string; folder: string }, session: string): ChatSessionSummary {
     const { key, row } = this.planRow(project.key, session);
@@ -8808,6 +8925,7 @@ export class ProjectChat {
     if (state?.turn || state?.editing || this.hasParallelPlanWorkers(key)) {
       throw new ProjectChatError(409, "Wait for the current turn to finish before starting the plan.");
     }
+    this.assertNoStepWaits(plan);
     if (plan.state === "completed") throw new ProjectChatError(409, "This plan is already complete.");
     if (isPlanAllFinished(plan)) {
       plan.state = "completed";
@@ -8848,6 +8966,7 @@ export class ProjectChat {
     if (state?.turn || state?.editing || this.hasParallelPlanWorkers(key)) {
       throw new ProjectChatError(409, "Wait for the current turn to finish before retrying a step.");
     }
+    this.assertNoStepWaits(plan);
     const fallbackIdx = firstFailedPlanStepIndex(plan);
     const targetIdx = stepIndex ?? (fallbackIdx !== -1 ? fallbackIdx : (plan.currentStepIndex < plan.steps.length ? plan.currentStepIndex : plan.steps.length - 1));
     if (targetIdx < 0 || targetIdx >= plan.steps.length) {
@@ -8865,6 +8984,7 @@ export class ProjectChat {
     if (state?.turn || state?.editing || this.hasParallelPlanWorkers(key)) {
       throw new ProjectChatError(409, "Wait for the current turn to finish before skipping a step.");
     }
+    this.assertNoStepWaits(plan);
     if (plan.state === "completed") throw new ProjectChatError(409, "This plan is already complete.");
     const failedIdx = firstFailedPlanStepIndex(plan);
     const targetIdx = failedIdx !== -1 ? failedIdx : plan.currentStepIndex;
@@ -8890,6 +9010,7 @@ export class ProjectChat {
     if (state?.turn || state?.editing || this.hasParallelPlanWorkers(key)) {
       throw new ProjectChatError(409, "Wait for the current turn to finish before marking a step done.");
     }
+    this.assertNoStepWaits(plan);
     const targetIdx = stepIndex ?? firstFailedPlanStepIndex(plan);
     const step = plan.steps[targetIdx];
     if (stepIndex !== undefined && !step) throw new ProjectChatError(400, "Invalid plan step index.");

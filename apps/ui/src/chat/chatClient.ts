@@ -11,6 +11,7 @@ import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contr
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
+import { planCommitWait, planCommitWaitSentence } from "../../../../shared/commit-failure.js";
 import { answerLine, rowStopStanding, taskAnswer } from "./taskAnswer";
 import { RESUME_AUTOMATION_LABEL } from "../../../../shared/review-recommendation.js";
 import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
@@ -706,7 +707,8 @@ const taskPlanStep = (value: unknown): value is TaskPlanStep =>
   (value.status === "pending" || value.status === "running" || value.status === "done" || value.status === "failed" || value.status === "skipped") &&
   (value.commitSha === undefined || string(value.commitSha)) &&
   (value.error === undefined || string(value.error)) &&
-  (value.blocked === undefined || typeof value.blocked === "boolean");
+  (value.blocked === undefined || typeof value.blocked === "boolean") &&
+  (value.commitWaiting === undefined || typeof value.commitWaiting === "boolean");
 
 /** Where a task's copy is when it is not on its own branch, as the Bridge sends it. */
 export function isOffBranch(value: unknown): value is TaskOffBranch {
@@ -777,11 +779,22 @@ export function planProgressLabel(plan: TaskPlanRun): string {
   return `${completed}/${total}`;
 }
 
+/** A step's status as it is shown. One that only waits for the person's OK to commit is kept as `failed` with a
+ *  flag, and is shown as waiting: nothing failed. */
+export type ShownPlanStepStatus = TaskPlanStep["status"] | "waiting";
+export function shownPlanStepStatus(step: Pick<TaskPlanStep, "status" | "commitWaiting">): ShownPlanStepStatus {
+  return step.status === "failed" && step.commitWaiting ? "waiting" : step.status;
+}
+/** A plan's state as it is shown: waiting while one of its steps waits for that OK. */
+export function shownPlanState(plan: TaskPlanRun): TaskPlanRun["state"] | "waiting" {
+  return planCommitWait(plan) ? "waiting" : plan.state;
+}
+
 /** The progress pill in words, for its tooltip and screen readers. */
 export function planProgressTitle(plan: TaskPlanRun): string {
   const parallel = planParallelProgress(plan);
   if (parallel) return `${parallel.running} running in parallel · ${parallel.completed} of ${parallel.total} done`;
-  return `Plan: ${planProgressLabel(plan)} (${plan.state})`;
+  return `Plan: ${planProgressLabel(plan)} (${planCommitWait(plan) ? "needs your OK" : plan.state})`;
 }
 
 /** Where a task's work stands: a word or two for its row, a sentence for the Pull Request rail, and what the
@@ -863,8 +876,8 @@ export type TaskStatusKind = "merging" | "working" | "reviewing" | "waiting" | "
 export type TaskReviewState = "none" | "approved" | "advisory" | "changes" | "stale" | "warnings" | "reviewed" | "failed"
   | "decision" | "reply" | "sent" | "unworked" | "canceled" | "fast" | "check";
 export type RowTone = "ready" | "attention" | "failed" | "active" | "rest";
-export function planStepTone(status: TaskPlanStep["status"]): RowTone {
-  return status === "running" ? "active" : status === "failed" ? "failed" : "rest";
+export function planStepTone(status: ShownPlanStepStatus): RowTone {
+  return status === "running" ? "active" : status === "failed" ? "failed" : status === "waiting" ? "attention" : "rest";
 }
 
 export type TaskStatus = {
@@ -1004,7 +1017,11 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   }
   // Before the plan and review states: none of them can move while the work cannot reach the branch.
   // A commit that waits for the person's OK is a question (amber), not a refusal (red).
-  if (isCommitHold(row.commitFailure)) return { kind: "waiting", label: COMMIT_HOLD_LABEL };
+  // A plan step that waits for it is said the same way, and never as a failed step.
+  const held = draft ? null : planCommitWait(plan);
+  if (isCommitHold(row.commitFailure) || (held && !row.commitFailure)) {
+    return { kind: "waiting", label: COMMIT_HOLD_LABEL, ...(held ? { detail: planCommitWaitSentence(held) } : {}) };
+  }
   if (row.commitFailure) return { kind: "failed", label: COMMIT_BLOCKED_LABEL };
   // The copy is somewhere else: no review, pull request or plan step can act on the branch from there.
   if (row.offBranch) return { kind: "waiting", label: OFF_BRANCH_LABEL };

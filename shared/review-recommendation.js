@@ -1081,6 +1081,22 @@ function restingAnswer(input) {
 }
 
 /**
+ * What the OK does to a plan whose step waits for it, how many steps are left, and that nothing merges
+ * until they are finished.
+ * @param {import("./commit-failure.js").PlanCommitWait} plan
+ */
+function afterPlanCommit(plan) {
+  if (plan.left === 0) return "The work is committed and the plan is complete, because this is its last step. It can then be reviewed.";
+  const next = plan.stopped ? "Another step of the plan still needs you after that."
+    : plan.paused ? "You paused this plan, so the next step starts when you press Resume."
+    : "The next step then starts by itself.";
+  const left = plan.left === 1
+    ? "1 step is left, and nothing merges until it is finished."
+    : `${plan.left} steps are left, and nothing merges until they are finished.`;
+  return `The work is committed and the step is marked done. ${next} ${left}`;
+}
+
+/**
  * The words for something that has to be settled before the recommendation means anything: a question the
  * task asked, a permission it waits for, a commit that was held or refused, a merge GitHub refused, a plan
  * that stopped. The cockpit says which one applies, in the order its rows use; the words are here.
@@ -1101,9 +1117,11 @@ function blockAnswer(block) {
         needed: "Reply in the conversation.", after: "The task carries on with your answer." };
     case "commit_hold":
       return { ...base, step: "allow_commit", label: block.label || "Allow and commit", where: "button",
-        happened: "The task changed a script that runs when it commits, so its work has not been committed yet.",
+        happened: block.plan
+          ? `Step ${block.plan.number}/${block.plan.total} (“${block.plan.title}”) is finished. It changed a script that runs when it commits, so its work has not been committed yet.`
+          : "The task changed a script that runs when it commits, so its work has not been committed yet.",
         needed: `Look at what it changed below, then press ${block.label || "Allow and commit"} if that is what you asked for.`,
-        after: "The work is committed as it is, and can then be reviewed.",
+        after: block.plan ? afterPlanCommit(block.plan) : "The work is committed as it is, and can then be reviewed.",
         alternatives: [alt("undo_commit_change", "Ask the task to undo it", "drafts a message asking the task to put the files back")] };
     case "commit_refused":
       return { ...base, step: "commit_refused", label: block.label || "Send to task", where: block.label ? "button" : "section",

@@ -1,37 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TaskPlanRun, TaskPlanStep, TaskPlanStepLog } from "../../../../shared/contracts/project-chat";
 import {
-  fetchPlanStep, planParallelProgress, planProgressLabel, planProgressTitle, type ChatSessionSummary,
+  fetchPlanStep, planParallelProgress, planProgressLabel, planProgressTitle, shownPlanStepStatus, type ChatSessionSummary, type ShownPlanStepStatus,
 } from "./chatClient";
+import { COMMIT_HOLD_LABEL, planCommitWait } from "../../../../shared/commit-failure.js";
 import { usePlanActions } from "./PlanActions";
 import { providerName } from "./ChatModelPicker";
 import { MessageRow, ToolActivity, groupTranscript } from "./TranscriptView";
 
-export const STEP_STATUS_LABELS: Record<TaskPlanStep["status"], string> = {
+export const STEP_STATUS_LABELS: Record<ShownPlanStepStatus, string> = {
   pending: "Pending",
   running: "Running",
   done: "Done",
   failed: "Failed",
+  waiting: COMMIT_HOLD_LABEL,
   skipped: "Skipped",
 };
 
-/** A step's status in words. A failed step its own session declared blocked reads Blocked, not Failed. */
-export function stepStatusLabel(step: Pick<TaskPlanStep, "status" | "blocked">): string {
-  return step.status === "failed" && step.blocked ? "Blocked" : STEP_STATUS_LABELS[step.status];
+/** A step's status in words. A failed step its own session declared blocked reads Blocked, not Failed, and one
+ *  that waits for the person's OK to commit reads Needs your OK. */
+export function stepStatusLabel(step: Pick<TaskPlanStep, "status" | "blocked" | "commitWaiting">): string {
+  const shown = shownPlanStepStatus(step);
+  return shown === "failed" && step.blocked ? "Blocked" : STEP_STATUS_LABELS[shown];
 }
 
-export function stepStatusGlyph(status: TaskPlanStep["status"]): string {
+export function stepStatusGlyph(status: ShownPlanStepStatus): string {
   switch (status) {
     case "done": return "✓";
     case "running": return "●";
     case "failed": return "!";
+    case "waiting": return "?";
     case "skipped": return "–";
     default: return "○";
   }
 }
 
 /** A step's status mark in a step list. A running step gets a small spinner, so it cannot be read as done. */
-export function StepStatusGlyph({ status }: { status: TaskPlanStep["status"] }) {
+export function StepStatusGlyph({ status }: { status: ShownPlanStepStatus }) {
   if (status === "running") return <span className="project-chat-task-spinner is-mini is-step" data-testid="plan-step-spinner" />;
   return <>{stepStatusGlyph(status)}</>;
 }
@@ -138,11 +143,15 @@ export function PlanStepInspector({
   const dependencies = (step.dependsOn ?? []).map((id) => {
     const index = plan.steps.findIndex((other) => other.id === id);
     const found = plan.steps[index];
-    return found ? { id, label: `${index + 1}. ${found.title}`, status: found.status } : { id, label: id, status: undefined };
+    return found ? { id, label: `${index + 1}. ${found.title}`, status: shownPlanStepStatus(found) } : { id, label: id, status: undefined };
   });
-  const error = status === "failed" ? (step.error ?? log?.error) : undefined;
+  // The step is finished and only waits for the person's OK: a question, not a failure. The plan's track above
+  // has its one button, and no step can be run again until it is answered.
+  const shown = shownPlanStepStatus(step);
+  const wait = planCommitWait(plan);
+  const error = shown === "failed" ? (step.error ?? log?.error) : undefined;
   const showBrief = briefOpen ?? items.length === 0;
-  const canAct = !readOnly && !isDraft && (status === "failed" || status === "done");
+  const canAct = !readOnly && !isDraft && !wait && (status === "failed" || status === "done");
   const emptyText = isDraft || status === "pending" && !log?.attempt
     ? "This step has not run yet."
     : status === "skipped" && !log?.attempt
@@ -155,7 +164,7 @@ export function PlanStepInspector({
     <div
       className="project-chat-transcript plan-step-inspector"
       data-testid="plan-step-inspector"
-      data-status={status}
+      data-status={shown}
       role="region"
       aria-label={`Step ${stepIndex + 1} of ${total}: ${step.title}`}
       tabIndex={0}
@@ -184,8 +193,8 @@ export function PlanStepInspector({
         <header className="plan-step-inspector-head">
           <span className="plan-step-inspector-num">Step {stepIndex + 1}/{total}</span>
           <h3 className="plan-step-inspector-title">{step.title}</h3>
-          <span className="plan-step-badge" data-status={status}>
-            <span aria-hidden="true">{stepStatusGlyph(status)}</span> {stepStatusLabel({ status, blocked: step.blocked })}
+          <span className="plan-step-badge" data-status={shown}>
+            <span aria-hidden="true">{stepStatusGlyph(shown)}</span> {stepStatusLabel(step)}
           </span>
           {isLive && <span className="plan-step-live" role="status">Live</span>}
         </header>
@@ -223,6 +232,12 @@ export function PlanStepInspector({
           )}
         </dl>
 
+        {shown === "waiting" && (
+          <div className="plan-step-error-box" role="status" data-waiting="true">
+            <strong>This step is finished</strong>
+            <p className="plan-step-blocked-note">{step.error}</p>
+          </div>
+        )}
         {error && (
           <div className="plan-step-error-box" role="alert" data-blocked={step.blocked ? "true" : undefined}>
             <strong>{step.blocked ? "This step is blocked" : "This step failed"}</strong>

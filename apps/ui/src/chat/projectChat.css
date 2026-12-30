@@ -6605,6 +6605,7 @@ button.project-chat-plan-drawer-step:hover {
 .project-chat-plan-drawer-step[data-tone] { color: var(--text-dim); }
 .project-chat-plan-drawer-step[data-tone="active"] { color: var(--indigo); font-weight: 500; }
 .project-chat-plan-drawer-step[data-tone="failed"] { color: var(--err-text); }
+.project-chat-plan-drawer-step[data-tone="attention"] { color: var(--warn-text); }
 
 .project-chat-plan-drawer-num {
   font-family: var(--font-mono);
@@ -6670,6 +6671,12 @@ button.project-chat-plan-drawer-step:hover {
   color: var(--err);
 }
 
+/* A finished step that waits for the person's OK to commit: a question, so amber and not a failure's red. */
+.plan-track-pill[data-state="waiting"] {
+  border-color: var(--warn);
+  color: var(--warn-text);
+}
+
 .plan-track-pill[data-state="completed"] {
   border-color: var(--ok);
   color: var(--ok);
@@ -6684,6 +6691,7 @@ button.project-chat-plan-drawer-step:hover {
 
 .plan-track-state[data-state="running"] { color: var(--accent); }
 .plan-track-state[data-state="failed"] { color: var(--err); }
+.plan-track-state[data-state="waiting"] { color: var(--warn-text); }
 .plan-track-state[data-state="completed"] { color: var(--ok); }
 
 .plan-track-current {
@@ -6811,6 +6819,7 @@ button.plan-track-step-open:hover {
 .plan-track-step[data-status="done"] .plan-track-step-glyph { color: var(--ok); }
 .plan-track-step[data-status="running"] .plan-track-step-glyph { color: var(--accent); }
 .plan-track-step[data-status="failed"] .plan-track-step-glyph { color: var(--err); }
+.plan-track-step[data-status="waiting"] :is(.plan-track-step-glyph, .plan-track-step-error) { color: var(--warn-text); }
 
 .plan-track-step-num {
   font-family: var(--font-mono);
@@ -6896,6 +6905,7 @@ button.plan-track-step-open:hover {
 .plan-step-badge[data-status="done"] { color: var(--ok); border-color: var(--ok); }
 .plan-step-badge[data-status="running"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .plan-step-badge[data-status="failed"] { color: var(--err); border-color: var(--err); }
+.plan-step-badge[data-status="waiting"] { color: var(--warn-text); border-color: var(--warn); background: var(--warn-soft); }
 
 .plan-step-live {
   font-size: 11px;
@@ -6933,6 +6943,7 @@ button.plan-track-step-open:hover {
 .plan-step-dep[data-status="done"] > span { color: var(--ok); }
 .plan-step-dep[data-status="running"] > span { color: var(--accent); }
 .plan-step-dep[data-status="failed"] > span { color: var(--err); }
+.plan-step-dep[data-status="waiting"] > span { color: var(--warn-text); }
 
 .plan-step-sha {
   font-family: var(--font-mono);
@@ -6946,6 +6957,11 @@ button.plan-track-step-open:hover {
   background: var(--panel);
   color: var(--err);
   font-size: 12.5px;
+}
+
+.plan-step-error-box[data-waiting="true"] {
+  border-color: var(--warn);
+  color: var(--warn-text);
 }
 
 .plan-step-error-box pre,
