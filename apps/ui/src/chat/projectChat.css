@@ -1094,10 +1094,14 @@
 
 .project-chat-prose blockquote {
   margin-inline: 0;
-  padding: 2px 0 2px 12px;
-  border-left: 3px solid var(--accent);
-  color: var(--text-dim);
+  padding: 7px 12px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: color-mix(in srgb, var(--text) 78%, var(--text-dim));
 }
+
+.project-chat-prose blockquote > :first-child { margin-top: 0; }
+.project-chat-prose blockquote > :last-child { margin-bottom: 0; }
 
 .project-chat-prose a {
   color: var(--accent);
@@ -1570,54 +1574,110 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 /* The one answer at the top of a task's Details: what happened, what is needed, what happens after.
-   It holds the only highlighted button in Details (`.project-chat-pr-primary`); a button elsewhere that the
+   It holds the only highlighted button in Details (`.task-answer-primary`); a button elsewhere that the
    step names carries `data-recommended` as a hook for the card and the phone's bar, and no look of its own. */
 .task-answer {
   flex: 0 1 auto;
-  max-height: 46%;
+  max-height: 60%;
   overflow-y: auto;
-  margin: 0 0 8px;
-  padding: 9px 11px 10px;
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--panel-border);
-  border-radius: 8px;
+  margin: 0 10px 8px 0;
+  padding: 4px 6px;
+  color: var(--text);
   font-size: 12.5px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.task-answer[data-needs-you="true"] { border-left-color: var(--warn); }
-.task-answer p { margin: 0; }
-.task-answer-happened { color: var(--text); font-weight: 600; font-size: 13px; }
-.task-answer[data-needs-you="false"] .task-answer-needed { color: var(--text); font-weight: 600; font-size: 13px; }
-.task-answer[data-needs-you="false"] .task-answer-happened { font-weight: 400; font-size: 12.5px; margin-top: 3px; }
-.task-answer[data-needs-you="true"] .task-answer-needed { margin-top: 4px; color: var(--text); }
-.task-answer-after { margin-top: 3px !important; color: var(--text-dim); }
-.task-answer .task-review-deadlock { margin-top: 8px; }
-.task-answer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 9px; }
-/* The one highlighted button, in every theme (the glass themes restyle every pill button). */
-:root .project-chat-details .project-chat-pill-btn.task-answer-primary,
-:root .project-chat-details .project-chat-pill-btn.task-answer-primary:hover:enabled {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--text);
-  font-weight: 600;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 34%, transparent);
+/* Needing the person is the panel itself: raised off Details, with one neutral hairline all the way round.
+   No status colour, here or on an edge; with nothing needed there is no panel, only the words. */
+.task-answer[data-needs-you="true"] {
+  flex-shrink: 0;
+  padding: 15px 15px 11px;
+  border: 1px solid color-mix(in srgb, var(--text) 26%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel) 86%, var(--text));
+  box-shadow: 0 12px 24px -14px var(--glass-shadow), 0 2px 5px -2px var(--glass-shadow);
 }
-/* Held down, every button and link of the card looks pressed, in every theme: a stronger fill, an edge in the
-   accent and a pixel of travel. The selector outranks the glass themes' pill and the highlighted button above. */
+:root[data-theme="celestial"] .task-answer[data-needs-you="true"] { background: color-mix(in srgb, var(--panel) 40%, white); }
+:root[data-theme="night-circuit"] .task-answer[data-needs-you="true"] { border-radius: 6px; }
+.task-answer p { margin: 0; }
+.task-answer[data-needs-you="true"] .task-answer-happened,
+.task-answer[data-needs-you="false"] .task-answer-needed { color: var(--ink); font-weight: 600; text-wrap: pretty; }
+.task-answer[data-needs-you="true"] .task-answer-happened { font-size: 16.5px; line-height: 1.3; letter-spacing: -0.01em; }
+.task-answer[data-needs-you="false"] .task-answer-needed { font-size: 14px; line-height: 1.35; }
+.task-answer[data-needs-you="true"] .task-answer-needed { margin-top: 6px; }
+.task-answer[data-needs-you="false"] .task-answer-happened { margin-top: 2px; }
+/* The quieter words keep 4.5:1 on the raised panel, where the dim text colour alone would not. */
+.task-answer :is(.task-answer-after, .task-answer-consequence, .task-answer-detail) { color: color-mix(in srgb, var(--text) 72%, var(--text-dim)); }
+.task-answer .task-answer-after { margin-top: 5px; }
+.task-answer[data-needs-you="false"] .task-answer-after { margin-top: 2px; }
+.task-answer .task-review-deadlock { margin-top: 10px; }
+.task-answer-actions { display: grid; justify-items: start; gap: 10px; margin-top: 13px; }
+/* The one highlighted button is filled, in every theme (the glass themes restyle every pill button). */
+:root .project-chat-details .project-chat-pill-btn.task-answer-primary {
+  height: auto;
+  min-height: 34px;
+  padding: 6px 15px;
+  border-color: transparent;
+  border-radius: var(--radius);
+  background: var(--glass-fill);
+  color: var(--glass-on-fill);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+:root .project-chat-details .project-chat-pill-btn.task-answer-primary:hover:not(:disabled) { background: var(--glass-fill-hover); }
+/* A second choice is words to press, underlined, with what it comes to on the line under it. */
+:root .project-chat-details .project-chat-pill-btn.task-answer-alt-btn {
+  height: auto;
+  margin: 0 -6px;
+  padding: 2px 6px;
+  border-color: transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 3px;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+:root .project-chat-details .project-chat-pill-btn.task-answer-alt-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  text-decoration-color: currentColor;
+}
+/* The ring is the focus colour, set off from the filled button by a gap. */
+.project-chat-details .task-answer :is(button, a, summary):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.project-chat-details .task-answer .task-answer-alt-btn:focus-visible { outline-offset: 0; }
+/* Held down, every button and link of the card looks pressed, in every theme: another fill, an edge in the
+   text colour and a pixel of travel. The selector outranks the glass themes' pill and the rules above. */
 :root .project-chat-details .task-answer .project-chat-pill-btn:active:not(:disabled) {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 38%, var(--panel));
-  box-shadow: inset 0 0 0 1px var(--accent);
-  color: var(--text);
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 45%, transparent);
   transform: translateY(1px);
 }
-.task-answer-alt { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
-.task-answer-consequence { color: var(--text-dim); font-size: 11.5px; }
-.task-answer-error { margin-top: 6px !important; color: var(--err-text); }
-.task-answer-detail { margin-top: 8px; color: var(--text-dim); font-size: 11.5px; }
-.task-answer-detail summary { cursor: pointer; }
-.task-answer-detail p { margin-top: 3px; }
+:root .project-chat-details .task-answer .project-chat-pill-btn.task-answer-primary:active:not(:disabled) {
+  background: color-mix(in srgb, var(--glass-fill) 92%, var(--glass-on-fill));
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--glass-on-fill) 45%, transparent);
+}
+.task-answer-alt { display: grid; justify-items: start; min-width: 0; }
+.task-answer-consequence { font-size: 11.5px; line-height: 1.35; }
+.task-answer .task-answer-error { margin-top: 8px; color: var(--err-text); }
+.task-answer-detail { margin-top: 10px; font-size: 11.5px; }
+.task-answer-detail summary { width: fit-content; cursor: pointer; }
+.task-answer-detail summary:hover { color: var(--text); }
+.task-answer .task-answer-detail p { margin-top: 3px; }
+@media (pointer: coarse), (max-width: 600px) {
+  .task-answer { font-size: 14px; }
+  .task-answer :is(.task-answer-consequence, .task-answer-detail) { font-size: 13px; }
+  :root .project-chat-details .project-chat-pill-btn.task-answer-primary { min-height: 46px; font-size: 15px; }
+  /* A finger's height, with the words at the foot of it so they stay next to what the choice comes to. */
+  :root .project-chat-details .project-chat-pill-btn.task-answer-alt-btn { min-height: 44px; align-items: flex-end; font-size: 14px; }
+  .task-answer-actions { gap: 4px; }
+}
 
 .project-chat-pr-danger {
   border-color: var(--err);
@@ -2560,7 +2620,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   .project-chat-details .right-rail-stack { overflow: visible; }
   .project-chat-details .task-answer { max-height: none; overflow: visible; }
   /* The answer card says it was arrived at the way a section does. */
-  .task-answer-arrived {
+  .task-answer.task-answer-arrived {
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
   }
 }
@@ -6376,8 +6436,8 @@ a.project-chat-review-pill { text-decoration: none; }
 
 .project-chat-draft-banner {
   padding: 8px 12px;
-  border-left: 3px solid currentColor;
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+  border-radius: var(--radius);
   background: color-mix(in srgb, currentColor 9%, transparent);
   font-size: 13px;
   line-height: 1.4;

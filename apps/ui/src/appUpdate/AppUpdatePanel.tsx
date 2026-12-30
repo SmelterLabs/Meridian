@@ -4,6 +4,7 @@ import { useModalFocus } from "../components/useModalFocus";
 import { overflowMenuLayer } from "../mc/overflowMenu";
 import { runningVersionLabel } from "./runningVersion";
 import { appUpdateController, type AppUpdateController } from "./controller";
+import { useUpdateGlow } from "./updateGlow";
 import type { AppUpdateChannel, AppUpdateStatus } from "../transport/appUpdate";
 import "./appUpdate.css";
 
@@ -146,8 +147,28 @@ function ModalFrame({ titleId, onClose, initialFocus, children }: {
   return createPortal(modal, document.body);
 }
 
+/** The one filled control on the title bar, with one soft glow when the update is new to this browser. */
+function UpdateButton({ status, onOpen }: { status: AppUpdateStatus; onOpen: () => void }) {
+  const { glowing, onGlowEnd } = useUpdateGlow(status);
+  return (
+    <button
+      type="button"
+      className={`meridian-app-update-pill${glowing ? " is-new" : ""}`}
+      data-testid="meridian-app-update-pill"
+      title={updateIndicatorTooltip(status)}
+      onAnimationEnd={onGlowEnd}
+      onClick={onOpen}
+    >
+      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14" />
+      </svg>
+      <span>Update available</span>
+    </button>
+  );
+}
+
 /**
- * Quiet title-bar indicator, shown only when the selected channel has an update. It also hosts
+ * The title bar's update button, shown only when the selected channel has an update. It also hosts
  * the updater's dialogs, so there is exactly one of each however they were opened.
  */
 export function AppUpdateTitlebarButton({
@@ -159,20 +180,7 @@ export function AppUpdateTitlebarButton({
   const status = state.status;
   return (
     <>
-      {status?.updateAvailable ? (
-        <button
-          type="button"
-          className="meridian-app-update-pill"
-          data-testid="meridian-app-update-pill"
-          title={updateIndicatorTooltip(status)}
-          onClick={() => controller.openDialog()}
-        >
-          <svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14" />
-          </svg>
-          <span>Update available</span>
-        </button>
-      ) : null}
+      {status?.updateAvailable ? <UpdateButton status={status} onOpen={controller.openDialog} /> : null}
       {state.dialogOpen ? <AppUpdateDialog controller={controller} /> : null}
       {state.switchBackOpen ? <AppSwitchBackDialog controller={controller} /> : null}
     </>

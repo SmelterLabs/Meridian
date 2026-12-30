@@ -193,3 +193,42 @@ describe("whole-app theme coverage", () => {
     expect(terminalThemeFor("dusk")).toBe(duskTerminalTheme);
   });
 });
+
+/** Rules that draw a line of 2px or more down one side, as `selector` names. */
+function sideEdges(source: string) {
+  const rules = source.replace(/\/\*[\s\S]*?\*\//gu, "").matchAll(/([^{}]+)\{([^{}]*)\}/gu);
+  return Array.from(rules).flatMap(([, selector, body]) => {
+    const border = /border-(?:left|right|inline-start|inline-end)(?:-width)?\s*:\s*(?:[2-9]|\d{2,})(?:\.\d+)?px/u.test(body);
+    const inset = /inset\s+-?(?:[2-9]|\d{2,})(?:\.\d+)?px\s+0(?:px)?[\s,;]/u.test(body);
+    return border || inset ? [selector.trim().replace(/\s+/gu, " ")] : [];
+  });
+}
+
+/** The edges with another job. A card, a notice or a quote never joins this list. */
+const ALLOWED = [
+  // The selected row, tab or step of a list.
+  ".project-chat-step-list button[aria-current=\"step\"]",
+  ".project-chat-plan-drawer-step.is-selected",
+  ".plan-track-step.is-selected",
+  ".mc-project-row",
+  ".mc-home-row",
+  ".mc-rail-row",
+  ".meridian-rail-btn.active",
+  ":root[data-theme=\"night-circuit\"] .meridian-rail-btn.active",
+  // Plain grey lines that show what is nested under what.
+  ".automation-holds",
+  ".project-chat-earlier-body",
+  ".project-chat-plan-drawer",
+];
+
+describe("status is never shown by a coloured edge on a card", () => {
+  it("finds an edge however it is written", () => {
+    expect(sideEdges(".a { border-left: 3px solid red; } .b { box-shadow: inset 3px 0 0 red; } .c { border-inline-start: 4px solid red }")).toEqual([".a", ".b", ".c"]);
+    expect(sideEdges(".a { border-left: 1px solid grey; } .b { box-shadow: inset 0 0 0 2px red; }")).toEqual([]);
+  });
+
+  it("keeps thick side edges to selected rows and nesting lines", () => {
+    const found = activeThemeSources.filter((entry) => entry.path.endsWith(".css")).flatMap((entry) => sideEdges(entry.source));
+    expect(found.sort()).toEqual([...ALLOWED].sort());
+  });
+});
