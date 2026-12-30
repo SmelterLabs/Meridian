@@ -553,8 +553,10 @@ export function nextProjectChatTitle(tabs: readonly ChatSessionSummary[]): strin
   }
 }
 
-export function ProjectChatAttentionBadges({ summary }: { summary: ProjectChatAttentionSummary }) {
+/** `silent` leaves out the badges' own words, for a line whose name and tooltip already say them. */
+export function ProjectChatAttentionBadges({ summary, silent = false }: { summary: ProjectChatAttentionSummary; silent?: boolean }) {
   if (summary.totalCount === 0) return null;
+  const spoken = (label: string) => silent ? {} : { role: "img", "aria-label": label, title: label };
   const attentionLabel = summary.needsAttentionCount === 1
     ? "1 Project Chat tab needs your attention"
     : `${summary.needsAttentionCount} Project Chat tabs need your attention`;
@@ -562,14 +564,12 @@ export function ProjectChatAttentionBadges({ summary }: { summary: ProjectChatAt
     ? "1 Project Chat tab has a new unread message"
     : `${summary.unreadOnlyCount} Project Chat tabs have new unread messages`;
   return (
-    <span className="project-chat-attention-badges">
+    <span className="project-chat-attention-badges" aria-hidden={silent ? "true" : undefined}>
       {summary.needsAttentionCount > 0 && (
         <span
           className="project-chat-attention-badge"
           data-kind="needs-attention"
-          role="img"
-          aria-label={attentionLabel}
-          title={attentionLabel}
+          {...spoken(attentionLabel)}
         >
           {summary.needsAttentionCount > 1 ? summary.needsAttentionCount : "!"}
         </span>
@@ -578,9 +578,7 @@ export function ProjectChatAttentionBadges({ summary }: { summary: ProjectChatAt
         <span
           className="project-chat-attention-badge"
           data-kind="unread"
-          role="img"
-          aria-label={unreadLabel}
-          title={unreadLabel}
+          {...spoken(unreadLabel)}
         >
           {summary.unreadOnlyCount}
         </span>

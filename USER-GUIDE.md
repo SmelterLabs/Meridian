@@ -123,6 +123,8 @@ When a task moves into **Needs you**, Meridian plays one short, quiet ding, whic
 
 Under **View options**, group by **Project**, **Status**, **Date** or **None** and order by **Recent**, **Status**, **Project**, **Title** or **Created**. **Reset to defaults** restores the starting view. Recent follows turn starts and finishes, not every line of output. Done and Merged show the latest finishes first. Expand a folded project to see individual rows.
 
+With more than six project chats, the projects you have not pinned are folded under **More projects**. The number in brackets is how many projects it holds. When a chat in one of them has something for you, the folded line shows the same amber badges as a project's row, at its right end: **!** for a chat that needs you (a number when there are several) and a number for unread replies. Point at the line to read which project it is, or open it: the badges are then on the rows, and the line itself goes quiet. They go away when you have opened the chat, or its question has been answered. The **Project Chats** heading shows the same badges when you fold the whole section, and a folded date group shows how many of its tasks need you.
+
 ### Right-click menus
 
 Right-clicking in Meridian opens a menu in Meridian's own style. Everything in it can also be done with a button or a key; the menu is a shorter way there. Move through it with the arrow keys, choose with Enter, and close it with Escape or by clicking elsewhere.

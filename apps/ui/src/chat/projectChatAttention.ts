@@ -205,6 +205,10 @@ export function summarizeProjectChatAttention(
     if (kind === "needs-attention") needsAttentionCount++;
     else if (kind === "unread") unreadOnlyCount++;
   }
+  return attentionSummary(needsAttentionCount, unreadOnlyCount);
+}
+
+function attentionSummary(needsAttentionCount: number, unreadOnlyCount: number): ProjectChatAttentionSummary {
   const totalCount = needsAttentionCount + unreadOnlyCount;
   const kind: ProjectChatTabAttention = needsAttentionCount > 0
     ? "needs-attention"
@@ -212,6 +216,25 @@ export function summarizeProjectChatAttention(
       ? "unread"
       : null;
   return { needsAttentionCount, unreadOnlyCount, totalCount, kind };
+}
+
+/** What a folded group of projects hides: its rows' own summaries added together, and the same in words. */
+export function combineProjectChatAttention(
+  projects: ReadonlyArray<{ name: string; summary: ProjectChatAttentionSummary }>,
+): { summary: ProjectChatAttentionSummary; words: string } {
+  const part = (count: (summary: ProjectChatAttentionSummary) => number, say: (total: number) => string) => {
+    const waiting = projects.filter(({ summary }) => count(summary) > 0);
+    const total = waiting.reduce((sum, { summary }) => sum + count(summary), 0);
+    const names = waiting.map(({ name }) => name);
+    const listed = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+    return { total, words: total > 0 ? `${say(total)} in ${listed}` : "" };
+  };
+  const needs = part((summary) => summary.needsAttentionCount, (n) => n === 1 ? "1 chat needs you" : `${n} chats need you`);
+  const unread = part((summary) => summary.unreadOnlyCount, (n) => n === 1 ? "1 unread reply" : `${n} unread replies`);
+  return {
+    summary: attentionSummary(needs.total, unread.total),
+    words: [needs.words, unread.words].filter(Boolean).join(", "),
+  };
 }
 
 /* ------------------------------------------------------------------ */

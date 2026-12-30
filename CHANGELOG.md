@@ -4,6 +4,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **A folded group in the task list shows when something inside it waits for you.** **More projects** gave no sign of a new reply or a question in the projects it hides. Folded, it now carries the same amber badges a project's own row does, added up, and its tooltip says which project: "More projects, 6 projects, 1 unread reply in Atlas". Open it and the badges are on the rows instead. The **Project Chats** heading does the same when the whole section is folded, and a folded date group (**View options → Date**) shows how many of its tasks need you.
+
 ### Changed
 
 - **A task with uncommitted edits is asked to finish in one press.** The card at the top of Details had a **Reply** button that only put the cursor in an empty message box, and looked as if it did nothing. It is now **Ask the task to finish**: one press sends the task a message asking it to finish, then commit or discard its edits. The message appears in the conversation, the card changes at once, and what you are typing stays in the message box. If nothing could be sent, the card says why. Merge conflicts left in the task's own copy work the same way, with **Ask the task to fix conflicts**. The phone's bar has the same button, and the task's row reads **Uncommitted edits · ask to finish**.
