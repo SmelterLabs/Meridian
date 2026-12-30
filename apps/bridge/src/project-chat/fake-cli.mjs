@@ -144,17 +144,24 @@ if (mode === "claude") {
       writeLine({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "rm -rf tmp" } } });
       return;
     }
-    if (text.startsWith("tools ")) {
-      const path = text.slice(6);
+    // `tools-held` makes its edit when `<path>.go` appears, for a test that has to see the call start first.
+    if (text.startsWith("tools ") || text.startsWith("tools-held ")) {
+      const held = text.startsWith("tools-held ");
+      const path = text.slice(text.indexOf(" ") + 1);
       writeLine({ type: "assistant", message: { id: "t1", content: [{ type: "tool_use", id: "edit-1", name: "Edit", input: { file_path: path } }] } });
-      timer = setTimeout(() => {
+      const edit = () => {
+        if (held && !existsSync(`${path}.go`)) {
+          timer = setTimeout(edit, 10);
+          return;
+        }
         writeFileSync(path, "one\nTWO\nthree\n");
         writeLine({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "edit-1", content: "ok", is_error: false }] } });
         writeLine({ type: "assistant", message: { id: "t2", content: [{ type: "tool_use", id: "bash-1", name: "Bash", input: { command: "echo hi" } }] } });
         writeLine({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "bash-1", content: "hi", is_error: false }] } });
         writeLine({ type: "assistant", message: { id: "t3", content: [{ type: "text", text: "done" }] } });
         emitResult();
-      }, 80);
+      };
+      timer = setTimeout(edit, 80);
       return;
     }
     // Plan step fixtures match inside the framed step prompt, which is never the whole message.

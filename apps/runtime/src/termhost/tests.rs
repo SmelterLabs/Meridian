@@ -1033,7 +1033,17 @@ fn read_http_message(stream: &mut TcpStream) -> Option<(String, String)> {
 }
 
 fn connect(port: u16) -> TcpStream {
-    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    // Windows picks the local port, and after many short connections it can pick one it is still closing.
+    // Nothing reached the server then, so asking again tests the same thing.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let stream = loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            answer => break answer.unwrap(),
+        }
+    };
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     stream
 }
