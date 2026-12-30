@@ -1,5 +1,5 @@
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
-import { planCommitWait, planCommitWaitSentence } from "../../../../shared/commit-failure.js";
+import { planCommitRefused, planCommitRefusedSentence, planCommitWait, planCommitWaitSentence } from "../../../../shared/commit-failure.js";
 import { PlanButtons, type PlanActions } from "./PlanActions";
 import type { ConfirmOptions } from "../components/ConfirmDialog";
 
@@ -11,8 +11,8 @@ export interface PlanGap {
   failed: number;
   /** How many of the failed steps their own session declared blocked. */
   blocked: number;
-  /** The words for the finished step that waits for the person's OK to commit, when that is all that stopped
-   *  the plan. Such a step is not counted as failed. */
+  /** The words for the finished step that only lacks its commit (it waits for the person's OK, or was refused),
+   *  when that is all that stopped the plan. Such a step is not counted as failed. */
   waiting?: string | undefined;
   running: number;
   pending: number;
@@ -48,10 +48,15 @@ export function planGap(plan: TaskPlanRun | undefined | null, draft?: boolean): 
   let running = 0;
   let pending = 0;
   const wait = planCommitWait(plan);
+  const refused = wait ? null : planCommitRefused(plan);
   plan.steps.forEach((step, index) => {
     if (step.status === "done" || step.status === "skipped") return;
     if (index === wait?.index) {
       missing.push(`Step ${index + 1}/${total}: ${step.title} — waits for your OK to commit`);
+      return;
+    }
+    if (index === refused?.index) {
+      missing.push(`Step ${index + 1}/${total}: ${step.title} — finished, but its commit was refused`);
       return;
     }
     const isBlocked = step.status === "failed" && Boolean(step.blocked);
@@ -69,18 +74,20 @@ export function planGap(plan: TaskPlanRun | undefined | null, draft?: boolean): 
   if (blocked > 0) parts.push(`${count(blocked)} ${blocked === 1 ? "is" : "are"} blocked and ${blocked === 1 ? "is" : "are"} not finished on this branch`);
   if (broke > 0) parts.push(`${count(broke)} failed and ${broke === 1 ? "is" : "are"} not finished on this branch`);
   if (wait) parts.push("1 step waits for your OK to commit");
+  if (refused) parts.push("1 step is finished, but its commit was refused");
   if (running > 0) parts.push(`${count(running)} ${running === 1 ? "is" : "are"} still running`);
   if (pending > 0) parts.push(`${count(pending)} ${pending === 1 ? "has" : "have"} not run yet`);
   const them = missing.length === 1 ? "it" : "them";
   const fix = failed > 0
     ? `retry, mark done, or skip ${them}`
     : wait ? "allow its commit"
+    : refused ? "send the refused commit to the task"
     : pending > 0 ? `run or skip ${them}` : `wait for ${them} to finish`;
   const finished = total - missing.length;
   return {
     total, finished, failed, blocked, running, pending, missing, fix,
-    ...(wait && failed === 0 ? { waiting: planCommitWaitSentence(wait) } : {}),
-    progressing: plan.state === "running" && failed === 0 && !wait,
+    ...(failed > 0 ? {} : wait ? { waiting: planCommitWaitSentence(wait) } : refused ? { waiting: planCommitRefusedSentence(refused) } : {}),
+    progressing: plan.state === "running" && failed === 0 && !wait && !refused,
     summary: `Plan incomplete (${finished}/${total}): ${parts.join(", ")}`,
   };
 }

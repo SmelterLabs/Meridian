@@ -901,6 +901,12 @@
 }
 
 /* A commit that waits for the person's OK is a question: amber, never the refusal's red. */
+/* Work in progress on a conflict or a refused commit is not an error. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-conflict[role="status"] {
+  background: var(--panel-subtle);
+  border-color: var(--panel-border);
+}
+
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-conflict.project-chat-pr-ask {
   border-color: color-mix(in srgb, var(--warn) 44%, var(--glass-hairline));
   background: var(--warn-soft);

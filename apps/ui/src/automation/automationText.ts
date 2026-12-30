@@ -16,7 +16,7 @@ export const AUTOMATION_HOLDS = ["holdUiChanges", "holdDeepLane"] as const;
 /** One plain sentence per setting. */
 export const AUTOMATION_SENTENCES: Record<keyof AutomationSettings, string> = {
   autoReview: "Starts a review when a task finishes a reply that committed work, and again after each fix.",
-  autoSendFindings: "Sends a finished review’s findings back to the task. Blockers and warnings also sends warnings, until the third review; Blockers only sends when a blocker is open, with its warnings.",
+  autoSendFindings: "Sends a finished review’s findings back to the task. Blockers and warnings also sends warnings, until the third review; Blockers only sends when a blocker is open, with its warnings. Also sends back a commit that the project’s own checks refused, at most twice in a row.",
   autoResolveConflicts: "When a task’s pull request conflicts with its base, asks the task to resolve it, then reviews how it was resolved.",
   autoMerge: "Opens the pull request, waits for its checks, and merges a commit that a review approved.",
   holdUiChanges: "Leaves a task that changed UI files for you to merge.",
@@ -209,6 +209,7 @@ export function automationActive(task: AutomationFacts): boolean {
 export function automationRecoveryText(task: AutomationFacts, openPr: number | undefined): string | null {
   const pause = task.automationPaused;
   const cause = pause?.cause;
+  if (pause?.by === "automation" && pause.commitRefused) return "Automation resumes once the task’s changes are committed.";
   if (pause?.by !== "automation" || !cause || cause.pr !== openPr) return null;
   const resolved = readResolvedAutomation(task.automation);
   if (!resolved) return null;

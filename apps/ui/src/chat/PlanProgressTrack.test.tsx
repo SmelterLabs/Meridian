@@ -368,14 +368,14 @@ describe("PlanProgressTrack", () => {
     });
 
     it.each(["failed", "paused"] as const)("says Needs your OK in amber with one button, and none of Retry, Mark done, Skip and Resume (%s)", (state) => {
-      const onAllowCommit = vi.fn();
-      draw({ plan: waitingPlan(state), onAllowCommit, onSelectStep: () => {} });
+      const onSettleCommit = vi.fn();
+      draw({ plan: waitingPlan(state), onSettleCommit, onSelectStep: () => {} });
       expect(findAll(host, hasClass("plan-track-state")).map((n) => [n.textContent, n.getAttribute("data-state")])).toEqual([["Needs your OK", "waiting"]]);
       expect(findAll(host, hasClass("plan-track-pill"))[0]!.getAttribute("data-state")).toBe("waiting");
       expect(labels()).toEqual(["Allow and commit"]);
       expect(host.textContent).not.toMatch(/Stopped|Failed|Paused/);
       act(() => clickNode(findAll(host, (n) => n.getAttribute("data-testid") === "plan-allow-commit")[0]!));
-      expect(onAllowCommit).toHaveBeenCalledTimes(1);
+      expect(onSettleCommit.mock.calls).toEqual([["allow_commit"]]);
     });
 
     it("marks the step itself as waiting and not as failed", () => {
@@ -390,9 +390,51 @@ describe("PlanProgressTrack", () => {
     it("keeps Stopped with Retry, Mark done and Skip for a step that failed", () => {
       const plan = waitingPlan();
       delete plan.steps[1]!.commitWaiting;
-      draw({ plan, onAllowCommit: () => {} });
+      draw({ plan, onSettleCommit: () => {} });
       expect(findAll(host, hasClass("plan-track-state")).map((n) => [n.textContent, n.getAttribute("data-state")])).toEqual([["Stopped", "failed"]]);
       expect(labels()).toEqual(["Retry step", "Mark done", "Skip step", "Retry", "Mark done"]);
+    });
+  });
+
+  describe("with a finished step whose commit was refused", () => {
+    const refusedPlan = (state: TaskPlanRun["state"] = "failed") => makePlan({
+      state, currentStepIndex: 1,
+      steps: [
+        { id: "step-1", title: "Build schema", prompt: "Create contract", status: "done" },
+        { id: "step-2", title: "Wire UI", prompt: "Render progress", status: "failed", commitRefused: true, error: "Its work is finished, but its commit was refused (see Pull Request)." },
+        { id: "step-3", title: "Update docs", prompt: "Write guide", status: "pending" },
+      ],
+    });
+    const onSettleCommit = vi.fn();
+    beforeEach(() => onSettleCommit.mockClear());
+    const draw = (state: TaskPlanRun["state"], fixing: boolean, runningTurn = false) => act(() => {
+      root.render(<PlanProgressTrack projectKey="meridian" sessionId="plan-1" plan={refusedPlan(state)} runningTurn={runningTurn} fixing={fixing} onSettleCommit={onSettleCommit} onSelectStep={() => {}} />);
+    });
+    const state = () => findAll(host, hasClass("plan-track-state")).map((n) => [n.textContent, n.getAttribute("data-state")]);
+    const labels = () => findAll(host, (n) => n.tagName === "BUTTON" && /plan-track-(btn|step-retry)/.test(n.getAttribute("class") ?? "")).map((n) => n.textContent);
+
+    it.each(["failed", "paused"] as const)("says Commit blocked with Send to task alone, and none of Retry, Mark done, Skip and Resume (%s)", (planState) => {
+      draw(planState, false);
+      expect(state()).toEqual([["Commit blocked", "failed"]]);
+      expect(labels()).toEqual(["Send to task"]);
+      act(() => clickNode(findAll(host, (n) => n.getAttribute("data-testid") === "plan-send-commit")[0]!));
+      expect(onSettleCommit.mock.calls).toEqual([["commit_refused"]]);
+      // A paused plan's steps start folded.
+      expect(stepRows().map((n) => n.getAttribute("aria-label")).at(1)).toBe(planState === "paused" ? undefined : "Step 2 of 3: Wire UI (Commit blocked)");
+      expect(host.textContent).not.toMatch(/Stopped|Paused/);
+    });
+
+    it.each([true, false])("shows it at work, and nothing red, while it is being fixed (a turn running: %s)", (runningTurn) => {
+      draw("failed", true, runningTurn);
+      expect(state()).toEqual([["Fixing the commit", "running"]]);
+      expect(labels()).toEqual([]);
+      expect(findAll(host, (n) => n.getAttribute("data-status") === "failed" || n.getAttribute("data-state") === "failed")).toEqual([]);
+      expect(host.textContent).not.toMatch(/Stopped|refused/);
+    });
+
+    it("keeps a plan the person paused paused while it is being fixed", () => {
+      draw("paused", true);
+      expect(state()).toEqual([["Paused", "paused"]]);
     });
   });
 

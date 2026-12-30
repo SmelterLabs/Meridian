@@ -255,6 +255,10 @@ export interface TaskPlanStep {
    *  start, retry, skip and done are refused (409) meanwhile. The status stays "failed" and `error` says it
    *  waits, so that a page or a Bridge from before the field still reads the plan. */
   commitWaiting?: boolean;
+  /** With status "failed": the step's reply finished cleanly and the only thing wrong is that its commit was
+   *  refused (the task's `commitFailure` says by what). The commit that goes through afterwards marks the step
+   *  done and carries the plan on, whoever sent the refusal to the task. Absent on a step with any other fault. */
+  commitRefused?: boolean;
 }
 /** Ordered multi-step plan (with optional parallel waves via `dependsOn`) executed on one task's shared branch. */
 export interface TaskPlanRun {
@@ -591,6 +595,22 @@ export interface TaskCommitFailure {
    *  POST /project-chat/checks/diff takes { project, session, file, stamp } with one of `files` and answers
    *  { ok, diff }: what the task changed in it. Refused (409) when `stamp` is no longer the current one. */
   checks?: { files: string[]; lines?: string[]; stamp: string };
+  /** What stopped the commit is not about the task's changes, so changing files cannot settle it. Only on a
+   *  clear sign of it; a refusal that could be either has none. */
+  fault?: TaskCommitFault;
+  /** POST /project-chat/commit/send takes { project, session, at }, with this record's `at`, and sends the refusal
+   *  to the task as a message. Refused (409) when it waits for the person's OK or is no longer the current one.
+   *
+   *  `automatic`: everything but the settings is right for automation to send this refusal to the task itself:
+   *  the reply had finished, the work has changed since the last send, and the limit is not reached. */
+  automatic?: true;
+}
+/** `timeout`: the commit was stopped for taking too long. `missing-program`: the check needs `program`, which is
+ *  not on this computer; without a name, the check itself could not be started. `crashed`: the check was ended by
+ *  a crash. `identity`: Git has no name or email for commits. */
+export interface TaskCommitFault {
+  kind: "timeout" | "missing-program" | "crashed" | "identity";
+  program?: string;
 }
 /** POST /project-chat/new takes { project } and an optional Project Chat tab `session`: Clear chat. The
  *  conversation is archived as an earlier session and the CLI starts with an empty context, followed by a

@@ -1,5 +1,5 @@
 import { anyAutomationOn } from "../../../../shared/automation-settings.js";
-import { ALLOW_COMMIT_LABEL, isCommitHold, planCommitWait } from "../../../../shared/commit-failure.js";
+import { ALLOW_COMMIT_LABEL, commitFailureSentence, isCommitHold, planCommitRefused, planCommitWait } from "../../../../shared/commit-failure.js";
 import { explainMergeRefusal } from "../../../../shared/merge-refusal.js";
 import type { TaskAutomationStatus } from "../../../../shared/contracts/automation";
 import {
@@ -8,6 +8,7 @@ import {
 } from "../../../../shared/review-recommendation.js";
 import { automationLine, readResolvedAutomation } from "../automation/automationText";
 import { isTaskDone, type ChatSessionSummary } from "./chatClient";
+import { commitBeingFixed } from "./commitRefusal";
 import { recommendForTask, type ShownRecommendation, type TaskRecommendationInput } from "./reviewRecommendation";
 
 export type { TaskAnswer };
@@ -91,6 +92,7 @@ export function answerBlock(row: Row, recommendation: ShownRecommendation | null
   if (row.running) return null;
   if (row.latestReview?.status === "running") return null;
   if (typeof row.waitingFor === "string" && row.waitingFor.trim()) return { kind: "question", said: row.waitingFor.trim() };
+  if (commitBeingFixed(row)) return null;
   const open = row.pr?.state === "open" ? row.pr : null;
   // A conflict is the rule's own step. Where the rule is held back (an unfinished plan) or looks elsewhere,
   // the conflict is still what stands in the way, as the row says, and its button is still there.
@@ -108,7 +110,11 @@ export function answerBlock(row: Row, recommendation: ShownRecommendation | null
   if (isCommitHold(row.commitFailure) || (plan && !row.commitFailure)) {
     return { kind: "commit_hold", label: ALLOW_COMMIT_LABEL, ...(plan ? { plan } : {}) };
   }
-  if (row.commitFailure) return { kind: "commit_refused", label: "Send to task" };
+  if (row.commitFailure) {
+    return {
+      kind: "commit_refused", said: commitFailureSentence(row.commitFailure), fault: Boolean(row.commitFailure.fault), plan: planCommitRefused(row.plan),
+    };
+  }
   if (row.offBranch) return { kind: "off_branch" };
   if (row.plan && row.plan.state !== "completed" && row.plan.state !== "running") {
     return { kind: "plan", said: planSaid(row), ...(details?.planAction ? { label: details.planAction } : {}) };
@@ -163,6 +169,14 @@ export function taskAnswer(row: Row, details?: AnswerDetails): TaskAnswer {
     },
     block: answerBlock(row, recommendation, details),
   });
+  // The task is at rest and automation is about to send it the refused commit: nothing is anyone else's to press.
+  if (!row.running && !row.merging && !row.needsAttention && !row.waitingFor && row.latestReview?.status !== "running" && commitBeingFixed(row)) {
+    return {
+      needsYou: false, step: null, label: null, where: "none", alternatives: [], detail: [],
+      happened: "The task's last commit was refused, and Meridian is sending what was said back to the task.", needed: NOTHING_NEEDED,
+      after: "The task fixes it and commits again.",
+    };
+  }
   if (!recommendation || answer.step !== recommendation.action || !answer.needsYou || !active) return answer;
   // Automation has said it is on this very step (it saves what it is doing as it starts): the step is not
   // the person's to press. The card says what Meridian is doing, in the moment before the task's own

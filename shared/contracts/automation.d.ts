@@ -58,6 +58,9 @@ export interface TaskAutomationPause {
   by?: "person" | "automation";
   /** Only with `by: "automation"`: the cause, when it is one that can be seen to be over. */
   cause?: TaskAutomationPauseCause;
+  /** Only with `by: "automation"`: it stopped over a commit that was refused. Meridian lifts it when the task's
+   *  changes are committed, or when nothing is left to commit. */
+  commitRefused?: true;
 }
 
 /** What automation is doing for a task right now, for the task's own screen. Not saved: it is what the

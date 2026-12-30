@@ -567,12 +567,13 @@ const SESSIONS = [
  * `review` its latest review, `status` what Details reads beyond the row; `words` is what the row must say
  * and `press` the one highlighted button. An entry with `base` is one of the usual tasks, kept as it is.
  */
-const walkScene = { on: false, refuseSend: "" };
+const walkScene = { on: false, refuseSend: "", fixingCommit: false };
 const WALK_HEAD = REVIEW_RUN.commitSha;
 const WALK_OLD = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
 const walkPr = (number, extra = {}) => ({ number, url: `https://example.com/orchard/pull/${number}`, state: "open", base: "main", mergeableHead: WALK_HEAD, ...extra });
 const walkChecks = (state, failed = [], extra = {}) => ({ state, headSha: WALK_HEAD, failed, ...extra });
 const walkStop = (reason, cause) => ({ reason, at: ago(20), by: "automation", ...(cause ? { cause } : {}) });
+const WALK_COMMIT_REFUSED = { commitFailure: { ...COMMIT_REFUSED, output: COMMIT_REFUSED_OUTPUT }, uncommitted: [" M USER-GUIDE.md", " M src/checkout/OrderSummary.tsx", "?? docs/loyalty.md", "?? src/loyalty/points.ts"] };
 const walkApproved = (id) => ({ ...STEP_APPROVED_RUN, id, summary: "The change does what was asked and its tests cover the new cases." });
 const walkFindings = (id, extra = {}) => ({ ...STEP_UNWORKED_RUN, id, sentBackAt: undefined, sentBackMessageId: undefined, ...extra });
 const walkSummary = (run, extra = {}) => ({
@@ -581,6 +582,7 @@ const walkSummary = (run, extra = {}) => ({
 });
 const WALK_AUTO = { autoReview: "on", autoMerge: "on" };
 const WALK_NO_ACCOUNT = "No account is left for this request. Claude (work) reached its usage limit. Claude (spare) is not signed in on this computer. Fix one in Settings → Accounts, or change the model.";
+const COMMIT_STILL_REFUSED = "The project's pre-commit check still refuses the commit after the task tried to fix it twice: “2 matches in 2 files. Commit refused.” Let it try again, or look yourself?";
 const walkDecision = [REVIEW_RUN, REVIEW_ROUND_1, REVIEW_ROUND_0].map((run) => ({ ...run, id: `walk-${run.id}` }));
 const WALK = [
   { slug: "not-reviewed", title: "Product zoom on hover", row: { commits: 2 }, words: "Not reviewed · 2 commits", press: "Run Review" },
@@ -643,6 +645,10 @@ const WALK = [
     words: "PR #309 · blocked by a branch rule", press: "View PR" },
   { slug: "commit-needs-ok", base: TASK_CHECKS_CHANGED, title: "Faster gate before a push", words: "Needs your OK", press: "Allow and commit" },
   { slug: "commit-refused", base: TASK_COMMIT_BLOCKED, title: "Loyalty points at checkout", words: "Commit blocked", press: "Send to task" },
+  // Automation sent it back twice and the check still says no: its question is what the card asks.
+  { slug: "commit-still-refused", title: "Store opening hours",
+    row: { commits: 1, commitFailure: COMMIT_REFUSED, autoBase: AUTOMATION_ALL, autoPaused: { ...walkStop(COMMIT_STILL_REFUSED), commitRefused: true } },
+    status: WALK_COMMIT_REFUSED, words: "Commit blocked", press: "Send to task" },
   { slug: "off-its-branch", title: "Gift message on the slip", row: { commits: 3, offBranch: { on: "main" } }, words: "Copy off its branch", press: "Return to task branch" },
   { slug: "plan-paused", title: "Product reviews", row: { commits: 1, plan: { ...plan("paused", ["Review model", "Review form", "Star summary"], 1), state: "paused" } }, words: "Plan paused · resume", press: "Resume" },
   { slug: "plan-step-failed", title: "Size charts",
@@ -662,6 +668,15 @@ const WALK = [
     ] } },
     status: { commitFailure: CHECKS_CHANGED, uncommitted: [" M .githooks/pre-push", " M package.json", " M scripts/gate.mjs"] },
     words: "Needs your OK", press: "Allow and commit" },
+  // The step's work is finished and only its commit was refused: one thing to press, and no Retry beside it.
+  { slug: "plan-step-commit-refused", title: "Loyalty points on every order",
+    row: { commits: 1, commitFailure: COMMIT_REFUSED, plan: { state: "failed", currentStepIndex: 1, steps: [
+      { id: "step-1", title: "Points model", prompt: "Points model.", status: "done" },
+      { id: "step-2", title: "Points at checkout", prompt: "Points at checkout.", status: "failed", commitRefused: true, error: "Its work is finished, but its commit was refused (see Pull Request)." },
+      { id: "step-3", title: "Points on the receipt", prompt: "Points on the receipt.", status: "pending" },
+      { id: "step-4", title: "Write it up", prompt: "Write it up.", status: "pending" },
+    ] } },
+    status: WALK_COMMIT_REFUSED, words: "Commit blocked", press: "Send to task" },
   { slug: "plan-step-blocked", title: "Spring sale launch",
     row: { commits: 3, plan: { state: "failed", currentStepIndex: 2, steps: [
       { id: "step-1", title: "Sale prices", prompt: "Sale prices.", status: "done" },
@@ -891,6 +906,7 @@ function taskStatus(id) {
       ...(row.outsideMerge ? { outsideMerge: row.outsideMerge } : {}),
       ...(row.mergeWhenChecksPass ? { mergeWhenChecksPass: row.mergeWhenChecksPass } : {}),
       ...(walkScene.on ? WALK_BY_ID[id]?.status : {}),
+      ...(row.commitFailure?.automatic ? { commitFailure: { ...WALK_COMMIT_REFUSED.commitFailure, automatic: true } } : {}),
     },
   };
 }
@@ -902,7 +918,11 @@ const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TAS
 
 /** The task list as the Bridge sends it: each task with its resolved automation and its pause. */
 function listedSessions() {
-  return (walkScene.on ? [SESSIONS[0], ...walkRows()] : SESSIONS).map(({ autoBase, autoPaused, ...listed }) => {
+  const shown = !walkScene.on ? SESSIONS : [SESSIONS[0], ...walkRows().map((row) =>
+    // The same refused step with automation on: it is about to be sent back, and is nobody else's to press.
+    walkScene.fixingCommit && row.id === "walk-plan-step-commit-refused"
+      ? { ...row, autoBase: AUTOMATION_ALL, commitFailure: { ...row.commitFailure, automatic: true } } : row)];
+  return shown.map(({ autoBase, autoPaused, ...listed }) => {
     const row = listed.id === TASK_STEP_REVIEWING && stepScene.reviewFinished ? { ...listed, latestReview: stepSummary(finishedStepReview) }
       : listed.id === TASK_STEP_APPROVED && stepScene.conflicted
         ? { ...listed, pr: { number: 244, url: "https://example.com/orchard/pull/244", state: "open", base: "main", conflicted: true } }
@@ -1292,6 +1312,7 @@ export function resetStepScene() {
   stepScene.checksOnBase = false;
   walkScene.on = false;
   walkScene.refuseSend = "";
+  walkScene.fixingCommit = false;
   stepScene.baseWaiting = false;
   moreProjectsScene.on = false;
   moreProjectsScene.waiting = false;
@@ -2443,7 +2464,8 @@ const walkFault = (entry) => `(() => {
   const stand = row?.querySelector(".project-chat-task-stand");
   if (!stand) return "the task has no row";
   if (stand.textContent.trim() !== want.words) return "the row reads '" + stand.textContent.trim() + "'";
-  if (row.closest("[data-group]") && row.closest("[data-group]").getAttribute("data-group") !== "Needs you") return "the row is not under Needs you";
+  const group = row.closest(".project-chat-group")?.getAttribute("aria-label");
+  if (group !== "Needs you") return "the row is under " + group + ", not Needs you";
   if (stand.getClientRects().length && (stand.scrollWidth > stand.clientWidth + 1 || stand.scrollHeight > stand.clientHeight + 1)) return "the row's words are cut short: '" + stand.textContent.trim() + "'";
   return "";
 })()`;
@@ -4252,26 +4274,25 @@ export const SHOTS = [
     },
   },
   {
-    // Send to task drafts the message in the task's composer, after what was already typed, and sends nothing.
+    // Send to task sends what the check said, in one press: a double press sends it once, and what is being
+    // typed stays in the message box.
     file: "15-commit-blocked-send.png",
     async prepare(page) {
+      resetStepScene();
       await openTask(page, "Loyalty points at checkout");
-      await page.waitFor("[data-testid='pr-commit-blocked-send']");
-      const box = "textarea[aria-label='Message']";
-      await page.waitFor(box);
+      await page.waitFor("[data-testid='pr-commit-blocked-send']:enabled");
+      await typeMessage(page, "Keep the points wording as it is.");
       await page.evaluate(`(() => {
-        const input = document.querySelector(${JSON.stringify("textarea[aria-label='Message']")});
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "Keep the points wording as it is.");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
+        const button = document.querySelector("[data-testid='pr-commit-blocked-send']");
+        button.click();
+        button.click();
       })()`);
-      await page.click("[data-testid='pr-commit-blocked-send']");
-      const draft = await page.evaluate(`document.querySelector(${JSON.stringify("textarea[aria-label='Message']")}).value`);
-      if (!draft.startsWith("Keep the points wording as it is.\n\nThe project's pre-commit check refused the last commit")) {
-        throw new Error(`The composer holds "${draft.slice(0, 120)}".`);
-      }
-      if (!draft.includes("do not edit or bypass the check (no --no-verify)")) throw new Error("The drafted message does not say to leave the check alone.");
-      const sent = await page.evaluate(`[...document.querySelectorAll(".project-chat-message, [data-role='user']")].filter((el) => el.textContent.includes("pre-commit check refused")).length`);
-      if (sent) throw new Error("Send to task sent the message.");
+      await page.settle();
+      const sent = postedTo("/project-chat/commit/send", TASK_COMMIT_BLOCKED);
+      if (sent !== 1) throw new Error(`A double press on Send to task sent the refusal ${sent} times.`);
+      if (postedTo("/project-chat/send")) throw new Error("Send to task also sent an ordinary message.");
+      const draft = await page.evaluate(`document.querySelector(".project-chat-shell textarea[aria-label='Message']").value`);
+      if (draft !== "Keep the points wording as it is.") throw new Error(`The message box holds "${draft.slice(0, 120)}".`);
     },
   },
   {
@@ -4380,6 +4401,48 @@ export const SHOTS = [
       }
     },
   },
+  // A plan step that is finished but for a refused commit. While it is the person's, every place names Send to
+  // task and nothing else can be pressed on the plan; while automation has it, the task is in Working, nothing is
+  // red or says Stopped, and there is nothing to press.
+  ...[false, true].map((fixing) => ({
+    file: fixing ? "26-plan-step-commit-fixing.png" : "26-plan-step-commit-refused.png",
+    wideOnly: true,
+    width: 1440,
+    height: 1000,
+    storage: { "meridian.taskSidebarGroupBy": "status" },
+    scene() { walkScene.on = true; walkScene.fixingCommit = fixing; },
+    async prepare(page) {
+      resetAutomation();
+      const title = "Loyalty points on every order";
+      await openTask(page, title);
+      await page.waitFor("[data-testid='pr-commit-blocked']");
+      await page.waitFor(".plan-track-state");
+      await page.settle();
+      await showWalkRow(page, title);
+      await page.settle();
+      const seen = JSON.parse(await page.evaluate(`(() => {
+        const text = (selector) => document.querySelector(selector)?.textContent.trim() ?? "";
+        const colour = (value) => { const probe = document.createElement("i"); probe.style.backgroundColor = value; document.body.append(probe); const read = getComputedStyle(probe).backgroundColor; probe.remove(); return read; };
+        const row = [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)});
+        return JSON.stringify({
+          state: text(".plan-track-state"), row: row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "",
+          group: row?.closest(".project-chat-group")?.getAttribute("aria-label") ?? "",
+          plan: [...document.querySelectorAll(".plan-track button:not(.plan-track-toggle, .plan-track-step-open)")].map((el) => el.textContent.trim()).join(", "),
+          primary: text("[data-testid='task-answer-primary']"), send: text("[data-testid='pr-commit-blocked-send']"),
+          callout: text("[data-testid='pr-commit-blocked'] strong"),
+          box: colour("var(--panel-subtle)") === getComputedStyle(document.querySelector("[data-testid='pr-commit-blocked']")).backgroundColor ? "quiet" : "red",
+          others: [...document.querySelectorAll("button")].map((el) => el.textContent.trim()).filter((label) => /^(Retry|Retry step|Mark done|Skip|Skip step|Resume)$/.test(label)).join(", "),
+          stopped: [...document.querySelectorAll(".plan-track, [data-testid='task-review-panel']")].some((el) => /\\bStopped\\b/.test(el.textContent)),
+        });
+      })()`));
+      const want = fixing
+        ? { state: "Fixing the commit", group: "Working", plan: "", primary: "", send: "", callout: "Fixing the commit", box: "quiet", others: "", stopped: false }
+        : { state: "Commit blocked", row: "Commit blocked", group: "Needs you", plan: "Send to task", primary: "Send to task", send: "Send to task", callout: "Commits blocked", box: "red", others: "", stopped: false };
+      for (const [name, value] of Object.entries(want)) {
+        if (seen[name] !== value) throw new Error(`With ${fixing ? "automation on it" : "the person needed"}, ${name} is "${seen[name]}" and not "${value}".`);
+      }
+    },
+  })),
   {
     // The second button drafts a request to undo the changes, and sends nothing.
     file: "27-commit-needs-ok-undo.png",

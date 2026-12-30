@@ -29,11 +29,20 @@ export function planCommitWait(plan: {
   readonly state: TaskPlanRun["state"];
   readonly steps: readonly Pick<TaskPlanStep, "title" | "status" | "commitWaiting">[];
 } | null | undefined): PlanCommitWait | null;
+export const PLAN_STEP_COMMIT_REFUSED: string;
+export function refusedPlanStepIndex(plan: { readonly steps: readonly Pick<TaskPlanStep, "status" | "commitRefused">[] } | null | undefined): number;
+export function planCommitRefused(plan: {
+  readonly state: TaskPlanRun["state"];
+  readonly steps: readonly Pick<TaskPlanStep, "title" | "status" | "commitRefused">[];
+} | null | undefined): PlanCommitWait | null;
+export function planCommitRefusedSentence(wait: PlanCommitWait): string;
 export function planStepsLeft(wait: PlanCommitWait): string;
 export function planCommitWaitSentence(wait: PlanCommitWait): string;
 export function isCommitHold(failure: Pick<TaskCommitFailure, "step"> | null | undefined): boolean;
 export function nothingCommitted(failure: Pick<TaskCommitFailure, "step"> | null | undefined): string;
-export function commitFailureSentence(failure: Pick<TaskCommitFailure, "step" | "files" | "checks">): string;
+export function commitRefuser(failure: Pick<TaskCommitFailure, "step">): string;
+export function commitFaultSentence(failure: Pick<TaskCommitFailure, "step" | "fault">): string;
+export function commitFailureSentence(failure: Pick<TaskCommitFailure, "step" | "files" | "checks" | "fault">): string;
 export function commitFailureOutput(failure: Pick<TaskCommitFailure, "reason" | "output">): string;
-export function commitFailureMessage(failure: Pick<TaskCommitFailure, "step" | "files" | "reason" | "output" | "checks">): string;
+export function commitFailureMessage(failure: Pick<TaskCommitFailure, "step" | "files" | "reason" | "output" | "checks" | "fault">): string;
 export function commitChecksUndoMessage(failure: Pick<TaskCommitFailure, "reason" | "output">): string;

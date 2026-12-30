@@ -254,7 +254,9 @@ is never sent them. `GET /project-chat/plan/step?project&session&step=N` reads o
 The progress track and the Pull Request and Review warnings use the same [plan commands](../apps/ui/src/chat/PlanActions.tsx).
 A step with `commitWaiting: true` is finished and waits only for the person's OK to commit: it is sent with
 status `failed` for older pages, is shown as **Needs your OK**, and offers **Allow and commit** alone (plan
-start, retry, skip and done answer 409 meanwhile). A failed or blocked step offers retry, mark done and skip. A paused plan offers resume and skip.
+start, retry, skip and done answer 409 meanwhile). A step with `commitRefused: true` is finished but for a
+commit that was refused: status `failed` too, shown as **Commit blocked** with **Send to task** alone, or as
+**Fixing the commit** while that is under way; the commit that goes through settles it. A failed or blocked step offers retry, mark done and skip. A paused plan offers resume and skip.
 Resume and Start plan both call `POST /project-chat/plan/start`. The other commands use
 `/project-chat/plan/retry`, `/project-chat/plan/done` and `/project-chat/plan/skip`.
 The returned session updates the task row. The phone bar invokes the recommended Pull Request control.
@@ -532,7 +534,21 @@ searched by Quick Task's project knowledge, cannot be resumed, and go when the c
   status read that finds the copy clean, deletes it. Unresolved conflicts and a folder that is not the
   task's own worktree do not set it: they have their own states.
 * While `lastCommitFailure` is on the row, `send` puts `commitFailureNote` before the prompt of a turn
-  that is not a pull request turn, a conflict turn or a `notice` turn. Nothing starts a turn for it.
+  that is not a pull request turn, a conflict turn, a `notice` turn or the refusal itself.
+* A refusal also keeps, for the Bridge only, whether the reply ended cleanly (`finished`), the commit and a
+  fingerprint of the refused work (`head`, `work`), and whether the reply was itself a repair for an open pull
+  request (`repair`). `fault` (`timeout`, `missing-program`, `crashed`, `identity`) is sent to the screen, and so
+  is `automatic` when automation would send the refusal.
+
+### 6.1 A refused commit to the task (`sendCommitFailure` / `POST /project-chat/commit/send`)
+
+Body `{ project, session, at }`; `at` is the `at` of the refusal on the screen. A refusal to send is a 409 with
+`commitSend` set to `busy`, `gone` (nothing refused, or nothing uncommitted any more), `hold` (it waits for the
+person's OK), `changed` (another refusal since) or `not_automatic` (automation only). Otherwise it adds
+`{ at, by, work }` to the row's `commitSends`, saves, and sends `commitFailureMessage` as an ordinary turn. The
+entry gets `delivered` once the message is in the conversation and is removed when it never got there (502).
+`commitSends` goes when a commit goes through; it survives a restart. The turn that fixes a refused repair is a
+repair too, so a merge that waited for it goes on.
 
 ## 7. Pull requests
 
@@ -1185,6 +1201,15 @@ the call is made; a key already there, or a failed save, is no action. A `stop` 
 cancelled, no verdict, an answer without a commit, no account left for a turn, a refused call) sets
 `automationPaused` with one line and is itself keyed `stop:<head>:<reason>`.
 
+**A refused commit.** Looked at before anything in the table, also in a plan with steps left. With
+`autoSendFindings` not `off` and the task neither paused nor busy, `commitRefusalNext`
+([commit-refusal.ts](../apps/bridge/src/project-chat/commit-refusal.ts)) answers `send` (calls
+`sendCommitFailure`, §6.1, with `by: "automation"`), `limit` after `MAX_AUTOMATIC_COMMIT_SENDS` sends,
+`unchanged` when this work was sent before, `fault` when no change can settle it, or `person` for a commit that
+waits for an OK and a reply that did not end cleanly. `limit`, `unchanged` and `fault` stop once per refusal
+(`commit-stop:<at>`) with `automationPaused.commitRefused`; a commit that goes through, or a copy with nothing
+left, lifts that stop and says so.
+
 **The merge.** `chooseAutomaticAction` answers `merge` or, when the merge is left to a person (a hold,
 warnings still open under `blockers_and_warnings`, or `autoMerge` off with `autoReview` on), `ready`
 with one line that is added to the transcript once (`ready:<head>:<why>`). For `merge`, the executor:
@@ -1267,8 +1292,8 @@ again inside the project's merge lock, before the push and the sync and once mor
 a turn that began during the wait for the lock is never pushed, synced or merged under. At
 start, `releaseMessagePauses` clears each `automationPaused` whose reason is "You sent the task a
 message." and that has no `by: "automation"`, before the startup pass reads every task. `POST /project-chat/review/start`,
-`POST /project-chat/send` with a `reviewId`, `POST /project-chat/pr` and
-`POST /project-chat/pr/checks/send` call
+`POST /project-chat/send` with a `reviewId`, `POST /project-chat/pr`,
+`POST /project-chat/pr/checks/send` and `POST /project-chat/commit/send` call
 `resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`. Each
 adds a line to the transcript. `pauseAutomationForPerson` leaves a task that is already paused alone,
 except that it replaces a stop with a saved cause by the person's pause, with any settings and before

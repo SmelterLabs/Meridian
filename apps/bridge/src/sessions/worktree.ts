@@ -1,4 +1,5 @@
 import { generatedToolFile } from "./generated-files.js";
+import { hookFault, lacksIdentity } from "./commit-fault.js";
 import { runGh, runGit, type GitRunner } from "./git-runner.js";
 import { mergeCommit, nestedLooseWork, stageAll } from "./nested-repos.js";
 import type { ChangedChecks } from "./changed-checks.js";
@@ -15,7 +16,7 @@ import { lstat, readdir, rm, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { clipCommitOutput } from "../../../../shared/commit-failure.js";
-import type { TaskCommitFailureStep } from "../../../../shared/contracts/project-chat.js";
+import type { TaskCommitFailureStep, TaskCommitFault } from "../../../../shared/contracts/project-chat.js";
 import { mergeRefusalLine, mergeRefusalMayBeConflict } from "../../../../shared/merge-refusal.js";
 
 export { commandRunner, runGh, runGit, TRUE_HISTORY_ENV, type GitRunner } from "./git-runner.js";
@@ -284,8 +285,8 @@ export function heldChecksReason({ files }: ChangedChecks): string {
 }
 
 /** What refused a task's commit, for the record kept on the task: which part, everything the commit wrote,
- *  and how many changed files are left loose in the copy. */
-export interface CommitBlock { step: TaskCommitFailureStep; output: string; files: number; checks?: Pick<ChangedChecks, "files" | "lines" | "stamp"> }
+ *  how many changed files are left loose in the copy, and the fault when it was not about the changes at all. */
+export interface CommitBlock { step: TaskCommitFailureStep; output: string; files: number; fault?: TaskCommitFault; checks?: Pick<ChangedChecks, "files" | "lines" | "stamp"> }
 
 /** Where a worktree's commit hooks and its commit message file are, as git names them (`core.hooksPath`
  *  included). Null when git cannot say. */
@@ -370,12 +371,15 @@ export async function commitTaskWork(
         // was written during this commit says which of the two refused.
         const passedPreCommit = paths !== null && writtenAt(paths.message) !== messageBefore;
         const has = (hook: string) => paths !== null && existsSync(join(paths.hooks, hook));
-        const step: TaskCommitFailureStep = !passedPreCommit && has("pre-commit") ? "pre-commit"
+        const fault: TaskCommitFault | undefined = done.timedOut ? { kind: "timeout" }
+          : await lacksIdentity(folder, git) ? { kind: "identity" } : hookFault(done.stderr);
+        // Without a name Git stops before it asks any check, so no check refused.
+        const step: TaskCommitFailureStep = fault?.kind === "identity" ? "other" : !passedPreCommit && has("pre-commit") ? "pre-commit"
           : passedPreCommit && has("commit-msg") ? "commit-msg" : "other";
         const left = await git(STATUS, folder, 120_000);
         return {
           failed: lastLine(done.stderr || done.stdout),
-          blocked: { step, output: clipCommitOutput(said), files: (left.code === 0 ? readStatus(left.stdout).entries.length : 0) + inside.length },
+          blocked: { step, output: clipCommitOutput(said), ...(fault ? { fault } : {}), files: (left.code === 0 ? readStatus(left.stdout).entries.length : 0) + inside.length },
         };
       }
     }

@@ -74,6 +74,7 @@ export declare function checksRunningReason(headSha: string): string;
 export declare const MERGE_WAITING_REASON: string;
 export declare const MERGE_WAITING_NEXT: string;
 export declare const MAX_AUTOMATIC_CHECK_SENDS: number;
+export declare const MAX_AUTOMATIC_COMMIT_SENDS: number;
 /** Why the task stopped before it worked on the findings, as one sentence. */
 export declare function sendBackStoppedReason(standing: { how?: "failed" | "stopped" | undefined; cause?: string | undefined } | null | undefined): string;
 export declare function verdictLabel(verdict: string | null): string;
@@ -266,6 +267,7 @@ export declare const NOTHING_NEEDED: string;
 /** What the card asks the task for in one press: the button's name, and the message it sends. */
 export declare const ASK_TO_FINISH: { readonly label: string; readonly message: string };
 export declare const ASK_TO_FIX_CONFLICTS: { readonly label: string; readonly message: string };
+export declare const SEND_TO_TASK_LABEL: string;
 export declare const MARK_DONE_LABEL: string;
 export declare const CLOSE_TASK_LABEL: string;
 
@@ -323,7 +325,8 @@ export interface TaskAnswer {
    *  `message` in the conversation at the press; `chat` takes the person there to write or answer. */
   where: "button" | "send" | "chat" | "link" | "refresh" | "section" | "resume" | "decision" | "merge" | "none";
   chat?: "composer" | "approval" | "plan";
-  /** With `where: "send"`: what the press sends to the task. */
+  /** With `where: "send"`: what the press sends to the task. Absent for `commit_refused`, whose message the
+   *  Bridge writes from the refusal it holds. */
   message?: string;
   link?: "checks" | "pr";
   /** What happened, in plain words: no commit ids. */
@@ -362,7 +365,10 @@ export interface NextStepInput {
     next?: string | undefined;
     /** The label of the button that settles it. */
     label?: string | undefined;
-    /** With `commit_hold`: the plan step that waits for the OK (`planCommitWait`), when a plan is what waits. */
+    /** With `commit_refused`: the commit was stopped by something no change to the task's files can settle. */
+    fault?: boolean | undefined;
+    /** With `commit_hold`: the plan step that waits for the OK (`planCommitWait`), when a plan is what waits.
+     *  With `commit_refused`: the finished step whose commit was refused (`planCommitRefused`). */
     plan?: import("./commit-failure.js").PlanCommitWait | null | undefined;
   } | null | undefined;
 }

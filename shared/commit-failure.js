@@ -40,10 +40,26 @@ export function waitingPlanStepIndex(plan) {
   return plan ? plan.steps.findIndex((step) => step.status === "failed" && step.commitWaiting === true) : -1;
 }
 
+/** What a plan step that is finished but for its refused commit says of itself. */
+export const PLAN_STEP_COMMIT_REFUSED = "Its work is finished, but its commit was refused (see Pull Request).";
+
+/** The index of the plan step whose finished work only lacks its commit, which was refused, or -1. */
+export function refusedPlanStepIndex(plan) {
+  return plan ? plan.steps.findIndex((step) => step.status === "failed" && step.commitRefused === true) : -1;
+}
+
 /** What a plan stands at while one of its steps waits for the person's OK, or null when none does: which step it
  *  is, how many steps are left after it, and what the OK does to the plan. */
 export function planCommitWait(plan) {
-  const index = waitingPlanStepIndex(plan);
+  return planStandsAt(plan, waitingPlanStepIndex(plan));
+}
+
+/** The same for a step whose commit was refused: what the commit that goes through does to the plan. */
+export function planCommitRefused(plan) {
+  return planStandsAt(plan, refusedPlanStepIndex(plan));
+}
+
+function planStandsAt(plan, index) {
   if (!plan || index === -1) return null;
   const others = plan.steps.filter((_, at) => at !== index);
   return {
@@ -67,6 +83,11 @@ export function planCommitWaitSentence(wait) {
   return `Step ${wait.number}/${wait.total} (“${wait.title}”) is finished and waits for your OK to commit. ${planStepsLeft(wait)}`;
 }
 
+/** The step whose commit was refused, in the same two sentences. */
+export function planCommitRefusedSentence(wait) {
+  return `Step ${wait.number}/${wait.total} (“${wait.title}”) is finished, but its commit was refused. ${planStepsLeft(wait)}`;
+}
+
 /** What is said where a commit was not made and there is nothing else to show: refused, or waiting. */
 export function nothingCommitted(failure) {
   return isCommitHold(failure) ? COMMIT_WAITING_SHORT : NOTHING_COMMITTED;
@@ -86,9 +107,29 @@ function waiting(files) {
   return files === 1 ? "1 changed file is not on the branch" : `${files} changed files are not on the branch`;
 }
 
+/** What a commit was refused by, to begin a sentence with. */
+export function commitRefuser(failure) {
+  return failure.step === "pre-commit" || failure.step === "commit-msg" ? `The project's ${failure.step} check` : "Git";
+}
+
+/** What went wrong with a commit that no change to the task's files can settle, or "" when that is not known. */
+export function commitFaultSentence(failure) {
+  const what = failure.step === "pre-commit" || failure.step === "commit-msg" ? commitRefuser(failure) : "The commit";
+  switch (failure.fault?.kind) {
+    case "timeout": return `${what} did not finish in time and was stopped.`;
+    case "missing-program": return failure.fault.program
+      ? `${what} needs “${failure.fault.program}”, which was not found on this computer.` : `${what} could not be started on this computer.`;
+    case "crashed": return `${what} crashed before it gave an answer.`;
+    case "identity": return "Git has no name and email to put on commits on this computer.";
+    default: return "";
+  }
+}
+
 /** One plain sentence: what refused the commit and how much is waiting behind it. */
 export function commitFailureSentence(failure) {
   const left = waiting(failure.files);
+  const fault = commitFaultSentence(failure);
+  if (fault) return `${fault} Because of that, ${left}.`;
   if (failure.step === "pre-commit" || failure.step === "commit-msg") {
     return `The project's ${failure.step} check refused the last commit, so ${left}.`;
   }
@@ -107,7 +148,10 @@ export function commitFailureOutput(failure) {
   return (failure.output ?? "").trim() || failure.reason;
 }
 
-function instruction(step) {
+function instruction({ step, fault }) {
+  if (fault) {
+    return "This is not about your changes, so do not change them for it, and do not edit or bypass the check (no --no-verify). Say in one line whether it looks settled, and end your reply.";
+  }
   if (step === "pre-commit" || step === "commit-msg") {
     return "Fix the cause in the changed files; do not edit or bypass the check (no --no-verify).";
   }
@@ -129,7 +173,7 @@ export function commitFailureMessage(failure) {
     "What the commit said:",
     ...output.split("\n").map((line) => `    ${line}`),
     "",
-    `${instruction(failure.step)} Meridian commits again when your reply ends.`,
+    `${instruction(failure)} Meridian commits again when your reply ends.`,
   ].join("\n");
 }
 

@@ -2414,14 +2414,14 @@ it("keeps a refused commit on the task, tells the task with the person's next me
     // The record: when, which hook, the whole output, how many files. The list carries it without the output.
     const row = await listed();
     expect(row.commits).toBe(0);
-    expect(row.commitFailure).toEqual({ at: expect.any(String), step: "pre-commit", reason: "secret.txt: matches a private term", files: 2 });
+    expect(row.commitFailure).toEqual({ at: expect.any(String), step: "pre-commit", reason: "secret.txt: matches a private term", files: 2, automatic: true });
     const failure = (await detail()).commitFailure!;
     expect(failure).toMatchObject({ step: "pre-commit", files: 2 });
     expect(failure.output).toContain("private-terms check");
     expect(failure.output).toContain("secret.txt: matches a private term");
     expect(await saved()).toMatchObject({ step: "pre-commit", files: 2 });
 
-    // Nothing is sent to the task unasked. The person's next message carries the note, once, before it.
+    // With automation off nothing is sent to the task unasked. The person's next message carries the note, once, before it.
     expect(prompts).toHaveLength(1);
     work = async () => {};
     await say(inTask, "what is the problem?");

@@ -67,6 +67,7 @@ import {
 } from "./TranscriptView";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import type { PlanActions } from "./PlanActions";
+import { commitBeingFixed } from "./commitRefusal";
 import { PlanRecovery, planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
 import { nothingCommitted } from "./commitBlocked";
 import { OFF_BRANCH_FIX, offBranchSentence } from "./taskBranch";
@@ -1239,7 +1240,8 @@ export function TaskReviewPanel({
   const isMerged = Boolean(merged || isTaskMerged(task));
   // A plan with unfinished steps: said above the run button, and asked about before a review starts.
   const planIncomplete = useMemo(() => (isMerged ? null : planGap(task.plan, task.draft)), [isMerged, task.plan, task.draft]);
-  const planStalled = stalledPlanGap(planIncomplete);
+  // A finished step whose commit is being put right holds the plan up without anything to do about it here.
+  const planStalled = commitBeingFixed(task) ? null : stalledPlanGap(planIncomplete);
 
   const offBranch = isMerged ? null : offBranchProp !== undefined ? offBranchProp : task.offBranch ?? null;
   const offBranchText = offBranch && task.branch ? offBranchSentence(task.branch, offBranch.on) : null;

@@ -66,6 +66,7 @@ import {
   type ShownImage, type TranscriptItem,
 } from "./TranscriptView";
 import { isCommitHold } from "./commitBlocked";
+import { commitBeingFixed } from "./commitRefusal";
 import {
   Header, IconArrowDown, IconClearChat, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   attachmentError, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
@@ -1378,9 +1379,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const shownPhonePane: PhonePane = phonePane === "details" && !detailsMounted ? "chat" : phonePane;
   // On a phone the header's Details button goes to Details; elsewhere it shows and hides the panel.
   const pressDetailsButton = phone ? () => { showDetails(true); goToDetails(); } : toggleDetails;
-  // The plan track's Allow and commit: the button in Details, beside the files it is for. With Details closed
-  // it opens Details at them instead, so the OK is never given for files that are not on the screen.
-  const allowCommitFromTrack = () => { if (!runRecommendedRef.current?.("allow_commit")) showDetails(true); };
+  // The plan track's Allow and commit, or Send to task: the same press as in Details, beside what it is about.
+  // With Details closed it opens Details there instead, so nothing is settled that is not on the screen.
+  const settleCommitFromTrack = (step: "allow_commit" | "commit_refused") => { if (!runRecommendedRef.current?.(step)) showDetails(true); };
   /** A task picked from the list opens where its next step is. */
   const openTaskPane = (projectKey: string, sessionId: string) => {
     const destination = phone
@@ -1492,7 +1493,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onSubagents={onConversationSubagents}
           onTitle={onTitle}
           onPlanUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
-          onAllowCommit={phone ? undefined : allowCommitFromTrack}
+          onSettleCommit={phone ? undefined : settleCommitFromTrack}
           onListChanged={handleListChanged}
           onListStreamConnected={handleListStreamConnected}
           composerInsert={composerInsert?.key === activeConversationKey ? composerInsert : undefined}
@@ -1976,7 +1977,7 @@ function isScrollbarPointerDown(area: HTMLDivElement, event: PointerEvent<HTMLDi
   return event.clientX >= rect.left + area.clientWidth || event.clientX < rect.left;
 }
 
-function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, onAllowCommit, onListChanged, onListStreamConnected, composerInsert, onComposerInsertConsumed, sendMessageRef, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
+function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, onSettleCommit, onListChanged, onListStreamConnected, composerInsert, onComposerInsertConsumed, sendMessageRef, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
   project: { key: string; name: string };
   session?: string;
   taskTitle?: string | undefined;
@@ -1999,7 +2000,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   onTitle?: (title: string) => void;
   onPlanUpdated?: (session: ChatSessionSummary) => void;
   /** The plan track's button for a step that waits for the person's OK to commit. */
-  onAllowCommit?: (() => void) | undefined;
+  onSettleCommit?: ((step: "allow_commit" | "commit_refused") => void) | undefined;
   onListChanged?: ((projectKey?: string) => void) | undefined;
   onListStreamConnected?: ((connected: boolean) => void) | undefined;
   composerInsert?: { text: string; seq: number; reviewId?: string } | undefined;
@@ -2359,6 +2360,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   const isMerging = Boolean(task?.merging);
   const mergingLabel = task?.merging ? taskStatus(task).label : "Merging…";
   const commitWaits = isCommitHold(task?.commitFailure);
+  // The conversation knows of a turn before the list does.
+  const fixingCommit = task ? commitBeingFixed({ ...task, running: task.running || turnId !== null }) : false;
   const items = useMemo(() => groupTranscript(withoutSettledCommitWaits(state.messages, commitWaits)), [state.messages, commitWaits]);
   const resumableNoticeId = idle && !isMerging && tail && isInterruptedNotice(tail)
     ? tail.id
@@ -2623,8 +2626,9 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           plan={task.plan}
           runningTurn={turnId !== null}
           readOnly={readOnly}
+          fixing={fixingCommit}
           onPlanUpdated={onPlanUpdated}
-          onAllowCommit={onAllowCommit}
+          onSettleCommit={onSettleCommit}
           selectedStepIndex={selectedStep}
           onSelectStep={(index) => index === null ? clearPlanStepSelection() : selectPlanStep(project.key, sessionId, index)}
         />
@@ -2639,6 +2643,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           liveLog={state.planSteps[selectedStep]}
           runningTurn={turnId !== null}
           readOnly={readOnly}
+          fixing={fixingCommit}
           onBack={clearPlanStepSelection}
           onPlanUpdated={onPlanUpdated}
         />

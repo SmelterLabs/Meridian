@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
-import { waitingPlanStepIndex } from "../../../../shared/commit-failure.js";
+import { refusedPlanStepIndex, waitingPlanStepIndex } from "../../../../shared/commit-failure.js";
 import * as client from "./chatClient";
 import type { ChatSessionSummary } from "./chatClient";
 
@@ -47,8 +47,9 @@ export function usePlanActions(
   const key = JSON.stringify([taskKey, plan?.state, stepIndex]);
   const [failure, setFailure] = useState<{ key: string; message: string }>();
   const error = !busy && failure?.key === key ? failure.message : undefined;
-  // While a step waits for the person's OK to commit, that is the one thing to press: the Bridge refuses these.
-  const buttons = plan && waitingPlanStepIndex(plan) === -1 ? choices[plan.state] : [];
+  // While a finished step only lacks its commit, that is the one thing to settle: the person's OK, which the
+  // Bridge refuses these for, or the refusal, which Send to task settles.
+  const buttons = plan && waitingPlanStepIndex(plan) === -1 && refusedPlanStepIndex(plan) === -1 ? choices[plan.state] : [];
   async function run(kind: Command, index?: number) {
     if (pending.has(taskKey) || (locked && kind !== "pause")) return;
     setPending(taskKey, { kind, index: index ?? plan?.currentStepIndex });

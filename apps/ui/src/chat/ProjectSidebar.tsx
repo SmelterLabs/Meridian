@@ -18,6 +18,7 @@ import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
 import { useComposerModel } from "./modelPicker";
 import { isSidebarRowUnread, sidebarState, type SidebarState } from "./needsYou";
 import { BASE_FIX_LABEL, baseTroubles, baseTroubleText, type BaseTrouble } from "./baseTrouble";
+import { commitBeingFixed } from "./commitRefusal";
 import { PlanProgressLabel, StepStatusGlyph, planProgressPillProps, stepStatusLabel } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, usePlanStepSelection } from "./planStepSelection";
 import {
@@ -841,6 +842,7 @@ export function ProjectSidebar({
               const dependencyState = draftDependencyState(row.draftDependency);
               const startHint = dependencyState === "waiting" ? `${row.draftDependency} — click to start anyway` : undefined;
               const plan = !isMain ? row.plan : undefined;
+              const fixingCommit = commitBeingFixed(row);
               const planKey = `${proj.key}:${row.id}`;
               const planExpanded = Boolean(plan && expandedPlans[planKey]);
               // The step of this plan the pane shows, if any. Only while this task is the one on screen: the
@@ -897,8 +899,8 @@ export function ProjectSidebar({
                         {plan && (
                           <span
                             className="project-chat-plan-badge"
-                            data-state={shownPlanState(plan)}
-                            title={planProgressTitle(plan)}
+                            data-state={shownPlanState(plan, fixingCommit)}
+                            title={planProgressTitle(plan, fixingCommit)}
                             {...planProgressPillProps(plan)}
                           >
                             <PlanProgressLabel plan={plan} />
@@ -1056,7 +1058,7 @@ export function ProjectSidebar({
                       {plan.steps.map((step, idx) => {
                         const stepSummary = (
                           <>
-                            <span className="project-chat-plan-drawer-glyph" aria-hidden="true"><StepStatusGlyph status={shownPlanStepStatus(step)} /></span>
+                            <span className="project-chat-plan-drawer-glyph" aria-hidden="true"><StepStatusGlyph status={shownPlanStepStatus(step, fixingCommit)} /></span>
                             <span className="project-chat-plan-drawer-num">{idx + 1}/{plan.steps.length}</span>
                             <span className="project-chat-plan-drawer-title" title={step.title}>{step.title}</span>
                           </>
@@ -1064,7 +1066,7 @@ export function ProjectSidebar({
                         // A draft's steps have not run and its pane has no step view: its rows are plain text.
                         if (isDraft) {
                           return (
-                            <li key={step.id} className="project-chat-plan-drawer-step" data-tone={planStepTone(shownPlanStepStatus(step))} data-status={shownPlanStepStatus(step)}>{stepSummary}</li>
+                            <li key={step.id} className="project-chat-plan-drawer-step" data-tone={planStepTone(shownPlanStepStatus(step, fixingCommit))} data-status={shownPlanStepStatus(step, fixingCommit)}>{stepSummary}</li>
                           );
                         }
                         const stepOpen = openStepIndex === idx;
@@ -1074,9 +1076,9 @@ export function ProjectSidebar({
                             <button
                               type="button"
                               className={`project-chat-plan-drawer-step${stepOpen ? " is-selected" : ""}`}
-                              data-tone={planStepTone(shownPlanStepStatus(step))} data-status={shownPlanStepStatus(step)}
+                              data-tone={planStepTone(shownPlanStepStatus(step, fixingCommit))} data-status={shownPlanStepStatus(step, fixingCommit)}
                               aria-current={stepOpen ? "true" : undefined}
-                              aria-label={`Step ${idx + 1} of ${plan.steps.length}: ${step.title} (${stepStatusLabel(step)})`}
+                              aria-label={`Step ${idx + 1} of ${plan.steps.length}: ${step.title} (${stepStatusLabel(step, fixingCommit)})`}
                               title={`Open step ${idx + 1}: ${step.title}${step.blocked && step.status === "failed" && step.error ? ` — blocked: ${step.error}` : ""}`}
                               onClick={() => {
                                 if (isClickSuppressed()) return;
