@@ -12,7 +12,7 @@ import * as reviewTransport from "../transport/review";
 import * as visualProofTransport from "../transport/visualProof";
 import { ASK_SETTLE_MS } from "./askTask";
 import * as chatClient from "./chatClient";
-import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer } from "./DetailsRail";
+import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer, type RunRecommended } from "./DetailsRail";
 import { sidebarState } from "./needsYou";
 import { phoneNextStep, type DetailsStepFacts } from "./phoneNextStep";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
@@ -164,7 +164,7 @@ async function mountRail(opts: {
   onCloseTask?: () => void;
   onSendMessage?: (text: string) => Promise<string | null>;
   taskActionBusy?: boolean;
-  runRecommendedRef?: { current: (() => boolean) | null };
+  runRecommendedRef?: { current: RunRecommended | null };
 }) {
   let status = opts.status ?? makeStatus();
   let snapshot = opts.snapshot ?? makeSnapshot(null);
@@ -1454,7 +1454,7 @@ describe("an approved task whose pull request checks failed", () => {
   });
 
   it("lets the phone's bar press the link, as it presses any recommended button", async () => {
-    const runRecommendedRef: { current: (() => boolean) | null } = { current: null };
+    const runRecommendedRef: { current: RunRecommended | null } = { current: null };
     await mountRail({ task: stoppedTask(failed), status: makeStatus({ headSha: HEAD, pr: failed }), snapshot: approved(), runRecommendedRef });
     let opened = 0;
     byTestId(container, "pr-checks-link").addEventListener("click", () => { opened += 1; });
@@ -1673,7 +1673,7 @@ describe("Send failed checks to task", () => {
   });
 
   it("is what the phone's bar shows and presses in one tap", async () => {
-    const runRecommendedRef: { current: (() => boolean) | null } = { current: null };
+    const runRecommendedRef: { current: RunRecommended | null } = { current: null };
     let sent = 0;
     const seen: DetailsStepFacts[] = [];
     await mountRail({
@@ -2396,6 +2396,7 @@ describe("every way a task needs you, as a first-time user meets it", () => {
   const plan = (state: TaskPlanRun["state"], second: Partial<TaskPlanStep> = {}): TaskPlanRun => ({
     state, currentStepIndex: 1, steps: [planStep(0, "Schema", "done"), planStep(1, "Endpoints", state === "failed" ? "failed" : "pending", second)],
   } as TaskPlanRun);
+  const HOLD = { at, step: "checks-changed", reason: "Waiting for your OK", files: 1, output: "pre-push -> scripts/gate.mjs", checks: { files: ["scripts/gate.mjs"], lines: ["pre-push -> scripts/gate.mjs"], stamp: "s1" } };
   /** A task row as the Bridge sends it; the automation settings above are plain strings, as on the wire. */
   const task = (extra: Record<string, unknown>) => makeTask(extra as Partial<chatClient.ChatSessionSummary>);
 
@@ -2465,6 +2466,8 @@ describe("every way a task needs you, as a first-time user meets it", () => {
       status: withPr({ ...open, mergeError: "Pull request #18 is not mergeable: the base branch policy prohibits the merge." }), snapshot: approvedSnapshot(), row: "PR #18 · blocked by a branch rule", press: "View PR", unnamed: true },
     { name: "commit needing an OK", task: task({ commitFailure: { at, step: "checks-changed", reason: "Waiting for your OK", files: 1, output: "pre-push -> scripts/gate.mjs", checks: { files: ["scripts/gate.mjs"], lines: ["pre-push -> scripts/gate.mjs"], stamp: "s1" } } } as never),
       status: makeStatus({ headSha: HEAD, commitFailure: { at, step: "checks-changed", reason: "Waiting for your OK", files: 1, output: "pre-push -> scripts/gate.mjs", checks: { files: ["scripts/gate.mjs"], lines: ["pre-push -> scripts/gate.mjs"], stamp: "s1" } } } as never), row: "Needs your OK", press: "Allow and commit" },
+    { name: "plan step waiting for an OK to commit", task: task({ commits: 1, plan: plan("failed", { error: "Its changes wait for your OK to commit (see Pull Request).", commitWaiting: true }), commitFailure: HOLD } as never),
+      status: makeStatus({ headSha: HEAD, commitFailure: HOLD } as never), row: "Needs your OK", press: "Allow and commit" },
     { name: "commit refused", task: task({ commitFailure: { at, step: "pre-commit", reason: "The commit check refused it.", files: 2 } } as never),
       status: makeStatus({ headSha: HEAD, commitFailure: { at, step: "pre-commit", reason: "The commit check refused it.", files: 2 } } as never), row: "Commit blocked", press: "Send to task" },
     { name: "copy off its branch", task: task({ offBranch: { on: "main" } }), status: makeStatus({ headSha: HEAD, offBranch: { on: "main" } } as never), row: "Copy off its branch", press: "Return to task branch" },
@@ -2634,5 +2637,78 @@ describe("a step that is one message to the task", () => {
     await press();
     expect(rail.pressed()).toEqual(["chat:composer"]);
     expect(wire.sent).toEqual([]);
+  });
+});
+
+describe("a plan step that waits for the person's OK to commit", () => {
+  const at = "2026-12-08T10:20:00Z";
+  const hold = { at, step: "checks-changed" as const, reason: "Waiting for your OK", files: 2, output: "pre-push -> scripts/gate.mjs",
+    checks: { files: ["scripts/gate.mjs"], lines: ["pre-push -> scripts/gate.mjs"], stamp: "s1" } };
+  const planOf = (steps: number, state: TaskPlanRun["state"] = "failed"): TaskPlanRun => ({
+    state, currentStepIndex: 1,
+    steps: ["Schema", "Endpoints", "Screens", "Docs"].slice(0, steps).map((title, index): TaskPlanStep => ({
+      id: `step-${index + 1}`, title, prompt: "Do it.", status: index === 0 ? "done" : index === 1 ? "failed" : "pending",
+      ...(index === 1 ? { commitWaiting: true, error: "Its changes wait for your OK to commit (see Pull Request)." } : {}),
+    })),
+  });
+  const waiting = (plan: TaskPlanRun, extra: Partial<chatClient.ChatSessionSummary> = {}) => makeTask({ commits: 1, plan, commitFailure: hold, ...extra });
+  const status = () => makeStatus({ headSha: HEAD, commitFailure: hold });
+  const click = (node: TestNode) => node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+
+  it("says in the card what the OK does, how many steps are left and that nothing merges until then", async () => {
+    const rail = await mountRail({ task: waiting(planOf(4)), status: status() });
+    expect(cardText("happened")).toBe("Step 2/4 (“Endpoints”) is finished. It changed a script that runs when it commits, so its work has not been committed yet.");
+    expect(cardText("after")).toBe("The work is committed and the step is marked done. The next step then starts by itself. 2 steps are left, and nothing merges until they are finished.");
+    await rail.show({ task: waiting(planOf(3)) });
+    expect(cardText("after")).toContain("1 step is left, and nothing merges until it is finished.");
+    await rail.show({ task: waiting(planOf(3, "paused")) });
+    expect(cardText("after")).toBe("The work is committed and the step is marked done. You paused this plan, so the next step starts when you press Resume. 1 step is left, and nothing merges until it is finished.");
+    await rail.show({ task: waiting(planOf(2)) });
+    expect(cardText("after")).toBe("The work is committed and the plan is complete, because this is its last step. It can then be reviewed.");
+  });
+
+  it.each(["failed", "paused"] as const)("says the same in Pull Request and Review, in amber, with one button to press (plan %s)", async (state) => {
+    await mountRail({ task: waiting(planOf(3, state)), status: status() });
+    const sentence = "Step 2/3 (“Endpoints”) is finished and waits for your OK to commit. 1 step is left after it, and nothing merges until that step is finished.";
+    expect(byTestId(container, "pr-commit-hold").getAttribute("class")).toContain("project-chat-pr-ask");
+    expect(byTestId(container, "pr-commit-hold-plan").textContent).toBe(sentence);
+    expect(byTestId(container, "review-plan-incomplete").textContent).toBe(sentence);
+    // One card in Pull Request, and none of the buttons a failed or a paused plan has.
+    expect(findAll(container, (n) => n.getAttribute("data-testid") === "pr-plan-incomplete")).toHaveLength(0);
+    for (const text of ["Retry step", "Mark done", "Skip step", "Resume"]) expect(button(text)).toBeUndefined();
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Allow and commit"]);
+    expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["pr-commit-hold-allow"]);
+    expect(cardChoice("undo_commit_change")?.textContent).toContain("Ask the task to undo it");
+    expect(container.textContent).not.toMatch(/Plan incomplete|step failed|stopped/i);
+  });
+
+  it("gives the OK for the files shown, once, from the plan track's button too", async () => {
+    const runRecommendedRef: { current: RunRecommended | null } = { current: null };
+    let settle!: () => void;
+    const allow = vi.spyOn(chatClient, "allowChatChecks").mockImplementation(() => new Promise((resolve) => { settle = () => resolve(undefined as never); }));
+    await mountRail({ task: waiting(planOf(3)), status: status(), runRecommendedRef });
+    await act(async () => { expect(runRecommendedRef.current!("allow_commit")).toBe(true); });
+    // Pressed again while the first is on its way, on the track and on the card.
+    await act(async () => { runRecommendedRef.current!("allow_commit"); if (cardPrimary()) click(cardPrimary()!); });
+    expect(allow.mock.calls).toEqual([["proj", "sess-1", "s1"]]);
+    await act(async () => { settle(); });
+  });
+
+  it("never presses another step's button for the plan track", async () => {
+    const runRecommendedRef: { current: RunRecommended | null } = { current: null };
+    const rail = await mountRail({ task: makeTask(), runRecommendedRef });
+    expect(recommended()).toHaveLength(1);
+    await act(async () => { expect(runRecommendedRef.current!("allow_commit")).toBe(false); });
+    expect(rail.pressed()).toEqual([]);
+  });
+
+  it("says why when the commit failed after the OK, and the step is an ordinary failed one again", async () => {
+    const reason = { at, step: "pre-commit" as const, reason: "The commit check refused it.", files: 2, output: "lint: 1 error" };
+    const plan = planOf(3);
+    plan.steps[1] = { ...plan.steps[1]!, commitWaiting: undefined, error: "The project's pre-commit check refused the last commit." };
+    await mountRail({ task: waiting(plan, { commitFailure: reason }), status: makeStatus({ headSha: HEAD, commitFailure: reason }) });
+    expect(byTestId(container, "pr-commit-blocked").textContent).toContain("lint: 1 error");
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Send to task"]);
+    expect(byTestId(container, "review-plan-incomplete").textContent).toContain("1 step failed");
   });
 });

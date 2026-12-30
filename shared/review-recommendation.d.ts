@@ -362,6 +362,8 @@ export interface NextStepInput {
     next?: string | undefined;
     /** The label of the button that settles it. */
     label?: string | undefined;
+    /** With `commit_hold`: the plan step that waits for the OK (`planCommitWait`), when a plan is what waits. */
+    plan?: import("./commit-failure.js").PlanCommitWait | null | undefined;
   } | null | undefined;
 }
 

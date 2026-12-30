@@ -252,7 +252,9 @@ is never sent them. `GET /project-chat/plan/step?project&session&step=N` reads o
 (`TaskPlanStepLog`).
 
 The progress track and the Pull Request and Review warnings use the same [plan commands](../apps/ui/src/chat/PlanActions.tsx).
-A failed or blocked step offers retry, mark done and skip. A paused plan offers resume and skip.
+A step with `commitWaiting: true` is finished and waits only for the person's OK to commit: it is sent with
+status `failed` for older pages, is shown as **Needs your OK**, and offers **Allow and commit** alone (plan
+start, retry, skip and done answer 409 meanwhile). A failed or blocked step offers retry, mark done and skip. A paused plan offers resume and skip.
 Resume and Start plan both call `POST /project-chat/plan/start`. The other commands use
 `/project-chat/plan/retry`, `/project-chat/plan/done` and `/project-chat/plan/skip`.
 The returned session updates the task row. The phone bar invokes the recommended Pull Request control.

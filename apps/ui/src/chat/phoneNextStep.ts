@@ -1,4 +1,5 @@
 import { RESUME_AUTOMATION_LABEL, type ReviewNextAction } from "../../../../shared/review-recommendation.js";
+import { ALLOW_COMMIT_LABEL, COMMIT_HOLD_LABEL } from "../../../../shared/commit-failure.js";
 import {
   isProjectChatSession, isTaskDone, taskStatus, taskStatusText, taskStatusTone, WAITING_FOR_ANSWER,
   type ChatSessionSummary, type RowTone, type TaskStatus,
@@ -106,6 +107,9 @@ export function phoneNextStep({ row, details = null }: {
   if (details?.busy) return { kind: "quiet", words: details.busy, tone: "active" };
   const asked = waitingForAnswer(row, status);
   if (asked) return { kind: "chat", words: WAITING_FOR_ANSWER, detail: asked, tone: "attention", label: "Reply", target: "composer" };
+  // Work that waits for the person's OK to commit: the bar names the button and opens Details at it, because
+  // the OK is for the exact files listed there and is not given without them on the screen.
+  if (status.label === COMMIT_HOLD_LABEL) return { kind: "details", ...said, label: ALLOW_COMMIT_LABEL, section: "pr" };
   if (row.plan && row.plan.state !== "completed" && details?.planAction && details.button.present) {
     if (details.planError) return { kind: "details", ...said, label: "Open Details", section: "pr" };
     return { kind: "action", ...said, label: details.planAction, disabled: details.button.disabled, section: "pr" };

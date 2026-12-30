@@ -41,7 +41,7 @@ import { getDingEnabled, playDing } from "../sound/ding";
 import { extractSubagents, sameSubagents, type LiveSubagent } from "./subagents";
 import { AddProjectDialog } from "./AddProjectDialog";
 import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
-import { TaskDetailsDrawer, type DetailsArrival, type LiveRowChecks } from "./DetailsRail";
+import { TaskDetailsDrawer, type DetailsArrival, type LiveRowChecks, type RunRecommended } from "./DetailsRail";
 import { PhoneNextStepBar, useKeyboardOpen, usePhoneScreen } from "./PhoneNextStepBar";
 import {
   createPhoneArrivalTracker, phoneNextStep, phoneOpenDestination, phoneSwitchBlocked, probePhoneBusy, stepInDetails,
@@ -231,7 +231,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const keyboardOpen = useKeyboardOpen(phone);
   // What Details recommends for the open task, for the bar above the message box on a phone.
   const [detailsStep, setDetailsStep] = useState<DetailsStepFacts | null>(null);
-  const runRecommendedRef = useRef<(() => boolean) | null>(null);
+  const runRecommendedRef = useRef<RunRecommended | null>(null);
   const [detailsArrival, setDetailsArrival] = useState<DetailsArrival>({ nonce: 0 });
   const [phoneAnnouncement, setPhoneAnnouncement] = useState("");
   const workspaceRef = useRef<HTMLDivElement | null>(null);
@@ -1378,6 +1378,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const shownPhonePane: PhonePane = phonePane === "details" && !detailsMounted ? "chat" : phonePane;
   // On a phone the header's Details button goes to Details; elsewhere it shows and hides the panel.
   const pressDetailsButton = phone ? () => { showDetails(true); goToDetails(); } : toggleDetails;
+  // The plan track's Allow and commit: the button in Details, beside the files it is for. With Details closed
+  // it opens Details at them instead, so the OK is never given for files that are not on the screen.
+  const allowCommitFromTrack = () => { if (!runRecommendedRef.current?.("allow_commit")) showDetails(true); };
   /** A task picked from the list opens where its next step is. */
   const openTaskPane = (projectKey: string, sessionId: string) => {
     const destination = phone
@@ -1489,6 +1492,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onSubagents={onConversationSubagents}
           onTitle={onTitle}
           onPlanUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
+          onAllowCommit={phone ? undefined : allowCommitFromTrack}
           onListChanged={handleListChanged}
           onListStreamConnected={handleListStreamConnected}
           composerInsert={composerInsert?.key === activeConversationKey ? composerInsert : undefined}
@@ -1972,7 +1976,7 @@ function isScrollbarPointerDown(area: HTMLDivElement, event: PointerEvent<HTMLDi
   return event.clientX >= rect.left + area.clientWidth || event.clientX < rect.left;
 }
 
-function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, onListChanged, onListStreamConnected, composerInsert, onComposerInsertConsumed, sendMessageRef, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
+function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, onAllowCommit, onListChanged, onListStreamConnected, composerInsert, onComposerInsertConsumed, sendMessageRef, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
   project: { key: string; name: string };
   session?: string;
   taskTitle?: string | undefined;
@@ -1994,6 +1998,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   onSubagents?: (sessionId: string, subagents: LiveSubagent[]) => void;
   onTitle?: (title: string) => void;
   onPlanUpdated?: (session: ChatSessionSummary) => void;
+  /** The plan track's button for a step that waits for the person's OK to commit. */
+  onAllowCommit?: (() => void) | undefined;
   onListChanged?: ((projectKey?: string) => void) | undefined;
   onListStreamConnected?: ((connected: boolean) => void) | undefined;
   composerInsert?: { text: string; seq: number; reviewId?: string } | undefined;
@@ -2618,6 +2624,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           runningTurn={turnId !== null}
           readOnly={readOnly}
           onPlanUpdated={onPlanUpdated}
+          onAllowCommit={onAllowCommit}
           selectedStepIndex={selectedStep}
           onSelectStep={(index) => index === null ? clearPlanStepSelection() : selectPlanStep(project.key, sessionId, index)}
         />

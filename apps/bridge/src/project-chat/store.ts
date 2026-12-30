@@ -18,9 +18,9 @@ import { readAutomationPause, readStoredAutomation } from "../../../../shared/au
 import { isAccountId, type AccountId } from "../account-types.js";
 import { MAX_CHECKS_SENT_KEPT, type SeededFile, type TaskChecksSent, type TaskPullRequest } from "../sessions/worktree.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
-import { persistedPlanWasRunning, readPersistedPlanRun } from "./plan-run.js";
+import { failWaitingPlanStep, persistedPlanWasRunning, PLAN_STEP_COMMIT_GONE, readPersistedPlanRun } from "./plan-run.js";
 import { fields, limitedString } from "./acp.js";
-import { clipCommitOutput } from "../../../../shared/commit-failure.js";
+import { clipCommitOutput, isCommitHold } from "../../../../shared/commit-failure.js";
 import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
 import { parseContextUsage } from "../usage/context-usage.js";
 
@@ -193,6 +193,8 @@ export interface TaskLastTurn {
    *  changes, or its own work (a merge of the base, say) moved the head. Absent when the head stayed where
    *  it was, and on a turn saved before this was recorded. */
   commit?: string;
+  /** `failed` only because the reply's changes waited for the person's OK to commit: nothing else went wrong. */
+  commitHeld?: boolean;
 }
 
 /** How many action keys a row keeps. The oldest go first; a task does not live through this many states. */
@@ -618,6 +620,7 @@ export class ProjectChatStore {
                   ...(limitedString(lastTurn.usageLimit, 1000) ? { usageLimit: lastTurn.usageLimit } : {}),
                   ...(limitedString(lastTurn.failure, 300) ? { failure: lastTurn.failure } : {}),
                   ...(limitedString(lastTurn.commit, 64) && /^[0-9a-f]{7,64}$/.test(lastTurn.commit) ? { commit: lastTurn.commit } : {}),
+                  ...(lastTurn.commitHeld === true ? { commitHeld: true } : {}),
                 };
               }
               if (typeof obj.commits === "number" && Number.isInteger(obj.commits) && obj.commits >= 0) row.commits = obj.commits;
@@ -762,6 +765,8 @@ export class ProjectChatStore {
               if (obj.plan !== undefined) {
                 const plan = readPersistedPlanRun(obj.plan);
                 if (plan) row.plan = plan;
+                // A step waits only while the question it waits for is there to answer.
+                if (!isCommitHold(row.lastCommitFailure)) failWaitingPlanStep(row.plan, PLAN_STEP_COMMIT_GONE);
               }
               if (obj.restartResumed === true) row.restartResumed = true;
               if (Array.isArray(obj.earlier)) {

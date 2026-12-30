@@ -278,6 +278,10 @@ describe("the card, the row and the phone's bar say the same thing", () => {
       // The task's turn is still open while it waits for permission.
       approval: { needsAttention: true, running: true },
       "commit waits for an OK": { commitFailure: { at, step: "checks-changed", reason: "Waiting for your OK", files: 1 } },
+      "plan step waits for an OK": {
+        commitFailure: { at, step: "checks-changed", reason: "Waiting for your OK", files: 1 },
+        plan: { state: "failed", currentStepIndex: 0, steps: [{ id: "a", title: "Schema", prompt: "Do it.", status: "failed", commitWaiting: true }, { id: "b", title: "Docs", prompt: "Do it.", status: "pending" }] },
+      },
       "commit refused": { commitFailure: { at, step: "pre-commit", reason: "The commit check refused it.", files: 1 } },
       "off its branch": { offBranch: { on: "main" } },
     };

@@ -636,6 +636,16 @@ const WALK = [
       { id: "step-3", title: "Unit switch", prompt: "Unit switch.", status: "pending" },
     ] } },
     words: "Plan step failed", press: "Retry step" },
+  // The step's work is finished and only its commit waits: the card says what the OK does to the plan.
+  { slug: "plan-step-needs-ok", title: "Faster checks before a push",
+    row: { commits: 1, commitFailure: CHECKS_CHANGED, plan: { state: "failed", currentStepIndex: 1, steps: [
+      { id: "step-1", title: "Time each check", prompt: "Time each check.", status: "done" },
+      { id: "step-2", title: "Run only what changed", prompt: "Run only what changed.", status: "failed", commitWaiting: true, error: "Its changes wait for your OK to commit (see Pull Request)." },
+      { id: "step-3", title: "Say what was skipped", prompt: "Say what was skipped.", status: "pending" },
+      { id: "step-4", title: "Write it up", prompt: "Write it up.", status: "pending" },
+    ] } },
+    status: { commitFailure: CHECKS_CHANGED, uncommitted: [" M .githooks/pre-push", " M package.json", " M scripts/gate.mjs"] },
+    words: "Needs your OK", press: "Allow and commit" },
   { slug: "plan-step-blocked", title: "Spring sale launch",
     row: { commits: 3, plan: { state: "failed", currentStepIndex: 2, steps: [
       { id: "step-1", title: "Sale prices", prompt: "Sale prices.", status: "done" },
@@ -4247,6 +4257,50 @@ export const SHOTS = [
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       throw new Error("What changed in the file was not shown.");
+    },
+  },
+  {
+    // A plan step that is finished and waits only for the OK to commit. The plan's track, the task's row, the
+    // card, Pull Request and Review all say so in amber, with one thing to press, and the card says how many
+    // steps are left. The track's button gives the same OK as the card's.
+    file: "26-plan-step-needs-ok.png",
+    // On a phone the bar above the message box has the button, and the track none (`71-phone-needs-you`).
+    wideOnly: true,
+    width: 1440,
+    height: 1000,
+    scene() { walkScene.on = true; },
+    async prepare(page) {
+      resetAutomation();
+      const title = "Faster checks before a push";
+      await openTask(page, title);
+      await page.waitFor("[data-testid='pr-commit-hold-allow']");
+      await page.waitFor("[data-testid='review-plan-incomplete']");
+      await page.waitFor("[data-testid='task-answer-primary']:enabled");
+      const seen = JSON.parse(await page.evaluate(`(() => {
+        const text = (selector) => document.querySelector(selector)?.textContent.trim() ?? "";
+        const colour = (selector) => getComputedStyle(document.querySelector(selector)).color;
+        const probe = document.createElement("i"); probe.style.color = "var(--warn-text)"; document.body.append(probe);
+        const amber = getComputedStyle(probe).color; probe.remove();
+        const row = [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)});
+        return JSON.stringify({
+          state: text(".plan-track-state"), row: row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "",
+          buttons: [...document.querySelectorAll(".plan-track button:not(.plan-track-toggle, .plan-track-step-open)")].map((el) => el.textContent.trim()).join(", "),
+          card: text("[data-testid='task-answer-after']"), primary: text("[data-testid='task-answer-primary']"),
+          pr: text("[data-testid='pr-commit-hold-plan']"), review: text("[data-testid='review-plan-incomplete']"),
+          notAmber: [".plan-track-state", ".plan-track-pill", ".plan-track-step[data-status='waiting'] .plan-track-step-error", "[data-testid='pr-commit-hold']"].filter((selector) => colour(selector) !== amber),
+        });
+      })()`));
+      if (seen.state !== "Needs your OK" || seen.row !== "Needs your OK") throw new Error(`The track reads "${seen.state}" and the row "${seen.row}".`);
+      if (seen.buttons !== "Allow and commit" || seen.primary !== "Allow and commit") throw new Error(`The track offers "${seen.buttons}" and the card "${seen.primary}".`);
+      if (!seen.card.includes("2 steps are left, and nothing merges until they are finished.")) throw new Error(`The card says "${seen.card}".`);
+      if (!seen.pr.startsWith("Step 2/4") || seen.pr !== seen.review) throw new Error(`Pull Request says "${seen.pr}" and Review "${seen.review}".`);
+      if (seen.notAmber.length) throw new Error(`Not drawn in amber: ${seen.notAmber.join(", ")}.`);
+      await page.snap("26-plan-step-needs-ok");
+      await page.click("[data-testid='plan-allow-commit']");
+      for (let attempt = 0; !postedTo("/project-chat/checks/allow"); attempt++) {
+        if (attempt === 40) throw new Error("The track's button did not give the OK.");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
     },
   },
   {

@@ -26,8 +26,46 @@ export const COMMIT_WAITING = "Waiting for your OK to commit (see Pull Request).
 export const COMMIT_WAITING_SHORT = "Waiting for your OK to commit.";
 /** The task's row meanwhile. */
 export const COMMIT_HOLD_LABEL = "Needs your OK";
+/** The one button that gives it, wherever it is named. */
+export const ALLOW_COMMIT_LABEL = "Allow and commit";
 /** The heading and the words of the question itself. */
 export const COMMIT_HOLD_HEADING = "OK to commit?";
+
+/** What a plan step that is finished but for the person's OK says of itself. Kept as the step's `error`, and the
+ *  only trace of such a step in a plan saved before `commitWaiting` was recorded. */
+export const PLAN_STEP_COMMIT_WAITING = "Its changes wait for your OK to commit (see Pull Request).";
+
+/** The index of the plan step whose finished work waits only for the person's OK to commit, or -1. */
+export function waitingPlanStepIndex(plan) {
+  return plan ? plan.steps.findIndex((step) => step.status === "failed" && step.commitWaiting === true) : -1;
+}
+
+/** What a plan stands at while one of its steps waits for the person's OK, or null when none does: which step it
+ *  is, how many steps are left after it, and what the OK does to the plan. */
+export function planCommitWait(plan) {
+  const index = waitingPlanStepIndex(plan);
+  if (!plan || index === -1) return null;
+  const others = plan.steps.filter((_, at) => at !== index);
+  return {
+    index, number: index + 1, total: plan.steps.length, title: plan.steps[index].title,
+    left: others.filter((step) => step.status !== "done" && step.status !== "skipped").length,
+    paused: plan.state === "paused",
+    stopped: others.some((step) => step.status === "failed"),
+  };
+}
+
+/** How much of the plan is left after the waiting step, and what that means for merging. */
+export function planStepsLeft(wait) {
+  if (wait.left === 0) return "It is the plan's last step.";
+  return wait.left === 1
+    ? "1 step is left after it, and nothing merges until that step is finished."
+    : `${wait.left} steps are left after it, and nothing merges until they are finished.`;
+}
+
+/** The waiting step in two sentences, the same in the Pull Request and Review sections and the row's tooltip. */
+export function planCommitWaitSentence(wait) {
+  return `Step ${wait.number}/${wait.total} (“${wait.title}”) is finished and waits for your OK to commit. ${planStepsLeft(wait)}`;
+}
 
 /** What is said where a commit was not made and there is nothing else to show: refused, or waiting. */
 export function nothingCommitted(failure) {
