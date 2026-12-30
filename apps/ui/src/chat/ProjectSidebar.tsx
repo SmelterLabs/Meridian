@@ -21,7 +21,7 @@ import { BASE_FIX_LABEL, baseTroubles, baseTroubleText, type BaseTrouble } from 
 import { PlanProgressLabel, StepStatusGlyph, planProgressPillProps, stepStatusLabel } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, usePlanStepSelection } from "./planStepSelection";
 import {
-  summarizeProjectChatAttention,
+  combineProjectChatAttention, summarizeProjectChatAttention,
   type ProjectChatAttentionMap, type ProjectChatAttentionSummary, type TaskReadMap,
 } from "./projectChatAttention";
 import {
@@ -235,6 +235,14 @@ function computeDropPlacement(
   fallback: DropPlacement = "before",
 ): DropPlacement {
   return dropPlacementAt(event.currentTarget?.getBoundingClientRect?.(), event.clientY, fallback);
+}
+
+/** What a folded group's line says when something inside it waits: its name, how many it holds, what waits.
+ *  Nothing when nothing does, so the line keeps its plain name. */
+function foldedLineLabel(label: string, count: number, noun: string, waiting: string) {
+  if (!waiting) return {};
+  const words = `${label}, ${count} ${noun}${count === 1 ? "" : "s"}, ${waiting}`;
+  return { "aria-label": words, title: words };
 }
 
 function TaskStepChip({ current, series, stateOf, onSelect }: {
@@ -1134,6 +1142,12 @@ export function ProjectSidebar({
               const overflowProjectChats = collapseUnpinnedChats
                 ? visibleProjectChats.filter((entry) => !entry.proj.pinned)
                 : [];
+              // A folded line carries the badges of the rows it hides; an open one leaves them to the rows.
+              const hiddenAttention = (entries: typeof visibleProjectChats) => combineProjectChatAttention(
+                entries.map(({ proj, projChatAttention }) => ({ name: proj.name, summary: projChatAttention })),
+              );
+              const sectionAttention = hiddenAttention(projectChatsFolded ? visibleProjectChats : []);
+              const moreAttention = hiddenAttention(moreProjectsOpen ? [] : overflowProjectChats);
 
               const projectChatsSection = visibleProjectChats.length > 0 ? (
                 <section key="project-chats" className="project-chat-group project-chat-section-chats" aria-label="Project Chats">
@@ -1142,10 +1156,12 @@ export function ProjectSidebar({
                       type="button"
                       className="project-chat-group-toggle"
                       aria-expanded={!projectChatsFolded}
+                      {...foldedLineLabel("Project Chats", visibleProjectChats.length, "project", sectionAttention.words)}
                       onClick={() => toggleCollapsed(projectChatsFoldKey)}
                     >
                       <IconChevron />
                       <span className="project-chat-group-name">Project Chats</span>
+                      <ProjectChatAttentionBadges summary={sectionAttention.summary} silent />
                       <span className="project-chat-group-count">{visibleProjectChats.length}</span>
                     </button>
                   </div>
@@ -1162,9 +1178,11 @@ export function ProjectSidebar({
                             type="button"
                             className="project-chat-completed-toggle project-chat-more-projects-toggle"
                             aria-expanded={moreProjectsOpen}
+                            {...foldedLineLabel("More projects", overflowProjectChats.length, "project", moreAttention.words)}
                             onClick={() => setMoreProjectsOpen((open) => !open)}
                           >
-                            <span>{moreProjectsOpen ? "▾" : "▸"} More projects ({overflowProjectChats.length})</span>
+                            <span className="project-chat-more-projects-name">{moreProjectsOpen ? "▾" : "▸"} More projects ({overflowProjectChats.length})</span>
+                            <ProjectChatAttentionBadges summary={moreAttention.summary} silent />
                           </button>
                           {moreProjectsOpen && (
                             <ul className="project-chat-session-list">
@@ -1267,12 +1285,17 @@ export function ProjectSidebar({
                 label: string,
                 items: TaskWithProject[],
                 headerAction?: ReactNode | ((visibleItems: TaskWithProject[], selectedProj: RegisteredProject | null) => ReactNode),
+                /** For a group whose name does not say whether its rows wait for the person (a date). */
+                sayWaiting = false,
               ) => {
                 if (items.length === 0) return null;
                 const folded = !isSearching && collapsed.has(foldKey);
                 const selectedProj = activeCategoryProject(foldKey);
                 const filteredItems = selectedProj ? items.filter((item) => item.proj.key === selectedProj.key) : items;
                 const countLabel = selectedProj ? `${filteredItems.length}/${items.length}` : String(items.length);
+                const waitingCount = sayWaiting && folded
+                  ? filteredItems.filter(({ row, unread }) => sidebarState(row, unread) === "Needs you").length
+                  : 0;
                 const unfoldBucket = () => {
                   if (collapsed.has(foldKey)) toggleCollapsed(foldKey);
                 };
@@ -1285,10 +1308,17 @@ export function ProjectSidebar({
                         type="button"
                         className="project-chat-group-toggle"
                         aria-expanded={!folded}
+                        {...foldedLineLabel(label, filteredItems.length, "task",
+                          waitingCount > 0 ? `${waitingCount} ${waitingCount === 1 ? "needs" : "need"} you` : "")}
                         onClick={() => { if (isClickSuppressed()) return; toggleCollapsed(foldKey); }}
                       >
                         <IconChevron />
                         <span className="project-chat-group-name">{label}</span>
+                        {waitingCount > 0 && (
+                          <span className="project-chat-group-summary" aria-hidden="true">
+                            <span data-kind="waiting"><IconWaiting />{waitingCount}</span>
+                          </span>
+                        )}
                         <span className="project-chat-group-count">{countLabel}</span>
                       </button>
                       <div className="project-chat-group-actions">
@@ -1356,7 +1386,7 @@ export function ProjectSidebar({
                   buckets.get(dateBucketForTask(item.row, nowMs))!.push(item);
                 }
                 taskSections = DATE_BUCKETS.map((bucket) =>
-                  renderBucketSection(`d:${bucket.id}`, bucket.label, buckets.get(bucket.id)!),
+                  renderBucketSection(`d:${bucket.id}`, bucket.label, buckets.get(bucket.id)!, undefined, true),
                 );
               } else {
                 taskSections = allVisibleActiveTasks.length > 0 ? (

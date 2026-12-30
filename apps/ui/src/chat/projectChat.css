@@ -3337,6 +3337,12 @@ a.project-chat-pill-btn { text-decoration: none; }
   line-height: 1;
 }
 
+/* A mark arriving must not make its line taller and push the list down. */
+.project-chat-completed-toggle > .project-chat-attention-badges { margin-block: -1px; }
+/* What a folded group hides sits at the right, before the count, which keeps its place at the edge. */
+.project-chat-group-summary:has(+ .project-chat-group-count) { margin-left: auto; }
+:is(.project-chat-attention-badges, .project-chat-group-summary) + .project-chat-group-count { margin-left: 4px; }
+
 .project-chat-groups .project-chat-flat-group .project-chat-flat-list {
   margin-left: 0;
   padding-left: 0;

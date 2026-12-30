@@ -98,6 +98,22 @@ const PROJECTS = [
   { key: "lighthouse", name: "Lighthouse", folder: "/work/lighthouse", createdAt: ago(40_000), lastActiveAt: ago(900), order: 1 },
 ];
 
+/**
+ * Enough projects for the list to fold the ones that are not pinned under "More projects". What waits in
+ * them is switched on once the page is open: a reply counts as new only when it arrives after the first read.
+ */
+const MORE_PROJECTS = ["Atlas", "Beacon", "Cedar", "Dune", "Ember"].map((name, index) => (
+  { key: name.toLowerCase(), name, folder: `/work/${name.toLowerCase()}`, createdAt: ago(30_000), lastActiveAt: ago(1_000 + index), order: index + 2 }
+));
+const moreProjectsScene = { on: false, waiting: false };
+/** One new reply in Atlas, and a question in Beacon. */
+const moreProjectsChat = (key) => ({
+  id: "main", title: "Project chat", model: MODELS[0].id, provider: "claude", kind: "project-chat", branch: "main", folder: `/work/${key}`,
+  running: false, commits: 0, pr: null, landed: false, createdAt: ago(9_000), updatedAt: ago(30),
+  ...(moreProjectsScene.waiting && key === "atlas" ? { messageCount: 4, lastAssistantMessageId: "more-2" } : { messageCount: 2, lastAssistantMessageId: "more-1" }),
+  ...(moreProjectsScene.waiting && key === "beacon" ? { running: true, needsAttention: true } : {}),
+});
+
 const TASK_UI = "task-summary";
 const TASK_REVIEWED = "task-cart-api";
 const TASK_MERGED = "task-price-format";
@@ -1277,6 +1293,8 @@ export function resetStepScene() {
   walkScene.on = false;
   walkScene.refuseSend = "";
   stepScene.baseWaiting = false;
+  moreProjectsScene.on = false;
+  moreProjectsScene.waiting = false;
 }
 const finishedStepReview = { ...STEP_REVIEWING_RUN, status: "completed", verdict: "approve", summary: "A scan finds the product, and an unknown code offers to create it.", finishedAt: ago(0) };
 
@@ -1354,7 +1372,7 @@ export function answerRequest(method, url, postData) {
     case "/health": return { body: { service: "meridian-bridge", version: "0.0.0", ready: true, chatTurns: 0, ui: { served: true } } };
     case "/projects":
       if (phoneScene.projects === "down") return { status: 503, body: { error: "The project registry could not be read." } };
-      return { body: phoneScene.projects === "none" ? [] : PROJECTS };
+      return { body: phoneScene.projects === "none" ? [] : moreProjectsScene.on ? [...PROJECTS, ...MORE_PROJECTS] : PROJECTS };
     case "/test-capacity": return { body: { limit: 3, running: 0, waiting: 0 } };
     case "/tools/settings": return { body: {
       approvals: { claude: "ask", codex: "auto", antigravity: "ask", grok: "ask", opencode: "ask", muse: "ask" },
@@ -1409,7 +1427,7 @@ export function answerRequest(method, url, postData) {
       ? { body: { ok: true, building: { ui: false, bridge: false, runtime: false }, pending: { ui: 3, bridge: 2, runtime: 1 }, chatTurns: 2, restartBlockers: { projectChats: 1, reviews: 1, shipping: 0, tasks: 0 } } }
       : { body: { ok: true, pending: [], bridge: null, ui: null, runtime: null } };
     case "/review/settings": return { body: { ...REVIEW_SETTINGS, automation: automationState.global } };
-    case "/project-chat/sessions": return { body: { ok: true, sessions: known ? listedSessions() : [] } };
+    case "/project-chat/sessions": return { body: { ok: true, sessions: known ? listedSessions() : moreProjectsScene.on ? [moreProjectsChat(query.get("project"))] : [] } };
     case "/project-chat/status": return { body: { ok: true, ...taskStatus(known ? id : "") } };
     // As the Bridge answers: the short form when it is asked for, and one run's transcript on its own route.
     case "/project-chat/review": return { body: reviewAnswer(known ? id : "", query) };
@@ -2170,6 +2188,65 @@ async function typeMessage(page, text) {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(text)});
     input.dispatchEvent(new Event("input", { bubbles: true }));
   })()`);
+}
+
+/**
+ * The three lines of the sidebar that can fold away something that waits for the person: "More projects",
+ * the Project Chats heading and a date group. Folded, each carries the marks of what it hides, inside its own
+ * line and apart from its count; open, it carries none, because the rows do.
+ */
+async function checkFoldedGroups(page, name) {
+  const more = ".project-chat-more-projects-toggle";
+  const heading = (label) => `.project-chat-group[aria-label='${label}'] > .project-chat-group-head > .project-chat-group-toggle`;
+  const look = (selector) => page.evaluate(`(() => {
+    const line = document.querySelector(${JSON.stringify(selector)});
+    const box = line.getBoundingClientRect();
+    const marks = [...line.querySelectorAll(".project-chat-attention-badge, [data-kind='waiting']")];
+    const texts = [...line.querySelectorAll(".project-chat-group-name, .project-chat-group-count, .project-chat-more-projects-name")];
+    const out = (inner) => inner.left < box.left || inner.right > box.right + 0.5 || inner.top < box.top || inner.bottom > box.bottom + 0.5;
+    const meet = (a, b) => a.left < b.right && b.left < a.right;
+    return {
+      height: box.height,
+      said: line.getAttribute("aria-label") ?? "", tooltip: line.getAttribute("title") ?? "",
+      marks: marks.map((el) => el.textContent.trim()),
+      colours: marks.map((el) => getComputedStyle(el).backgroundColor),
+      fault: marks.some((el) => out(el.getBoundingClientRect())) ? "a mark leaves the line"
+        : marks.some((el) => texts.some((text) => meet(el.getBoundingClientRect(), text.getBoundingClientRect()))) ? "a mark covers the line's text"
+          : marks.length && box.right - marks.at(-1).getBoundingClientRect().right > 40 ? "the marks are not at the right" : "",
+    };
+  })()`);
+  const expectLine = async (what, selector, marks, said) => {
+    const seen = await look(selector);
+    if (seen.fault || JSON.stringify(seen.marks) !== JSON.stringify(marks) || seen.said !== said || seen.tooltip !== said) {
+      throw new Error(`${what} (${name}): ${seen.fault || "not what was expected"}: ${JSON.stringify(seen)}`);
+    }
+    return seen;
+  };
+  await page.waitFor(more);
+  const quiet = await expectLine("More projects with nothing waiting", more, [], "");
+  moreProjectsScene.waiting = true;
+  await page.waitFor(`${more} .project-chat-attention-badge`);
+  const waiting = "1 chat needs you in Beacon, 1 unread reply in Atlas";
+  const folded = await expectLine("More projects, folded", more, ["!", "1"], `More projects, 6 projects, ${waiting}`);
+  if (folded.height !== quiet.height) throw new Error(`More projects grows from ${quiet.height}px to ${folded.height}px when something waits.`);
+  await press(page, more);
+  await page.waitFor(".project-chat-more-projects .project-chat-session-list");
+  await expectLine("More projects, open", more, [], "");
+  const rowColours = await page.evaluate(`[...document.querySelectorAll(".project-chat-more-projects .project-chat-session-list .project-chat-attention-badge")].map((el) => getComputedStyle(el).backgroundColor)`);
+  if (rowColours.length !== 2 || folded.colours.some((colour) => !rowColours.includes(colour))) {
+    throw new Error(`The marks on the line are ${folded.colours}, and on the rows ${rowColours}.`);
+  }
+  await page.snap(`74-more-projects-open-${name}`);
+  await press(page, more);
+  await press(page, heading("Project Chats"));
+  await expectLine("Project Chats, folded", heading("Project Chats"), ["!", "1"], `Project Chats, 7 projects, ${waiting}`);
+  await page.snap(`74-project-chats-folded-${name}`);
+  await press(page, heading("Project Chats"));
+  await expectLine("Project Chats, open", heading("Project Chats"), [], "");
+  await press(page, heading("Older"));
+  const older = await look(heading("Older"));
+  if (older.fault || older.marks.length !== 1 || !/^Older, \d+ tasks, \d+ need you$/.test(older.said)) throw new Error(`Older, folded (${name}): ${JSON.stringify(older)}`);
+  await page.evaluate(`document.querySelector(".project-chat-section-chats").scrollIntoView({ block: "start" })`);
 }
 
 /**
@@ -5120,6 +5197,25 @@ export const SHOTS = [
       if (fault) throw new Error(`The Needs you rows on a phone: ${fault}.`);
     },
   })),
+  // What waits in a folded group shows on the group's own line, in every theme and on every screen. Dusk
+  // has the sidebar at its narrowest.
+  ...["celestial", "night-circuit", "dusk"].map((theme) => ({
+    file: `74-folded-groups-waiting-${theme}.png`,
+    storage: { "meridian.theme": theme, "meridian.taskSidebarGroupBy": "date", "meridian.taskDetailsOpen": "0", ...(theme === "dusk" ? { "meridian.taskSidebarWidth": "210" } : {}) },
+    scene() { moreProjectsScene.on = true; },
+    prepare: (page) => checkFoldedGroups(page, theme),
+  })),
+  {
+    file: "74-phone-folded-groups-waiting.png",
+    ...PHONE,
+    storage: { "meridian.taskSidebarGroupBy": "date" },
+    scene() { moreProjectsScene.on = true; },
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await checkFoldedGroups(page, "phone");
+      await onePhonePane(page, ".project-chat-sessions");
+    },
+  },
   // The sidebar at its narrowest, in every theme, grouped by status so each group a row can sit in is on
   // screen. The run fails when two things on a row share a spot: see `checkSidebarRows`.
   ...["celestial", "night-circuit", "dusk"].map((theme) => ({

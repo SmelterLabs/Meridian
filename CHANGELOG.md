@@ -4,6 +4,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **A folded group in the task list shows when something inside it waits for you.** **More projects** gave no sign of a new reply or a question in the projects it hides. Folded, it now carries the same amber badges a project's own row does, added up, and its tooltip says which project: "More projects, 6 projects, 1 unread reply in Atlas". Open it and the badges are on the rows instead. The **Project Chats** heading does the same when the whole section is folded, and a folded date group (**View options → Date**) shows how many of its tasks need you.
+
 ### Changed
 
 - **A plan step that only waits for your OK is one press.** When a step changed a script that runs at a commit, its finished work waited for your OK while the plan showed a red **Stopped** with Retry, Mark done and Skip. The plan, the task's row, the card in Details, Pull Request, Review and the phone's bar now all say **Needs your OK** in amber, with one button: **Allow and commit**. It commits the work, marks the step done and starts the next step; on the last step it completes the plan. The card says how many steps are left and that nothing merges until they are finished. A plan you paused stays paused until you press **Resume**. If you choose **Ask the task to undo it** instead, the plan carries on by itself once the task has put the files back and its work is committed. If the commit still fails after your OK, the step is not marked done and the reason is shown. A step that failed, was cut short or said it was blocked works as before, and now always says so, also when its commit waits too.
