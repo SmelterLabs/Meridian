@@ -38,6 +38,8 @@ export function planElsewhere(args: readonly string[], portable: readonly string
 // when the run belongs here: no test computer, one that cannot be reached, or a run that stays here.
 async function runElsewhere(portable: readonly string[]) {
   if (process.env.MERIDIAN_TESTS_HERE === '1') return;
+  // Vitest reads this configuration once per project; the question is asked once per run.
+  process.env.MERIDIAN_TESTS_HERE = '1';
   const plan = planElsewhere(process.argv.slice(2), portable);
   if (!plan) return;
   try {
