@@ -277,6 +277,7 @@ describe("task list reads asked for at the same time", () => {
     let holdNextGitStatus = false;
     let releaseHeldGit = null as (() => void) | null;
     const chat = new ProjectChat(dataDir, {
+      mergeRetryDelayMs: 0,
       findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
       toolSettings: {
         get: () => NEW_INSTALL_TOOL_SETTINGS,
@@ -316,6 +317,9 @@ describe("task list reads asked for at the same time", () => {
             await new Promise<void>((resolve) => { releaseHeldGit = resolve; });
           }
           return { code: 0, stdout: "# branch.oid 1111111111111111111111111111111111111111\n# branch.head task/live-task-33333333\n", stderr: "" };
+        }
+        if (args[0] === "rev-parse") {
+          return { code: 0, stdout: "1111111111111111111111111111111111111111\n", stderr: "" };
         }
         return { code: 0, stdout: "1\n", stderr: "" };
       },

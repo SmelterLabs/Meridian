@@ -316,6 +316,26 @@ it("authenticates test capacity and reports waiting tasks without disclosing que
       expect(text).toContain(session.id);
       expect(text).not.toMatch(/runningTests|waitingForTests|testSlots/);
     });
+    // A remote test run holds zero local slots yet still marks the task row as running or waiting.
+    read.mockReturnValue({ limit: 3, waiting: [], running: [] });
+    const remote = { waiting: [session.folder], running: [] as string[] };
+    const readRemote = vi.spyOn(capacity, "remoteStatus").mockReturnValue(remote);
+    try {
+      expect(await (await h.api(path)).json()).toEqual({ limit: 3, waiting: 0, running: 0 });
+      await settled(text => {
+        expect(text).toContain('"waitingForTests":true');
+        expect(text).not.toMatch(/runningTests|testSlots/);
+      });
+      remote.waiting = [];
+      remote.running = [join(session.folder, "apps", "bridge")];
+      await settled(text => {
+        expect(text).toContain('"runningTests":true');
+        expect(text).not.toMatch(/waitingForTests|testSlots/);
+      });
+      expect(await (await h.api(path)).json()).toEqual({ limit: 3, waiting: 0, running: 0 });
+    } finally {
+      readRemote.mockRestore();
+    }
   } finally {
     save.mockRestore();
     read.mockRestore();

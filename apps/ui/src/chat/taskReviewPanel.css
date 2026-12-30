@@ -186,7 +186,8 @@
 /* Earlier rounds, and the reply to them, sit under the latest round's line. */
 .task-review-deadlock-body.task-review-deadlock-earlier {
   font-size: 11px;
-  color: var(--text-dim);
+  /* On the severity's fill the dim text colour alone falls under 4.5:1 in the light theme. */
+  color: color-mix(in srgb, var(--text) 40%, var(--text-dim));
 }
 
 .task-review-lifecycle[data-tone="danger"] .task-review-round-step-current {

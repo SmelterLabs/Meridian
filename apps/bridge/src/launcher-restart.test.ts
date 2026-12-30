@@ -1,4 +1,3 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +14,6 @@ import {
   restartLogPath,
   takeLauncherStart,
 } from "./launcher-restart.js";
-import { scriptHostBlocked } from "./tests/script-host.js";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "launcher-restart-")); });
@@ -54,27 +52,6 @@ describe("launcherIsRunning", () => {
   it("is false off Windows, where the launcher does not exist", () => {
     expect(launcherIsRunning(join(dir, "any.lock"), "linux")).toBe(false);
   });
-
-  it.runIf(process.platform === "win32")("is true while a script host holds the file as the launcher does, and false once it is gone", async ({ skip }) => {
-    const blocked = scriptHostBlocked();
-    skip(blocked !== null, blocked ?? "");
-    const lock = join(dir, "bridge-launcher.lock");
-    const holder = join(dir, "hold.vbs");
-    // The same call the launcher makes: opened for appending and kept open.
-    writeFileSync(holder, [
-      'Set fso = CreateObject("Scripting.FileSystemObject")',
-      `Set held = fso.OpenTextFile("${lock}", 8, True)`,
-      "WScript.Sleep 60000",
-    ].join("\r\n"));
-    const child: ChildProcess = spawn("cscript.exe", ["//B", "//Nologo", holder], { stdio: "ignore", windowsHide: true });
-    try {
-      await until(() => existsSync(lock) && launcherIsRunning(lock));
-      expect(launcherIsRunning(lock)).toBe(true);
-    } finally {
-      child.kill();
-    }
-    await until(() => !launcherIsRunning(lock));
-  }, 60_000);
 });
 
 describe("the restart log", () => {

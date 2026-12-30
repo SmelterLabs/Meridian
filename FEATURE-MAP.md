@@ -79,6 +79,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 [Conversations](docs/chat.md) · [Composer](apps/ui/src/chat/ChatComposer.tsx) · [Session tests](apps/ui/src/chat/chatClient.test.ts)
 
 - Discuss a repository in its main folder and hand work off to tasks.
+- Compare throwaway mockups and visual options in Project Chat [without a task](TECHNICAL-GUIDE.md#task-setup-and-preview); the chosen one is built in a task ([briefing tests](apps/bridge/src/project-chat.test.ts)).
 - Create, select and close additional project chat tabs.
 - [Read a saved chat or task at once](TECHNICAL-GUIDE.md#state-and-recovery) when its CLI is not running: the conversation shows as it was saved and becomes live in place when the CLI is up; a CLI that cannot start says why in the conversation, with Reconnect ([rules](docs/chat.md#4-streams-and-events), [tests](apps/bridge/src/project-chat-open-behind.test.ts), [benchmark](scripts/bench-chat-open.mjs)).
 - [Clear a Project Chat](docs/chat.md#54-clear-chat-edit-with-no-model-post-project-chatnew) with **Clear chat** from its header, its right-click menu, the context ring's detail or the amber line: after a plain-worded question the conversation is kept as an earlier session above the chat, and the assistant starts fresh and is told again to read the project's guide and work list. While a reply runs each of those places says it is available after the reply. Not offered for a task, whose ring says to change its model instead ([Bridge tests](apps/bridge/src/project-chat.test.ts), [store tests](apps/bridge/src/project-chat/store.test.ts), [UI tests](apps/ui/src/chat/ProjectChat.test.tsx), [ring](apps/ui/src/chat/ContextRing.test.tsx)). Check by hand: clear one mid-conversation, ask the CLI what was said before, then open the earlier session and restart Meridian to see it still listed.
@@ -290,6 +291,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Opt into shared Rust compilation caching for supported child launches.
 - Select Stable or Main and compare checkout position against both channels. [Check for updates](USER-GUIDE.md#update-meridian-itself) and inspect the target before applying it ([updater tests](apps/bridge/src/app-updater.test.ts)).
 - Check for Meridian updates and inspect target, notes, restarts and work in flight. Checks run every 5 minutes, on returning to the page and when a task merges.
+- Notice an update from the title bar: **Update available** is the one filled button there and glows softly once per update, never with reduced motion ([glow tests](apps/ui/src/appUpdate/updateGlow.test.tsx)).
 - Receive merged changes to Meridian itself as **Update available**, never as a silent pull and rebuild; a checkout moved ahead of the running build is still offered. Verify with the [updater](apps/bridge/src/app-updater.test.ts) and [landing](apps/bridge/src/project-chat.test.ts) tests.
 - Apply a rechecked update or explicitly switch back to a release when eligible.
 - Identify changed layers after a landing and coordinate builds and pending actions.

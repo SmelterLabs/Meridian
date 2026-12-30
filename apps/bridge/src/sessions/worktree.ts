@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { lstat, readdir, rm, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { clipCommitOutput } from "../../../../shared/commit-failure.js";
 import type { TaskCommitFailureStep } from "../../../../shared/contracts/project-chat.js";
 import { mergeRefusalLine, mergeRefusalMayBeConflict } from "../../../../shared/merge-refusal.js";
@@ -1636,7 +1636,8 @@ export function matchProcessesInFolder(
   opts?: { excludePids?: ReadonlySet<number>; caseInsensitive?: boolean },
 ): ProcessInFolder[] {
   const caseInsensitive = opts?.caseInsensitive ?? (process.platform === "win32");
-  const normFolder = normalizeForMatch(resolve(folder), caseInsensitive);
+  const resolvedFolder = /^(?:[a-z]:[\\/]|\\\\)/i.test(folder) ? win32.resolve(folder) : resolve(folder);
+  const normFolder = normalizeForMatch(resolvedFolder, caseInsensitive);
   if (!normFolder) return [];
   const excluded = opts?.excludePids ?? new Set([process.pid]);
   return processes.filter((proc) => {

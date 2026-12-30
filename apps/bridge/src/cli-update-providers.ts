@@ -1,5 +1,9 @@
 import { open, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { posix, win32 } from "node:path";
+
+const pathStyle = (p: string) => (/^(?:[a-z]:[\\/]|\\\\)/i.test(p) || p.includes("\\") ? win32 : posix);
+const join = (first: string, ...rest: string[]) => pathStyle(first).join(first, ...rest);
+const dirname = (p: string) => pathStyle(p).dirname(p);
 import { openCodeExtraPrefixes } from "./opencode-install.js";
 import {
   scrubChildEnv,

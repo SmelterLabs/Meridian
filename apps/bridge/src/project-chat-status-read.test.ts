@@ -1,12 +1,16 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ProjectChat, readBranchStatus } from "./project-chat.js";
-import { TaskReviewRunner } from "./project-chat/review.js";
-import { ReviewSettingsStore } from "./review-settings.js";
-import { removePlanStepWorktree, runGit, type GitRunner } from "./sessions/worktree.js";
+import { readBranchStatus } from "./project-chat.js";
+import { runGit, type GitRunner } from "./sessions/worktree.js";
+import {
+  commit,
+  createStatusReadReviewRunner,
+  createStatusReadScene,
+  git,
+  until,
+  type TaskSeed,
+} from "./tests/status-read-fixture.js";
 
 /** The Details panel's status read answers from a few git processes and never waits for GitHub. These hold
  *  it to the answer the longer read gives for the same repository, in every state a copy can be in, and to
@@ -18,122 +22,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
-function git(args: string[], cwd: string): string {
-  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args],
-    { cwd, stdio: "pipe" }).toString().trim();
-}
-const commit = (cwd: string, file: string, text: string, message: string) => {
-  writeFileSync(join(cwd, file), text);
-  git(["add", "-A"], cwd);
-  git(["commit", "-q", "-m", message], cwd);
-};
-const until = async (holds: () => Promise<boolean> | boolean, what: string) => {
-  for (let i = 0; i < 400; i++) {
-    if (await holds()) return;
-    await new Promise((done) => setTimeout(done, 25));
-  }
-  throw new Error(`never happened: ${what}`);
-};
-
-interface TaskSeed { session: string; pr?: boolean; noBase?: boolean }
-
-/** A project with an `origin`, and tasks written straight into the saved task list, each with its own copy
- *  holding two commits. Git is real and counted; GitHub is a stand-in the test steers. */
-function scene(seeds: TaskSeed[]) {
-  const root = mkdtempSync(join(tmpdir(), "meridian-status-read-"));
-  tempDirs.push(root);
-  const dataDir = join(root, "data");
-  const repo = join(root, "repo");
-  const origin = join(root, "origin.git");
-  const other = join(root, "other");
-  const taskHome = join(root, "tasks");
-  for (const dir of [dataDir, repo, join(taskHome, "shop")]) mkdirSync(dir, { recursive: true });
-  git(["init", "-q", "-b", "main"], repo);
-  commit(repo, "readme.txt", "base\n", "initial");
-  git(["init", "-q", "--bare", "-b", "main", origin], root);
-  git(["remote", "add", "origin", origin], repo);
-  git(["push", "-q", "origin", "main"], repo);
-  git(["fetch", "-q", "origin"], repo);
-  const base = git(["rev-parse", "HEAD"], repo);
-
-  const rows: Record<string, unknown> = {};
-  const tasks = seeds.map((seed, index) => {
-    const branch = `task/${seed.session}`;
-    const folder = join(taskHome, "shop", seed.session);
-    git(["worktree", "add", "-q", "-b", branch, folder, base], repo);
-    commit(folder, `${seed.session}.txt`, "one\n", `${seed.session}: first`);
-    commit(folder, `${seed.session}.txt`, "two\n", `${seed.session}: second`);
-    const number = 40 + index;
-    const url = `https://example.test/o/r/pull/${number}`;
-    rows[`shop\u0000${seed.session}`] = {
-      provider: "claude", model: "claude:model-a", sessionId: `cli-${seed.session}`, messageCount: 2, project: "shop", session: seed.session,
-      kind: "task", title: `Task ${seed.session}`, createdAt: "2026-01-20T00:00:00.000Z", updatedAt: "2026-01-20T00:00:00.000Z",
-      root: repo, folder, branch, baseBranch: "main", commits: 2, lastTurn: { outcome: "finished", at: "2026-01-20T00:00:00.000Z" },
-      ...(seed.noBase ? {} : { base }),
-      ...(seed.pr ? { pr: { number, url, state: "open", base: "main", headSha: git(["rev-parse", "HEAD"], folder) } } : {}),
-    };
-    return { ...seed, branch, folder, number, url };
-  });
-  writeFileSync(join(dataDir, "project-chat.json"), JSON.stringify(rows));
-
-  /** `longWay`: the one `status` the short read starts with is refused, so the read falls back to asking git
-   *  one question at a time, exactly as it did before the short read existed. */
-  const mode = {
-    longWay: false, calls: [] as string[][], fail: null as ((args: string[]) => boolean) | null,
-    afterIds: null as (() => void) | null,
-  };
-  const countedGit: GitRunner = async (args, cwd, timeoutMs) => {
-    mode.calls.push(args);
-    if (mode.longWay && args[0] === "status" && args.includes("--branch")) return { code: 1, stdout: "", stderr: "refused by the test" };
-    if (mode.fail?.(args)) return { code: 1, stdout: "", stderr: "git did not answer in time." };
-    const result = await runGit(args, cwd, timeoutMs);
-    if (args[0] === "rev-parse" && args[1] === "HEAD^{commit}") mode.afterIds?.();
-    return result;
-  };
-
-  const github = {
-    state: "OPEN" as "OPEN" | "MERGED" | "CLOSED", mergeable: "MERGEABLE", down: false,
-    views: 0, lists: 0, listed: [] as Array<Record<string, unknown>>,
-    checks: [] as Array<{ __typename: string; name: string; status: string; conclusion: string }>,
-    /** While set, no call is answered until it is released. */
-    gate: null as Promise<void> | null,
-  };
-  const gh: GitRunner = async (args) => {
-    const statusCheckRollup = args.at(-1)?.includes("statusCheckRollup") ? github.checks : undefined;
-    if (args[1] === "view") github.views++;
-    if (args[1] === "list") github.lists++;
-    await github.gate;
-    if (github.down) return { code: 1, stdout: "", stderr: "gh did not answer in time." };
-    if (args[0] === "pr" && args[1] === "list") {
-      const branch = args[args.indexOf("--head") + 1];
-      return { code: 0, stderr: "", stdout: JSON.stringify(github.listed.filter((pr) => pr.headRefName === branch)) };
-    }
-    const task = tasks.find((item) => item.url === args[2]);
-    if (args[0] !== "pr" || args[1] !== "view" || !task) return { code: 1, stdout: "", stderr: "no pull requests found" };
-    return {
-      code: 0, stderr: "",
-      stdout: JSON.stringify({
-        number: task.number, url: task.url, state: github.state, baseRefName: "main", mergeable: github.mergeable, statusCheckRollup,
-        headRefOid: git(["rev-parse", `refs/heads/${task.branch}`], repo),
-        mergedAt: github.state === "MERGED" ? "2026-01-21T00:00:00Z" : null, mergeCommit: null,
-      }),
-    };
-  };
-  const chat = new ProjectChat(dataDir, {
-    taskHome, git: countedGit, gh, closeRetryDelayMs: 0, idlePruneDelayMs: 3_600_000,
-    findProcessesInFolder: async () => ({ status: "ok" as const, processes: [] }),
-  });
-  const project = { key: "shop", folder: repo };
-  /** `origin`'s main moves on by a commit made somewhere else; `fetch` says whether this computer hears of it. */
-  const originMoves = (file: string, text: string, fetch = true) => {
-    try { git(["rev-parse", "HEAD"], other); } catch { git(["clone", "-q", origin, other], root); }
-    git(["pull", "-q", "origin", "main"], other);
-    commit(other, file, text, `main: ${file}`);
-    git(["push", "-q", "origin", "main"], other);
-    if (fetch) git(["fetch", "-q", "origin"], repo);
-  };
-  return { root, repo, dataDir, chat, project, tasks, mode, github, originMoves };
-}
+const scene = (seeds: TaskSeed[]) => createStatusReadScene(seeds, tempDirs);
 
 describe("readBranchStatus", () => {
   it("names the branch and keeps the lines a plain status would print", () => {
@@ -576,120 +465,7 @@ describe("the status read and GitHub", () => {
 });
 
 describe("a review's read of the copy", () => {
-  function runner(s: ReturnType<typeof scene>, gitRunner: GitRunner) {
-    return new TaskReviewRunner(s.dataDir, new ReviewSettingsStore(s.dataDir), {
-      getTask: (project: string, session: string) => s.chat.getTaskForReview(project, session),
-      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude" }],
-      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
-      spawnCli: () => { throw new Error("No reviewer may start."); },
-      git: gitRunner,
-    });
-  }
-
-  it.runIf(process.platform === "win32")("reuses only the three display reads and checks again for actions", async () => {
-    const s = scene([{ session: "a", pr: true }]);
-    const review = runner(s, async (args, cwd, timeout) => {
-      s.mode.calls.push(args);
-      return runGit(args, cwd, timeout);
-    });
-    const poll = s.chat.pollGit;
-    const display = async () => {
-      const rows = await s.chat.listSessions("shop", poll);
-      const status = await s.chat.projectStatus(s.project, "a", { github: "background", poll });
-      const snapshot = await review.snapshot("shop", "a", { poll });
-      return { rows, task: status.task, head: snapshot.headSha };
-    };
-    try {
-      await until(async () => {
-        s.mode.calls = [];
-        const clean = await display();
-        expect(clean.task!.uncommitted).toEqual([]);
-        return !s.mode.calls.some(args => args.includes("--branch") || args[0] === "rev-parse");
-      }, "all three display reads reuse the copy");
-      const pending = s.chat.listSessions("shop", poll);
-      const fresh = s.chat.listSessions("shop");
-      expect(fresh).not.toBe(pending);
-      await Promise.all([pending, fresh]);
-      expect(s.mode.calls.some(args => args.includes("--porcelain=v2"))).toBe(true);
-      const folder = s.tasks[0]!.folder;
-      writeFileSync(join(folder, "new.txt"), "keep");
-      const action = await s.chat.projectStatus(s.project, "a");
-      expect(action.task!.uncommitted).toEqual(["?? new.txt"]);
-      expect(s.mode.calls.some(args => args[0] === "status" && args.includes("--branch"))).toBe(true);
-      await expect(s.chat.closeSession(s.project, "a")).rejects.toThrow(/uncommitted changes/);
-      expect(existsSync(join(folder, "new.txt"))).toBe(true);
-      commit(folder, "new.txt", "saved", "third");
-      const head = git(["rev-parse", "HEAD"], folder);
-      await until(async () => {
-        const changed = await display();
-        return changed.head === head && changed.task!.headSha === head && changed.rows.find(row => row.id === "a")!.commits === 3;
-      }, "all three displays show the new commit");
-      s.mode.calls = [];
-      await review.snapshot("shop", "a", { freshBase: true });
-      expect(s.mode.calls).toContainEqual(["rev-parse", "HEAD"]);
-    } finally {
-      await review.dispose();
-      await s.chat.dispose();
-    }
-  }, 60_000);
-
-  it.runIf(process.platform === "win32")("invalidates both files and refs, including changes made from the project", async () => {
-    const s = scene([{ session: "a" }]);
-    const { folder, branch } = s.tasks[0]!;
-    const file = join(folder, "a.txt"), extra = join(folder, "extra");
-    const pointer = join(folder, ".git");
-    const args = ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"];
-    let hit = false;
-    const read = s.chat.pollGit.runner(s.repo, runGit, () => { hit = true; });
-    const check = async (name: string, change: () => void) => {
-      await until(async () => {
-        hit = false;
-        await read(args, folder);
-        return hit;
-      }, "warm before " + name);
-      change();
-      await until(async () => {
-        hit = false;
-        const answer = await read(args, folder);
-        if (hit) return false;
-        expect(answer, name).toEqual(await runGit(args, folder));
-        return true;
-      }, name);
-    };
-    try {
-      await check("edit", () => writeFileSync(file, "new text"));
-      await check("index only", () => git(["add", "a.txt"], folder));
-      await check("commit", () => git(["commit", "-qm", "edit"], folder));
-      await check("new", () => writeFileSync(extra, "extra"));
-      await check("exclude", () => writeFileSync(join(s.repo, ".git", "info", "exclude"), "extra\n"));
-      await check("delete", () => rmSync(file));
-      await check("reset", () => git(["reset", "--hard", "HEAD^"], folder));
-      await check("move tip", () => git(["update-ref", "refs/heads/" + branch, "main"], s.repo));
-      await check("pack refs", () => git(["pack-refs", "--all"], s.repo));
-      await check("configuration", () => git(["config", "status.showUntrackedFiles", "no"], s.repo));
-      await check("rewrite link", () => writeFileSync(pointer, readFileSync(pointer), { flag: "r+" }));
-      await check("fetch", () => s.originMoves("remote.txt", "new base"));
-    } finally { await s.chat.dispose(); }
-  }, 60_000);
-
-  it.runIf(process.platform === "win32")("can close, land and remove a plan step with live watches", async () => {
-    const s = scene([{ session: "close" }, { session: "land" }, { session: "step" }]);
-    try {
-      for (const task of s.tasks) {
-        const head = git(["rev-parse", "HEAD"], task.folder);
-        git(["branch", "saved-" + task.session, head], s.repo);
-        let hit = false;
-        const read = s.chat.pollGit.runner(s.repo, runGit, () => { hit = true; });
-        await until(async () => {
-          await read(["rev-parse", "HEAD"], task.folder);
-          return hit;
-        }, "watch before " + task.session);
-        if (task.session === "step") await removePlanStepWorktree(s.repo, task.folder, task.branch);
-        else await s.chat.closeSession(s.project, task.session, task.session === "land" ? { landing: true, mergedHeadSha: head } : {});
-        expect(existsSync(task.folder)).toBe(false);
-      }
-    } finally { await s.chat.dispose(); }
-  }, 60_000);
+  const runner = createStatusReadReviewRunner;
 
   it("is worked out once per pair of commits, again when either moves, and always matches a fresh read", async () => {
     const s = scene([{ session: "a", pr: true }]);

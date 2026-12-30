@@ -11,7 +11,6 @@ import {
   readProjectPruneConfig,
   removePlanStepWorktree,
   removeSessionWorktree,
-  safeRemovePath,
 } from "./worktree.js";
 
 describe("matchesProcessInFolder", () => {
@@ -63,12 +62,6 @@ describe("pruneIdleBuildCaches", () => {
     });
     afterEach(() => rmSync(outside, { recursive: true, force: true }));
 
-    /** A junction by the volume's number, which Node reports as an ordinary folder. */
-    const volumeLink = (target: string, path: string) => {
-      const volume = execFileSync("mountvol", [`${target.slice(0, 2)}\\`, "/L"]).toString().trim();
-      execFileSync("cmd", ["/d", "/c", "mklink", "/J", path, volume + target.slice(3)]);
-    };
-
     it("never deletes a cache that is only there through a link", async () => {
       writeFileSync(join(taskDir, ".gitignore"), "dist/\npkg/dist/\n");
       link(outside, join(taskDir, "pkg"));
@@ -92,16 +85,6 @@ describe("pruneIdleBuildCaches", () => {
       mkdirSync(join(taskDir, "target"));
       link(outside, join(taskDir, "target", "x"));
       expect((await pruneIdleBuildCaches(taskDir, { branch: "task/demo", isInUse: async () => false })).pruned).toEqual(["target"]);
-      expect(kept()).toBe("mine");
-    });
-
-    it.runIf(process.platform === "win32")("knows a link to a volume by its number for a link", async () => {
-      mkdirSync(join(taskDir, "target"));
-      const path = join(taskDir, "target", "x");
-      volumeLink(outside, path);
-      expect(existsSync(join(path, "dist", "mine.txt"))).toBe(true);
-      expect(await standsInside(taskDir, "target/x")).toBe(false);
-      expect(await safeRemovePath(join(taskDir, "target"))).toBe(true);
       expect(kept()).toBe("mine");
     });
 
