@@ -303,8 +303,13 @@ describe("chooseAutomaticAction: automatic conflict resolution", () => {
 function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) {
   const calls: string[] = [];
   const notices: string[] = [];
+  let history: TaskReviewRun[] = [];
+  /** A review was started here and has not ended: it shows as running until the test says how it went. */
+  let reviewing = false;
   const task = {
-    settings, history: [] as TaskReviewRun[], detail: detailOf(), lastTurn: finished as TaskLastTurn | undefined, acted: [] as string[],
+    get history() { return history; },
+    set history(now: TaskReviewRun[]) { reviewing = false; history = now; },
+    settings, detail: detailOf(), lastTurn: finished as TaskLastTurn | undefined, acted: [] as string[],
     resolves: 0, paused: undefined as TaskAutomationPause | undefined, running: false, activeRuns: 0, startFails: "" as string,
     planUnfinished: false,
     /** A person's message reaches the task after automation looked at it and before its next call. */
@@ -466,6 +471,13 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
     knownUnreliableChecks: () => task.knownUnreliable,
     automationNotice: (_p: string, _s: string, text: string) => { notices.push(text); },
     setAutomationActivity: (_p: string, _s: string, status: { state: string; detail?: string } | null) => { task.activity = status; if (status) task.said.push(status.state); },
+    // As the service does: what automation is already at keeps its words, unless that is what just ended.
+    oweAutomationLook: (_p: string, _s: string, over?: "always" | "held") => {
+      const now = task.activity?.state;
+      if (!now || now === "stalled" || over === "always" || (over === "held" && now === "held")) task.activity = { state: "looking" };
+    },
+    beginAutomationLook: () => {},
+    endAutomationLook: (_p: string, _s: string, then: { state: string; detail?: string } | null) => { if (task.activity?.state === "looking") task.activity = then; },
     setTaskAutomationPaused: async (_p: string, _s: string, pause: { reason?: unknown; by?: "person" | "automation"; cause?: TaskAutomationPause["cause"] } | null) => {
       // As the service does: the first pause is kept, except that a person's replaces a stop that lifts itself.
       const takesOver = pause && pause.by !== "automation" && task.paused?.by === "automation" && task.paused.cause;
@@ -543,7 +555,7 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
     },
   };
   const reviews = {
-    snapshot: async () => snapshotOf(task.history, {
+    snapshot: async () => snapshotOf(reviewing ? [run({ id: "live", status: "running", verdict: null }), ...history] : history, {
       headSha: task.detail.headSha ?? null, uiFilesTouched: task.uiFilesTouched, lane: task.lane,
       ...(task.synced.includes(task.detail.headSha ?? "") ? { stale: false, syncedWithBase: true } : {}),
     }),
@@ -551,6 +563,7 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
       messageFirst();
       if (task.startFails) throw new Error(task.startFails);
       calls.push(`review ${task.detail.headSha?.slice(0, 7)}${opts.model ? ` on ${opts.model}` : ""}`);
+      reviewing = true;
       return { ok: true as const, reviewId: "x", model: opts.model ?? "claude:reviewer" };
     },
     get activeRuns() { return task.activeRuns; },
@@ -590,11 +603,14 @@ describe("TaskAutomation: acting once per state", () => {
     expect(w.calls).toEqual(["review aaaaaaa"]);
     expect(w.notices).toEqual(["Automation: started a review of aaaaaaa (“Review automatically” is on)."]);
     expect(w.task.said).toEqual(["reviewing"]);
-    // A second executor over the same saved keys, as after a restart, does not start it again.
+    // A second executor over the same saved keys, as after a restart that lost the review, does not start it
+    // again, and says why the next step is the person's.
+    w.task.history = [];
     const again = new TaskAutomation({ ...(w.automation as unknown as { chat: object }).chat } as never, (w.automation as unknown as { reviews: object }).reviews as never);
     again.notifyAll();
     await again.idle();
     expect(w.calls).toEqual(["review aaaaaaa"]);
+    expect(w.task.activity).toEqual({ state: "stalled", detail: "Meridian already started a review of aaaaaaa, and there is no result of it. Start one yourself." });
   });
 
   it("walks a task from review to findings to the fix to a second review, each once", async () => {
@@ -623,6 +639,7 @@ describe("TaskAutomation: acting once per state", () => {
     await w.settle();
     expect(w.calls).toEqual(["review aaaaaaa", "review aaaaaaa"]);
     expect(w.notices.at(-1)).toContain("failed, so it is being run once more");
+    w.task.history = [run({ id: "r2", round: 2, status: "failed", verdict: null, error: "The reviewer process exited with code 1" }), ...w.task.history];
     await w.settle();
     expect(w.calls).toHaveLength(2);
     expect(w.task.paused).toMatchObject({ reason: "The review failed twice.", by: "automation" });
@@ -633,6 +650,8 @@ describe("TaskAutomation: acting once per state", () => {
     expect(w.calls).toHaveLength(2);
     expect(w.task.paused).toBeUndefined();
     expect(w.notices).toHaveLength(said);
+    // Quiet in the transcript, and the row still says why nothing goes on.
+    expect(w.task.activity).toEqual({ state: "stalled", detail: "The review failed twice." });
   });
 
   it("does nothing while paused, while the task is working, or when a review could not be started", async () => {
@@ -1915,7 +1934,7 @@ describe("TaskAutomation: failed checks go back to the task", () => {
     await w.automation.idle();
     expect(w.calls).toEqual(["send checks aaaaaaa by automation"]);
     expect(w.paused()).toBeUndefined();
-    expect(w.task.said).toEqual(["sending"]);
+    expect(w.task.said).toEqual(["sending_checks"]);
     expect(w.notices).toEqual([
       "Automation: sent the failed checks of pull request #7 at aaaaaaa back to the task (Semgrep; “Send findings automatically: blockers” is on for this project; commit 1 of 2).",
     ]);
@@ -2080,7 +2099,8 @@ describe("TaskAutomation: failed checks go back to the task", () => {
       expect(w.calls).toEqual([]);
       expect(w.notices).toEqual([]);
       expect(w.paused()).toBeUndefined();
-      expect(w.task.activity).toBeNull();
+      // It is read again in a minute, so the step is still Meridian's.
+      expect(w.task.activity).toEqual({ state: "waiting_checks", detail: "GitHub is asked again in a moment" });
     });
 
   it("pauses and says the message did not go when it could not be delivered, and never says it was sent", async () => {

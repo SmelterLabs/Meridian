@@ -3,15 +3,17 @@ import { ALLOW_COMMIT_LABEL, commitFailureSentence, isCommitHold, planCommitRefu
 import { explainMergeRefusal } from "../../../../shared/merge-refusal.js";
 import type { TaskAutomationStatus } from "../../../../shared/contracts/automation";
 import {
-  answerNextStep, NOTHING_NEEDED, recommendationStateForTask, stopStanding,
-  type NextStepInput, type StopStanding, type TaskAnswer,
+  answerNextStep, NOTHING_NEEDED, recommendationStateForTask,
+  type NextStepInput, type TaskAnswer,
 } from "../../../../shared/review-recommendation.js";
+import { automationPhase, rowHeadSha, rowRecommendationInput, rowStopStanding, rowWorkedSince } from "../../../../shared/task-turn.js";
 import { automationLine, readResolvedAutomation } from "../automation/automationText";
 import { isTaskDone, type ChatSessionSummary } from "./chatClient";
 import { commitBeingFixed } from "./commitRefusal";
 import { recommendForTask, type ShownRecommendation, type TaskRecommendationInput } from "./reviewRecommendation";
 
 export type { TaskAnswer };
+export { rowStopStanding };
 
 /*
  * The one answer for a task, as the cockpit asks for it: what happened, what is needed from the person and
@@ -34,43 +36,6 @@ export interface AnswerDetails {
   readonly headSha?: string | null | undefined;
   /** The label of the plan's own next button, when the plan is what stands in the way. */
   readonly planAction?: string | undefined;
-}
-
-/** The commit a task is on as far as its row knows: the pull request's head as GitHub last gave it, or the
- *  head its latest review was read against. */
-export function rowHeadSha(row: Row): string | null {
-  const open = row.pr?.state === "open" ? row.pr : null;
-  return open?.checks?.headSha || row.latestReview?.headSha || null;
-}
-
-/** Whether the task finished a turn after its automation was paused: what makes a stop with no saved cause
- *  a thing of the past. */
-function workedSince(row: Row): boolean {
-  const paused = Date.parse(row.automationPaused?.at ?? "");
-  const turned = Date.parse(row.lastTurnAt ?? "");
-  return !row.running && Number.isFinite(paused) && Number.isFinite(turned) && turned > paused;
-}
-
-/** How the task's pause stands against the task as it is now (`stopStanding`), from its row. */
-export function rowStopStanding(row: Row, headSha: string | null = rowHeadSha(row)): StopStanding | null {
-  return stopStanding(row.automationPaused, { headSha, pr: row.pr?.state === "open" ? row.pr : null, workedSince: workedSince(row) });
-}
-
-/** Whether the task has received an assistant reply in its conversation. */
-function hasAssistantReply(row: Row): boolean {
-  return typeof row.lastAssistantMessageId === "string" && row.lastAssistantMessageId.trim().length > 0;
-}
-
-/** The rule's input as a task's row alone gives it: the same reduced input its status is worked out from. */
-export function rowRecommendationInput(row: Row): TaskRecommendationInput {
-  const open = row.pr?.state === "open" ? row.pr : null;
-  return {
-    commits: row.commits ?? 0, pr: open, review: row.latestReview, lane: row.reviewLaneOverride ?? row.suggestedLane,
-    workUnknown: Boolean(row.workUnknown), hasUncommitted: row.hasUncommitted, hasLocalConflicts: row.hasLocalConflicts,
-    offBranch: Boolean(row.offBranch), taskRunning: row.running, merging: Boolean(row.merging),
-    repliedAfterSendBack: row.latestReview?.repliedAfterSendBack, mergeWaiting: Boolean(row.mergeWhenChecksPass),
-    replied: hasAssistantReply(row), done: isTaskDone({ landed: Boolean(row.landed), done: row.done }),
-  };
 }
 
 /** What the plan's own state says, in a sentence. */
@@ -122,14 +87,11 @@ export function answerBlock(row: Row, recommendation: ShownRecommendation | null
   return null;
 }
 
-/** What automation is doing when it has said so, for the steps it then takes itself. */
-const AUTOMATION_DOING: Partial<Record<TaskAutomationStatus["state"], { steps: readonly string[]; happened: string; after: string }>> = {
-  reviewing: { steps: ["run_review", "re_review"], happened: "Meridian is starting a review of this task.", after: "What the review finds is shown here when it finishes." },
-  sending: { steps: ["send_findings"], happened: "Meridian is sending the review's findings back to the task.", after: "The task works on them, and its fix is reviewed." },
-  resolving: { steps: ["resolve_conflicts"], happened: "Meridian is asking the task to settle the clash with newer work.", after: "How it settled it is checked before anything merges." },
-  opening_pr: { steps: ["ship_merge"], happened: "Meridian is opening the pull request.", after: "It merges once the checks pass." },
-  waiting_checks: { steps: ["ship_merge"], happened: "Waiting for this pull request's checks.", after: "When they pass, Meridian merges it." },
-  merging: { steps: ["ship_merge"], happened: "Meridian is merging this task.", after: "The task is finished when the merge is through." },
+/** The steps each state of automation takes itself, for the card. What it says of them is the shared rule's
+ *  (`automationPhase`). */
+const AUTOMATION_TAKES: Partial<Record<TaskAutomationStatus["state"], readonly string[]>> = {
+  reviewing: ["run_review", "re_review"], sending: ["send_findings"], resolving: ["resolve_conflicts"],
+  opening_pr: ["ship_merge"], waiting_checks: ["ship_merge"], merging: ["ship_merge"],
 };
 
 /** The one answer for a task: from its row, and from what Details read when it has. */
@@ -150,7 +112,7 @@ export function taskAnswer(row: Row, details?: AnswerDetails): TaskAnswer {
   const answer = answerNextStep({
     state: recommendationStateForTask({
       ...input,
-      replied: input.replied ?? hasAssistantReply(row),
+      replied: input.replied ?? rowRecommendationInput(row).replied,
       done: input.done ?? isTaskDone({ landed: Boolean(row.landed), done: row.done }),
       review: input.review ?? null,
     }),
@@ -159,7 +121,7 @@ export function taskAnswer(row: Row, details?: AnswerDetails): TaskAnswer {
     pause: row.automationPaused ?? null,
     headSha,
     pr: open,
-    workedSince: workedSince(row),
+    workedSince: rowWorkedSince(row),
     checksOverdue: Boolean(open?.checks?.overdue && row.automationStatus?.state !== "waiting_checks"),
     automation: {
       anyOn: Boolean(values && anyAutomationOn(values)),
@@ -181,10 +143,9 @@ export function taskAnswer(row: Row, details?: AnswerDetails): TaskAnswer {
   // Automation has said it is on this very step (it saves what it is doing as it starts): the step is not
   // the person's to press. The card says what Meridian is doing, in the moment before the task's own
   // state shows it.
-  const doing = row.automationStatus ? AUTOMATION_DOING[row.automationStatus.state] : undefined;
-  if (doing?.steps.includes(recommendation.action)) {
-    return { ...answer, needsYou: false, label: null, where: "none", happened: doing.happened, needed: NOTHING_NEEDED, after: doing.after };
-  }
+  const phase = row.automationStatus && AUTOMATION_TAKES[row.automationStatus.state]?.includes(recommendation.action)
+    ? automationPhase(row.automationStatus) : null;
+  if (phase) return { ...answer, needsYou: false, label: null, where: "none", happened: phase.doing, needed: NOTHING_NEEDED, after: phase.next };
   // Something is automatic and this step is not: the card says whose move it is, in the settings' own words.
   const line = automationLine({
     automation: row.automation, automationStatus: row.automationStatus, mergeWhenChecksPass: row.mergeWhenChecksPass,

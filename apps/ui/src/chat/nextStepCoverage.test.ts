@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary, TaskSendBackStanding } from "../../../../shared/contracts/review";
+import { taskTurn } from "../../../../shared/task-turn.js";
 import { taskStatus, taskStatusText, taskStatusTone, type ChatSessionSummary } from "./chatClient";
 import { sidebarState } from "./needsYou";
 import { phoneNextStep, type DetailsStepFacts } from "./phoneNextStep";
@@ -367,5 +368,67 @@ describe("the card, the row and the phone's bar say the same thing", () => {
       needed: "Nothing needed from you.",
       alternatives: [{ step: "close_task", label: "Close task" }],
     });
+  });
+});
+
+/*
+ * The sidebar's group and the shared rule for whose turn it is (`taskTurn`) are one answer. The rule also
+ * reads what automation says it is doing; for a row that says nothing of that, they must not differ.
+ */
+describe("whose turn a task is and its group in the sidebar", () => {
+  const GROUP = { person: "Needs you", meridian: "Working", agent: "Working" } as const;
+  const differs = (task: ChatSessionSummary, unread = false) => {
+    const { who } = taskTurn(task, { unread });
+    const group = sidebarState(task, unread);
+    const same = who === null ? !["Needs you", "Working"].includes(group) : GROUP[who] === group;
+    return same ? null : `${taskStatusText(taskStatus(task, { unread }), task.commits)}: ${group}, but the turn is ${who ?? "nobody"}'s`;
+  };
+
+  it("agree for every combination of review, hand-off, commit, edits, pull request, conflict and plan", () => {
+    const at = "2026-12-08T10:01:00Z";
+    const automation = { values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off" }, sources: {} };
+    const pauses = [
+      {}, { automation }, { automation, automationPaused: { reason: "You stopped the task.", at } },
+      { automation, automationPaused: { reason: "The review failed twice.", at, by: "automation" } },
+      { automation, automationPaused: { reason: "Checks failed on pull request #12: build.", at, by: "automation", cause: { kind: "checks_failed", pr: 12, head: "c".repeat(40), failed: ["build"] } } },
+    ];
+    const wrong = new Map<string, Facts>();
+    for (const facts of everyCombination()) for (const pause of pauses) {
+      const said = differs({ ...row(facts), ...pause } as ChatSessionSummary);
+      if (said && !wrong.has(said)) wrong.set(said, facts);
+    }
+    expect([...wrong].map(([said, facts]) => `${said} ${JSON.stringify(facts)}`)).toEqual([]);
+  });
+
+  it("agree for what the table leaves out: checks, stops, pauses, questions, runs and finished tasks", () => {
+    const facts: Facts = { review: "approved", sent: "not_sent", newCommit: false, uncommitted: false, pr: "open", localConflict: false, plan: "none", fast: false, commits: 2 };
+    const at = "2026-12-08T10:20:00Z";
+    const checks = (state: "pending" | "failed" | "passed", over: object = {}) => ({ pr: { ...PR, checks: { state, headSha: HEAD, failed: state === "failed" ? ["build"] : [], fixable: state === "failed" ? ["build"] : [], ...over } } });
+    const on = { automation: { values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "on", holdDeepLane: "on" }, sources: {} } };
+    const stop = (reason: string, over: object = {}) => ({ ...on, automationPaused: { reason, at, by: "automation", ...over } });
+    const cases: Record<string, object> = {
+      "checks running": checks("pending"), "checks failed": checks("failed"), "checks passed": checks("passed"), "checks overdue": checks("pending", { overdue: true }),
+      "waiting on the base": { pr: { ...PR, checks: { state: "failed", headSha: HEAD, failed: ["build"] }, checksOnBase: { headSha: HEAD, base: "main", failed: ["build"], waiting: at } } },
+      "merge when checks pass": { ...checks("pending"), mergeWhenChecksPass: { since: at, head: HEAD } },
+      "stopped for a reason of its own": stop("The review failed twice."),
+      "stopped for failed checks": { ...checks("failed"), ...stop("Checks failed on pull request #12: build.", { cause: { kind: "checks_failed", pr: 12, head: HEAD, failed: ["build"] } }) },
+      "stopped, and the checks run again": { ...checks("pending"), ...stop("Checks failed on pull request #12: build.", { cause: { kind: "checks_failed", pr: 12, head: HEAD, failed: ["build"] } }) },
+      "stopped for an older commit": { ...checks("passed"), ...stop("Checks failed on pull request #12: build.", { cause: { kind: "checks_failed", pr: 12, head: "c".repeat(40), failed: ["build"] } }) },
+      "paused by a person": { ...on, automationPaused: { reason: "You stopped the task.", at } },
+      "paused by a person, checks running": { ...on, ...checks("pending"), automationPaused: { reason: "You stopped the task.", at } },
+      "a question": { waitingFor: "Which currency?" }, "a permission": { running: true, needsAttention: true },
+      "working": { running: true }, "testing": { running: true, runningTests: true }, "merging": { merging: true },
+      "reviewing": { latestReview: { ...reviewSummary(facts)!, status: "running", verdict: null } },
+      "a draft": { draft: true, commits: 0, pr: null, latestReview: null }, "done": { done: true }, "merged": { landed: true, pr: { ...PR, state: "merged" } },
+      "off its branch": { offBranch: { on: "main" } }, "work that cannot be read": { workUnknown: true },
+      "a refused commit": { hasUncommitted: true, commitFailure: { at, step: "pre-commit", reason: "no", files: 1 } },
+      "no work": { commits: 0, pr: null, latestReview: null, lastAssistantMessageId: "m1" },
+    };
+    const wrong: string[] = [];
+    for (const [name, over] of Object.entries(cases)) for (const unread of BOOL) {
+      const said = differs({ ...row(facts), ...over } as ChatSessionSummary, unread);
+      if (said) wrong.push(`${name}${unread ? " (unread)" : ""}: ${said}`);
+    }
+    expect(wrong).toEqual([]);
   });
 });

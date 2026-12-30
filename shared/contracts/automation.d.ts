@@ -63,12 +63,30 @@ export interface TaskAutomationPause {
   commitRefused?: true;
 }
 
-/** What automation is doing for a task right now, for the task's own screen. Not saved: it is what the
- *  running Bridge last did or is waiting for, and is gone after a restart until the task is looked at again. */
+/** What automation is doing for a task right now, or that it stopped doing it. While a task has one, and it
+ *  is neither `held` nor `stalled`, the next step is Meridian's and nothing is asked of a person
+ *  (`shared/task-turn.js`). Not saved: it is what the running Bridge last did or is waiting for. After a
+ *  restart every task that automation will look at is `looking` until it has been looked at. */
 export interface TaskAutomationStatus {
-  state: "reviewing" | "sending" | "resolving" | "opening_pr" | "waiting_checks" | "waiting_base" | "merging" | "held";
-  /** One short line for `waiting_checks` (what it waits for), `waiting_base` (the branch) and `held` (which hold). */
+  state:
+    /** A reply, a review or a check ended and automation has not decided the next step yet. */
+    | "looking"
+    /** In line for a review: as many run at once as automation allows. `ahead` says how many joined before it. */
+    | "review_queue"
+    /** Starting a review; the review itself shows on the task once it runs. */
+    | "reviewing"
+    /** Sending a review's findings, a pull request's failed checks, or a refused commit back to the task. */
+    | "sending" | "sending_checks" | "sending_commit"
+    | "resolving" | "opening_pr" | "waiting_checks" | "waiting_base" | "merging"
+    /** Ready to merge, and a hold leaves the merge to the person. */
+    | "held"
+    /** Automation could not go on, or made no progress: the next step is the person's. `detail` says why. */
+    | "stalled";
+  /** One short line for `waiting_checks` (what it waits for), `waiting_base` (the branch) and `held` (which
+   *  hold); a whole sentence for `stalled` (why it is the person's now). */
   detail?: string;
+  /** Only with `review_queue`: the tasks in line before this one. 0 is next. */
+  ahead?: number;
 }
 
 /** `POST /project-chat/automation`. */

@@ -45,7 +45,7 @@ import { explainMergeRefusal, MERGE_ATTEMPTS, mergeHeldForChecks, mergeRefusalPa
 import { taskPreview } from "../../../shared/task-preview.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
 import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, readStoredAutomation, resolveAutomation } from "../../../shared/automation-settings.js";
-import { automationStopKey } from "./project-chat/automation.js";
+import { automationMayAct, automationStopKey } from "./project-chat/automation.js";
 import type {
   AutomationOverrides, AutomationPatch, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse,
   TaskAutomationStatus,
@@ -275,7 +275,8 @@ export interface ChatSessionSummary extends ProjectChatSessionSummary {
  *  - `"live-merging"`: derived from `this.merging` (`CountedKeys` on `merging` and `state.turn` call `this.listChanged(key)`).
  *  - `"live-permission"`: derived from `turn.permission` (`handlePermission`, `clearPermission`, and tool auto-clear call `this.listChanged(key)`).
  *  - `"live-messages"`: derived from `live.conversation.messages` (`handleMessageDelta`, `flushPendingAutoTitle` and `handleToolCall` invalidate reads directly while `persistConversation` saves the store).
- *  - `"live-automation"`: derived from `this.automationActivity` (`setAutomationActivity` and `saveAutomationRow` call `this.listChanged(key)`).
+ *  - `"live-automation"`: derived from `this.automationActivity` (`putAutomationActivity` and `saveAutomationRow` call `this.listChanged(key)`)
+ *    and shown by `shownAutomationStatus`, from the finished row.
  *  - `"live-review"`: derived from `TaskReviewRunner` (`onReviewChanged` and `onReviewFinished` call `chat.listChanged(projectKey)`).
  *  - `"capacity-ledger"`: added after the shared read, before response revalidation, from a one-second snapshot.
  *  - `"worktree-git"`: read from `git status` on each unshared `readSessions` call (and invalidated by any Meridian turn/branch/check POST via `listChanged`).
@@ -431,6 +432,18 @@ export const PENDING_CHECKS_RECHECK_MS = 60_000;
 export const PENDING_CHECKS_OVERDUE_MS = 30 * 60_000;
 /** How often checks that are overdue are still asked about: they may finish after all. */
 export const OVERDUE_CHECKS_RECHECK_MS = 10 * 60_000;
+/** How long automation may be on one step of a task without getting anywhere before the task is given back to
+ *  the person with the reason. A task that waits for something with an end of its own (a review slot, checks,
+ *  the base branch) is not on a step. */
+export const AUTOMATION_STALL_MS = 2 * 60_000;
+/** What automation was at when it got no further, for the sentence the person reads. */
+const STALLED_AT: Partial<Record<TaskAutomationStatus["state"], string>> = {
+  looking: "looking at this task's finished work", review_queue: "waiting in line for a review", reviewing: "starting a review",
+  sending: "sending the review's findings to the task", sending_checks: "sending the failed checks to the task",
+  sending_commit: "sending the refused commit to the task", resolving: "asking the task to resolve the conflicts",
+  opening_pr: "opening the pull request", waiting_checks: "waiting for the pull request's checks",
+  waiting_base: "waiting for the base branch", merging: "merging the pull request",
+};
 /** How long what a status read worked out from commits is used before git is asked again. The answers follow
  *  from the commits, but how git prints them also follows from its settings (`KEPT_GIT_ANSWER_MAX_AGE_MS` in
  *  the technical guide lists them), which no read can watch without a git process of its own. */
@@ -542,6 +555,8 @@ export interface ProjectChatDeps {
   readonly overdueChecksRecheckMs?: number | undefined;
   /** How long checks may stay unfinished before they are overdue (default `PENDING_CHECKS_OVERDUE_MS`). */
   readonly pendingChecksOverdueMs?: number | undefined;
+  /** How long automation may make no progress on a task (default `AUTOMATION_STALL_MS`); tests shorten it. */
+  readonly automationStallMs?: number | undefined;
   /** OS process check before removing a worktree (Rule 3). Defaults to `findProcessesInFolder`. */
   readonly findProcessesInFolder?: ProcessFinder | undefined;
   /** Shared process snapshot used by idle build-cache pruning and manual cache sweeps when `isFolderInUse` is not overridden. */
@@ -1559,11 +1574,9 @@ export class ProjectChat {
   /** A task's automation settings as they apply to it. With no settings source attached, or one that
    *  cannot be read, the install's values are the defaults: everything off. */
   private taskAutomation(row: PersistedProject | undefined, settings: ProjectSettings | null): {
-    automation: ResolvedAutomation; automationPaused?: TaskAutomationPause; automationStatus?: TaskAutomationStatus;
+    automation: ResolvedAutomation; automationPaused?: TaskAutomationPause;
     mergeWhenChecksPass?: { since: string; head?: string };
   } {
-    const status = row?.project && row.session && !row.automationPaused && !row.landed
-      ? this.automationActivity.get(storeKey(row.project, row.session)) : undefined;
     let global: AutomationSettings | undefined;
     try { global = this.automationDefaults?.(); } catch { global = undefined; }
     return {
@@ -1571,23 +1584,109 @@ export class ProjectChat {
       // overrides still apply, and whatever they leave open falls to everything off, not to the install.
       automation: resolveAutomation({ global: settings ? global : undefined, project: settings?.automation, task: row?.automation }),
       ...(row?.automationPaused ? { automationPaused: { ...row.automationPaused } } : {}),
-      ...(status ? { automationStatus: { ...status } } : {}),
       ...(row?.mergeWhenChecksPass && !row.landed && !isTaskMerged(row) ? { mergeWhenChecksPass: { ...row.mergeWhenChecksPass } } : {}),
     };
   }
 
-  /** What automation is doing for each task right now. In memory only: it describes this Bridge's own work. */
-  private readonly automationActivity = new Map<string, TaskAutomationStatus>();
+  /** What automation is doing for each task right now. In memory only: it describes this Bridge's own work.
+   *  `timer` runs out when it has made no progress for `AUTOMATION_STALL_MS`. */
+  private readonly automationActivity = new Map<string, { status: TaskAutomationStatus; timer?: ReturnType<typeof setTimeout> }>();
+  /** Set while automation is attached: whether a task waits for something that ends by itself. */
+  private automationWaits: ((projectKey: string, session: string) => boolean) | undefined;
+  /** The pass that looks at every task after a start has not run yet: until it has, each task is owed a look. */
+  private firstLooksOwed = false;
+  private firstLooksTimer: ReturnType<typeof setTimeout> | undefined;
   /** Tasks whose wait clock was reset on an explicit Resume while keeping `automationWait.rerun` intact.
    *  The next `automationWaitSince` call stamps `since` with its own clock and clears the mark. */
   private readonly waitClockReset = new Set<string>();
 
+  /** Attaches what presses a task's recommended button. From then on a task whose turn, review or checks end
+   *  says that it is being looked at, in the same change that ends them. `waits` answers whether a task waits
+   *  for something that ends by itself. */
+  attachAutomation(waits: (projectKey: string, session: string) => boolean): void {
+    this.automationWaits = waits;
+  }
+
   /** Says, for the task's screen, what automation is doing or waiting for; null when it is doing nothing. */
   setAutomationActivity(projectKey: string, session: string, status: TaskAutomationStatus | null): void {
-    const key = storeKey(projectKey, session);
-    if (status) this.automationActivity.set(key, status);
+    this.putAutomationActivity(storeKey(projectKey, session), status);
+  }
+
+  private putAutomationActivity(key: string, status: TaskAutomationStatus | null): void {
+    const before = this.automationActivity.get(key);
+    clearTimeout(before?.timer);
+    if (status && !this.disposed) this.watchAutomation(key, status);
     else this.automationActivity.delete(key);
-    this.listChanged(projectKey);
+    // Said again unchanged is progress, and nothing for a list to be read again for.
+    if (!isDeepStrictEqual(before?.status ?? null, status)) this.listChanged(key);
+  }
+
+  private watchAutomation(key: string, status: TaskAutomationStatus): void {
+    // Both are the person's: nothing is under way that could come to a stop.
+    if (!this.automationWaits || status.state === "held" || status.state === "stalled") {
+      this.automationActivity.set(key, { status });
+      return;
+    }
+    const timer = setTimeout(() => this.automationMadeNoProgress(key), this.deps.automationStallMs ?? AUTOMATION_STALL_MS);
+    timer.unref?.();
+    this.automationActivity.set(key, { status, timer });
+  }
+
+  /** Nothing was heard of automation's step on a task for `AUTOMATION_STALL_MS`. Work that is under way, and a
+   *  wait that something is watching, go on. Anything else is given back to the person with the reason: a task
+   *  must never stay out of their sight because a step was lost. Nothing is paused; a step that comes through
+   *  after all says so itself. */
+  private automationMadeNoProgress(key: string): void {
+    const status = this.automationActivity.get(key)?.status;
+    const row = this.loadStore().get(key);
+    if (this.disposed || !status) return;
+    if (!row?.project || !row.session || row.landed || isTaskMerged(row) || row.automationPaused) return this.putAutomationActivity(key, null);
+    if (this.projects.get(key)?.turn || this.hasParallelPlanWorkers(key) || this.isMerging(key) || this.closing.has(key) ||
+        this.latestReviewProvider?.(row.project, row.session, row.lastCommitSha ?? null)?.status === "running" ||
+        this.automationWaits?.(row.project, row.session)) return this.watchAutomation(key, status);
+    this.deps.log?.(`[automation] ${row.project}/${row.session}: no progress while ${status.state}`);
+    this.putAutomationActivity(key, { state: "stalled", detail: `Meridian got no further with ${STALLED_AT[status.state] ?? "this task"}, so the next step is yours.` });
+  }
+
+  /** Something ended or changed that automation answers to, and it is about to look at the task: the task says
+   *  so from this moment. Whether it is shown is settled where the row is read (`shownAutomationStatus`).
+   *  Something automation is already doing or waiting for keeps its own words, unless `over` is `always` (what
+   *  it was doing is what just ended). `held`: also in place of a merge that was left to the person. */
+  oweAutomationLook(projectKey: string, session: string, over?: "always" | "held"): void {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    if (!this.automationWaits || this.disposed || !this.isTask(key, row, projectKey) || row.landed || isTaskMerged(row)) return;
+    const now = this.automationActivity.get(key)?.status.state;
+    if (now && now !== "stalled" && over !== "always" && !(over === "held" && now === "held")) return;
+    this.putAutomationActivity(key, { state: "looking" });
+  }
+
+  /** A look at the task begins, which is progress of its own: a wait may have been over for a while. */
+  beginAutomationLook(projectKey: string, session: string): void {
+    const key = storeKey(projectKey, session);
+    const now = this.automationActivity.get(key);
+    if (now) this.putAutomationActivity(key, now.status);
+  }
+
+  /** A look ended. One that found nothing to say leaves the task to the person, or to `then`. */
+  endAutomationLook(projectKey: string, session: string, then: TaskAutomationStatus | null): void {
+    const key = storeKey(projectKey, session);
+    if (this.automationActivity.get(key)?.status.state === "looking") this.putAutomationActivity(key, then);
+  }
+
+  /** What a task's row and Details are told automation is doing. `looking` and `stalled` are about a step that
+   *  would be automation's, so they are told only of a task that has one (`automationMayAct`): a finished task
+   *  the settings leave to the person is theirs at once, also while automation still reads it. `shown` is the
+   *  row as it is about to be answered; nothing is read for this. */
+  private shownAutomationStatus(row: PersistedProject | undefined, shown: ChatSessionSummary, settings: AutomationSettings): TaskAutomationStatus | undefined {
+    if (!row?.project || !row.session || row.automationPaused || isTaskMerged(row)) return undefined;
+    const status = this.automationActivity.get(storeKey(row.project, row.session))?.status ?? (this.firstLooksOwed ? { state: "looking" as const } : undefined);
+    if (!status) return undefined;
+    if ((status.state === "looking" || status.state === "stalled") && !automationMayAct({
+      row: { ...shown, ...(row.mergeWhenChecksPass ? { mergeWhenChecksPass: row.mergeWhenChecksPass } : {}) },
+      settings, lastTurn: row.lastTurn, resolves: row.automationResolves ?? 0, refusedCommit: this.refusalNext(row),
+    })) return undefined;
+    return { ...status };
   }
 
   private automationRow(projectKey: string, session: string): PersistedProject {
@@ -1618,6 +1717,7 @@ export class ProjectChat {
     ) as AutomationOverrides;
     if (Object.keys(next).length) row.automation = next; else delete row.automation;
     this.saveAutomationRow(row, before);
+    this.oweAutomationLook(projectKey, session);
     this.emitTaskSettled(projectKey, session);
     return this.automationAnswer(projectKey, row);
   }
@@ -1654,7 +1754,7 @@ export class ProjectChat {
         ...(cause ? { cause } : {}),
         ...(pause.by === "automation" && pause.commitRefused ? { commitRefused: true as const } : {}),
       };
-      this.automationActivity.delete(key);
+      this.putAutomationActivity(key, null);
     } else if (!pause && row.automationPaused) {
       const prevPause = row.automationPaused;
       delete row.automationPaused;
@@ -1701,6 +1801,7 @@ export class ProjectChat {
       throw error;
     }
     if (!pause) {
+      this.oweAutomationLook(projectKey, session, "always");
       this.automationNotice(projectKey, session, "Automation resumed for this task.");
       this.emitTaskSettled(projectKey, session);
     }
@@ -1791,6 +1892,8 @@ export class ProjectChat {
     const before = { automationPaused: now, updatedAt: row.updatedAt };
     delete row.automationPaused;
     try { this.saveAutomationRow(row, before); } catch { return false; }
+    // The look that lifted it goes on with the task.
+    this.oweAutomationLook(projectKey, session, "always");
     this.automationNotice(projectKey, session, notice);
     return true;
   }
@@ -1842,12 +1945,15 @@ export class ProjectChat {
     if (this.disposed || !row?.mergeWhenChecksPass) return false;
     delete row.mergeWhenChecksPass;
     if (!this.trySave()) this.deps.log?.("[project-chat] a cancelled merge could not be saved as cancelled");
-    this.automationActivity.delete(key);
+    this.putAutomationActivity(key, null);
     this.automationNotice(projectKey, session, `${MERGE_WAIT_CANCELLED} ${why}`, status);
     this.listChanged(projectKey);
     // The merge was what kept a wait for the base branch going. Automation looks again: with nothing left
     // switched on it ends the wait, and with automatic merging on it keeps it as its own.
-    if (waitsOnBase(row)) this.emitTaskSettled(projectKey, session);
+    if (waitsOnBase(row)) {
+      this.oweAutomationLook(projectKey, session);
+      this.emitTaskSettled(projectKey, session);
+    }
     return true;
   }
 
@@ -4686,7 +4792,7 @@ export class ProjectChat {
                 if (turn.resolvingConflicts || turn.repair) row.mergeWhenChecksPass = { ...ship, head: commitShaAfter };
                 else {
                   delete row.mergeWhenChecksPass;
-                  this.automationActivity.delete(key);
+                  this.putAutomationActivity(key, null);
                   say(`${MERGE_WAIT_CANCELLED} this reply committed new work (${commitShaAfter.slice(0, 7)}). Press Merge PR when you want it merged.`);
                 }
                 changed = true;
@@ -4733,6 +4839,9 @@ export class ProjectChat {
         if (ownedMerge) this.merging.add(key);
         turn.driver = null;
         state.turn = null;
+        // In the same change: a list read after this one never finds a finished task that says nothing of the
+        // look automation is about to take. The row is settled below, before anything is awaited.
+        if (!mergedPr && project.session) this.oweAutomationLook(project.key, project.session, "always");
         this.listChanged(key);
         // A turn that never got as far as its commit did not finish: the record of an earlier turn that did
         // must not stand in for it.
@@ -5059,7 +5168,10 @@ export class ProjectChat {
     } finally {
       if (ownedMerge) this.merging.delete(key);
       // The merge is no longer in hand here: whoever makes it later is told now.
-      if (waiting) this.emitTaskSettled(project.key, session);
+      if (waiting) {
+        this.oweAutomationLook(project.key, session, "always");
+        this.emitTaskSettled(project.key, session);
+      }
     }
   }
 
@@ -5384,6 +5496,7 @@ export class ProjectChat {
     // automation stopped for a cause this may have ended, or whose merge is waiting for these checks; it
     // reads for itself.
     if (flaky.length && was && row.project && row.session) this.noteUnreliableChecks(row.project, row.session, was.headSha, flaky);
+    if ((becameConflicted || checksFailedNow || checksFinishedNow) && row.project && row.session) this.oweAutomationLook(row.project, row.session, "held");
     if ((becameConflicted || checksFailedNow || (checksFinishedNow && !row.automationPaused) || (row.automationPaused && liftsItself(row.automationPaused)) || row.mergeWhenChecksPass || waitsOnBase(row)) && row.project && row.session) {
       this.emitTaskSettled(row.project, row.session);
     }
@@ -5419,7 +5532,7 @@ export class ProjectChat {
     const reason = checksNeedReread(row.pr, row.automationPaused);
     if (!reason) return;
     if (this.projects.get(key)?.turn || this.merging.has(key) || this.closing.has(key)) return;
-    if ((row.mergeWhenChecksPass && !row.automationPaused) || this.automationActivity.get(key)?.state === "waiting_checks") return;
+    if ((row.mergeWhenChecksPass && !row.automationPaused) || this.automationActivity.get(key)?.status.state === "waiting_checks") return;
     const last = this.prStateReads.get(key);
     const every = row.pr?.checks?.overdue || reason === "timeout"
       ? (this.deps.overdueChecksRecheckMs ?? OVERDUE_CHECKS_RECHECK_MS)
@@ -6174,10 +6287,12 @@ export class ProjectChat {
       const current = store.get(key);
       if (this.isTask(key, current, projectKey)) tasks.push(this.summary(key, current, row.session!, fallback));
     }
-    for (const task of tasks) Object.assign(task, this.taskAutomation(store.get(storeKey(projectKey, task.id)), settings));
     // Checks that were unfinished at the last reading (or paused on checks_timeout while still unfinished)
     // are asked about again, behind this read.
-    for (const task of tasks) if (checksNeedReread(task.pr, task.automationPaused)) this.rereadPendingChecks(storeKey(projectKey, task.id), projectKey);
+    for (const task of tasks) {
+      const taskKey = storeKey(projectKey, task.id);
+      if (checksNeedReread(task.pr, store.get(taskKey)?.automationPaused)) this.rereadPendingChecks(taskKey, projectKey);
+    }
     if (counted) this.trySave(projectKey);
     // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
     // exact HEAD and dirty/conflict state together, including commits made outside a turn.
@@ -6246,6 +6361,14 @@ export class ProjectChat {
       };
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, readNext));
       if (recounted) this.trySave(projectKey);
+    }
+    // Last, with nothing awaited after it: what automation is doing is then never older than the review and
+    // the turn the row shows, so a task whose review ended during this read is not shown without its look.
+    for (const task of tasks) {
+      const row = store.get(storeKey(projectKey, task.id));
+      const automation = this.taskAutomation(row, settings);
+      const status = this.shownAutomationStatus(row, task, automation.automation.values);
+      Object.assign(task, automation, status ? { automationStatus: status } : {});
     }
     projectChats.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
     const orderedAt = (row: ChatSessionSummary) => row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "";
@@ -6449,6 +6572,11 @@ export class ProjectChat {
             remainingFiles: unmergedFiles,
           }
           : null;
+        const automation = this.taskAutomation(now, await this.projectSettings(project.key).catch(() => null));
+        const automationStatus = this.shownAutomationStatus(now, {
+          ...this.summary(key, now, session, now.model), hasUncommitted: taskUncommitted.length > 0,
+          hasLocalConflicts: unmergedFiles.length > 0, latestReview: this.latestReviewProvider?.(project.key, session, headSha) ?? null,
+        }, automation.automation.values);
         taskDetail = {
           id: session,
           title: row.title || "Task",
@@ -6470,7 +6598,8 @@ export class ProjectChat {
           // GitHub is still being asked behind this read: the panel reads again shortly for its answer.
           ...(background && (this.prStateReads.get(key)?.reading || (outsidePending && this.outsidePrLookups.has(key))) ? { githubPending: true } : {}),
           ...(outsideMergeOf(now) ? { outsideMerge: outsideMergeOf(now)! } : {}),
-          ...this.taskAutomation(now, await this.projectSettings(project.key).catch(() => null)),
+          ...automation,
+          ...(automationStatus ? { automationStatus } : {}),
         };
       }
     }
@@ -7035,6 +7164,7 @@ export class ProjectChat {
     const resumed = this.endCommitStop(row);
     this.trySave();
     if (resumed && row.project && row.session) {
+      this.oweAutomationLook(row.project, row.session, "always");
       this.automationNotice(row.project, row.session, "Automation resumed for this task: no refused commit is left.");
       this.emitTaskSettled(row.project, row.session);
     }
@@ -7309,7 +7439,10 @@ export class ProjectChat {
       // In the same breath as letting go of the chat, so that nothing else can start in between.
       if (released !== -1) this.advancePlan(project, key, released);
       this.endEditing(project, state);
-      if (lookAgain) this.emitTaskSettled(project.key, project.session);
+      if (lookAgain) {
+        this.oweAutomationLook(project.key, project.session, "always");
+        this.emitTaskSettled(project.key, project.session);
+      }
     }
   }
 
@@ -8438,6 +8571,13 @@ export class ProjectChat {
     this.recordPlanStepRow(key, turn.planStepIndex, (recorder) => recorder.upsert(message, mode));
   }
 
+  /** A plan is complete: its task is looked at like one whose reply ended. */
+  private planSettled(row: PersistedProject): void {
+    if (!row.project || !row.session) return;
+    this.oweAutomationLook(row.project, row.session, "always");
+    this.emitTaskSettled(row.project, row.session);
+  }
+
   /** Ends a step attempt's log with how the plan now holds the step: done, failed, or (left pending)
    *  interrupted. Nothing happens when the attempt's log was already ended. */
   private settlePlanStepLog(key: string, stepIndex: number): void {
@@ -8487,7 +8627,7 @@ export class ProjectChat {
         row.updatedAt = now;
         this.trySave();
         this.appendPlanNotice(key, `Plan complete (${plan.steps.length}/${plan.steps.length} steps finished). Ready to preview, review, and ship.`);
-        if (row.project && row.session) this.emitTaskSettled(row.project, row.session);
+        this.planSettled(row);
       } else {
         const failedIdx = firstFailedPlanStepIndex(plan);
         plan.state = failedIdx !== -1 ? "failed" : "paused";
@@ -8842,7 +8982,7 @@ export class ProjectChat {
       row.updatedAt = now;
       this.trySave();
       this.appendPlanNotice(key, `Plan complete (${plan.steps.length}/${plan.steps.length} steps finished). Ready to preview, review, and ship.`);
-      if (row.project && row.session) this.emitTaskSettled(row.project, row.session);
+      this.planSettled(row);
       return;
     }
     const failedIdx = firstFailedPlanStepIndex(plan);
@@ -9026,7 +9166,7 @@ export class ProjectChat {
       row.updatedAt = now;
       this.trySave();
       this.appendPlanNotice(key, `Plan complete (${total}/${total} steps finished). Ready to preview, review, and ship.`);
-      if (row.project && row.session) this.emitTaskSettled(row.project, row.session);
+      this.planSettled(row);
       return;
     }
     const failedIdx = firstFailedPlanStepIndex(plan);
@@ -9574,11 +9714,38 @@ export class ProjectChat {
   /** Runs the startup resume pass once, a moment after the Bridge starts. `dispose()` cancels it. */
   scheduleRestartResume(delayMs: number = this.deps.restartResumeDelayMs ?? 1500): void {
     if (this.disposed || this.restartResumeTimer) return;
+    this.oweFirstLooks(delayMs);
     this.restartResumeTimer = setTimeout(() => {
       this.restartResumeTimer = null;
       void this.resumeInterruptedTasks();
     }, Math.max(0, delayMs));
     this.restartResumeTimer.unref();
+  }
+
+  /** Every task is about to be looked at once: until then the list says so of each that automation has a step
+   *  for, from the first read on. If the pass does not come, the tasks are the person's, with the reason. */
+  private oweFirstLooks(delayMs: number): void {
+    if (!this.automationWaits) return;
+    this.firstLooksOwed = true;
+    clearTimeout(this.firstLooksTimer);
+    this.firstLooksTimer = setTimeout(() => {
+      if (!this.firstLooksOwed || this.disposed) return;
+      for (const task of this.automationTasks()) {
+        const key = storeKey(task.project, task.session);
+        if (!this.automationActivity.has(key)) {
+          this.putAutomationActivity(key, { state: "stalled", detail: "Meridian has not got to this task since it restarted, so the next step is yours." });
+        }
+      }
+      this.endFirstLooks();
+    }, Math.max(0, delayMs) + (this.deps.automationStallMs ?? AUTOMATION_STALL_MS));
+    this.firstLooksTimer.unref?.();
+  }
+
+  private endFirstLooks(): void {
+    clearTimeout(this.firstLooksTimer);
+    if (!this.firstLooksOwed) return;
+    this.firstLooksOwed = false;
+    this.listChanged();
   }
 
   /** Starts again every task and Grouped Plan Run that the last Bridge stop cut off, and answers how many.
@@ -9594,6 +9761,7 @@ export class ProjectChat {
       // left behind for a message are ended, so those tasks are looked at too.
       try { this.releaseMessagePauses(); } catch { /* Never break the start. */ }
       try { if (!this.disposed) this.afterRestartPass?.(); } catch { /* Never break the start. */ }
+      this.endFirstLooks();
     }).finally(() => this.operations.delete(tracked));
     this.operations.add(tracked);
     return pass;
@@ -9746,6 +9914,8 @@ export class ProjectChat {
       clearTimeout(this.restartResumeTimer);
       this.restartResumeTimer = null;
     }
+    clearTimeout(this.firstLooksTimer);
+    for (const { timer } of this.automationActivity.values()) clearTimeout(timer);
     this.markInterruptedWork();
     for (const pending of this.planners.values()) pending.abort();
     for (const key of [...this.saveTimers.keys()]) this.clearSaveTimer(key);

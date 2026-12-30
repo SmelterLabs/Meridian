@@ -261,7 +261,7 @@ Automation runs reviews and task replies on your own accounts, and they count ag
 | --- | --- |
 | The third review still has an open finding, or the task disputes one | The decision card, as without automation. Automation does not pause; it waits for your choice. |
 | A review failed twice, was cancelled, or ended without a verdict | Stopped, with which. Run a review yourself or resume. |
-| The task ended its reply with a question, or you stopped it | Nothing is reviewed. Answer it; automation is paused because you sent a message. |
+| The task ended its reply with a question, or you stopped it | Nothing is reviewed. Answer the question, and automation carries on when the reply ends. After **Stop**, press **Resume automation**. |
 | A pull request check failed | Run once more on GitHub first. If it still fails and also fails on the base branch, the task waits for the base branch and carries on by itself when it passes; you are not asked. Otherwise sent to the task to fix when **Send findings automatically** is on, for up to two failing commits in a row; otherwise stopped, naming the check. |
 | A pull request check was cancelled or timed out | An automatic merge stops and names the check. If you are handling the merge, automation stays as it was. The task receives no message for that check. |
 | Checks still running after 30 minutes, or unreadable | Stopped, saying so. |
