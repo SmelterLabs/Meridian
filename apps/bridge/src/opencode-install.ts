@@ -12,7 +12,10 @@
  * `OPENCODE_BIN`, when it names a file, wins over all of them.
  */
 import { existsSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, posix, win32 } from "node:path";
+
+const pathStyle = (p: string) => (/^(?:[a-z]:[\\/]|\\\\)/i.test(p) || p.includes("\\") ? win32 : posix);
+const join = (first: string, ...rest: string[]) => pathStyle(first).join(first, ...rest);
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -25,7 +28,8 @@ const PACKAGE_PROGRAMS: readonly (readonly string[])[] = [
 
 function pathFolders(env: Env): string[] {
   const raw = env.PATH ?? env.Path ?? "";
-  return raw.split(delimiter).map((dir) => dir.trim().replace(/^"|"$/g, "")).filter(Boolean);
+  const sep = raw.includes(";") || /[a-z]:[\\/]/i.test(raw) ? ";" : delimiter;
+  return raw.split(sep).map((dir) => dir.trim().replace(/^"|"$/g, "")).filter(Boolean);
 }
 
 function unique(paths: readonly string[]): string[] {

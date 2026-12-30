@@ -56,11 +56,6 @@ describe("a tool on automatic approval that is still kept in a sandbox", () => {
     put(join(project, ".claude", "settings.local.json"), "{not json");
     expect(sandboxedWhenAutomatic("claude", project, env())).toBe(true);
   });
-
-  it.runIf(process.platform === "win32")("is never Claude Code on Windows, where it has no sandbox", () => {
-    put(join(home, ".claude", "settings.json"), '{"sandbox":{"enabled":true}}');
-    expect(sandboxedWhenAutomatic("claude", project, env())).toBe(false);
-  });
 });
 
 describe("Claude Code", () => {

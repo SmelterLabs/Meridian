@@ -1,29 +1,31 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { DEFAULT_HOST, DEFAULT_PORT, loadConfig, parseServedOrigin } from "./config.js";
 
 describe("loadConfig", () => {
   it("defaults to loopback on 8740 and the roaming app-data directory", () => {
+    const appData = "C:\\Users\\dev\\AppData\\Roaming";
     const cfg = loadConfig({
-      APPDATA: "C:\\Users\\dev\\AppData\\Roaming",
+      APPDATA: appData,
     });
     expect(cfg.host).toBe(DEFAULT_HOST);
     expect(cfg.port).toBe(DEFAULT_PORT);
-    expect(cfg.appDataDir).toBe("C:\\Users\\dev\\AppData\\Roaming\\com.smelterlabs.meridian");
+    expect(cfg.appDataDir).toBe(join(appData, "com.smelterlabs.meridian"));
     expect(cfg.tokenFile).toMatch(/daemon-token$/);
   });
 
   it("allows env overrides without changing defaults when unset", () => {
+    const customAppData = "C:\\tmp\\appdata";
     const cfg = loadConfig({
       APPDATA: "C:\\Users\\dev\\AppData\\Roaming",
       MERIDIAN_BRIDGE_HOST: "127.0.0.1",
       MERIDIAN_BRIDGE_PORT: "9001",
-      MERIDIAN_APP_DATA: "C:\\tmp\\appdata",
+      MERIDIAN_APP_DATA: customAppData,
     });
     expect(cfg.port).toBe(9001);
-    expect(cfg.appDataDir).toBe("C:\\tmp\\appdata");
-    expect(cfg.tokenFile).toBe("C:\\tmp\\appdata\\daemon-token");
+    expect(cfg.appDataDir).toBe(customAppData);
+    expect(cfg.tokenFile).toBe(join(customAppData, "daemon-token"));
   });
 
   it("rejects an unusable port", () => {

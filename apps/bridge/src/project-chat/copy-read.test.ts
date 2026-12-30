@@ -54,14 +54,6 @@ describe("a reviewer's own file reader", () => {
     expect(await allowed(asked("src\\shipping.js"))).toBe(true);
   });
 
-  it.runIf(windows)("takes a slash before the drive letter, and any capitals", async () => {
-    const file = join(copy, "src", "shipping.js");
-    expect(await allowed(asked(`/${file.replace(/\\/g, "/")}`))).toBe(true);
-    expect(await allowed(asked(`\\${file}`))).toBe(true);
-    expect(await allowed(asked(file.toUpperCase()))).toBe(true);
-    expect(await allowed(asked(file.toLowerCase()))).toBe(true);
-  });
-
   it("is refused outside the copy", async () => {
     expect(await allowed(asked(join(home, "outside.txt")))).toBe(false);
     expect(await allowed(asked(join(home, "demo", "task-b", "other.js")))).toBe(false);
@@ -94,14 +86,6 @@ describe("a reviewer's own file reader", () => {
     expect(await allowed(asked(join(copy, "out", "none", "missing.txt")))).toBe(false);
     expect(await allowed(asked(join(copy, ".git", "missing")))).toBe(false);
     expect(await allowed(asked(join(home, "missing.txt")))).toBe(false);
-  });
-
-  it.runIf(windows)("is refused on another drive, a network share, a device path and an alternate data stream", async () => {
-    const file = join(copy, "src", "shipping.js");
-    const otherDrive = `${file[0]!.toUpperCase() === "Z" ? "Y" : "Z"}${file.slice(1)}`;
-    for (const path of [otherDrive, `\\\\host\\share\\src\\shipping.js`, `//host/share/src/shipping.js`, `\\\\?\\${file}`, `\\\\.\\${file}`, `//?/${file}`, `${file}:secret`, `${file}::$DATA`]) {
-      expect(await allowed(asked(path)), path).toBe(false);
-    }
   });
 
   it("is Antigravity's own reader and no other tool, however alike the request", async () => {

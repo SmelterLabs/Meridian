@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { access, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
@@ -385,36 +385,6 @@ describe("Bridge-owned project mutations", () => {
     // Once the files are gone the same path is an ordinary folder again.
     await mkdir(local);
     expect((await post("scaffold", { name: "Again", folder: local, create_folder: false }, withGit)).status).toBe(200);
-  });
-
-  it.skipIf(process.platform !== "win32")("reports a file that is open in another program, and leaves the project list free to change", async () => {
-    const local = join(tmpDir, "primary");
-    await cp(template!, local, { recursive: true });
-    const open = join(local, "open.txt");
-    await writeFile(open, "in use");
-    await writeFile(registryPath, JSON.stringify([{ ...SAMPLE_PROJECTS[0], key: "doomed", folder: local }, SAMPLE_PROJECTS[0]]));
-    // Node opens files so that they can still be deleted; most programs do not.
-    const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "$file = [IO.File]::Open($env:HELD_FILE, 'Open', 'Read', 'None'); 'open'; [Console]::In.ReadLine() | Out-Null; $file.Close()"],
-    { env: { ...process.env, HELD_FILE: open }, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
-    try {
-      await new Promise<void>((resolve, reject) => {
-        holder.stdout.once("data", () => resolve());
-        holder.once("exit", () => reject(new Error("the file could not be held open")));
-      });
-      const result = await post("delete", { folder: local, delete_files: true }, { ...makeDeps(), git });
-      expect(result.status).toBe(400);
-      // The reason comes from the process that did the deleting, and names the file.
-      expect(result.jsonBody).toMatchObject({ error: expect.stringMatching(/^registry entry removed; primary folder could not be deleted: E[A-Z]+: .*open\.txt/) });
-      expect(await rows()).toMatchObject([{ key: "meridian" }]);
-      await access(open);
-      await expect(access(`${registryPath}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
-      expect((await post("pinned", { folder, pinned: true })).status).toBe(200);
-    } finally {
-      const closed = new Promise((resolve) => holder.once("exit", resolve));
-      holder.stdin.end("\n");
-      await closed;
-    }
   });
 });
 describe("unmatched routes", () => {

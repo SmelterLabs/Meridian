@@ -1013,8 +1013,10 @@ describe("automatic merge, end to end", () => {
       expect(main).toContain("two from A");
       expect(main).toContain("two from B");
       expect(main).toHaveLength(4);
-      const [, second] = s.github.seen.merges.map((branch) => [a, b].find((id) => branch.endsWith(id.split("-").pop()!)) ?? "");
-      const later = s.notices(second || b);
+      const [, secondBranch] = s.github.seen.merges;
+      const second = [landedA, landedB].find((task) => task.branch === secondBranch)?.id;
+      expect(second).toBeTruthy();
+      const later = s.notices(second!);
       expect(later.some((text) => text.includes("asked the task to resolve the pull request's conflicts"))).toBe(true);
       // The resolution was reviewed, as a conflict check, before the merge.
       const order = ["asked the task to resolve", "started a review of", "merging pull request"].map((part) => later.map((text) => text.includes(part)).lastIndexOf(true));

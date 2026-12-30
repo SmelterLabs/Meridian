@@ -1086,7 +1086,7 @@ it("supports per-project merge-only cleanup paths (folders and files) without af
   expect(isDisposableCachePath("out.txt", false, ["out"])).toBe(false);
   expect(isDisposableCachePath(".env", false, ["out", "debug.log"])).toBe(false);
 
-  writeFileSync(join(root, ".gitignore"), "out/\n.venv/\ndebug.log\nkeep-ignored/\n");
+  writeFileSync(join(root, ".gitignore"), "out\n.venv/\ndebug.log\nkeep-ignored/\n");
   git(["add", ".gitignore"]);
   git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "ignore custom outputs"]);
   const task = join(root, ".meridian-sessions", "t-extra-paths");
