@@ -935,7 +935,7 @@ async function runRemoteJob(argv, config, signal) {
     });
     if (signal?.aborted) return { fallback: false, exitCode: 1 };
     if (init.code !== 0) {
-      console.error(`Cannot reach ${config.host}; running here instead.`);
+      console.error(`Cannot reach ${config.host}; running here instead. If this command runs in a sandbox, start it outside the sandbox: a sandbox blocks the connection.`);
       return { fallback: true };
     }
 
