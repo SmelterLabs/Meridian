@@ -1,4 +1,5 @@
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
+import { planCommitWait, planCommitWaitSentence } from "../../../../shared/commit-failure.js";
 import { PlanButtons, type PlanActions } from "./PlanActions";
 import type { ConfirmOptions } from "../components/ConfirmDialog";
 
@@ -10,6 +11,9 @@ export interface PlanGap {
   failed: number;
   /** How many of the failed steps their own session declared blocked. */
   blocked: number;
+  /** The words for the finished step that waits for the person's OK to commit, when that is all that stopped
+   *  the plan. Such a step is not counted as failed. */
+  waiting?: string | undefined;
   running: number;
   pending: number;
   /** One line per unfinished step, in plan order: `Step 2/4: Wire UI — failed`. */
@@ -43,8 +47,13 @@ export function planGap(plan: TaskPlanRun | undefined | null, draft?: boolean): 
   let blocked = 0;
   let running = 0;
   let pending = 0;
+  const wait = planCommitWait(plan);
   plan.steps.forEach((step, index) => {
     if (step.status === "done" || step.status === "skipped") return;
+    if (index === wait?.index) {
+      missing.push(`Step ${index + 1}/${total}: ${step.title} — waits for your OK to commit`);
+      return;
+    }
     const isBlocked = step.status === "failed" && Boolean(step.blocked);
     if (step.status === "failed") failed += 1;
     else if (step.status === "running") running += 1;
@@ -59,16 +68,19 @@ export function planGap(plan: TaskPlanRun | undefined | null, draft?: boolean): 
   const broke = failed - blocked;
   if (blocked > 0) parts.push(`${count(blocked)} ${blocked === 1 ? "is" : "are"} blocked and ${blocked === 1 ? "is" : "are"} not finished on this branch`);
   if (broke > 0) parts.push(`${count(broke)} failed and ${broke === 1 ? "is" : "are"} not finished on this branch`);
+  if (wait) parts.push("1 step waits for your OK to commit");
   if (running > 0) parts.push(`${count(running)} ${running === 1 ? "is" : "are"} still running`);
   if (pending > 0) parts.push(`${count(pending)} ${pending === 1 ? "has" : "have"} not run yet`);
   const them = missing.length === 1 ? "it" : "them";
   const fix = failed > 0
     ? `retry, mark done, or skip ${them}`
+    : wait ? "allow its commit"
     : pending > 0 ? `run or skip ${them}` : `wait for ${them} to finish`;
   const finished = total - missing.length;
   return {
     total, finished, failed, blocked, running, pending, missing, fix,
-    progressing: plan.state === "running" && failed === 0,
+    ...(wait && failed === 0 ? { waiting: planCommitWaitSentence(wait) } : {}),
+    progressing: plan.state === "running" && failed === 0 && !wait,
     summary: `Plan incomplete (${finished}/${total}): ${parts.join(", ")}`,
   };
 }
@@ -80,6 +92,7 @@ export function stalledPlanGap(gap: PlanGap | null): PlanGap | null {
 
 /** The warning shown beside the buttons that would act on an incomplete plan's branch. */
 export function planGapSentence(gap: PlanGap, action: "merge" | "review"): string {
+  if (gap.waiting) return gap.waiting;
   return `${gap.summary} — ${gap.fix} before ${action === "merge" ? "merging" : "spending a review round on this branch"}.`;
 }
 
@@ -127,6 +140,16 @@ export function PlanGapCallout({ gap, plan, actions, recommend }: {
   const index = plan.currentStepIndex;
   const step = plan.steps[index];
   const reason = step?.error?.trim();
+  if (gap.waiting) {
+    return (
+      <div className="project-chat-pr-conflict project-chat-pr-ask" role="status" data-testid="pr-plan-incomplete">
+        <div className="project-chat-pr-conflict-head">
+          <span className="project-chat-conflict-badge" aria-hidden="true">?</span>
+          <div className="project-chat-pr-conflict-summary"><span>{gap.waiting}</span></div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="project-chat-pr-conflict plan-recovery" role="alert" data-testid="pr-plan-incomplete">
       <div className="project-chat-pr-conflict-head">

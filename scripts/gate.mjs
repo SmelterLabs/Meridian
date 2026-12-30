@@ -8,7 +8,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { compareBridgeEmit } from './emit-parity.mjs';
 import { runTsc } from './tsc.mjs';
-import { insideSuite, runSuite } from '../shared/test-capacity.mjs';
+import { insideSuite, readTestComputer, runSuite } from '../shared/test-capacity.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(here, '..');
@@ -58,6 +58,44 @@ export function selectSteps({ quick = false, runtimeChanged = false } = {}) {
     });
   }
   return steps;
+}
+
+export function selectSplitSteps({ runtimeChanged = false, platform = process.platform } = {}) {
+  const local = [
+    { name: 'typecheck', typecheck: typecheckPackages },
+    { name: 'classic-compiler', classic: typecheckPackages },
+    { name: 'test-capacity', command: process.execPath, args: ['--test', 'scripts/test-capacity.test.mjs'] },
+  ];
+  if (platform === 'win32') {
+    local.push({ name: 'ui-windows', command: 'pnpm', args: ['--filter', '@meridian/ui', 'exec', 'vitest', 'run', '--project', 'windows'] });
+    local.push({ name: 'bridge-windows', command: 'pnpm', args: ['--filter', '@meridian/bridge', 'exec', 'vitest', 'run', '--project', 'windows'] });
+  }
+  if (existsSync(path.join(repoRoot, 'scripts/check_private_terms.py'))) {
+    local.push({
+      name: 'private-terms',
+      command: 'python',
+      args: ['scripts/check_private_terms.py'],
+    });
+  }
+  if (runtimeChanged) {
+    local.push({ name: 'cargo-test', command: 'cargo', args: ['test', '--', '--test-threads=1'], cwd: 'apps/runtime' });
+    local.push({
+      name: 'cargo-clippy',
+      command: 'cargo',
+      args: ['clippy', '--all-targets', '--', '-D', 'warnings'],
+      cwd: 'apps/runtime',
+    });
+  }
+  const remote = [
+    { name: 'ui', command: 'pnpm', args: ['--filter', '@meridian/ui', 'exec', 'vitest', 'run', '--project', 'ui'] },
+    {
+      name: 'bridge',
+      command: 'pnpm',
+      args: ['--filter', '@meridian/bridge', 'exec', 'vitest', 'run', '--project', 'bridge', '--project', 'slow'],
+      env: { MERIDIAN_GATE_WORKERS: '2' },
+    },
+  ];
+  return { local, remote };
 }
 
 export function formatSummary(status, name, elapsedMs) {
@@ -154,7 +192,12 @@ export async function runClassicChecks(packages, { compile = runTsc, compareEmit
 
 function launch(step) {
   const cwd = step.cwd ? path.resolve(repoRoot, step.cwd) : repoRoot;
-  const options = { cwd, stdio: step.stdio ?? 'inherit', windowsHide: true };
+  const options = {
+    cwd,
+    stdio: step.stdio ?? 'inherit',
+    windowsHide: true,
+    ...(step.env ? { env: { ...process.env, ...step.env } } : {}),
+  };
   if (process.platform === 'win32' && step.command === 'pnpm') {
     const js = findPnpmMjs();
     if (js) return spawn(process.execPath, [js, ...step.args], options);
@@ -178,6 +221,123 @@ export function runCommand(step) {
   });
 }
 
+export async function runSplitGate({
+  remoteSteps,
+  runLocalPart,
+  runRemoteStep,
+  runFallbackSteps,
+  write = (text) => process.stdout.write(text),
+  log = (line) => console.log(line),
+}) {
+  const abort = new AbortController();
+  let localCode = 0;
+  let failureSource = null;
+  let firstFailure = 0;
+  const noteFailure = (source, code) => {
+    if (code !== 0 && failureSource === null) {
+      failureSource = source;
+      firstFailure = code;
+      abort.abort();
+    }
+  };
+
+  // Start the local part (in one local slot) and all remote steps (holding no local slot) side by side.
+  // Remote output is buffered per step until the local part finishes so lines never interleave.
+  const localPromise = Promise.resolve()
+    .then(() => runLocalPart(abort.signal))
+    .then((code) => (typeof code === 'number' ? code : 1), () => 1)
+    .then((code) => {
+      localCode = code;
+      noteFailure('local', code);
+      return code;
+    });
+
+  const remoteStates = remoteSteps.map((step) => {
+    const state = {
+      step,
+      buffer: '',
+      streaming: false,
+      done: false,
+      code: 1,
+      failed: false,
+      fallback: false,
+      elapsedMs: 0,
+      promise: null,
+    };
+    const started = performance.now();
+    const onOutput = (chunk) => {
+      if (state.streaming) write(chunk);
+      else state.buffer += chunk;
+    };
+    const onFallback = () => {
+      state.fallback = true;
+    };
+    state.promise = Promise.resolve()
+      .then(() => runRemoteStep(step, { onOutput, signal: abort.signal, onFallback }))
+      .then((code) => (typeof code === 'number' ? code : 1), () => 1)
+      .then((code) => {
+        state.code = code;
+        state.elapsedMs = performance.now() - started;
+        state.done = true;
+        if (!state.fallback && code !== 0 && !abort.signal.aborted) {
+          state.failed = true;
+          noteFailure('remote', code);
+        }
+        return code;
+      });
+    return state;
+  });
+
+  await localPromise;
+
+  // Local part is done and its local slot is released. Now print each remote step in order,
+  // streaming live if it is still running when its turn arrives. Any step that fell back (e.g.
+  // host unreachable) runs sequentially afterwards in one local slot so the gate never holds
+  // more than one local slot at a time.
+  const fallbackSteps = [];
+  for (const state of remoteStates) {
+    if (failureSource === 'local') {
+      // Local failed first and aborted remote; wait for remote cleanup without dumping cancelled output.
+      await state.promise;
+      continue;
+    }
+    if (failureSource === 'remote' && !state.failed) {
+      await state.promise;
+      continue;
+    }
+    if (state.buffer) {
+      write(state.buffer);
+      state.buffer = '';
+    }
+    if (!state.done) {
+      state.streaming = true;
+      await state.promise;
+    }
+    if (state.buffer) {
+      write(state.buffer);
+      state.buffer = '';
+    }
+    if (state.fallback) {
+      fallbackSteps.push(state.step);
+      continue;
+    }
+    if (state.code !== 0 && failureSource === null) {
+      noteFailure('remote', state.code);
+    }
+    log(formatSummary(state.code === 0 ? 'pass' : 'fail', state.step.name, state.elapsedMs));
+  }
+
+  if (failureSource !== null) return firstFailure;
+  if (localCode !== 0) return localCode;
+  if (fallbackSteps.length > 0 && runFallbackSteps) {
+    const code = await Promise.resolve()
+      .then(() => runFallbackSteps(fallbackSteps, abort.signal))
+      .then((c) => (typeof c === 'number' ? c : 1), () => 1);
+    return code;
+  }
+  return 0;
+}
+
 function isDirectRun() {
   const entry = process.argv[1];
   if (!entry) return false;
@@ -186,16 +346,38 @@ function isDirectRun() {
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
+function hasRemoteTestComputer() {
+  try {
+    return readTestComputer() !== null;
+  } catch (error) {
+    console.error(`${error instanceof Error ? error.message : String(error)}; running locally.`);
+    return false;
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2).filter((arg) => arg !== '--');
-  if (args.some((arg) => arg !== '--quick')) {
+  const localOnly = args.includes('--local-only');
+  const runtimeChangedFlag = args.includes('--runtime-changed');
+  const localStepsIdx = args.indexOf('--local-steps');
+  const localStepNames = localStepsIdx >= 0 ? (args[localStepsIdx + 1] || '').split(',').filter(Boolean) : null;
+  const known = new Set(['--quick', '--local-only', '--runtime-changed', '--local-steps']);
+  const unknown = args.filter((arg, i) => !known.has(arg) && (localStepsIdx < 0 || i !== localStepsIdx + 1));
+  if (unknown.length > 0 || (localStepsIdx >= 0 && (!localStepNames || localStepNames.length === 0))) {
     console.error('usage: pnpm gate [--quick]');
     process.exit(2);
   }
   const quick = args.includes('--quick');
-  if (!quick && !insideSuite()) {
-    process.exitCode = await runSuite([process.execPath, fileURLToPath(import.meta.url)]);
-    return;
+  if (localOnly) {
+    const { local } = selectSplitSteps({ runtimeChanged: runtimeChangedFlag });
+    const code = await runSteps(local, runCommand);
+    process.exit(code);
+  }
+  if (localStepNames) {
+    const { remote } = selectSplitSteps({ runtimeChanged: false });
+    const selected = remote.filter((step) => localStepNames.includes(step.name));
+    const code = await runSteps(selected, runCommand);
+    process.exit(code);
   }
   let runtimeChanged = false;
   if (!quick) {
@@ -204,6 +386,25 @@ async function main() {
     if (detected.uncertain) {
       console.error('runtime diff against origin/main failed; running the Rust steps');
     }
+  }
+  if (!quick && hasRemoteTestComputer()) {
+    console.log('gate');
+    const { remote } = selectSplitSteps({ runtimeChanged });
+    const gateEntry = fileURLToPath(import.meta.url);
+    const localArgs = [process.execPath, gateEntry, '--local-only', ...(runtimeChanged ? ['--runtime-changed'] : [])];
+    const code = await runSplitGate({
+      remoteSteps: remote,
+      runLocalPart: (signal) => runSuite(localArgs, { signal }),
+      runRemoteStep: (step, { onOutput, signal, onFallback }) =>
+        runSuite([step.command, ...step.args], { elsewhere: true, env: step.env, onOutput, signal, onFallback }),
+      runFallbackSteps: (steps, signal) =>
+        runSuite([process.execPath, gateEntry, '--local-steps', steps.map((s) => s.name).join(',')], { signal }),
+    });
+    process.exit(code);
+  }
+  if (!quick && !insideSuite()) {
+    process.exitCode = await runSuite([process.execPath, fileURLToPath(import.meta.url)]);
+    return;
   }
   console.log(quick ? 'gate --quick' : 'gate');
   const code = await runSteps(selectSteps({ quick, runtimeChanged }), runCommand);

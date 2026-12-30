@@ -113,17 +113,19 @@ describe("resolveAccountProbeCommand", () => {
   });
 
   it("uses an npm cmd shim only when the candidate is a file", () => {
-    const shim = "C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd";
+    const appData = "C:\\Users\\dev\\AppData\\Roaming";
+    const shim = join(appData, "npm", "claude.cmd");
     const exists = vi.fn((path: string) => path === shim);
 
-    expect(resolveAccountProbeCommand("claude", { APPDATA: "C:\\Users\\dev\\AppData\\Roaming" }, exists)).toEqual({ command: shim, args: ["auth", "status"], shell: true });
+    expect(resolveAccountProbeCommand("claude", { APPDATA: appData }, exists)).toEqual({ command: shim, args: ["auth", "status"], shell: true });
   });
 
   it("does not treat a directory at the npm shim path as a command", () => {
-    const shim = "C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd";
+    const appData = "C:\\Users\\dev\\AppData\\Roaming";
+    const shim = join(appData, "npm", "claude.cmd");
     const exists = vi.fn((path: string) => path !== shim);
 
-    expect(resolveAccountProbeCommand("claude", { APPDATA: "C:\\Users\\dev\\AppData\\Roaming" }, exists)).toEqual({ command: "claude", args: ["auth", "status"], shell: false });
+    expect(resolveAccountProbeCommand("claude", { APPDATA: appData }, exists)).toEqual({ command: "claude", args: ["auth", "status"], shell: false });
   });
 });
 

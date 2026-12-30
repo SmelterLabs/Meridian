@@ -1,5 +1,5 @@
 import { anyAutomationOn } from "../../../../shared/automation-settings.js";
-import { isCommitHold } from "../../../../shared/commit-failure.js";
+import { ALLOW_COMMIT_LABEL, isCommitHold, planCommitWait } from "../../../../shared/commit-failure.js";
 import { explainMergeRefusal } from "../../../../shared/merge-refusal.js";
 import type { TaskAutomationStatus } from "../../../../shared/contracts/automation";
 import {
@@ -103,9 +103,12 @@ export function answerBlock(row: Row, recommendation: ShownRecommendation | null
     const why = explainMergeRefusal(open.mergeError, { pr: open.number, base: open.base });
     return { kind: "merge_refused", said: why.said, next: why.next };
   }
-  if (row.commitFailure) {
-    return isCommitHold(row.commitFailure) ? { kind: "commit_hold", label: "Allow and commit" } : { kind: "commit_refused", label: "Send to task" };
+  // A plan step that waits for the OK is the same question, asked with what it does to the plan.
+  const plan = planCommitWait(row.plan);
+  if (isCommitHold(row.commitFailure) || (plan && !row.commitFailure)) {
+    return { kind: "commit_hold", label: ALLOW_COMMIT_LABEL, ...(plan ? { plan } : {}) };
   }
+  if (row.commitFailure) return { kind: "commit_refused", label: "Send to task" };
   if (row.offBranch) return { kind: "off_branch" };
   if (row.plan && row.plan.state !== "completed" && row.plan.state !== "running") {
     return { kind: "plan", said: planSaid(row), ...(details?.planAction ? { label: details.planAction } : {}) };

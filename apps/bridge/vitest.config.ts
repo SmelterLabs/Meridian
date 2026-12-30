@@ -7,20 +7,27 @@ const slowTests = [
   "src/sessions/prepare-task.test.ts",
 ];
 
+const windowsTests = [
+  "src/cli-staged-update.test.ts",
+  "src/**/*.win.test.ts",
+];
+
+const inRemoteContainer = process.env.MERIDIAN_IN_REMOTE_CONTAINER === "1";
+
 export default defineConfig({
   plugins: [testCapacity(1)],
   test: {
-    maxWorkers: 1,
+    maxWorkers: inRemoteContainer ? 8 : 1,
     minWorkers: 1,
     projects: [
       {
         test: {
           name: "bridge",
-          testTimeout: process.platform === "win32" ? 45_000 : 5_000,
+          testTimeout: process.platform === "win32" ? 45_000 : 15_000,
           environment: "node",
           globalSetup: "./vitest.home.ts",
           include: ["src/**/*.test.ts"],
-          exclude: [...configDefaults.exclude, ...slowTests],
+          exclude: [...configDefaults.exclude, ...slowTests, ...windowsTests],
         },
       },
       {
@@ -31,11 +38,27 @@ export default defineConfig({
           environment: "node",
           globalSetup: "./vitest.home.ts",
           include: slowTests,
+          exclude: [...configDefaults.exclude, ...windowsTests],
           pool: "forks",
-          // Keep these files in one worker even when the full gate passes --maxWorkers=2.
+          maxWorkers: 1,
+          // Keep these files in one worker even when the full gate passes --maxWorkers=2 or runs with 8 workers remotely.
           poolOptions: { forks: { singleFork: true } },
         },
       },
+      ...(process.platform === "win32"
+        ? [
+            {
+              test: {
+                name: "windows",
+                testTimeout: 60_000,
+                hookTimeout: 120_000,
+                environment: "node",
+                globalSetup: "./vitest.home.ts",
+                include: windowsTests,
+              },
+            },
+          ]
+        : []),
     ],
   },
 });

@@ -243,6 +243,12 @@
   animation: night-circuit-rail-current 7s linear infinite;
 }
 
+/* The bar is taller under a finger (styles.css). */
+@media (pointer: coarse) {
+  :root[data-theme="night-circuit"] .meridian-rail::before { top: 44px; }
+  :root[data-theme="night-circuit"] .meridian-rail::after { top: 54px; }
+}
+
 :root[data-theme="night-circuit"] .surface-container {
   background-color: var(--bg);
   background-image:

@@ -1,16 +1,18 @@
 import { useState } from "react";
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
-import type { ChatSessionSummary } from "./chatClient";
+import { ALLOW_COMMIT_LABEL, COMMIT_HOLD_LABEL } from "../../../../shared/commit-failure.js";
+import { shownPlanState, shownPlanStepStatus, type ChatSessionSummary } from "./chatClient";
 import { PlanButtons, usePlanActions } from "./PlanActions";
 import { IconChevron } from "./chatShared";
 import { PlanProgressLabel, StepStatusGlyph, planProgressPillProps, stepStatusLabel } from "./PlanStepInspector";
 
-const STATE_LABELS: Record<TaskPlanRun["state"], string> = {
+const STATE_LABELS: Record<ReturnType<typeof shownPlanState>, string> = {
   idle: "Ready",
   running: "Running",
   paused: "Paused",
   completed: "Complete",
   failed: "Stopped",
+  waiting: COMMIT_HOLD_LABEL,
 };
 
 export function PlanProgressTrack({
@@ -23,6 +25,7 @@ export function PlanProgressTrack({
   onPlanUpdated,
   selectedStepIndex = null,
   onSelectStep,
+  onAllowCommit,
 }: {
   projectKey: string;
   sessionId: string;
@@ -35,6 +38,9 @@ export function PlanProgressTrack({
   selectedStepIndex?: number | null;
   /** Opens a step's inspector, or (with null) returns to the plan's transcript. With no handler the rows are plain text. */
   onSelectStep?: ((stepIndex: number | null) => void) | undefined;
+  /** Answers the question a waiting step's commit asks: gives the OK where its files are on the screen, and
+   *  shows them otherwise. Without it (on a phone, where the bar has the button) the track has none. */
+  onAllowCommit?: (() => void) | undefined;
 }) {
   const [userExpanded, setExpanded] = useState(plan.state === "failed" || plan.state === "idle" || isDraft);
   // While a step's inspector is open the rows stay in view: they are how the person moves between steps.
@@ -42,9 +48,11 @@ export function PlanProgressTrack({
   const actions = usePlanActions(projectKey, sessionId, plan, runningTurn || readOnly || isDraft, onPlanUpdated);
   const { busy, error } = actions;
 
+  // A finished step that waits for the person's OK to commit is a question, not a stop: amber, one button.
+  const shownState = shownPlanState(plan);
   // A plan stopped on a step its own session declared blocked says so: nothing went wrong with the run.
-  const stoppedOnBlocked = plan.state === "failed" && Boolean(plan.steps.find((s) => s.status === "failed")?.blocked);
-  const stateLabel = isDraft ? "Draft plan" : stoppedOnBlocked ? "Blocked" : STATE_LABELS[plan.state];
+  const stoppedOnBlocked = shownState === "failed" && Boolean(plan.steps.find((s) => s.status === "failed")?.blocked);
+  const stateLabel = isDraft ? "Draft plan" : stoppedOnBlocked ? "Blocked" : STATE_LABELS[shownState];
   const runningSteps = plan.steps.filter((s) => s.status === "running");
   const completedCount = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
   const parallelWaveActive = plan.state === "running" && runningSteps.length > 1;
@@ -53,7 +61,7 @@ export function PlanProgressTrack({
     <section
       className="plan-track"
       data-testid="plan-progress-track"
-      data-state={plan.state}
+      data-state={shownState}
       aria-label="Grouped plan progress"
     >
       <div className="plan-track-bar">
@@ -66,10 +74,10 @@ export function PlanProgressTrack({
           <span className={`plan-track-chevron${expanded ? " is-open" : ""}`} aria-hidden="true">
             <IconChevron />
           </span>
-          <span className="plan-track-pill" data-state={plan.state} {...planProgressPillProps(plan)}>
+          <span className="plan-track-pill" data-state={shownState} {...planProgressPillProps(plan)}>
             <PlanProgressLabel plan={plan} />
           </span>
-          <span className="plan-track-state" data-state={plan.state}>{stateLabel}</span>
+          <span className="plan-track-state" data-state={shownState}>{stateLabel}</span>
           {parallelWaveActive && (
             <span className="plan-track-current">
               Running {runningSteps.length} in parallel · {completedCount}/{plan.steps.length} done
@@ -90,6 +98,18 @@ export function PlanProgressTrack({
         {!readOnly && !isDraft && (
           <div className="plan-track-actions">
             <PlanButtons actions={actions} />
+            {shownState === "waiting" && onAllowCommit && (
+              <button
+                type="button"
+                className="plan-track-btn is-primary"
+                data-testid="plan-allow-commit"
+                disabled={runningTurn}
+                title="Commits the finished step’s work as it is. The files it needs your OK for are in Details, under Pull Request."
+                onClick={onAllowCommit}
+              >
+                {ALLOW_COMMIT_LABEL}
+              </button>
+            )}
             {plan.state === "running" && (
               <button
                 type="button"
@@ -114,13 +134,14 @@ export function PlanProgressTrack({
       {expanded && (
         <ol className="plan-track-steps" data-testid="plan-progress-steps">
           {plan.steps.map((step, index) => {
+            const shown = shownPlanStepStatus(step);
             const isCurrent = plan.state !== "completed" && (step.status === "running" || (!parallelWaveActive && index === plan.currentStepIndex));
             const depsHint = step.dependsOn && step.dependsOn.length > 0 ? `after ${step.dependsOn.join(", ")}` : null;
             const isSelected = selectedStepIndex === index;
             const summary = (
               <>
                 <span className="plan-track-step-glyph" aria-hidden="true">
-                  <StepStatusGlyph status={step.status} />
+                  <StepStatusGlyph status={shown} />
                 </span>
                 <span className="plan-track-step-num">{index + 1}/{plan.steps.length}</span>
                 <span className="plan-track-step-body">
@@ -142,7 +163,7 @@ export function PlanProgressTrack({
               <li
                 key={step.id}
                 className={`plan-track-step${isCurrent ? " is-current" : ""}${isSelected ? " is-selected" : ""}`}
-                data-status={step.status}
+                data-status={shown}
                 data-blocked={step.blocked && step.status === "failed" ? "true" : undefined}
               >
                 {onSelectStep ? (
@@ -158,7 +179,7 @@ export function PlanProgressTrack({
                   </button>
                 ) : <span className="plan-track-step-open">{summary}</span>}
                 {/* Only a failed step offers Retry and Mark done here: a finished step is run again from its own view. */}
-                {!readOnly && !isDraft && !runningTurn && step.status === "failed" && (
+                {!readOnly && !isDraft && !runningTurn && shownState !== "waiting" && step.status === "failed" && (
                   <>
                     <button
                       type="button"

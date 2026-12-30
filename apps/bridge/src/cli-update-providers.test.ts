@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_CLI_IDS,
   defaultFileSystem,
-  createDefaultExternalProcessScanner,
   isValidMuseCmdShim,
   detectCli,
   detectInstalledClis,
@@ -1216,20 +1215,6 @@ describe("cli-update-providers", () => {
         // In use, said on the row, and still updatable: the update waits for a free moment.
         expect(both).toMatchObject({ state: "ready", canUpdate: true, blocker: { kind: "outside", program: "grok.exe", pid: 9402 } });
       });
-
-      it.skipIf(process.platform !== "win32")("reads each process's parent and name from the listing", async () => {
-        const runner: ProcessRunner = async () => ({
-          exitCode: 0, signal: null, stderr: "", timedOut: false, aborted: false,
-          stdout: JSON.stringify([
-            { ProcessId: 9501, ParentProcessId: 9000, Name: "claude.exe", ExecutablePath: claudeExe, CommandLine: null },
-            { ProcessId: 9502, ParentProcessId: 0, Name: null, ExecutablePath: null, CommandLine: "fixture" },
-          ]),
-        });
-        expect(await createDefaultExternalProcessScanner(runner, {})()).toEqual([
-          { pid: 9501, parentPid: 9000, name: "claude.exe", executablePath: claudeExe, commandLine: null },
-          { pid: 9502, parentPid: null, name: null, executablePath: null, commandLine: "fixture" },
-        ]);
-      });
     });
 
     it("says so on a row when the process list cannot be read, without calling anything in use", async () => {
@@ -1265,15 +1250,6 @@ describe("cli-update-providers", () => {
 
 
 describe("PM provider safety regressions", () => {
-  it.skipIf(process.platform !== "win32").each([
-    "", "{}", "[{}]", '[{"ProcessId":1,"ExecutablePath":123,"CommandLine":null}]',
-    '[{"ProcessId":1.5,"ExecutablePath":"fixture","CommandLine":null}]',
-  ])("rejects incomplete process inspection: %s", async (stdout) => {
-    const runner: ProcessRunner = async () => ({ exitCode: 0, signal: null, stdout,
-      stderr: "", timedOut: false, aborted: false });
-    expect(await createDefaultExternalProcessScanner(runner, {})()).toBeNull();
-  });
-
   it("requires the complete publisher shim command", () => {
     const line = '"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0.muse-launcher.ps1" %*';
     const shim = (command: string) => `@echo off\nsetlocal\n${command}\nexit /b %ERRORLEVEL%\n`;

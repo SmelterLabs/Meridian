@@ -1,34 +1,71 @@
-/* Quiet title-bar indicator for a Meridian update: shown only when the selected channel has one,
-   and sized and coloured like the other title-bar buttons so it never reads as a banner. */
+/* The title bar's "Update available": the one filled control there, so it is seen at a glance among
+   quiet neighbours. The fill is the theme's filled-button role, not --accent: Celestial's accent is a
+   gold that light text cannot be read on and that reads as the amber "Needs you". A chosen accent
+   reaches the role too. No theme needs a rule of its own. */
 .meridian-app-update-pill {
+  position: relative;
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  height: 20px;
-  padding: 0 8px;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 10px;
   margin-right: 6px;
-  border-radius: 4px;
-  border: 1px solid var(--chrome-tag-border);
-  background: var(--chrome-panel);
-  color: var(--chrome-text);
+  border-radius: 7px;
+  /* Unseen until forced colours take the fill away. */
+  border: 1px solid transparent;
+  background: var(--glass-fill);
+  color: var(--glass-on-fill);
   font: inherit;
-  font-size: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.meridian-app-update-pill svg {
-  color: var(--accent);
-}
+.meridian-app-update-pill svg { flex: none; }
 
-.meridian-app-update-pill:hover {
-  border-color: var(--accent);
-}
+.meridian-app-update-pill:hover { background: var(--glass-fill-hover); }
 
+/* The gap keeps the ring apart from a fill of nearly the same colour. */
 .meridian-app-update-pill:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: 2px solid var(--chrome-focus-ring);
+  outline-offset: 2px;
+}
+
+/* The fill moves away from the text's colour in every theme, so the contrast holds; the line inside the
+   edge tells it from hover where the two fills are close. */
+.meridian-app-update-pill:active {
+  background: color-mix(in srgb, var(--glass-fill) 74%, var(--text));
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--glass-on-fill) 60%, transparent);
+  transform: translateY(1px);
+}
+
+/* Once, when an update is new to this browser (updateGlow.ts takes the class off when it ends). */
+.meridian-app-update-pill.is-new { animation: app-update-glow 1.8s ease-in-out 0.4s 1; }
+
+@keyframes app-update-glow {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  40% { box-shadow: 0 0 14px 4px color-mix(in srgb, var(--glass-fill) 65%, transparent); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meridian-app-update-pill.is-new { animation: none; }
+}
+
+/* A tablet: a size up, and the whole height of the bar to press (a phone's 44px floor is in phone.css). */
+@media (pointer: coarse) {
+  .meridian-app-update-pill { height: 32px; font-size: 13px; }
+  .meridian-app-update-pill::after { content: ""; position: absolute; inset: -7px -1px; }
+}
+
+/* The narrowest phones have room for the three buttons and not for every icon. `:root` outranks phone.css's size. */
+@media (max-width: 359px) {
+  :root .meridian-titlebar .meridian-app-update-pill { padding: 0 7px; margin-right: 2px; font-size: 12px; }
+  .meridian-app-update-pill svg { display: none; }
 }
 
 /* Settings -> Updates top card */

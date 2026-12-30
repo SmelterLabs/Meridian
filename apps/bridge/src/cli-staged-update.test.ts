@@ -28,7 +28,6 @@ import type { StagedUpdateSpec, UpdateCommandSpec } from "./cli-update-providers
 
 const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
 const compiler = join(systemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
-const canRun = process.platform === "win32" && existsSync(compiler);
 
 const SOURCE = `
 using System;
@@ -48,7 +47,7 @@ const children: ChildProcess[] = [];
 let builds = "";
 
 beforeAll(async () => {
-  if (!canRun) return;
+  if (!existsSync(compiler)) throw new Error(`C# compiler not found at ${compiler}`);
   builds = mkdtempSync(join(tmpdir(), "meridian-standin-build-"));
   for (const version of ["1.0.0", "2.0.0", "3.0.0"]) {
     const source = join(builds, `tool-${version}.cs`);
@@ -188,7 +187,7 @@ async function expectUntouched(s: Standin): Promise<void> {
   expect(readFileSync(join(s.prefix, "standin.cmd"), "utf8")).toContain("rem one");
 }
 
-describe.skipIf(!canRun)("updating a tool whose program file is running", () => {
+describe("updating a tool whose program file is running", () => {
   it("swaps the new version in while a session runs and short-lived starts go on, and none of them fails", async () => {
     const s = standin();
     const session = await hold(s.exe);

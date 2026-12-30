@@ -1,8 +1,8 @@
 import { useState } from "react";
 import type { TaskCommitFailure } from "../../../../shared/contracts/project-chat";
 import {
-  COMMIT_HOLD_HEADING, COMMIT_HOLD_LABEL, NOTHING_COMMITTED, commitChecksUndoMessage, commitFailureMessage, commitFailureOutput, commitFailureSentence,
-  isCommitHold, nothingCommitted,
+  ALLOW_COMMIT_LABEL, COMMIT_HOLD_HEADING, COMMIT_HOLD_LABEL, NOTHING_COMMITTED, commitChecksUndoMessage, commitFailureMessage, commitFailureOutput, commitFailureSentence,
+  isCommitHold, nothingCommitted, planCommitWaitSentence, type PlanCommitWait,
 } from "../../../../shared/commit-failure.js";
 
 export { COMMIT_HOLD_LABEL, NOTHING_COMMITTED, commitFailureMessage, commitFailureSentence, isCommitHold, nothingCommitted };
@@ -60,7 +60,7 @@ function HeldFile({ file, line, onShowDiff }: { file: string; line: string; onSh
  * what changed in it, and Allow and commit as the main button. Allowing is the person's alone; the other button
  * drafts a request to the task to undo the changes.
  */
-export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDiff, allowing = false, disabled = false, step = true }: {
+export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDiff, allowing = false, disabled = false, step = true, plan = null }: {
   failure: TaskCommitFailure;
   onSendToTask?: ((text: string) => void) | undefined;
   onAllow?: ((stamp: string) => void) | undefined;
@@ -70,6 +70,8 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
   disabled?: boolean;
   /** Settling this is the task's next step: its main button is marked for the answer card and the phone's bar to press. */
   step?: boolean;
+  /** The plan step the question is about, when it is what the task's plan waits for. */
+  plan?: PlanCommitWait | null | undefined;
 }) {
   if (isCommitHold(failure)) {
     // The task list's own entry says a commit waits before the files are read: the question is shown at once,
@@ -86,6 +88,7 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
           <div className="project-chat-pr-conflict-summary">
             <strong>{COMMIT_HOLD_HEADING}</strong>
             <span>{commitFailureSentence(failure)}</span>
+            {plan && <span data-testid="pr-commit-hold-plan">{planCommitWaitSentence(plan)}</span>}
           </div>
         </div>
         {/* Keyed by the stamp too: when the task changes a listed file again, what was read of it before is
@@ -112,7 +115,7 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
                 title="Allows these files as they are now and commits. If the task changes them again, Meridian asks again."
                 onClick={() => onAllow(checks.stamp)}
               >
-                {allowing ? "Allowing…" : "Allow and commit"}
+                {allowing ? "Allowing…" : ALLOW_COMMIT_LABEL}
               </button>
             )}
             {onSendToTask && (

@@ -652,6 +652,16 @@ const WALK = [
       { id: "step-3", title: "Unit switch", prompt: "Unit switch.", status: "pending" },
     ] } },
     words: "Plan step failed", press: "Retry step" },
+  // The step's work is finished and only its commit waits: the card says what the OK does to the plan.
+  { slug: "plan-step-needs-ok", title: "Faster checks before a push",
+    row: { commits: 1, commitFailure: CHECKS_CHANGED, plan: { state: "failed", currentStepIndex: 1, steps: [
+      { id: "step-1", title: "Time each check", prompt: "Time each check.", status: "done" },
+      { id: "step-2", title: "Run only what changed", prompt: "Run only what changed.", status: "failed", commitWaiting: true, error: "Its changes wait for your OK to commit (see Pull Request)." },
+      { id: "step-3", title: "Say what was skipped", prompt: "Say what was skipped.", status: "pending" },
+      { id: "step-4", title: "Write it up", prompt: "Write it up.", status: "pending" },
+    ] } },
+    status: { commitFailure: CHECKS_CHANGED, uncommitted: [" M .githooks/pre-push", " M package.json", " M scripts/gate.mjs"] },
+    words: "Needs your OK", press: "Allow and commit" },
   { slug: "plan-step-blocked", title: "Spring sale launch",
     row: { commits: 3, plan: { state: "failed", currentStepIndex: 2, steps: [
       { id: "step-1", title: "Sale prices", prompt: "Sale prices.", status: "done" },
@@ -1692,6 +1702,98 @@ const PHONE_SETTINGS_FAULTS = `(() => {
   }
   return [...new Set(faults)];
 })()`;
+
+const UPDATE_BUTTON = ".meridian-app-update-pill";
+
+/** What is wrong with the title bar while an update is on offer, or "": its items in order, whole, apart and on screen. */
+const UPDATE_BAR_FAULT = `(() => {
+  const bar = document.querySelector(".meridian-titlebar").getBoundingClientRect();
+  const items = [...document.querySelectorAll(".meridian-titlebar-clock, .meridian-titlebar > button")]
+    .map((el) => ({ name: el.textContent.trim(), box: el.getBoundingClientRect(), cut: el.scrollWidth > el.clientWidth + 1 }))
+    .filter((item) => item.box.width);
+  if (!items.some((item) => item.name === "Update available")) return "the button does not say Update available";
+  for (const [index, { name, box, cut }] of items.entries()) {
+    if (cut) return "'" + name + "' is cut short";
+    if (box.left < bar.left || box.right > innerWidth + 0.5 || box.top < bar.top || box.bottom > bar.bottom + 0.5) return "'" + name + "' does not fit the bar at " + innerWidth + "px";
+    if (index && box.left < items[index - 1].box.right) return "'" + name + "' overlaps '" + items[index - 1].name + "' at " + innerWidth + "px";
+  }
+  return "";
+})()`;
+
+/** The update button's text on its fill as painted (WCAG ratio), its fill, and its outline and animation. */
+const UPDATE_BUTTON_LOOK = `(() => {
+  const style = getComputedStyle(document.querySelector("${UPDATE_BUTTON}"));
+  const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d");
+  const light = (color) => {
+    canvas.fillStyle = color;
+    canvas.fillRect(0, 0, 1, 1);
+    const [r, g, b] = [...canvas.getImageData(0, 0, 1, 1).data].map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [low, high] = [light(style.color), light(style.backgroundColor)].sort((a, b) => a - b);
+  return { ratio: (high + 0.05) / (low + 0.05), fill: style.backgroundColor, outline: style.outlineStyle, animation: style.animationName };
+})()`;
+
+async function checkUpdateButton(page, theme) {
+  await page.waitFor(UPDATE_BUTTON);
+  // Before any press: focus set after one is taken for the mouse's, which draws no ring.
+  await page.windowFocus(true);
+  await page.evaluate(`document.querySelector("${UPDATE_BUTTON}").focus()`);
+  const focused = await page.evaluate(UPDATE_BUTTON_LOOK);
+  await page.snap(`74-update-button-${theme}-focus`);
+  await page.evaluate("document.activeElement.blur()");
+  await page.windowFocus(false);
+  if (focused.outline !== "solid") throw new Error("The update button shows no focus ring.");
+  await page.mouseTo(1, 300);
+  await page.settle();
+  const rest = await page.evaluate(UPDATE_BUTTON_LOOK);
+  const at = await page.evaluate(`(() => { const r = document.querySelector("${UPDATE_BUTTON}").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await page.mouseTo(at.x, at.y);
+  await page.settle();
+  const hover = await page.evaluate(UPDATE_BUTTON_LOOK);
+  await page.snap(`74-update-button-${theme}-hover`);
+  const letGo = await page.holdDown(UPDATE_BUTTON);
+  await page.settle();
+  const down = await page.evaluate(UPDATE_BUTTON_LOOK);
+  await page.snap(`74-update-button-${theme}-pressed`);
+  await letGo();
+  if (await page.evaluate(`Boolean(document.querySelector(".app-update-dialog"))`)) throw new Error("Letting go beside the update button opened its dialog.");
+  for (const [state, look] of Object.entries({ rest, hover, down })) {
+    if (look.ratio < 4.5) throw new Error(`The update button's text is ${look.ratio.toFixed(2)}:1 on its fill (${state}).`);
+  }
+  if (new Set([rest.fill, hover.fill, down.fill]).size !== 3) throw new Error(`The update button looks alike at rest, under the pointer and held down: ${rest.fill}, ${hover.fill}, ${down.fill}.`);
+  // This browser asks for reduced motion, and the update is new to it.
+  if (rest.animation !== "none") throw new Error("The update button glows with reduced motion on.");
+  if (page.touch) {
+    const missed = await page.evaluate(`(() => {
+      const button = document.querySelector("${UPDATE_BUTTON}");
+      const r = button.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return [y - 21.5, y + 21.5].filter((at) => !button.contains(document.elementFromPoint(x, at)));
+    })()`);
+    if (missed.length) throw new Error("The update button is less than 44px tall under a finger.");
+  }
+  // As many extra clocks as Settings allows, which is as full as the bar gets.
+  if (!page.touch) await page.evaluate(`(() => {
+    const zone = document.querySelector(".meridian-titlebar-clock > :last-child");
+    for (let n = 0; n < 3; n += 1) zone.after(Object.assign(zone.cloneNode(true), { id: "extra-clock-" + n }));
+  })()`);
+  for (const width of page.touch ? [] : [1024, 800, 700]) {
+    await page.viewport(width, 900);
+    await page.settle();
+    const fault = await page.evaluate(UPDATE_BAR_FAULT);
+    if (fault) throw new Error(`The title bar: ${fault}.`);
+  }
+  if (!page.touch) {
+    await page.evaluate(`document.querySelectorAll("[id^='extra-clock-']").forEach((el) => el.remove())`);
+    await page.viewport(601, 900);
+    await page.settle();
+    const narrow = await page.evaluate(UPDATE_BAR_FAULT);
+    if (narrow) throw new Error(`The title bar: ${narrow}.`);
+    await page.viewport(1440, 900);
+  }
+  const fault = await page.evaluate(UPDATE_BAR_FAULT);
+  if (fault) throw new Error(`The title bar: ${fault}.`);
+}
 
 /** Opens Settings from the title bar, as a phone shows it: the full-screen list of sections. */
 async function openPhoneSettings(page) {
@@ -4235,6 +4337,50 @@ export const SHOTS = [
     },
   },
   {
+    // A plan step that is finished and waits only for the OK to commit. The plan's track, the task's row, the
+    // card, Pull Request and Review all say so in amber, with one thing to press, and the card says how many
+    // steps are left. The track's button gives the same OK as the card's.
+    file: "26-plan-step-needs-ok.png",
+    // On a phone the bar above the message box has the button, and the track none (`71-phone-needs-you`).
+    wideOnly: true,
+    width: 1440,
+    height: 1000,
+    scene() { walkScene.on = true; },
+    async prepare(page) {
+      resetAutomation();
+      const title = "Faster checks before a push";
+      await openTask(page, title);
+      await page.waitFor("[data-testid='pr-commit-hold-allow']");
+      await page.waitFor("[data-testid='review-plan-incomplete']");
+      await page.waitFor("[data-testid='task-answer-primary']:enabled");
+      const seen = JSON.parse(await page.evaluate(`(() => {
+        const text = (selector) => document.querySelector(selector)?.textContent.trim() ?? "";
+        const colour = (selector) => getComputedStyle(document.querySelector(selector)).color;
+        const probe = document.createElement("i"); probe.style.color = "var(--warn-text)"; document.body.append(probe);
+        const amber = getComputedStyle(probe).color; probe.remove();
+        const row = [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)});
+        return JSON.stringify({
+          state: text(".plan-track-state"), row: row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "",
+          buttons: [...document.querySelectorAll(".plan-track button:not(.plan-track-toggle, .plan-track-step-open)")].map((el) => el.textContent.trim()).join(", "),
+          card: text("[data-testid='task-answer-after']"), primary: text("[data-testid='task-answer-primary']"),
+          pr: text("[data-testid='pr-commit-hold-plan']"), review: text("[data-testid='review-plan-incomplete']"),
+          notAmber: [".plan-track-state", ".plan-track-pill", ".plan-track-step[data-status='waiting'] .plan-track-step-error", "[data-testid='pr-commit-hold']"].filter((selector) => colour(selector) !== amber),
+        });
+      })()`));
+      if (seen.state !== "Needs your OK" || seen.row !== "Needs your OK") throw new Error(`The track reads "${seen.state}" and the row "${seen.row}".`);
+      if (seen.buttons !== "Allow and commit" || seen.primary !== "Allow and commit") throw new Error(`The track offers "${seen.buttons}" and the card "${seen.primary}".`);
+      if (!seen.card.includes("2 steps are left, and nothing merges until they are finished.")) throw new Error(`The card says "${seen.card}".`);
+      if (!seen.pr.startsWith("Step 2/4") || seen.pr !== seen.review) throw new Error(`Pull Request says "${seen.pr}" and Review "${seen.review}".`);
+      if (seen.notAmber.length) throw new Error(`Not drawn in amber: ${seen.notAmber.join(", ")}.`);
+      await page.snap("26-plan-step-needs-ok");
+      await page.click("[data-testid='plan-allow-commit']");
+      for (let attempt = 0; !postedTo("/project-chat/checks/allow"); attempt++) {
+        if (attempt === 40) throw new Error("The track's button did not give the OK.");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    },
+  },
+  {
     // The second button drafts a request to undo the changes, and sends nothing.
     file: "27-commit-needs-ok-undo.png",
     width: 1440,
@@ -4999,6 +5145,29 @@ export const SHOTS = [
       }
     },
   })),
+  // The app's own update on offer, in every theme: the one filled control on the title bar, readable at rest,
+  // under the pointer and held down, with nothing on the bar overlapping or pushed off it down to 601px.
+  ...["celestial", "night-circuit", "dusk"].flatMap((theme) => [
+    {
+      file: `74-update-button-${theme}.png`,
+      wideOnly: true,
+      storage: { "meridian.theme": theme },
+      scene() { setSettingsScene(true); },
+      prepare: (page) => checkUpdateButton(page, theme),
+    },
+    {
+      file: `74-phone-update-button-${theme}.png`,
+      ...PHONE,
+      storage: { "meridian.theme": theme },
+      scene() { setSettingsScene(true); },
+      async prepare(page) {
+        await page.waitFor(UPDATE_BUTTON);
+        await phoneOk(page, "the update button on the title bar");
+        const fault = await page.evaluate(UPDATE_BAR_FAULT);
+        if (fault) throw new Error(`The title bar on a phone: ${fault}.`);
+      },
+    },
+  ]),
   // The same tasks as rows of the list, on a phone: every row's words are whole.
   ...[0, 1, 2, 3].map((screen) => ({
     file: `72-phone-needs-you-rows-${screen + 1}.png`,

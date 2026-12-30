@@ -5,6 +5,7 @@ import type {
   TaskPlanStepInput,
   TaskPlanStepStatus,
 } from "../../../../shared/contracts/project-chat.js";
+import { PLAN_STEP_COMMIT_WAITING, waitingPlanStepIndex } from "../../../../shared/commit-failure.js";
 import { fields, limitedString } from "./acp.js";
 
 export const MIN_PLAN_STEPS = 2;
@@ -168,6 +169,9 @@ export function readPersistedPlanRun(raw: unknown): TaskPlanRun | undefined {
     if (limitedString(item.error, 1024)) step.error = item.error;
     // A plan saved before the field has none: its failed steps read as failed, as they were.
     if (item.blocked === true && recoveredStatus === "failed") step.blocked = true;
+    // A plan saved before this field has the words alone. That version also wrote them for a step whose reply
+    // was cut short or blocked, and kept nothing that tells the two apart.
+    else if (recoveredStatus === "failed" && (item.commitWaiting === true || item.error === PLAN_STEP_COMMIT_WAITING)) step.commitWaiting = true;
     steps.push(step);
   }
   const rawIndex = typeof obj.currentStepIndex === "number" && Number.isInteger(obj.currentStepIndex)
@@ -318,6 +322,32 @@ export function blockPlanStep(step: TaskPlanStep, reason: string): void {
 export function clearPlanStepOutcome(step: TaskPlanStep): void {
   delete step.error;
   delete step.blocked;
+  delete step.commitWaiting;
+}
+
+/** Marks a step whose reply finished cleanly and whose changes only wait for the person's OK to commit. */
+export function waitPlanStepForCommit(step: TaskPlanStep): void {
+  clearPlanStepOutcome(step);
+  step.status = "failed";
+  step.commitWaiting = true;
+  step.error = PLAN_STEP_COMMIT_WAITING;
+}
+
+/** Said of a waiting step whose question went away without Meridian making its commit. */
+export const PLAN_STEP_COMMIT_GONE =
+  "Its changes no longer wait for your OK: they were committed or thrown away outside Meridian. Mark the step done if its work is on the branch, or retry it.";
+
+/** A step that waited and does not any more, without its changes being committed: an ordinary failed step with
+ *  the reason, which stops the plan. False when no step waits. */
+export function failWaitingPlanStep(plan: TaskPlanRun | undefined, reason: string): boolean {
+  const index = waitingPlanStepIndex(plan);
+  if (!plan || index === -1) return false;
+  const step = plan.steps[index]!;
+  clearPlanStepOutcome(step);
+  step.error = reason.slice(0, 400);
+  plan.state = "failed";
+  plan.currentStepIndex = index;
+  return true;
 }
 
 /** Whether every failed step of the plan is one its session declared blocked (false when none failed). */

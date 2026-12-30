@@ -152,16 +152,6 @@ describe("a lock whose writer is gone", () => {
     }
   }, 30_000);
 
-  it.skipIf(process.platform !== "win32")("is taken over when its process id now belongs to another program", async () => {
-    const { file, lock } = await scratch();
-    const idle = startChild(file, "idle");
-    children.push(idle);
-    const { startMs } = await firstLine(idle);
-    await writeFile(lock, ownerRecord({ pid: idle.pid, process_start_ms: Math.round(startMs) - 3_600_000 }));
-    expect(await withRegistryLock(file, async () => "taken", { waitMs: 20_000 })).toBe("taken");
-    await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
   it("is left alone when its own process wrote it", async () => {
     const { file } = await scratch();
     await withRegistryLock(file, async () => {

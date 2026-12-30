@@ -996,9 +996,14 @@ describe("a task's pull request", () => {
     const plan = (state: NonNullable<ChatSessionSummary["plan"]>["state"]) => ({ state, currentStepIndex: 0, steps: [] });
     const warnings = { ...approved, findingCount: 2, warningCount: 2 };
     it.each([
-      ["running", "active"], ["failed", "failed"], ["pending", "rest"], ["skipped", "rest"], ["done", "rest"],
+      ["running", "active"], ["failed", "failed"], ["pending", "rest"], ["skipped", "rest"], ["done", "rest"], ["waiting", "attention"],
     ] as const)("colours a %s plan step independently of its parent", (step, tone) => {
       expect(planStepTone(step)).toBe(tone);
+    });
+    const heldPlan = (state: "failed" | "paused"): NonNullable<ChatSessionSummary["plan"]> => ({
+      state, currentStepIndex: 0, steps: [
+        { id: "a", title: "Schema", prompt: "Do it.", status: "failed", commitWaiting: true }, { id: "b", title: "Docs", prompt: "Do it.", status: "pending" },
+      ],
     });
     const refused = { at: "2026-01-01T00:00:00Z", step: "pre-commit", reason: "no", files: 3 } as const;
     const table: [string, Partial<ChatSessionSummary>, string, string | null, boolean?][] = [
@@ -1037,6 +1042,11 @@ describe("a task's pull request", () => {
       // A commit that waits for the person's OK is a question: amber, and never worded as blocked.
       ["Needs your OK", { commits: 0, commitFailure: { ...refused, step: "checks-changed" } }, "attention", null],
       ["Needs your OK", { commitFailure: { ...refused, step: "checks-changed" }, plan: plan("failed") }, "attention", null],
+      // So is a plan step that waits for it, also in the moment before the list has the question itself.
+      ["Needs your OK", { commitFailure: { ...refused, step: "checks-changed" }, plan: heldPlan("failed") }, "attention", null],
+      ["Needs your OK", { commitFailure: { ...refused, step: "checks-changed" }, plan: heldPlan("paused") }, "attention", null],
+      ["Needs your OK", { plan: heldPlan("failed") }, "attention", null],
+      ["Commit blocked", { commitFailure: refused, plan: heldPlan("failed") }, "failed", null],
       ["Merge conflict", { commitFailure: refused, hasLocalConflicts: true }, "failed", null],
       ["Working", { commitFailure: refused, running: true }, "active", null],
       ["Merged", { commitFailure: refused, landed: true }, "rest", null],

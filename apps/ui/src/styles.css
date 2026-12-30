@@ -47,7 +47,6 @@ body {
   padding: 32px;
   background: var(--err-soft);
   color: var(--err);
-  border-left: 4px solid var(--err);
   font-family: var(--font);
 }
 
@@ -82,11 +81,17 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
   padding-left: 12px;
   height: 100%;
 }
 
 .meridian-titlebar-brand .meridian-brand-mark {
+  /* The one thing on the bar that gives way when the window is too narrow for all of it. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 14px;
   color: var(--chrome-text);
   letter-spacing: 0.25em;
@@ -118,6 +123,7 @@ body {
 /* "Build mismatch" beside the build stamps. It had no rule of its own, so it
    inherited the page's 16.5px body text and stood taller than the brand mark. */
 .meridian-titlebar-brand .meridian-brand-mismatch {
+  flex: none;
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--warn-soft);
@@ -291,6 +297,17 @@ body {
   font-size: 13px;
   line-height: 1.35;
   text-align: center;
+}
+
+/* Under a finger the bar is tall enough for a 44px target, whether or not an update is on offer, so nothing
+   moves when one turns up. The notices fixed under the bar, and Night Circuit's rail current
+   (nightCircuit.css), start where it ends. The second block is PHONE_QUERY. */
+@media (pointer: coarse) {
+  .meridian-titlebar { height: 44px; flex-basis: 44px; }
+  .termhost-degrade-banner, .stale-bundle-banner { top: 44px; }
+}
+@media (max-width: 600px), (max-height: 480px) and (pointer: coarse) {
+  .termhost-degrade-banner, .stale-bundle-banner { top: 48px; }
 }
 
 .stale-bundle-reload {

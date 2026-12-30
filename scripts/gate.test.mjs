@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { compareBridgeEmit } from './emit-parity.mjs';
-import { detectRuntimeChanged, formatSummary, repoRoot, runClassicChecks, runSteps, runTypecheck, selectSteps, typecheckPackages } from './gate.mjs';
+import { detectRuntimeChanged, formatSummary, repoRoot, runClassicChecks, runSplitGate, runSteps, runTypecheck, selectSplitSteps, selectSteps, typecheckPackages } from './gate.mjs';
 
 function names(steps) {
   return steps.map((step) => step.name);
@@ -281,4 +281,184 @@ test('the build comparison fails on one differing byte, a missing file, an extra
     assert.notEqual(result.code, 0);
     assert.match(result.text, message);
   }
+});
+
+test('split gate keeps Windows groups and local checks on this PC and sends UI and Bridge elsewhere', () => {
+  const plan = selectSplitSteps({ runtimeChanged: false, platform: 'win32' });
+  assert.deepEqual(names(plan.local), [
+    'typecheck',
+    'classic-compiler',
+    'test-capacity',
+    'ui-windows',
+    'bridge-windows',
+    'private-terms',
+  ]);
+  assert.deepEqual(names(plan.remote), ['ui', 'bridge']);
+  assert.deepEqual(plan.local.find((s) => s.name === 'ui-windows').args, ['--filter', '@meridian/ui', 'exec', 'vitest', 'run', '--project', 'windows']);
+  assert.deepEqual(plan.local.find((s) => s.name === 'bridge-windows').args, ['--filter', '@meridian/bridge', 'exec', 'vitest', 'run', '--project', 'windows']);
+  assert.deepEqual(plan.remote.find((s) => s.name === 'ui').args, ['--filter', '@meridian/ui', 'exec', 'vitest', 'run', '--project', 'ui']);
+  assert.deepEqual(plan.remote.find((s) => s.name === 'bridge').args, ['--filter', '@meridian/bridge', 'exec', 'vitest', 'run', '--project', 'bridge', '--project', 'slow']);
+  assert.deepEqual(plan.remote.find((s) => s.name === 'bridge').env, { MERIDIAN_GATE_WORKERS: '2' });
+
+  const withRust = selectSplitSteps({ runtimeChanged: true, platform: 'win32' });
+  assert.deepEqual(names(withRust.local).slice(-2), ['cargo-test', 'cargo-clippy']);
+});
+
+test('split gate runs local and remote side by side without interleaving output', async () => {
+  const events = [];
+  const written = [];
+  const logs = [];
+  let releaseLocal;
+  let releaseBridge;
+  const localGate = new Promise((r) => (releaseLocal = r));
+  const bridgeGate = new Promise((r) => (releaseBridge = r));
+
+  const code = await runSplitGate({
+    remoteSteps: [{ name: 'ui' }, { name: 'bridge' }],
+    runLocalPart: async () => {
+      events.push('local-start');
+      await new Promise((r) => setTimeout(r, 20));
+      written.push('local-output\n');
+      releaseLocal();
+      events.push('local-end');
+      return 0;
+    },
+    runRemoteStep: async (step, { onOutput }) => {
+      events.push(`${step.name}-start`);
+      onOutput(`Running on tester@build-box\n${step.name}-line-1\n`);
+      if (step.name === 'bridge') {
+        await localGate;
+        await new Promise((r) => setTimeout(r, 20));
+        onOutput('bridge-live-line-2\n');
+        releaseBridge();
+      }
+      await (step.name === 'bridge' ? bridgeGate : Promise.resolve());
+      events.push(`${step.name}-end`);
+      return 0;
+    },
+    write: (text) => written.push(text),
+    log: (line) => logs.push(line),
+  });
+
+  assert.equal(code, 0);
+  // Both sides started before local finished.
+  assert.ok(events.indexOf('ui-start') < events.indexOf('local-end'));
+  assert.ok(events.indexOf('bridge-start') < events.indexOf('local-end'));
+  // Local output printed before any remote output; remote steps printed cleanly in order.
+  assert.deepEqual(written, [
+    'local-output\n',
+    'Running on tester@build-box\nui-line-1\n',
+    'Running on tester@build-box\nbridge-line-1\n',
+    'bridge-live-line-2\n',
+  ]);
+  assert.equal(logs.length, 2);
+  assert.match(logs[0], /^pass  ui  /);
+  assert.match(logs[1], /^pass  bridge  /);
+});
+
+test('split gate fails and aborts the other side when either local or remote fails', async () => {
+  // Remote fails first -> aborts local, flushes failing remote output and returns remote exit code.
+  {
+    let localAborted = false;
+    const written = [];
+    const logs = [];
+    const code = await runSplitGate({
+      remoteSteps: [{ name: 'ui' }, { name: 'bridge' }],
+      runLocalPart: (signal) => new Promise((resolve) => {
+        signal.addEventListener('abort', () => { localAborted = true; resolve(1); }, { once: true });
+      }),
+      runRemoteStep: async (step, { onOutput, signal }) => {
+        if (step.name === 'ui') {
+          onOutput('FAIL ui test\n');
+          return 7;
+        }
+        return new Promise((resolve) => {
+          signal.addEventListener('abort', () => resolve(1), { once: true });
+        });
+      },
+      write: (text) => written.push(text),
+      log: (line) => logs.push(line),
+    });
+    assert.equal(code, 7);
+    assert.equal(localAborted, true);
+    assert.deepEqual(written, ['FAIL ui test\n']);
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /^fail  ui  /);
+  }
+
+  // Local fails first -> aborts remote, waits for cleanup, returns local exit code.
+  {
+    const remoteAborted = [];
+    const written = [];
+    const logs = [];
+    const code = await runSplitGate({
+      remoteSteps: [{ name: 'ui' }, { name: 'bridge' }],
+      runLocalPart: async () => 5,
+      runRemoteStep: (step, { onOutput, signal }) => new Promise((resolve) => {
+        onOutput(`partial ${step.name}\n`);
+        signal.addEventListener('abort', () => { remoteAborted.push(step.name); resolve(1); }, { once: true });
+      }),
+      write: (text) => written.push(text),
+      log: (line) => logs.push(line),
+    });
+    assert.equal(code, 5);
+    assert.deepEqual(remoteAborted.sort(), ['bridge', 'ui']);
+    assert.deepEqual(written, []);
+    assert.deepEqual(logs, []);
+  }
+});
+
+test('split gate runs unreachable remote fallbacks sequentially after the local part, holding one local slot at a time', async () => {
+  const events = [];
+  const written = [];
+  const logs = [];
+  let fallbackOrder = [];
+
+  const code = await runSplitGate({
+    remoteSteps: [{ name: 'ui' }, { name: 'bridge' }],
+    runLocalPart: async () => {
+      events.push('local-start');
+      await new Promise((r) => setTimeout(r, 30));
+      events.push('local-end');
+      return 0;
+    },
+    runRemoteStep: async (step, { onOutput, onFallback }) => {
+      events.push(`${step.name}-remote-try`);
+      onOutput(`Cannot reach tester@build-box; running here instead.\n`);
+      onFallback();
+      return 0;
+    },
+    runFallbackSteps: async (steps) => {
+      events.push('fallback-start');
+      fallbackOrder = steps.map((s) => s.name);
+      return 0;
+    },
+    write: (text) => written.push(text),
+    log: (line) => logs.push(line),
+  });
+
+  assert.equal(code, 0);
+  assert.deepEqual(fallbackOrder, ['ui', 'bridge']);
+  assert.ok(events.indexOf('local-end') < events.indexOf('fallback-start'), 'Fallbacks must run after the local slot is released');
+  assert.equal(logs.length, 0, 'Fallback steps are timed by runFallbackSteps, not falsely logged as remote passes');
+  assert.equal(written.filter((t) => t.includes('Cannot reach tester@build-box')).length, 2);
+
+  // If the local part fails, unreachable fallbacks must not run at all.
+  let fallbackCalledOnLocalFail = false;
+  const failCode = await runSplitGate({
+    remoteSteps: [{ name: 'ui' }, { name: 'bridge' }],
+    runLocalPart: async () => 4,
+    runRemoteStep: async (_step, { onFallback }) => {
+      onFallback();
+      return 0;
+    },
+    runFallbackSteps: async () => {
+      fallbackCalledOnLocalFail = true;
+      return 0;
+    },
+    write: () => {},
+    log: () => {},
+  });
+  assert.equal(failCode, 4);
+  assert.equal(fallbackCalledOnLocalFail, false);
 });

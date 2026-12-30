@@ -101,6 +101,22 @@ describe("PlanStepInspector", () => {
     expect(host.textContent).toContain("No output was recorded for this step.");
   });
 
+  it("shows a step that waits for the person's OK as finished, in amber, with nothing to run again", async () => {
+    vi.spyOn(chatClient, "fetchPlanStep").mockResolvedValue(log(2, { outcome: "failed" }));
+    const waiting = { ...plan, state: "failed" as const, steps: plan.steps.map((step, index) => index === 2
+      ? { ...step, status: "failed" as const, commitWaiting: true, error: "Its changes wait for your OK to commit (see Pull Request)." } : step) };
+    await render(2, { plan: waiting });
+    expect(byClass("plan-step-badge")[0]!.getAttribute("data-status")).toBe("waiting");
+    expect(byClass("plan-step-badge")[0]!.textContent).toContain("Needs your OK");
+    expect(byClass("plan-step-error-box")[0]!.getAttribute("data-waiting")).toBe("true");
+    expect(byClass("plan-step-error-box")[0]!.textContent).toBe("This step is finishedIts changes wait for your OK to commit (see Pull Request).");
+    expect(findAll(host, (n) => n.getAttribute("role") === "alert")).toHaveLength(0);
+    expect(buttons("Retry step")).toHaveLength(0);
+    // Nor is an earlier, finished step run again meanwhile: the Bridge refuses it.
+    await render(0, { plan: waiting });
+    expect(buttons("Re-run step")).toHaveLength(0);
+  });
+
   it("shows a running step's live output from the stream and offers no re-run while it runs", async () => {
     vi.spyOn(chatClient, "fetchPlanStep").mockResolvedValue(log(1, { live: true }));
     const live = log(1, { live: true, messages: [{ id: "m1", role: "assistant", text: "Wiring the track" }] });

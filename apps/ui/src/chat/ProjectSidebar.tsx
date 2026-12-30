@@ -11,7 +11,7 @@ import { dropPlacementAt, type DropPlacement } from "../components/reorder";
 import { openSettings } from "../settings/settingsStore";
 import {
   MAIN_SESSION, cleanupNotice, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskReviewing,
-  planProgressTitle, planStepTone, renameChatSession, setChatSessionDone, taskStatus, taskStatusText, taskStatusTone, retainedFiles,
+  planProgressTitle, planStepTone, renameChatSession, setChatSessionDone, shownPlanState, shownPlanStepStatus, taskStatus, taskStatusText, taskStatusTone, retainedFiles,
   type ChatSessionSummary,
 } from "./chatClient";
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
@@ -897,7 +897,7 @@ export function ProjectSidebar({
                         {plan && (
                           <span
                             className="project-chat-plan-badge"
-                            data-state={plan.state}
+                            data-state={shownPlanState(plan)}
                             title={planProgressTitle(plan)}
                             {...planProgressPillProps(plan)}
                           >
@@ -1056,7 +1056,7 @@ export function ProjectSidebar({
                       {plan.steps.map((step, idx) => {
                         const stepSummary = (
                           <>
-                            <span className="project-chat-plan-drawer-glyph" aria-hidden="true"><StepStatusGlyph status={step.status} /></span>
+                            <span className="project-chat-plan-drawer-glyph" aria-hidden="true"><StepStatusGlyph status={shownPlanStepStatus(step)} /></span>
                             <span className="project-chat-plan-drawer-num">{idx + 1}/{plan.steps.length}</span>
                             <span className="project-chat-plan-drawer-title" title={step.title}>{step.title}</span>
                           </>
@@ -1064,7 +1064,7 @@ export function ProjectSidebar({
                         // A draft's steps have not run and its pane has no step view: its rows are plain text.
                         if (isDraft) {
                           return (
-                            <li key={step.id} className="project-chat-plan-drawer-step" data-tone={planStepTone(step.status)} data-status={step.status}>{stepSummary}</li>
+                            <li key={step.id} className="project-chat-plan-drawer-step" data-tone={planStepTone(shownPlanStepStatus(step))} data-status={shownPlanStepStatus(step)}>{stepSummary}</li>
                           );
                         }
                         const stepOpen = openStepIndex === idx;
@@ -1074,7 +1074,7 @@ export function ProjectSidebar({
                             <button
                               type="button"
                               className={`project-chat-plan-drawer-step${stepOpen ? " is-selected" : ""}`}
-                              data-tone={planStepTone(step.status)} data-status={step.status}
+                              data-tone={planStepTone(shownPlanStepStatus(step))} data-status={shownPlanStepStatus(step)}
                               aria-current={stepOpen ? "true" : undefined}
                               aria-label={`Step ${idx + 1} of ${plan.steps.length}: ${step.title} (${stepStatusLabel(step)})`}
                               title={`Open step ${idx + 1}: ${step.title}${step.blocked && step.status === "failed" && step.error ? ` — blocked: ${step.error}` : ""}`}

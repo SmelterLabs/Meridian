@@ -82,8 +82,9 @@
 .settings-window .pd-global {
   max-height: 100px;
   overflow: auto;
-  padding: 4px 10px;
-  border-left: 2px solid var(--panel-border);
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  background: var(--panel-subtle);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
