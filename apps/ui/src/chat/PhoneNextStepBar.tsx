@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { PHONE_QUERY, isPhoneScreen } from "../smallScreen";
+import { IconNext } from "./chatShared";
 import type { PhoneNextStep } from "./phoneNextStep";
 
 function subscribePhone(onChange: () => void): () => void {
@@ -87,8 +88,11 @@ export function PhoneNextStepBar({ step, compact = false, onAct, onDetails }: {
       {/* The words are the live region, so a change of state is read out once and the buttons are not. */}
       <p className="phone-next-step-words" role="status" aria-live="polite" data-testid="phone-next-step-words">
         {/* The spinner is for something that is running here. A task that only waits (for its pull request's
-            checks) keeps the dot in its own colour, so it does not look as if the agent is working. */}
-        {step.kind === "quiet" && step.tone === "active"
+            checks) keeps the dot in its own colour, so it does not look as if the agent is working. Meridian's
+            own next step has the row's two arrows, which stand still. */}
+        {step.kind === "quiet" && step.meridian
+          ? <span className="phone-next-step-mark" aria-hidden="true"><IconNext /></span>
+          : step.kind === "quiet" && step.tone === "active"
           ? <span className="project-chat-task-spinner phone-next-step-mark" aria-hidden="true" />
           : <span className="phone-next-step-dot phone-next-step-mark" aria-hidden="true" />}
         <span className="phone-next-step-text">

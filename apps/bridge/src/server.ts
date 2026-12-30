@@ -238,7 +238,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   // A project's settings or automation overrides changed: its task list and tasks are looked at again.
   projects.onSettingsChanged((projectKey) => {
     projectChat.chat.listChanged(projectKey);
-    review.automation.notifyAll(projectKey);
+    review.automation.notifyAll(projectKey, true);
   });
   const preview = createPreviewFeature(context, projectChat.chat);
   const visualProof = createVisualProofFeature(context, projectChat.chat, review);

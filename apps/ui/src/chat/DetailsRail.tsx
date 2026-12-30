@@ -36,7 +36,7 @@ import { TaskPreviewControl } from "./TaskPreview";
 import { hasCurrentVisualProof, useTaskVisualProof } from "./VisualProof";
 import { DecisionEvidence, pullRequestChecksUrl, recommendationSection, recommendForTask, VIEW_CHECKS_LABEL, type DecisionCardActions, type TaskRecommendationInput } from "./reviewRecommendation";
 import { TaskAnswerCard, type AnswerPress } from "./TaskAnswerCard";
-import { answerBlock, rowStopStanding, taskAnswer, type TaskAnswer } from "./taskAnswer";
+import { answerBlock, meridianStep, rowStopStanding, taskAnswer, type TaskAnswer } from "./taskAnswer";
 
 type TaskAnswerAlternativeStep = TaskAnswer["alternatives"][number]["step"];
 import { reviewFindingCounts } from "./reviewStatus";
@@ -595,8 +595,11 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   // Something to settle before the recommendation means anything (a question, a held commit, a stopped plan):
   // its own button is the step, so no other button is marked as it.
   const block = liveRow ? answerBlock(liveRow, recommendation, answerDetails) : null;
+  // Meridian takes the next step by itself: every section says so and marks no button, and all of them can
+  // still be pressed.
+  const meridian = liveRow ? meridianStep(liveRow) : null;
   const fixingCommit = liveRow ? commitBeingFixed(liveRow) : false;
-  const marks = block || fixingCommit ? null : recommendation;
+  const marks = block || meridian || fixingCommit ? null : recommendation;
   // The plan's own button is the step only when the plan is what stands in the way.
   const recommendPlan = planOffered && block?.kind === "plan";
   // The pull request buttons act on the branch through the copy, so they wait until the copy is back on it.
@@ -636,8 +639,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   // (`RightRailSectionStack`), so a recommended button is never inside a folded section.
   const actionSection: DetailsSection | null = !task || isMerged ? null
     // A commit that waits for the person's OK, or was refused, and a refused merge are answered in Pull Request.
-    // Nothing is asked while the refused commit is being put right.
-    : fixingCommit ? null
+    // Nothing is asked while Meridian has the next step, or the refused commit is being put right.
+    : meridian || fixingCommit ? null
     : commitFailure || mergeRefused || planStalled ? "pr"
     // An approval with warnings offers its ship button in the Review section, beside the warnings.
     : recommendation ? (advisory ? "review" : recSection)
@@ -1261,7 +1264,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               {outsideMerge && <OutsideMergeCallout gap={outsideMerge} />}
               {/* The question above says what the plan waits for: one card for one thing to press. */}
               {planStalled && task?.plan && !(planStalled.waiting && commitFailure) && <PlanGapCallout gap={planStalled} plan={task.plan} actions={planActions} recommend={recommendPlan} />}
-              {!planInProgress && !advisory && !hasUncommitted && progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
+              {meridian && !resolving && <p className="project-chat-details-muted" data-testid="pr-next-step">{meridian.says}</p>}
+              {!meridian && !planInProgress && !advisory && !hasUncommitted && progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
               )}
               {progress?.action && progress.action !== "view" && (

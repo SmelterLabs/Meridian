@@ -50,7 +50,9 @@ export function createReviewFeature(
   // is read again. Its only timers are one-shot re-reads of a task that waits for checks or for its base.
   const automation = new TaskAutomation(chat, runner, { log, ...options.automationTiming });
   chat.addTaskSettledListener((projectKey, sessionId) => automation.notify(projectKey, sessionId));
-  chat.setAfterRestartPass(() => automation.notifyAll());
+  // A task says that it is being looked at from the moment a turn or a review of it ends.
+  chat.attachAutomation((projectKey, sessionId) => automation.isWaiting(projectKey, sessionId));
+  chat.setAfterRestartPass(() => automation.notifyAll(undefined, true));
   chat.setReviewHandoffHandler((project, session, reviewId, text, head) =>
     runner.prepareHandoff(project, session, reviewId, text, head),
   );
@@ -128,7 +130,7 @@ export function createReviewFeature(
         chat.listChanged();
         const saved = settingsStore.save(validated.settings);
         sendJson(res, 200, { ...saved });
-        automation.notifyAll();
+        automation.notifyAll(undefined, true);
         return true;
       }
 

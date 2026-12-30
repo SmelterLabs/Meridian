@@ -1,22 +1,21 @@
 import { isProjectChatSession, isTaskDone, taskStatus, type ChatSessionSummary } from "./chatClient";
+import { taskTurn } from "../../../../shared/task-turn.js";
 import { isTaskUnread, type TaskReadMap } from "./projectChatAttention";
 
 export type SidebarState = "Working" | "Needs you" | "Draft" | "Idle" | "Merged" | "Done";
 
 /** The group a task's row belongs to in the sidebar, and the state its filter pill counts. This is the one
  *  definition of "Needs you": the sidebar's sections and pills, the phone's badge and the arrival ding all
- *  read it. A row is there only when a person has something to do: one whose only next step is its pull
- *  request's checks finishing is in "Working", with its own words and colour, until they finish. */
+ *  read it. It is whose turn the task is (`taskTurn`): a row is in "Needs you" only when nothing will happen
+ *  until the person acts, and in "Working" while the agent works or Meridian has the next step. */
 export function sidebarState(row: ChatSessionSummary, unread = false): SidebarState {
   if (isTaskDone(row)) return "Done";
-  const status = taskStatus(row, { unread });
-  if (status.waitsOn === "checks") return "Working";
-  switch (status.kind) {
-    case "working": case "reviewing": case "merging": return "Working";
+  const { who } = taskTurn(row, { unread });
+  if (who) return who === "person" ? "Needs you" : "Working";
+  switch (taskStatus(row, { unread }).kind) {
     case "draft": return "Draft";
     case "done": return "Merged";
-    case "idle": return "Idle";
-    default: return "Needs you";
+    default: return "Idle";
   }
 }
 

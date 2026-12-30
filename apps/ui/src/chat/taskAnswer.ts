@@ -1,17 +1,17 @@
 import { anyAutomationOn } from "../../../../shared/automation-settings.js";
 import { ALLOW_COMMIT_LABEL, commitFailureSentence, isCommitHold, planCommitRefused, planCommitWait } from "../../../../shared/commit-failure.js";
 import { explainMergeRefusal } from "../../../../shared/merge-refusal.js";
-import type { TaskAutomationStatus } from "../../../../shared/contracts/automation";
 import {
-  answerNextStep, NOTHING_NEEDED, recommendationStateForTask, stopStanding,
-  type NextStepInput, type StopStanding, type TaskAnswer,
+  answerNextStep, NOTHING_NEEDED, recommendationStateForTask, RESUME_AUTOMATION_LABEL,
+  type NextStepInput, type TaskAnswer,
 } from "../../../../shared/review-recommendation.js";
-import { automationLine, readResolvedAutomation } from "../automation/automationText";
+import { rowHeadSha, rowRecommendationInput, rowStopStanding, rowWorkedSince, taskTurn, type TaskTurn } from "../../../../shared/task-turn.js";
+import { automationActive, automationLine, automationStopRowLabel, readResolvedAutomation } from "../automation/automationText";
 import { isTaskDone, type ChatSessionSummary } from "./chatClient";
-import { commitBeingFixed } from "./commitRefusal";
 import { recommendForTask, type ShownRecommendation, type TaskRecommendationInput } from "./reviewRecommendation";
 
 export type { TaskAnswer };
+export { rowStopStanding };
 
 /*
  * The one answer for a task, as the cockpit asks for it: what happened, what is needed from the person and
@@ -36,41 +36,39 @@ export interface AnswerDetails {
   readonly planAction?: string | undefined;
 }
 
-/** The commit a task is on as far as its row knows: the pull request's head as GitHub last gave it, or the
- *  head its latest review was read against. */
-export function rowHeadSha(row: Row): string | null {
-  const open = row.pr?.state === "open" ? row.pr : null;
-  return open?.checks?.headSha || row.latestReview?.headSha || null;
+/**
+ * Meridian's next step for a task it is handling, or `null`: the task is at work, it is the person's turn, or
+ * nothing is automatic for it. The row, the card, the plan, Pull Request, Review and the phone's bar all ask
+ * this, so while it answers they say the same and none of them asks for a press.
+ *
+ * A review somebody started, and checks that merely run, are not Meridian's step on a task nothing is
+ * automatic for: that task keeps the words it always had. A merge the person asked for is, once its checks
+ * are done with.
+ */
+export function meridianStep(row: Row): TaskTurn | null {
+  const turn = taskTurn(row);
+  if (turn.who !== "meridian") return null;
+  if (automationActive(row)) return turn;
+  const status = row.automationPaused || row.merging || row.latestReview?.status === "running" ? undefined : row.automationStatus?.state;
+  return status && status !== "waiting_checks" && status !== "waiting_base" && recommendForTask(rowRecommendationInput(row))?.action !== "wait_for_checks" ? turn : null;
 }
 
-/** Whether the task finished a turn after its automation was paused: what makes a stop with no saved cause
- *  a thing of the past. */
-function workedSince(row: Row): boolean {
-  const paused = Date.parse(row.automationPaused?.at ?? "");
-  const turned = Date.parse(row.lastTurnAt ?? "");
-  return !row.running && Number.isFinite(paused) && Number.isFinite(turned) && turned > paused;
+/**
+ * The row with a review the page heard of before the list did. When the review that just ended was seen
+ * running, Meridian has not said yet what it does about it: a task it handles is still being looked at, so its
+ * row does not become the person's for the moment until the next list read.
+ */
+export function withLiveReview<T extends Row>(row: T, review: ChatSessionSummary["latestReview"]): T {
+  const ended = row.latestReview?.status === "running" && review && review.status !== "running";
+  return { ...row, latestReview: review, ...(ended && automationActive(row) ? { automationStatus: { state: "looking" as const } } : {}) };
 }
 
-/** How the task's pause stands against the task as it is now (`stopStanding`), from its row. */
-export function rowStopStanding(row: Row, headSha: string | null = rowHeadSha(row)): StopStanding | null {
-  return stopStanding(row.automationPaused, { headSha, pr: row.pr?.state === "open" ? row.pr : null, workedSince: workedSince(row) });
-}
-
-/** Whether the task has received an assistant reply in its conversation. */
-function hasAssistantReply(row: Row): boolean {
-  return typeof row.lastAssistantMessageId === "string" && row.lastAssistantMessageId.trim().length > 0;
-}
-
-/** The rule's input as a task's row alone gives it: the same reduced input its status is worked out from. */
-export function rowRecommendationInput(row: Row): TaskRecommendationInput {
-  const open = row.pr?.state === "open" ? row.pr : null;
-  return {
-    commits: row.commits ?? 0, pr: open, review: row.latestReview, lane: row.reviewLaneOverride ?? row.suggestedLane,
-    workUnknown: Boolean(row.workUnknown), hasUncommitted: row.hasUncommitted, hasLocalConflicts: row.hasLocalConflicts,
-    offBranch: Boolean(row.offBranch), taskRunning: row.running, merging: Boolean(row.merging),
-    repliedAfterSendBack: row.latestReview?.repliedAfterSendBack, mergeWaiting: Boolean(row.mergeWhenChecksPass),
-    replied: hasAssistantReply(row), done: isTaskDone({ landed: Boolean(row.landed), done: row.done }),
-  };
+/** Why Meridian gave a task back that it was handling, while that is what the task waits for. */
+export function stalledReason(row: Row): TaskTurn | null {
+  if (row.automationPaused || row.automationStatus?.state !== "stalled") return null;
+  const turn = taskTurn(row);
+  if (turn.who !== "person" || row.needsAttention || row.waitingFor?.trim()) return null;
+  return { ...turn, label: turn.label || automationStopRowLabel(turn.says) };
 }
 
 /** What the plan's own state says, in a sentence. */
@@ -92,7 +90,7 @@ export function answerBlock(row: Row, recommendation: ShownRecommendation | null
   if (row.running) return null;
   if (row.latestReview?.status === "running") return null;
   if (typeof row.waitingFor === "string" && row.waitingFor.trim()) return { kind: "question", said: row.waitingFor.trim() };
-  if (commitBeingFixed(row)) return null;
+  if (meridianStep(row)) return null;
   const open = row.pr?.state === "open" ? row.pr : null;
   // A conflict is the rule's own step. Where the rule is held back (an unfinished plan) or looks elsewhere,
   // the conflict is still what stands in the way, as the row says, and its button is still there.
@@ -122,16 +120,6 @@ export function answerBlock(row: Row, recommendation: ShownRecommendation | null
   return null;
 }
 
-/** What automation is doing when it has said so, for the steps it then takes itself. */
-const AUTOMATION_DOING: Partial<Record<TaskAutomationStatus["state"], { steps: readonly string[]; happened: string; after: string }>> = {
-  reviewing: { steps: ["run_review", "re_review"], happened: "Meridian is starting a review of this task.", after: "What the review finds is shown here when it finishes." },
-  sending: { steps: ["send_findings"], happened: "Meridian is sending the review's findings back to the task.", after: "The task works on them, and its fix is reviewed." },
-  resolving: { steps: ["resolve_conflicts"], happened: "Meridian is asking the task to settle the clash with newer work.", after: "How it settled it is checked before anything merges." },
-  opening_pr: { steps: ["ship_merge"], happened: "Meridian is opening the pull request.", after: "It merges once the checks pass." },
-  waiting_checks: { steps: ["ship_merge"], happened: "Waiting for this pull request's checks.", after: "When they pass, Meridian merges it." },
-  merging: { steps: ["ship_merge"], happened: "Meridian is merging this task.", after: "The task is finished when the merge is through." },
-};
-
 /** The one answer for a task: from its row, and from what Details read when it has. */
 export function taskAnswer(row: Row, details?: AnswerDetails): TaskAnswer {
   const input = details?.input ?? rowRecommendationInput(row);
@@ -150,7 +138,7 @@ export function taskAnswer(row: Row, details?: AnswerDetails): TaskAnswer {
   const answer = answerNextStep({
     state: recommendationStateForTask({
       ...input,
-      replied: input.replied ?? hasAssistantReply(row),
+      replied: input.replied ?? rowRecommendationInput(row).replied,
       done: input.done ?? isTaskDone({ landed: Boolean(row.landed), done: row.done }),
       review: input.review ?? null,
     }),
@@ -159,7 +147,7 @@ export function taskAnswer(row: Row, details?: AnswerDetails): TaskAnswer {
     pause: row.automationPaused ?? null,
     headSha,
     pr: open,
-    workedSince: workedSince(row),
+    workedSince: rowWorkedSince(row),
     checksOverdue: Boolean(open?.checks?.overdue && row.automationStatus?.state !== "waiting_checks"),
     automation: {
       anyOn: Boolean(values && anyAutomationOn(values)),
@@ -169,22 +157,27 @@ export function taskAnswer(row: Row, details?: AnswerDetails): TaskAnswer {
     },
     block: answerBlock(row, recommendation, details),
   });
-  // The task is at rest and automation is about to send it the refused commit: nothing is anyone else's to press.
-  if (!row.running && !row.merging && !row.needsAttention && !row.waitingFor && row.latestReview?.status !== "running" && commitBeingFixed(row)) {
+  // Meridian has the next step: the card says the path the row does, and asks for nothing. What the person could
+  // do instead of waiting for it is still offered; a step that is Meridian's now is not offered twice.
+  const step = meridianStep(row);
+  if (step) {
     return {
-      needsYou: false, step: null, label: null, where: "none", alternatives: [], detail: [],
-      happened: "The task's last commit was refused, and Meridian is sending what was said back to the task.", needed: NOTHING_NEEDED,
-      after: "The task fixes it and commits again.",
+      ...answer, needsYou: false, step: null, label: null, where: "none", alternatives: answer.needsYou ? [] : answer.alternatives,
+      happened: step.says, needed: NOTHING_NEEDED, after: "",
+    };
+  }
+  // Meridian could not go on: why comes first, then the step as the task's own state has it. Where that names
+  // nothing to press, the way on is to have Meridian look again.
+  const stalled = stalledReason(row);
+  if (stalled) {
+    const plain = answer.alternatives.filter((choice) => choice.step !== "resume_automation");
+    if (answer.needsYou && answer.label) return { ...answer, alternatives: plain, happened: `${stalled.says} ${answer.happened}`.trim() };
+    return {
+      ...answer, needsYou: true, step: "resume_automation", label: RESUME_AUTOMATION_LABEL, where: "resume", alternatives: plain,
+      happened: stalled.says, needed: `Press ${RESUME_AUTOMATION_LABEL}.`, after: "Meridian looks at the task again and carries on with what is automatic.",
     };
   }
   if (!recommendation || answer.step !== recommendation.action || !answer.needsYou || !active) return answer;
-  // Automation has said it is on this very step (it saves what it is doing as it starts): the step is not
-  // the person's to press. The card says what Meridian is doing, in the moment before the task's own
-  // state shows it.
-  const doing = row.automationStatus ? AUTOMATION_DOING[row.automationStatus.state] : undefined;
-  if (doing?.steps.includes(recommendation.action)) {
-    return { ...answer, needsYou: false, label: null, where: "none", happened: doing.happened, needed: NOTHING_NEEDED, after: doing.after };
-  }
   // Something is automatic and this step is not: the card says whose move it is, in the settings' own words.
   const line = automationLine({
     automation: row.automation, automationStatus: row.automationStatus, mergeWhenChecksPass: row.mergeWhenChecksPass,

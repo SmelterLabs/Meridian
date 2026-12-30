@@ -34,7 +34,7 @@ service boundaries and the [user guide](../USER-GUIDE.md#review-a-change) for th
 | [`task-disk.ts`](../apps/bridge/src/task-disk.ts) | `TaskDiskMonitor`: drive free space and cached per-project task-copy sizes. |
 | [`post-merge-deploy.ts`](../apps/bridge/src/post-merge-deploy.ts) | `PostMergeDeploy`: builds UI/Bridge after a landing in Meridian's own checkout, queues Bridge restarts, Runtime swap on request. |
 | [`../shared/contracts/project-chat.d.ts`](../shared/contracts/project-chat.d.ts), [`../shared/contracts/review.d.ts`](../shared/contracts/review.d.ts) | Wire types shared with the UI. |
-| [`../shared/task-preview.js`](../shared/task-preview.js), [`../shared/review-recommendation.js`](../shared/review-recommendation.js) | Title preview and numbered-step parsing; send-back header, reviewer recommendation guard and next-action rule. |
+| [`../shared/task-preview.js`](../shared/task-preview.js), [`../shared/review-recommendation.js`](../shared/review-recommendation.js), [`../shared/task-turn.js`](../shared/task-turn.js) | Title preview and numbered-step parsing; send-back header, reviewer recommendation guard and next-action rule; whose turn a task is. |
 
 Wiring is in [`server.ts`](../apps/bridge/src/server.ts): `activeWork = projectChat.activeTurns + review.activeRuns`
 feeds `/health.chatTurns` and `/deploy/status.chatTurns`. `restartBlockers` (`projectChat.restartBlockers`
@@ -1300,11 +1300,33 @@ except that it replaces a stop with a saved cause by the person's pause, with an
 anything is awaited. Automation's own calls go to the service, not through these routes, so
 they neither pause nor resume anything.
 
-**What it is doing.** `setAutomationActivity` keeps, in memory, one `TaskAutomationStatus` per task
-(`state`: `reviewing`, `sending`, `resolving`, `opening_pr`, `waiting_checks`, `merging` or `held`, and a
-`detail` for the last two). The executor sets it when it acts or waits and replaces it the next time it
-reads the task at rest; a pause clears it. The session list and the task's status carry it as
-`automationStatus`. It is for the screen only: nothing is decided from it and it is not saved.
+**What it is doing.** `ProjectChat.automationActivity` keeps, in memory, one `TaskAutomationStatus` per task,
+which the session list and the task's status carry as `automationStatus`. It is not saved, and the executor
+decides nothing from it. The rule and its reason are in the
+[technical guide](../TECHNICAL-GUIDE.md#whose-turn).
+
+| `state` | Said when | `detail` |
+|---|---|---|
+| `looking` | A turn, plan, review or check ended, or a setting or pause changed (`oweAutomationLook`); `next` is the step the look will come to: `review`, `send`, `send_commit`, `resolve`, `checks` or `merge` | |
+| `review_queue` | Two automatic reviews run already; `ahead` is how many tasks joined the line earlier | |
+| `reviewing`, `sending`, `sending_checks`, `sending_commit`, `resolving`, `opening_pr`, `merging` | The executor starts that step | |
+| `waiting_checks`, `waiting_base` | A re-read of the checks or of the base branch is due | What is waited for |
+| `held` | Ready, and a hold leaves the merge to the person | The hold |
+| `stalled` | The task is given back: the look threw, the step was tried before without a result, or nothing was heard of it for `AUTOMATION_STALL_MS`; `brief` is the reason in the few words a row has room for | The reason, as a sentence |
+
+A look replaces it, a look with nothing to say clears it (`endAutomationLook`), and a pause clears it.
+`shownAutomationStatus` puts it on the row, and leaves `looking` and `stalled` out unless `automationNext`
+finds a step of automation's for the task, which it adds to `looking` as `next`. The watchdog (`automationMadeNoProgress`) goes on waiting while
+a turn, plan worker, review, merge or close of the task runs, or while `TaskAutomation.isWaiting` says that the
+task is in line with every slot taken or has a re-read due. `taskTurn(row)`
+([`shared/task-turn.js`](../shared/task-turn.js)) turns a row into whose turn it is: `agent`, `meridian`,
+`person` or `null`, with a `label` for the row and `says` for everything longer: the path of a task Meridian
+has, or the reason a task was given back. The UI reads it through `meridianStep` and `stalledReason`
+([`taskAnswer.ts`](../apps/ui/src/chat/taskAnswer.ts);
+[words and icons](../TECHNICAL-GUIDE.md#sidebar-status-vocabulary)).
+
+A review start that is refused because one runs already carries `reviewRunning` (`REVIEW_RUNNING`). The executor
+then clears what it said and leaves the task to that review.
 
 **On screen.** Settings → Automation reads and writes `/review/settings`; a project's Automation
 category is part of `PATCH /projects/settings`; the strip near the top of a task's Details
@@ -1409,6 +1431,7 @@ the compiler's first error line with machine paths removed (`buildFailureLine`).
 | Automation settings: defaults, the three levels, damaged values, a task's overrides and pause | [`automation-settings.test.ts`](../apps/bridge/src/automation-settings.test.ts), [`project-chat-automation.test.ts`](../apps/bridge/src/project-chat-automation.test.ts), [`review-settings.test.ts`](../apps/bridge/src/review-settings.test.ts), [`project-settings.test.ts`](../apps/bridge/src/project-settings.test.ts) |
 | Conflict check: a correct resolution, a dropped side, an edit hidden in a merge commit, two merges, a merge with ordinary commits, a clean sync, a Git without `--remerge-diff`, the round cap (real temporary repositories) | [`project-chat/review-resolution.test.ts`](../apps/bridge/src/project-chat/review-resolution.test.ts) |
 | Automation: the rule for what may be done unasked, the executor, once per state; and end to end on a real repository | [`project-chat/automation.test.ts`](../apps/bridge/src/project-chat/automation.test.ts), [`project-chat-automation-flow.test.ts`](../apps/bridge/src/project-chat-automation-flow.test.ts) |
+| Whose turn a task is: the rule, the line for reviews, and every list from a reply to its merge, through a stall and a restart | [`task-turn.test.ts`](../apps/bridge/src/task-turn.test.ts), [`project-chat/automation-line.test.ts`](../apps/bridge/src/project-chat/automation-line.test.ts), [`project-chat-task-turn-flow.test.ts`](../apps/bridge/src/project-chat-task-turn-flow.test.ts), [`nextStepCoverage.test.ts`](../apps/ui/src/chat/nextStepCoverage.test.ts) |
 | The round cap and the repeat, dispute, verify and changed decisions | [`review-recommendation.test.ts`](../apps/bridge/src/review-recommendation.test.ts), [`TaskReviewPanel.test.tsx`](../apps/ui/src/chat/TaskReviewPanel.test.tsx) |
 | Account switching | [`project-chat-accounts.test.ts`](../apps/bridge/src/project-chat-accounts.test.ts) |
 | Unread fields | [`project-chat-attention.test.ts`](../apps/bridge/src/project-chat-attention.test.ts) |

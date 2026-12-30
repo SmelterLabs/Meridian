@@ -68,6 +68,7 @@ import {
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import type { PlanActions } from "./PlanActions";
 import { commitBeingFixed } from "./commitRefusal";
+import { meridianStep } from "./taskAnswer";
 import { PlanRecovery, planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
 import { nothingCommitted } from "./commitBlocked";
 import { OFF_BRANCH_FIX, offBranchSentence } from "./taskBranch";
@@ -1494,7 +1495,8 @@ export function TaskReviewPanel({
     selectedRun.status !== "running" &&
     isViewingLatest && lifecycle?.superseded,
   );
-  const demoteSend = recommendation?.action === "decide" || recommendation?.action === "check_work" || busy || task.running;
+  const meridian = meridianStep(task);
+  const demoteSend = recommendation?.action === "decide" || recommendation?.action === "check_work" || busy || task.running || meridian !== null;
   // A round that re-reviewed a commit an earlier round had reviewed says so, in place of a deadlock.
   const noNewCommits = useMemo(() => detectNoNewCommits(history), [history]);
   const showNoNewCommits = Boolean(
@@ -1552,7 +1554,8 @@ export function TaskReviewPanel({
   const selectedVerdictTone = advisory && isViewingLatest ? "warn" : selectedRun && selectedRun.status === "completed" && selectedRun.verdict === "changes_requested" && selectedCounts
     ? (selectedCounts.blockerCount > 0 ? "danger" : selectedCounts.warningCount > 0 ? "warn" : "neutral")
     : undefined;
-  const isRunBtnPrimary = !lifecycle;
+  // Meridian takes the next step by itself: nothing here is drawn as the thing to press, and all of it still can be.
+  const isRunBtnPrimary = !lifecycle && !meridian;
   // Which of this panel's buttons the recommendation names. One button at most carries the mark:
   // the banner's when it shows one, otherwise the control's own.
   const recommendsReview = Boolean(
@@ -1828,6 +1831,8 @@ export function TaskReviewPanel({
         </div>
       )}
 
+      {meridian && <p className="task-review-guard" data-testid="review-next-step">{meridian.says}</p>}
+
       {/* Top Review Lifecycle Banner */}
       {isViewingLatest && lifecycle && (
         <section
@@ -1879,9 +1884,9 @@ export function TaskReviewPanel({
             {lifecycle.showRerun && (
               <button
                 type="button"
-                className="project-chat-pill-btn task-review-lifecycle-btn"
+                className={`project-chat-pill-btn task-review-lifecycle-btn${meridian ? " task-review-run-btn-secondary" : ""}`}
                 data-testid="review-stale-rerun-btn"
-                data-prominence="primary"
+                data-prominence={meridian ? "secondary" : "primary"}
                 data-recommended={recommendsReview && canStart ? "true" : undefined}
                 data-step-target={recommendsReview ? "true" : undefined}
                 disabled={!canStart}

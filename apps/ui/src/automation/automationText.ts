@@ -87,14 +87,19 @@ interface AutomationFacts {
 }
 
 const STATUS_WORDS: Record<TaskAutomationStatus["state"], string> = {
+  looking: "Looking at the finished work",
+  review_queue: "In line for a review",
   reviewing: "Reviewing automatically",
   sending: "Sending findings back",
+  sending_checks: "Sending failed checks back",
+  sending_commit: "Sending the refused commit back",
   resolving: "Resolving conflicts",
   opening_pr: "Opening the pull request",
   waiting_checks: "Waiting for checks",
   waiting_base: "Waiting for the base branch",
   merging: "Merging",
   held: "Ready to merge, held",
+  stalled: "Stopped",
 };
 
 const SHORT_NAMES: Record<(typeof AUTOMATION_ACTIONS)[number], string> = {
@@ -145,6 +150,9 @@ export function automationLine(task: AutomationFacts): AutomationLine {
     if (status.state === "held") {
       return { tone: "held", text: `Ready to merge, held: ${status.detail ?? "a hold is on"}`, ...(status.detail ? { reason: status.detail } : {}) };
     }
+    if (status.state === "stalled") {
+      return { tone: "stopped", text: `Stopped: ${status.detail ?? "Meridian could not go on."}`, ...(status.detail ? { reason: status.detail } : {}) };
+    }
     if (status.state === "waiting_checks") {
       return { tone: "waiting", text: STATUS_WORDS.waiting_checks, ...(status.detail ? { reason: status.detail } : {}) };
     }
@@ -184,6 +192,7 @@ export function automationStopRowLabel(reason: string): string {
   if (/^The checks of pull request #\d+ had not finished\b/i.test(said)) return "Checks did not finish";
   if (/^The checks of pull request #\d+ could not be read\b/i.test(said)) return "Checks could not be read";
   if (/\banswered the findings without a new commit\b/i.test(said)) return "Task replied · no new commit";
+  if (/^The review failed twice\b/i.test(said)) return "Review failed twice";
   const whole = `Automation stopped: ${said}`;
   return whole.length <= ROW_WORDS_MAX ? whole : "Automation stopped";
 }

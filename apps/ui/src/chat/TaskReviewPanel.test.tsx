@@ -2103,7 +2103,7 @@ describe("Merge confirmation during active review", () => {
         values: { autoReview: "off", autoSendFindings: "blockers", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "off", holdDeepLane: "off" },
         sources: { autoReview: "default", autoSendFindings: "task", autoResolveConflicts: "default", autoMerge: "default", holdUiChanges: "default", holdDeepLane: "default" },
       } as never;
-      const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: { ...refused, automatic: true }, automation }));
+      const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: { ...refused, automatic: true }, automation, automationStatus: { state: "sending_commit" } }));
       const callout = byTestId(container, "pr-commit-blocked");
       expect(callout.getAttribute("role")).toBe("status");
       expect(callout.textContent).toContain("Fixing the commit");

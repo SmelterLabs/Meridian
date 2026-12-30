@@ -4,7 +4,7 @@ import {
   createNeedsYouDingTracker, HIDDEN_DING_HEARTBEAT_MS, needsYouStates, projectsToPollForDing, sidebarState, type ActiveTaskRow,
 } from "./needsYou";
 import { phoneNextStep, stepInDetails } from "./phoneNextStep";
-import { taskAnswer } from "./taskAnswer";
+import { taskAnswer, withLiveReview } from "./taskAnswer";
 import { markTaskRead, taskReadStamp, type TaskReadMap } from "./projectChatAttention";
 
 function task(id: string, over: Partial<ChatSessionSummary> = {}): ChatSessionSummary {
@@ -433,5 +433,78 @@ describe("a 0-commit task that finished replying", () => {
     expect(needsYouStates(["p"], { p: [done] }, {}, null).get("p\u0000release")).toBe(false);
     expect(phoneNextStep({ row: done })).toBeNull();
     expect(taskAnswer(done).alternatives.map((choice) => choice.step)).toEqual(["close_task"]);
+  });
+});
+
+describe("a task automation takes from the reply to the end", () => {
+  const HEAD = "a".repeat(40);
+  const on = (over: object = {}) => ({ values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off", ...over }, sources: {} });
+  const review = (over: object = {}) => ({
+    id: "r1", revision: 1, commitSha: HEAD, headSha: HEAD, model: "codex:gpt", status: "completed", verdict: "approve",
+    findingCount: 0, blockerCount: 0, warningCount: 0, nitCount: 0, round: 1, stale: false, finishedAt: "2026-12-08T10:10:00Z", ...over,
+  }) as NonNullable<ChatSessionSummary["latestReview"]>;
+  const running = review({ status: "running", verdict: null, finishedAt: null });
+  const findings = review({ verdict: "changes_requested", findingCount: 1, blockerCount: 1 });
+  const at = (automation: object, over: Partial<ChatSessionSummary> = {}) => task("t", { commits: 2, automation, ...over } as Partial<ChatSessionSummary>);
+  const pr = (state: "pending" | "passed") => ({ number: 7, url: "https://example.test/pull/7", state: "open" as const, base: "main", mergeableHead: HEAD, checks: { state, headSha: HEAD, failed: [] } });
+  /** Shows each row in turn, well apart, and says which group it was in. */
+  const walk = (rows: ChatSessionSummary[]) => {
+    const ui = page();
+    const groups = rows.map((row) => { ui.show({ p: [row] }); ui.advance(5_000); return sidebarState(row); });
+    return { groups, dings: ui.play.mock.calls.length };
+  };
+  const toReview = (automation: object) => [
+    at(automation, { running: true }), at(automation, { automationStatus: { state: "looking", next: "review" } }),
+    at(automation, { automationStatus: { state: "review_queue", ahead: 1 } }), at(automation, { automationStatus: { state: "reviewing" } }),
+    at(automation, { latestReview: running, automationStatus: { state: "reviewing" } }),
+  ];
+
+  it("never visits Needs you and makes no sound when everything is automatic", () => {
+    const all = on();
+    const { groups, dings } = walk([
+      ...toReview(all), at(all, { latestReview: findings, automationStatus: { state: "looking", next: "send" } }), at(all, { latestReview: findings, automationStatus: { state: "sending" } }),
+      at(all, { running: true, latestReview: findings }), at(all, { latestReview: review({ stale: true }), automationStatus: { state: "looking", next: "review" } }), at(all, { latestReview: running }),
+      at(all, { latestReview: review(), automationStatus: { state: "looking", next: "merge" } }), at(all, { latestReview: review(), automationStatus: { state: "opening_pr" } }),
+      at(all, { running: true, latestReview: review() }), at(all, { latestReview: review(), pr: pr("pending"), automationStatus: { state: "waiting_checks" } }),
+      at(all, { latestReview: review(), pr: pr("passed"), automationStatus: { state: "merging" } }), at(all, { latestReview: review(), pr: pr("passed"), merging: true }),
+      at(all, { landed: true, done: false }),
+    ]);
+    expect([...new Set(groups.slice(0, -1))]).toEqual(["Working"]);
+    expect(groups.at(-1)).toBe("Merged");
+    expect(dings).toBe(0);
+  });
+
+  it("comes to Needs you once, with one sound, when the step after the automatic ones is the person's", () => {
+    const partly = on({ autoMerge: "off" });
+    const { groups, dings } = walk([...toReview(partly), at(partly, { latestReview: review() }), at(partly, { latestReview: review() })]);
+    expect(groups).toEqual(["Working", "Working", "Working", "Working", "Working", "Needs you", "Needs you"]);
+    expect(dings).toBe(1);
+    expect(taskStatus(at(partly, { latestReview: review() })).label).toBe("Approved · ready to merge");
+  });
+
+  it("comes to Needs you with one sound and the reason when Meridian stalls or stops", () => {
+    const stalled = at(on(), { automationStatus: { state: "stalled", brief: "Review did not start", detail: "Meridian got no further with starting a review, so the next step is yours." } });
+    expect(walk([...toReview(on()).slice(0, 4), stalled])).toEqual({ groups: ["Working", "Working", "Working", "Working", "Needs you"], dings: 1 });
+    expect(taskStatus(stalled).label).toBe("Review did not start");
+    expect(taskAnswer(stalled)).toMatchObject({ needsYou: true, label: "Run Review", happened: expect.stringContaining("Meridian got no further with starting a review") });
+    const stopped = at(on(), { automationPaused: { reason: "The review failed twice.", at: "2026-12-08T10:12:00Z", by: "automation" } });
+    expect(walk([...toReview(on()), stopped])).toMatchObject({ dings: 1 });
+    expect(taskStatus(stopped).label).toBe("Review failed twice");
+  });
+
+  it("does not visit Needs you when the page hears of the review's end before the list does", () => {
+    // The open task's own stream brings the verdict; what Meridian does about it comes with the next list read.
+    for (const verdict of [review(), findings]) {
+      const heard = withLiveReview(at(on(), { latestReview: running }), verdict);
+      expect(heard.latestReview).toBe(verdict);
+      expect(sidebarState(heard)).toBe("Working");
+      const next = at(on(), { latestReview: verdict, automationStatus: { state: "looking", next: verdict.verdict === "approve" ? "merge" : "send" } });
+      expect(walk([...toReview(on()), heard, next])).toMatchObject({ dings: 0 });
+    }
+    // Nothing automatic, or paused: the person's at once, as before.
+    expect(sidebarState(withLiveReview(at({ ...on({ autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off" }) }, { latestReview: running }), review()))).toBe("Needs you");
+    expect(sidebarState(withLiveReview(at(on(), { latestReview: running, automationPaused: { reason: "Paused by you.", at: "t" } }), review()))).toBe("Needs you");
+    // A later word on a review that had ended already changes nothing of whose turn it is.
+    expect(withLiveReview(at(on(), { latestReview: review() }), review({ revision: 2 })).automationStatus).toBeUndefined();
   });
 });

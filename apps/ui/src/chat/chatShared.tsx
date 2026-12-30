@@ -366,6 +366,17 @@ export function IconReview() {
   );
 }
 
+/** Two arrows going round: Meridian has the next step and takes it by itself. It stands still on purpose; only
+ *  something that is running moves. */
+export function IconNext() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M1.5 5.25A4.6 4.6 0 0 1 9.6 3.1L10.5 4.1M10.5 1.4v2.7H7.8" />
+      <path d="M10.5 6.75A4.6 4.6 0 0 1 2.4 8.9L1.5 7.9M1.5 10.6V7.9h2.7" />
+    </svg>
+  );
+}
+
 export function IconWaiting() {
   return (
     <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
@@ -765,11 +776,22 @@ export function sortRegisteredProjects(list: RegisteredProject[]): RegisteredPro
   });
 }
 
-/** A task's one status as an icon: a pulsing merge icon while shipping/merging, a spinner while it works, a pulsing review icon while an automated review runs, and a different mark for each way it can be at rest. */
-export function TaskStatusIcon({ status: { kind, label, review } }: { status: TaskStatus }) {
+/** Whose turn it is, for a screen reader: the icon says it by its shape alone. */
+const TURN_SAID: Partial<Record<TaskStatus["kind"], string>> = {
+  working: "The agent is working", next: "Meridian has the next step",
+  waiting: "Your turn", failed: "Your turn", replied: "Your turn",
+};
+
+/** A task's one status as an icon, which is first of all whose turn it is: a spinner while the agent works, two
+ *  arrows while Meridian has the next step, and a speech bubble or the pull request's mark when it is the
+ *  person's. A task nothing is automatic for also has the pulsing review and merge icons, and each way of being
+ *  at rest has its own mark. */
+export function TaskStatusIcon({ status: { kind, label, detail, review, waitsOn } }: { status: TaskStatus }) {
+  const turn = kind === "pr" && !waitsOn ? "Your turn" : TURN_SAID[kind];
   return (
-    <span className="project-chat-task-status" data-kind={kind} data-review={review} role="img" aria-label={label} title={label}>
+    <span className="project-chat-task-status" data-kind={kind} data-review={review} role="img" aria-label={turn ? `${turn}: ${label}` : label} title={kind === "next" ? detail : label}>
       {kind === "merging" ? <IconMerge />
+        : kind === "next" ? <IconNext />
         : kind === "working" ? <span className="project-chat-task-spinner" />
         : kind === "reviewing" ? <IconReview />
         : kind === "draft" ? <IconDraft />
