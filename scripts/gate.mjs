@@ -398,7 +398,7 @@ async function main() {
       runRemoteStep: (step, { onOutput, signal, onFallback }) =>
         runSuite([step.command, ...step.args], { elsewhere: true, env: step.env, onOutput, signal, onFallback }),
       runFallbackSteps: (steps, signal) =>
-        runSuite([process.execPath, gateEntry, '--local-steps', steps.map((s) => s.name).join(',')], { signal }),
+        runSuite([process.execPath, gateEntry, '--local-steps', steps.map((s) => s.name).join(',')], { signal, env: { MERIDIAN_TESTS_HERE: '1' } }),
     });
     process.exit(code);
   }

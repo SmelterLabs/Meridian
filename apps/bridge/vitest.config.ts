@@ -15,7 +15,7 @@ const windowsTests = [
 const inRemoteContainer = process.env.MERIDIAN_IN_REMOTE_CONTAINER === "1";
 
 export default defineConfig({
-  plugins: [testCapacity(1)],
+  plugins: [testCapacity(1, ["bridge", "slow"])],
   test: {
     maxWorkers: inRemoteContainer ? 8 : 1,
     minWorkers: 1,

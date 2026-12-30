@@ -1,0 +1,61 @@
+# The whole test set, on every pull request. `main` refuses a merge until these jobs pass, so their
+# names are part of the branch rule: rename one here and the rule must be changed with it.
+name: tests
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run of the older one.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: interface and bridge (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MERIDIAN_GATE_WORKERS: "4"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@11.8.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm --filter @meridian/ui exec vitest run --project ui
+      - run: pnpm --filter @meridian/bridge exec vitest run --project bridge --project slow
+      - run: pnpm build
+
+  # Meridian runs on Windows: these are the tests that need it, and the whole Runtime.
+  windows:
+    name: windows and runtime
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@11.8.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @meridian/ui exec vitest run --project windows
+      - run: pnpm --filter @meridian/bridge exec vitest run --project windows
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            apps/runtime/target
+          key: cargo-windows-${{ hashFiles('apps/runtime/Cargo.lock') }}
+      # One at a time: several of these tests change the environment of the whole process.
+      - run: cargo test --locked --manifest-path apps/runtime/Cargo.toml -- --test-threads=1
