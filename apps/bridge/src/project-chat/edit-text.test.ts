@@ -194,7 +194,11 @@ describe("edited files on this computer", () => {
     await chat.stream(project, res);
     const events = () => chunks.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line) as ProjectChatEvent);
     const shown = () => events().flatMap((event) => event.type === "message" && event.message.title === `Edit: ${edited}` ? [event.message.text] : []).at(-1);
-    chat.send(project, `tools ${edited}`, []);
+    chat.send(project, `tools-held ${edited}`, []);
+    // The edit is made only once its call is on screen. Behind a fixed delay, a busy computer handed both
+    // over together, and then there is rightly no text from before the edit.
+    await vi.waitFor(() => expect(shown()).toBeDefined(), 5_000);
+    await writeFile(`${edited}.go`, "");
     await vi.waitFor(() => expect(events().some((event) => event.type === "turn" && event.state === "finished")).toBe(true), 5_000);
     return { chat, shown };
   }

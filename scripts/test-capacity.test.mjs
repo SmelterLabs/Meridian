@@ -752,3 +752,26 @@ test('real attach script ties heartbeat to stdin EOF/timeout, supersedes earlier
     assert.equal(existsSync(rmLog), false, 'Container removal happens only in post-delivery stop script');
   }
 });
+
+test('a whole Vitest suite started by hand goes to the test computer; anything narrower or that writes stays', async () => {
+  const { planElsewhere } = await import('./vitest-capacity.ts');
+  const bridge = ['bridge', 'slow'];
+  const plan = (args, platform = 'win32') => planElsewhere(['run', ...args], bridge, platform);
+  const both = ['pnpm', 'exec', 'vitest', 'run', '--project', 'bridge', '--project', 'slow'];
+  const windows = ['run', '--project', 'windows'];
+
+  assert.deepEqual(plan([]), { elsewhere: both, here: windows });
+  assert.deepEqual(plan([], 'darwin'), { elsewhere: both, here: null });
+  assert.deepEqual(plan(['--project', 'slow']), { elsewhere: ['pnpm', 'exec', 'vitest', 'run', '--project', 'slow'], here: null });
+  // A limit on workers protects this computer; it does not slow the other one.
+  assert.deepEqual(plan(['--maxWorkers=2', '--reporter', 'dot']), { elsewhere: [...both, '--reporter=dot'], here: windows });
+  // Every part of a divided run is sent, and the Windows files run once.
+  assert.deepEqual(plan(['--shard=1/3']), { elsewhere: [...both, '--shard=1/3'], here: windows });
+  assert.deepEqual(plan(['--shard', '2/3']), { elsewhere: [...both, '--shard=2/3'], here: null });
+
+  for (const args of [
+    ['src/a.test.ts'], ['src/project-chat'], ['-t', 'one name'], ['-u'], ['--coverage'],
+    ['--outputFile=report.json'], ['--project', 'windows'], ['--project', 'unknown'],
+  ]) assert.equal(plan(args), null, args.join(' '));
+  assert.equal(planElsewhere(['watch'], bridge, 'win32'), null);
+});

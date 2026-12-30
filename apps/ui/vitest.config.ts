@@ -12,6 +12,9 @@ export default mergeConfig(
           extends: true,
           test: {
             name: "ui",
+            // Some files check every combination of a task's state in one test: seconds of work on an idle
+            // computer, and more than Vitest's own limit of 5 seconds on a busy one.
+            testTimeout: 20_000,
             include: configDefaults.include,
             exclude: [...configDefaults.exclude, ...windowsTests],
           },

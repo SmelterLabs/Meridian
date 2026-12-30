@@ -330,7 +330,15 @@ describe("updating a tool whose program file is running", () => {
     const signed = join(systemRoot, "System32", "cmd.exe");
     const changed = join(dir, "changed.exe");
     writeFileSync(changed, Buffer.concat([readFileSync(signed), Buffer.from("changed")]));
-    const read = await readSignatures([signed, changed], { runner: spawnBoundedProcess, env: process.env });
+    // As when the Bridge was started from PowerShell 7: the variable names a folder whose signature command
+    // Windows PowerShell finds and cannot load, and Windows gives the name in capitals.
+    const module = join(dir, "Microsoft.PowerShell.Security");
+    mkdirSync(module);
+    writeFileSync(join(module, "Microsoft.PowerShell.Security.psd1"),
+      "@{ ModuleVersion = '7.0.0.0'; PowerShellVersion = '7.0'; CmdletsToExport = 'Get-AuthenticodeSignature' }");
+    const env: Record<string, string | undefined> = { ...process.env, PSMODULEPATH: dir };
+    delete env.PSModulePath;
+    const read = await readSignatures([signed, changed], { runner: spawnBoundedProcess, env });
     expect(read).not.toBeNull();
     expect(read!.get(signed)).toMatchObject({ status: "valid" });
     expect(read!.get(signed)!.signer).toMatch(/Microsoft/);

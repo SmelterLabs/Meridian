@@ -299,7 +299,7 @@ export function start(
   };
   /** Waits until a task's pull request is merged and the task is landed. */
   const merged = async (id: string) => {
-    for (let i = 0; i < 2400; i++) {
+    for (let i = 0; i < 4800; i++) {
       const task = await row(id);
       if (task?.pr?.state === "merged" && task.landed && !task.merging) return task;
       await new Promise((resolve) => setTimeout(resolve, 25));

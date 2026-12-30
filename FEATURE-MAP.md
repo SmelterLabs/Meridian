@@ -5,6 +5,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 ## Test capacity
 
 - [Share test slots across task folders](TECHNICAL-GUIDE.md#shared-test-capacity) without limiting concurrent agents. [Queue and cancellation tests](scripts/test-capacity.test.mjs).
+- [Run whole suites on another computer](TECHNICAL-GUIDE.md#whole-suites-go-elsewhere-by-themselves) when one is set up, from the gate or a run started by hand. [Routing tests](scripts/test-capacity.test.mjs).
 - [See which tasks are running tests and which are waiting](TECHNICAL-GUIDE.md#sidebar-status-vocabulary): a task holding a slot reads **Running tests**; one in line reads **Waiting for a test slot (3 of 3 in use)**. [Route test](apps/bridge/src/project-chat-accounts.test.ts) · [label test](apps/ui/src/chat/chatClient.test.ts).
 
 ## Connect and navigate

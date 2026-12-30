@@ -1,0 +1,89 @@
+# The whole test set, on every pull request. `main` refuses a merge until these jobs pass, so their
+# names are part of the branch rule: rename one here and the rule must be changed with it.
+name: tests
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run of the older one.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: interface and bridge (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MERIDIAN_GATE_WORKERS: "4"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@11.8.0
+      - run: pnpm install --frozen-lockfile
+      # Several tests make commits; a new machine has no name to put on them.
+      - run: git config --global user.name tests && git config --global user.email tests@example.test
+      - run: pnpm typecheck
+      # Only one suite runs at a time on this machine, so it may use the whole of it.
+      - run: node --input-type=module -e "import { setCapacity } from './shared/test-capacity.mjs'; setCapacity(1)"
+      - run: pnpm --filter @meridian/ui exec vitest run --project ui
+      - run: pnpm --filter @meridian/bridge exec vitest run --project bridge --project slow
+      - run: pnpm build
+
+  # Meridian runs on Windows: these are the tests that need it, and the Runtime's own.
+  windows:
+    name: windows and runtime
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # The runner's own temporary folder is given by its short name (RUNNER~1), which Git spells out.
+      TEMP: ${{ github.workspace }}\..\tmp
+      TMP: ${{ github.workspace }}\..\tmp
+    steps:
+      - run: New-Item -ItemType Directory -Force $env:TEMP
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@11.8.0
+      - run: pnpm install --frozen-lockfile
+      # Several tests make commits; a new machine has no name to put on them.
+      - run: git config --global user.name tests; git config --global user.email tests@example.test
+      - run: node --test scripts/test-capacity.test.mjs scripts/gate.test.mjs
+      - run: pnpm --filter @meridian/ui exec vitest run --project windows
+      - run: pnpm --filter @meridian/bridge exec vitest run --project windows
+      # Like the gate, the Runtime is tested when it changes. The checkout is the merge, so its first parent
+      # is the base.
+      - id: runtime
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || ! git diff --quiet HEAD^1 HEAD -- apps/runtime .github/workflows/tests.yml; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.runtime.outputs.changed == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            apps/runtime/target
+          key: cargo-windows-${{ hashFiles('apps/runtime/Cargo.lock') }}
+      # One at a time: several of these tests change the environment of the whole process. They also open real
+      # consoles and hundreds of connections, which these machines sometimes answer too late, so a failure is
+      # tried once more. A real fault fails both times.
+      - if: steps.runtime.outputs.changed == 'true'
+        shell: bash
+        run: |
+          runtime_tests() { cargo test --locked --manifest-path apps/runtime/Cargo.toml -- --test-threads=1; }
+          runtime_tests || { echo "::warning::A Runtime test failed; trying once more."; runtime_tests; }

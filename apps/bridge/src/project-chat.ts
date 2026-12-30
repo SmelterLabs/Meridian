@@ -7997,13 +7997,15 @@ export class ProjectChat {
       ...(createRequest ? { createRequest } : {}),
       ...place, creating: true,
     };
+    // Owned before anyone can read the row: a marked row nobody owns is an interrupted create, and is undone.
+    this.creating.add(key);
     store.set(key, row);
     if (!this.trySave(key)) {
       // Git has made nothing and nothing is on disk: there is no create to undo, only the row to take back.
+      this.creating.delete(key);
       store.delete(key);
       throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
     }
-    this.creating.add(key);
     let withheld = "";
     try {
       withheld = await this.createTaskCopy(row, place, settings.baseBranch);
@@ -8338,9 +8340,11 @@ export class ProjectChat {
     row.root = place.root;
     row.folder = place.folder;
     row.branch = place.branch;
+    this.creating.add(key);
     row.creating = true;
     row.updatedAt = new Date().toISOString();
     if (!this.trySave(key)) {
+      this.creating.delete(key);
       delete row.root;
       delete row.folder;
       delete row.branch;
@@ -8349,7 +8353,6 @@ export class ProjectChat {
       throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
     }
 
-    this.creating.add(key);
     let withheld = "";
     try {
       withheld = await this.createTaskCopy(row, place, settings.baseBranch);

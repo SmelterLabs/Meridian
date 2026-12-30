@@ -49,12 +49,17 @@ export class OneModelServer {
   }
 }
 
-/** A loopback port that nothing listens on now. */
+const given = new Set<number>();
+
+/** A loopback port that nothing listens on now, never the same one twice: the system can offer a port again
+ *  as soon as it is let go. */
 export async function freePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   await new Promise<void>((resolve) => server.close(() => resolve()));
+  if (given.has(port)) return freePort();
+  given.add(port);
   return port;
 }
 

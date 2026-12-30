@@ -156,7 +156,7 @@ function precompress(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [testCapacity(2), react(), precompress()],
+  plugins: [testCapacity(2, ["ui"]), react(), precompress()],
   define: {
     __MERIDIAN_VERSION__: JSON.stringify(resolveMeridianVersion()),
     __MERIDIAN_BUILD_SHA__: JSON.stringify(resolveBuildTag()),
