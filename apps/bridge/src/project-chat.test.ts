@@ -464,7 +464,9 @@ it("runs Claude with primary account env, streams deltas, steers mid-turn, stops
   // Tool rows with file diff and command output.
   const edited = join(root, "edited.txt");
   await writeFile(edited, "one\ntwo\nthree\n");
-  await post("send", { text: `tools ${edited}`, attachments: [] });
+  await post("send", { text: `tools-held ${edited}`, attachments: [] });
+  await a.until("message", ({ message }) => message.title === `Edit: ${edited}`);
+  await writeFile(`${edited}.go`, "");
   await a.until("turn", ({ state }) => state === "finished");
   const rows = (await connect()).first.messages.filter(({ role }) => role === "tool");
   expect(rows.map(({ title, status, text }) => [title, status, text])).toEqual([
@@ -710,7 +712,9 @@ it("diffs an edit made through a shared-directory link into the project's main f
   expect((await prepareTask({ projectFolder: beta, taskFolder: alpha })).linked).toEqual(["shared"]);
   const edited = join(alpha, "shared", "notes.txt");
   const stream = await connect();
-  await post("send", { text: `tools ${edited}`, attachments: [] });
+  await post("send", { text: `tools-held ${edited}`, attachments: [] });
+  await stream.until("message", ({ message }) => message.title === `Edit: ${edited}`);
+  await writeFile(`${edited}.go`, "");
   await stream.until("turn", ({ state }) => state === "finished");
   const row = (await connect()).first.messages.find(({ title }) => title === `Edit: ${edited}`);
   expect(row).toMatchObject({ status: "completed", text: "@@ line 2\n  one\n- two\n+ TWO\n  three\n  " });

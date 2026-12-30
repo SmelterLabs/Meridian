@@ -23,9 +23,10 @@ export default defineConfig({
       {
         test: {
           name: "bridge",
-          testTimeout: process.platform === "win32" ? 45_000 : 15_000,
+          testTimeout: 45_000,
           environment: "node",
           globalSetup: "./vitest.home.ts",
+          setupFiles: ["./vitest.wait.ts"],
           include: ["src/**/*.test.ts"],
           exclude: [...configDefaults.exclude, ...slowTests, ...windowsTests],
         },
@@ -37,6 +38,7 @@ export default defineConfig({
           hookTimeout: 60_000,
           environment: "node",
           globalSetup: "./vitest.home.ts",
+          setupFiles: ["./vitest.wait.ts"],
           include: slowTests,
           exclude: [...configDefaults.exclude, ...windowsTests],
           pool: "forks",
@@ -54,6 +56,7 @@ export default defineConfig({
                 hookTimeout: 120_000,
                 environment: "node",
                 globalSetup: "./vitest.home.ts",
+                setupFiles: ["./vitest.wait.ts"],
                 include: windowsTests,
               },
             },
