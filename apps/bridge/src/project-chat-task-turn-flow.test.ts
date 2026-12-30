@@ -93,6 +93,8 @@ describe("whose turn it is while automation works, end to end", () => {
       for (const state of ["running", "looking", "review", "opening_pr", "waiting_checks"]) expect(w.states(), state).toContain(state);
       expect(w.states().filter((state) => state === "review").length).toBeGreaterThanOrEqual(2);
       for (const { who, says } of w.seen) if (who === "meridian") expect(says).toMatch(/\. .+\.$/);
+      // Every look named the step that followed it, so the row never said less than it knew.
+      for (const { state, says } of w.seen) if (state === "looking") expect(says).not.toContain("working out the next step");
     } finally {
       await stop(s);
     }
@@ -174,7 +176,7 @@ describe("whose turn it is while automation works, end to end", () => {
       await new Promise((resolve) => setTimeout(resolve, 4_000));
       expect((await s.row(ids[2]!)).automationStatus).toEqual({ state: "review_queue", ahead: 0 });
       expect((await s.row(ids[3]!)).automationStatus).toEqual({ state: "review_queue", ahead: 1 });
-      expect(taskTurn(await s.row(ids[3]!)).says).toBe("In line for a review, 1 task ahead. The review starts when a running one ends.");
+      expect(taskTurn(await s.row(ids[3]!)).says).toBe("Built. In line for review, 1 ahead. Then you act on what it finds.");
       s.releaseReview();
       await s.until("all four reviews", async () => (await Promise.all(ids.map((id) => s.row(id)))).every(approved));
       for (const w of [third, fourth]) {
@@ -197,7 +199,7 @@ describe("whose turn it is while automation works, end to end", () => {
       s.feature.runner.start = async (...args) => { await held; return real(...args); };
       const id = await s.begin("Add the totals. [[write:totals.txt]]");
       await s.until("the task is given back", async () => (await s.row(id)).automationStatus?.state === "stalled");
-      expect(taskTurn(await s.row(id))).toEqual({ who: "person", says: "Meridian got no further with starting a review, so the next step is yours." });
+      expect(taskTurn(await s.row(id))).toEqual({ who: "person", label: "Review did not start", says: "Meridian got no further with starting a review, so the next step is yours." });
       expect((await s.row(id)).automationPaused).toBeUndefined();
       go();
       await s.until("the review", async () => approved(await s.row(id)));
@@ -216,7 +218,7 @@ describe("whose turn it is while automation works, end to end", () => {
       s.feature.runner.snapshot = async () => { throw new Error("git went away"); };
       const id = await s.begin("Add the totals. [[write:totals.txt]]");
       await s.settle(id);
-      expect(taskTurn(await s.row(id))).toEqual({ who: "person", says: "Meridian could not work out this task's next step: git went away" });
+      expect(taskTurn(await s.row(id))).toEqual({ who: "person", label: "Next step could not be worked out", says: "Meridian could not work out this task's next step: git went away" });
     } finally {
       await stop(s);
     }

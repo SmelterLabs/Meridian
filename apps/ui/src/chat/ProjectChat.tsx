@@ -67,6 +67,7 @@ import {
 } from "./TranscriptView";
 import { isCommitHold } from "./commitBlocked";
 import { commitBeingFixed } from "./commitRefusal";
+import { meridianStep, withLiveReview } from "./taskAnswer";
 import {
   Header, IconArrowDown, IconClearChat, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   attachmentError, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
@@ -410,7 +411,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           const changedDuringRead = pushed?.projectKey === projKey && pushed.sessionId === row.id;
           if ((row.latestReview && olderReview(row.latestReview, review)) ||
               (changedDuringRead && (!row.latestReview || !olderReview(review, row.latestReview)))) {
-            return { ...row, latestReview: review };
+            return withLiveReview(row, review);
           }
           return row;
         });
@@ -763,7 +764,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       }
       if (existing && summary && olderReview(summary, existing)) return prev;
       const row = rows[idx]!;
-      const updated = { ...row, latestReview: summary };
+      const updated = withLiveReview(row, summary);
       if (checks && checks.pr?.number === row.pr?.number && checks.pr?.state === row.pr?.state) {
         Object.assign(updated, checks, { workUnknown: false });
       }
@@ -2361,7 +2362,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   const mergingLabel = task?.merging ? taskStatus(task).label : "Merging…";
   const commitWaits = isCommitHold(task?.commitFailure);
   // The conversation knows of a turn before the list does.
-  const fixingCommit = task ? commitBeingFixed({ ...task, running: task.running || turnId !== null }) : false;
+  const liveTask = task ? { ...task, running: task.running || turnId !== null } : null;
+  const fixingCommit = liveTask ? commitBeingFixed(liveTask) : false;
   const items = useMemo(() => groupTranscript(withoutSettledCommitWaits(state.messages, commitWaits)), [state.messages, commitWaits]);
   const resumableNoticeId = idle && !isMerging && tail && isInterruptedNotice(tail)
     ? tail.id
@@ -2627,6 +2629,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           runningTurn={turnId !== null}
           readOnly={readOnly}
           fixing={fixingCommit}
+          next={liveTask ? meridianStep(liveTask)?.label : undefined}
           onPlanUpdated={onPlanUpdated}
           onSettleCommit={onSettleCommit}
           selectedStepIndex={selectedStep}

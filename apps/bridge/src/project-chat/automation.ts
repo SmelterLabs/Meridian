@@ -1,6 +1,6 @@
 import { isAccountFailureText } from "./account-failure.js";
 import { anyAutomationOn, AUTOMATION_SETTING_NAMES, MAX_AUTOMATION_PAUSE_REASON, MAX_PAUSE_CAUSE_CHECKS } from "../../../../shared/automation-settings.js";
-import type { AutomationSettings, TaskAutomationPause, TaskAutomationPauseCause } from "../../../../shared/contracts/automation.js";
+import type { AutomationSettings, TaskAutomationPause, TaskAutomationPauseCause, TaskAutomationStatus } from "../../../../shared/contracts/automation.js";
 import type { ProjectChatSessionSummary, ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewFinding, TaskReviewRun, TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
 import {
@@ -225,7 +225,7 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
   }
 }
 
-/** What the task list knows of a task at rest, for `automationMayAct`. */
+/** What the task list knows of a task at rest, for `automationNext`. */
 export interface RestingTask {
   row: ProjectChatSessionSummary;
   settings: AutomationSettings;
@@ -236,23 +236,24 @@ export interface RestingTask {
 }
 
 /**
- * Whether a look at this task could end with automation acting, told from its row alone: what decides that a
- * task which is about to be looked at is Meridian's, and that one the settings leave to a person is theirs at
- * once. It is `chooseAutomaticAction` itself, asked with the row's reduced facts, so there is no second copy
- * of the rules to keep in step. Where the row cannot know something (whether UI files changed, whether the
- * comparison is confirmed) the answer is yes: the look settles it a moment later. It starts nothing, and it
- * reads nothing.
+ * What a look at this task would do, told from its row alone: the step its row names as the next one, `stop`
+ * for a look that would end in giving the task back with a reason, or `null` for a step the settings leave to
+ * the person, whose task it is at once. It is `chooseAutomaticAction` itself, asked with the row's reduced
+ * facts, so there is no second copy of the rules to keep in step. Where the row cannot know something (whether
+ * UI files changed, whether the comparison is confirmed) the answer is the step itself: the look settles it a
+ * moment later. It starts nothing, and it reads nothing.
  */
-export function automationMayAct({ row, settings, lastTurn, resolves, refusedCommit }: RestingTask): boolean {
-  if (row.running || row.merging || row.draft || row.landed || row.waitingFor) return false;
+export function automationNext({ row, settings, lastTurn, resolves, refusedCommit }: RestingTask): NonNullable<TaskAutomationStatus["next"]> | "stop" | null {
+  if (row.running || row.merging || row.draft || row.landed || row.waitingFor) return null;
   // What the task cannot settle is asked of the person in the next moment, and is theirs already.
-  if (refusedCommit) return refusedCommit === "send" && settings.autoSendFindings !== "off";
+  if (refusedCommit) return refusedCommit === "send" && settings.autoSendFindings !== "off" ? "send_commit" : null;
   const pr = row.pr?.state === "open" ? row.pr : null;
-  if (pr?.mergeError && !pr.conflicted) return false;
+  if (pr?.mergeError && !pr.conflicted) return null;
+  const checksFailed = pr?.checks?.state === "failed";
   // A merge the person asked for is carried on whatever the settings are.
-  if (row.mergeWhenChecksPass && !pr?.conflicted) return true;
-  if (!anyAutomationOn(settings)) return false;
-  if (row.plan?.steps.some((step) => step.status !== "done" && step.status !== "skipped")) return false;
+  if (row.mergeWhenChecksPass && !pr?.conflicted) return checksFailed ? "checks" : "merge";
+  if (!anyAutomationOn(settings)) return null;
+  if (row.plan?.steps.some((step) => step.status !== "done" && step.status !== "skipped")) return null;
   const review = row.latestReview ?? null;
   const { mergeWaiting: _waiting, ...input } = rowRecommendationInput(row);
   const state = recommendationStateForTask({
@@ -276,10 +277,10 @@ export function automationMayAct({ row, settings, lastTurn, resolves, refusedCom
       comparisonConfirmed: true, uiFilesTouched: false,
     },
   });
-  if (!choice) return false;
+  if (!choice) return null;
   // Approved, and the merge is a person's: theirs at once, unless its checks failed and those go back.
-  if (choice.kind === "ready" || choice.kind === "approved") return sendsFailedChecks(settings, pr);
-  return true;
+  if (choice.kind === "ready" || choice.kind === "approved") return sendsFailedChecks(settings, pr) ? "checks" : null;
+  return choice.kind === "merge" && checksFailed ? "checks" : choice.kind;
 }
 
 /** Whether failed checks known of an approved task's pull request are automation's to look into. */
@@ -456,6 +457,11 @@ function refusedAsBusy(error: unknown): boolean {
   return (error as { detail?: { busy?: unknown } } | null)?.detail?.busy === true;
 }
 
+/** A review refused only because one is running already (`REVIEW_RUNNING`): the person pressed Run Review first. */
+function refusedAsReviewing(error: unknown): boolean {
+  return (error as { detail?: { reviewRunning?: unknown } } | null)?.detail?.reviewRunning === true;
+}
+
 /** The cause saved with a stop for failed checks, so the stop is lifted once GitHub shows each of them
  *  passed (`automaticStopIsOver`). None when more failed than a pause keeps: then it could not be told that
  *  every one of them passed later. */
@@ -561,7 +567,7 @@ export class TaskAutomation {
           const said = error instanceof Error ? error.message : String(error);
           this.log?.(`[automation] ${projectKey}/${session}: ${said}`);
           // Whatever it was doing did not happen, and nothing else would say so.
-          if (!entry.again) this.giveBack(projectKey, session, `Meridian could not work out this task's next step: ${oneLine(said)}`);
+          if (!entry.again) this.giveBack(projectKey, session, `Meridian could not work out this task's next step: ${oneLine(said)}`, "Next step could not be worked out");
         }
         if (!entry.queued) this.leaveReviewLine(key);
       } while (entry.again && !this.stopped);
@@ -579,14 +585,15 @@ export class TaskAutomation {
       ? { state: "waiting_checks", detail: "GitHub is asked again in a moment" } : null);
   }
 
-  /** The next step is the person's, for a reason the task's own state does not show: the row says it. Not over
-   *  a task that is at work, whose end is looked at again, nor over a pause, which has its own reason. */
-  private giveBack(projectKey: string, session: string, reason: string): void {
+  /** The next step is the person's, for a reason the task's own state does not show: the row says it, in
+   *  `brief` where the whole reason does not fit. Not over a task that is at work, whose end is looked at
+   *  again, nor over a pause, which has its own reason. */
+  private giveBack(projectKey: string, session: string, reason: string, brief?: string): void {
     const task = this.chat.automationTask(projectKey, session);
     if (!task || task.paused || task.summary.running || task.summary.merging || this.stopped) return;
     // A commit or a push that waits for the person's OK is a question the task's screen already asks.
     this.chat.setAutomationActivity(projectKey, session,
-      task.refusedCommit?.next === "person" ? null : { state: "stalled", detail: reason });
+      task.refusedCommit?.next === "person" ? null : { state: "stalled", detail: reason, ...(brief ? { brief } : {}) });
   }
 
   /** Whether the task waits for something that ends by itself and is being watched: a slot for its review while
@@ -801,7 +808,7 @@ export class TaskAutomation {
     // busy (a turn, a review, a merge) keeps what was said when that work was started.
     const say = (status: Parameters<Chat["setAutomationActivity"]>[2]) => this.chat.setAutomationActivity(projectKey, session, status);
     if (seen === "busy") return;
-    if (seen === "unreadable") return this.giveBack(projectKey, session, "Meridian could not read this task's copy, so it cannot tell what comes next.");
+    if (seen === "unreadable") return this.giveBack(projectKey, session, "Meridian could not read this task's copy, so it cannot tell what comes next.", "Task’s copy could not be read");
     if (seen === "person") return say(null);
     if (!seen.choice) { if (seen.snapshot.latest?.status !== "running") say(null); return; }
     if (shipped === "conflict" && seen.choice.kind !== "resolve" && !(seen.choice.kind === "stop" && seen.choice.conflict)) return say(null);
@@ -865,7 +872,7 @@ export class TaskAutomation {
       if (!this.chat.claimAutomationAction(projectKey, session, choice.key)) {
         // Already tried for this commit. A retry that was used up means the review failed twice.
         if (choice.retry) await this.stopOnce(projectKey, session, detail.headSha, "The review failed twice.");
-        else this.giveBack(projectKey, session, `Meridian already started a review of ${short}, and there is no result of it. Start one yourself.`);
+        else this.giveBack(projectKey, session, `Meridian already started a review of ${short}, and there is no result of it. Start one yourself.`, "Review gave no result");
         return;
       }
       this.chat.automationNotice(projectKey, session, choice.retry
@@ -891,7 +898,7 @@ export class TaskAutomation {
       const run = snapshot.latest;
       if (!run || run.id !== choice.reviewId) return;
       if (!this.chat.claimAutomationAction(projectKey, session, choice.key)) {
-        return this.giveBack(projectKey, session, "Meridian already tried to send this review's findings to the task, and they did not reach it.");
+        return this.giveBack(projectKey, session, "Meridian already tried to send this review's findings to the task, and they did not reach it.", "Findings did not reach the task");
       }
       const text = formatFindingsForTask(run, previousCompletedRound(snapshot.history, 0));
       const blockers = run.findings.filter((finding) => finding.severity === "blocker").length;
@@ -913,7 +920,7 @@ export class TaskAutomation {
     }
 
     if (!this.chat.claimAutomationAction(projectKey, session, choice.key, { resolve: true })) {
-      return this.giveBack(projectKey, session, `Meridian already asked the task to resolve the conflicts at ${short}, and they are still there.`);
+      return this.giveBack(projectKey, session, `Meridian already asked the task to resolve the conflicts at ${short}, and they are still there.`, "Conflicts are still there");
     }
     this.chat.automationNotice(projectKey, session,
       `Automation: asked the task to resolve the pull request's conflicts (${sourceOf("autoResolveConflicts")}; attempt ${task.resolves + 1} of ${MAX_AUTOMATIC_RESOLVES}).`);
@@ -954,7 +961,7 @@ export class TaskAutomation {
     const detail = status.task;
     const head = detail?.headSha;
     if (!detail || !head) {
-      this.giveBack(projectKey, session, "Meridian could not read this task's copy, so the merge you asked for is waiting.");
+      this.giveBack(projectKey, session, "Meridian could not read this task's copy, so the merge you asked for is waiting.", "Task’s copy could not be read");
       return "handled";
     }
     const end = (why: string) => { this.chat.cancelMergeWhenChecksPass(projectKey, session, why, "failed"); return "handled" as const; };
@@ -963,7 +970,7 @@ export class TaskAutomation {
       return end(`the task is now on ${head.slice(0, 7)}, not the commit you asked to merge (${task.ship.head.slice(0, 7)}). Press Merge PR when you want it merged.`);
     }
     if (!task.ship.head && !this.chat.settleMergeWhenChecksPassHead(projectKey, session, head)) {
-      this.giveBack(projectKey, session, "The merge you asked for could not be saved, so nothing merges by itself.");
+      this.giveBack(projectKey, session, "The merge you asked for could not be saved, so nothing merges by itself.", "Merge could not be saved");
       return "handled";
     }
     if (detail.pr.conflicted || (detail.conflictingFiles ?? []).length > 0) return "conflict";
@@ -1008,7 +1015,7 @@ export class TaskAutomation {
     const project = async () => ({ key: projectKey, folder: await this.chat.sessionFolder(seen.root, session), session });
     if (seen.pr?.state !== "open") {
       if (!this.chat.claimAutomationAction(projectKey, session, `open-pr:${head}`)) {
-        return this.giveBack(projectKey, session, `Meridian already tried to open a pull request for ${short}, and none is open.`);
+        return this.giveBack(projectKey, session, `Meridian already tried to open a pull request for ${short}, and none is open.`, "Pull request was not opened");
       }
       this.chat.automationNotice(projectKey, session,
         `Automation: opening a pull request for ${short}. It is merged once its checks have passed (${source}).`);
@@ -1024,7 +1031,7 @@ export class TaskAutomation {
     }
     const pr = seen.pr.number;
     if (!this.chat.automationWaitSince(projectKey, session, head, new Date(this.now()))) {
-      return this.giveBack(projectKey, session, `The wait for the checks of pull request #${pr} could not be saved, so nothing merges by itself.`);
+      return this.giveBack(projectKey, session, `The wait for the checks of pull request #${pr} could not be saved, so nothing merges by itself.`, "Wait for checks was not saved");
     }
     // Read from the row each time: a rerun of failed checks starts the wait for this commit again.
     const waited = () => {
@@ -1089,7 +1096,7 @@ export class TaskAutomation {
     this.noteUnreliable(projectKey, session, head, checks);
     // A merge is tried once for a commit. Refused, it is final for that commit.
     if (!this.chat.claimAutomationAction(projectKey, session, key)) {
-      return this.giveBack(projectKey, session, `Meridian already tried to merge pull request #${pr} at ${short}, and it is still open.`);
+      return this.giveBack(projectKey, session, `Meridian already tried to merge pull request #${pr} at ${short}, and it is still open.`, "Merge did not go through");
     }
     const because = verdict.none ? "no checks are configured for it" : "its checks passed";
     this.chat.automationNotice(projectKey, session, ship
@@ -1376,7 +1383,7 @@ export class TaskAutomation {
     const record = on?.state === "open" && on.checksOnBase?.headSha === head ? on.checksOnBase : undefined;
     const branch = plainCheckText(record?.base, 30) || "the base branch";
     if (!this.chat.claimAutomationAction(projectKey, session, key)) {
-      return this.giveBack(projectKey, session, `Meridian already tried to bring ${branch} into pull request #${pr}, and its check still fails.`);
+      return this.giveBack(projectKey, session, `Meridian already tried to bring ${branch} into pull request #${pr}, and its check still fails.`, "Check still fails after the update");
     }
     if (!this.chat.countBaseUpdate(projectKey, session)) {
       const { what, many } = checksInWords(record?.failed ?? []);
@@ -1551,6 +1558,8 @@ export class TaskAutomation {
       await call();
     } catch (error) {
       if (refusedAsBusy(error) && this.stepAside(projectKey, session, what, claim)) return;
+      // The step is being taken, by the person's own press: its end brings the task back here.
+      if (refusedAsReviewing(error)) return this.chat.setAutomationActivity(projectKey, session, null);
       // A push that waits for the person's OK is a question the task's own screen already asks: nothing failed,
       // so automation is not paused over it and says nothing of its own.
       if ((error as { detail?: { needsOk?: unknown } } | null)?.detail?.needsOk === true) {

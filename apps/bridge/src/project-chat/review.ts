@@ -41,7 +41,7 @@ import {
 } from "../../../../shared/review-recommendation.js";
 import type { AccountId } from "../account-types.js";
 import { accountFailureOfError, classifyAccountReply, isAccountFailureText, type AccountFailure } from "./account-failure.js";
-import { isTaskMerged, ProjectChatError, TASK_BUSY } from "../project-chat.js";
+import { isTaskMerged, ProjectChatError, REVIEW_RUNNING, TASK_BUSY } from "../project-chat.js";
 import {
   DEFAULT_UI_VERIFY_MODE,
   pickNextFallbackReviewerModel,
@@ -3796,7 +3796,7 @@ export class TaskReviewRunner {
     }
     if (task.running) throw new ProjectChatError(409, "Cannot start a review while the task is actively running.", TASK_BUSY);
     const key = taskKey(projectKey, sessionId);
-    if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.");
+    if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.", REVIEW_RUNNING);
     for (const postKey of this.postingPr) {
       if (postKey.startsWith(`${key}\u0000`)) {
         throw new ProjectChatError(409, "Cannot start a review while posting a review to a pull request.");
@@ -3838,7 +3838,7 @@ export class TaskReviewRunner {
       const latestTask = this.deps.getTask(projectKey, sessionId);
       if (!latestTask || isTaskMerged(latestTask)) throw new ProjectChatError(409, "Task is no longer available for review.");
       if (latestTask.running) throw new ProjectChatError(409, "Cannot start a review while the task is actively running.", TASK_BUSY);
-      if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.");
+      if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.", REVIEW_RUNNING);
 
       const settings = this.settingsStore.load();
       const authorModel = latestTask.lastCommitModel ?? latestTask.model ?? null;
@@ -4105,7 +4105,7 @@ export class TaskReviewRunner {
         );
       }
       if (task.running) throw new ProjectChatError(409, "Cannot send a review follow-up while the task is actively running.");
-      if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.");
+      if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.", REVIEW_RUNNING);
       for (const postKey of this.postingPr) {
         if (postKey.startsWith(`${key}\u0000`)) {
           throw new ProjectChatError(409, "Cannot send a follow-up while posting a review to a pull request.");

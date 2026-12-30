@@ -85,8 +85,13 @@ export interface TaskAutomationStatus {
   /** One short line for `waiting_checks` (what it waits for), `waiting_base` (the branch) and `held` (which
    *  hold); a whole sentence for `stalled` (why it is the person's now). */
   detail?: string;
+  /** Only with `stalled`: the same reason in the few words a task's row has room for. */
+  brief?: string;
   /** Only with `review_queue`: the tasks in line before this one. 0 is next. */
   ahead?: number;
+  /** Only with `looking`: the step the look is about to take, where the task's row settles it. `checks` is
+   *  looking into failed checks, which may be run again, sent back or left to the person. */
+  next?: "review" | "send" | "send_commit" | "resolve" | "checks" | "merge";
 }
 
 /** `POST /project-chat/automation`. */

@@ -207,10 +207,11 @@ describe("the sidebar row", () => {
     const stopped = { ...row, automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" as const } };
     const status = taskStatus(stopped);
     // The row has room for a few words: a long reason is named in short, and said whole in the tooltip.
-    expect(status).toMatchObject({ kind: "waiting", label: "Automation stopped" });
+    expect(status).toMatchObject({ kind: "waiting", label: "Review failed twice" });
     expect(status.detail).toContain("The review failed twice.");
     const says = (reason: string) => taskStatus({ ...stopped, automationPaused: { reason, at: "t", by: "automation" as const } }).label;
     expect(says("It ran out.")).toBe("Automation stopped: It ran out");
+    expect(says("GitHub refused the merge: this branch must not be merged on a Friday.")).toBe("Automation stopped");
     expect(says("No account is left for this request. The first account reached its usage limit. Fix one in Settings → Accounts, or change the model.")).toBe("No account left");
     expect(says("The review could not run: no account is left for this request.")).toBe("Review could not run");
     expect(says("The review was cancelled before it finished.")).toBe("Review cancelled");

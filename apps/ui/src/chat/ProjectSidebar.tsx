@@ -19,6 +19,7 @@ import { useComposerModel } from "./modelPicker";
 import { isSidebarRowUnread, sidebarState, type SidebarState } from "./needsYou";
 import { BASE_FIX_LABEL, baseTroubles, baseTroubleText, type BaseTrouble } from "./baseTrouble";
 import { commitBeingFixed } from "./commitRefusal";
+import { meridianStep } from "./taskAnswer";
 import { PlanProgressLabel, StepStatusGlyph, planProgressPillProps, stepStatusLabel } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, usePlanStepSelection } from "./planStepSelection";
 import {
@@ -34,7 +35,7 @@ import { projectMenuItems, sidebarRowMenuItems, sidebarRowMenuLabel, type Sideba
 import { UpdatesIndicator } from "./UpdatesIndicator";
 import { useLongPressMenu } from "./longPressMenu";
 import {
-  IconCheck, IconChevron, IconClose, IconDraft, IconFilter, IconMerge, IconMore, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
+  IconCheck, IconChevron, IconClose, IconDraft, IconFilter, IconMerge, IconMore, IconNext, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
   ProjectChatAttentionBadges, SELECTED_TASK_KEY, SessionStand, TASK_COLLAPSED_KEY,
   TASK_SIDEBAR_CATEGORY_PROJECTS_KEY, TASK_SIDEBAR_FILTER_KEY, TASK_SIDEBAR_GROUP_BY_KEY, TASK_SIDEBAR_SORT_BY_KEY, TASK_SIDEBAR_WIDTH_KEY,
   TaskStatusIcon, closeTaskAsking, draftDependencyState, draftStartBusyKey, shortModel, sidebarSessionRows,
@@ -157,6 +158,7 @@ function statusSortRank(row: ChatSessionSummary, unread = false): number {
   if (row.running) return 2;
   if (isTaskReviewing(row)) return 3;
   const status = taskStatus(row, { unread });
+  if (status.kind === "next") return 3;
   if (status.kind === "done") return 8;
   // An open review blocker is drawn red like a failure, but keeps its place among the waiting rows.
   if (!status.severity && taskStatusTone(status) === "failed") return 4;
@@ -681,9 +683,10 @@ export function ProjectSidebar({
     visibleCompleted.sort(compareFinishedTasks);
     const visiblePrimaryRows = visibleTasks.map(({ row }) => row);
     if (visibleMain) visiblePrimaryRows.unshift(visibleMain);
-    const mergingCount = visiblePrimaryRows.filter((row) => row.merging).length;
+    const nextCount = visiblePrimaryRows.filter((row) => meridianStep(row)).length;
+    const mergingCount = visiblePrimaryRows.filter((row) => row.merging && !meridianStep(row)).length;
     const workingCount = visiblePrimaryRows.filter((row) => row.running && !row.merging && (showAll || !row.needsAttention)).length;
-    const reviewingCount = visiblePrimaryRows.filter((row) => isTaskReviewing(row) && !row.merging && !row.running && !row.needsAttention).length;
+    const reviewingCount = visiblePrimaryRows.filter((row) => isTaskReviewing(row) && !row.merging && !row.running && !row.needsAttention && !meridianStep(row)).length;
 
     return {
       proj,
@@ -697,6 +700,7 @@ export function ProjectSidebar({
       mergingCount,
       workingCount,
       reviewingCount,
+      nextCount,
       waitingCount,
     };
   });
@@ -859,7 +863,7 @@ export function ProjectSidebar({
                 ? `${proj.name} — Project chat (works in the project folder)`
                 : row.draft
                   ? "Draft task (not started yet)"
-                  : isMain ? "Works in the project folder" : displayTitle;
+                  : isMain ? "Works in the project folder" : status.kind === "next" ? `${displayTitle}\n${status.detail}` : displayTitle;
               return (
                 <li
                   key={`${proj.key}:${row.id}`}
@@ -955,7 +959,7 @@ export function ProjectSidebar({
                         {standText && (
                           <>
                             {(showProjectBadge || row.model) && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
-                            <span className="project-chat-task-stand" title={status.detail ?? standText} data-kind={status.kind} data-review={isMain ? undefined : status.review}>{!isMain && !checked && automationActive(row) && <span className="project-chat-auto-mark" data-testid="task-auto-mark" role="img" aria-label="Automation is on for this task" title="Automation is on for this task" />}{standText}</span>
+                            <span className="project-chat-task-stand" title={status.detail ?? standText} data-kind={status.kind} data-review={isMain ? undefined : status.review}>{/* The arrows already say it while Meridian has the next step. */}{!isMain && !checked && status.kind !== "next" && automationActive(row) && <span className="project-chat-auto-mark" data-testid="task-auto-mark" role="img" aria-label="Automation is on for this task" title="Automation is on for this task" />}{standText}</span>
                           </>
                         )}
                       </span>
@@ -1470,6 +1474,7 @@ export function ProjectSidebar({
                 mergingCount,
                 workingCount,
                 reviewingCount,
+                nextCount,
                 waitingCount,
               } = entry;
               const actionsLabel = `${proj.name} actions`;
@@ -1493,7 +1498,7 @@ export function ProjectSidebar({
                     >
                       <IconChevron />
                       <span className="project-chat-group-name">{proj.name}</span>
-                      {folded && (mergingCount > 0 || workingCount > 0 || reviewingCount > 0 || waitingCount > 0 || (showAll && projChatAttention.totalCount > 0)) && (
+                      {folded && (mergingCount > 0 || workingCount > 0 || reviewingCount > 0 || nextCount > 0 || waitingCount > 0 || (showAll && projChatAttention.totalCount > 0)) && (
                         <span className="project-chat-group-summary">
                           {showAll && projChatAttention.totalCount > 0 && <ProjectChatAttentionBadges summary={projChatAttention} />}
                           {mergingCount > 0 && (
@@ -1509,6 +1514,11 @@ export function ProjectSidebar({
                           {reviewingCount > 0 && (
                             <span data-kind="reviewing" title={`${reviewingCount} reviewing`} aria-label={`${reviewingCount} reviewing`}>
                               <IconReview />{reviewingCount}
+                            </span>
+                          )}
+                          {nextCount > 0 && (
+                            <span data-kind="next" title={`${nextCount} with Meridian: the next step is automatic`} aria-label={`${nextCount} with Meridian`}>
+                              <IconNext />{nextCount}
                             </span>
                           )}
                           {waitingCount > 0 && (

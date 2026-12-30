@@ -46,8 +46,9 @@ interface StepWords {
 
 /** What the bar above the message box shows. `null` is no bar. */
 export type PhoneNextStep =
-  /** Nothing to press: something is running (`active`), or the task only waits for its pull request's checks. */
-  | (StepWords & { readonly kind: "quiet" })
+  /** Nothing to press: something is running, Meridian has the next step, or the task only waits for its pull
+   *  request's checks. `meridian`: it is Meridian's step, and `detail` is the whole path. */
+  | (StepWords & { readonly kind: "quiet"; readonly meridian?: boolean | undefined })
   /** One tap: the button presses the recommended button in Details. */
   | (StepWords & { readonly kind: "action"; readonly label: string; readonly disabled: boolean; readonly reason?: string | undefined; readonly section: DetailsSection | null })
   /** More than one tap: the button opens Details at the section. */
@@ -67,7 +68,7 @@ export { WAITING_FOR_ANSWER };
  */
 export function waitingForAnswer(row: ChatSessionSummary, status: Pick<TaskStatus, "kind"> = taskStatus(row)): string | null {
   if (isProjectChatSession(row) || row.draft || isTaskDone(row) || row.running || row.merging || row.needsAttention) return null;
-  if (status.kind === "done" || status.kind === "draft" || status.kind === "merging" || status.kind === "reviewing" || status.kind === "working") return null;
+  if (status.kind === "done" || status.kind === "draft" || status.kind === "merging" || status.kind === "reviewing" || status.kind === "working" || status.kind === "next") return null;
   return typeof row.waitingFor === "string" && row.waitingFor.trim() ? row.waitingFor.trim() : null;
 }
 
@@ -99,6 +100,7 @@ export function phoneNextStep({ row, details = null }: {
   const status = taskStatus(row);
   if (status.kind === "done" || status.kind === "draft") return null;
   const said: StepWords = { words: taskStatusText(status, row.commits), tone: taskStatusTone(status) };
+  if (status.kind === "next") return { kind: "quiet", ...said, detail: status.detail, meridian: true };
   if (status.kind === "merging" || status.kind === "reviewing") return { kind: "quiet", ...said };
   if (row.needsAttention) return { kind: "chat", ...said, label: "Answer", target: "approval" };
   if (status.kind === "working") {

@@ -4,6 +4,7 @@ import type { AutomationSettings, ResolvedAutomation, TaskAutomationPause } from
 import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewFinding, TaskReviewRun, TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
 import { MAX_AUTOMATIC_CHECK_SENDS, recommendationStateForTask, recommendNextAction, unreliableChecksLine } from "../../../../shared/review-recommendation.js";
+import { ProjectChatError, REVIEW_RUNNING } from "../project-chat.js";
 import type { PullRequestChecks, PullRequestSeen } from "../sessions/worktree.js";
 import {
   automaticStopIsOver, automaticStopIsSuperseded, automationRecommendationInput, CHECKS_TIMEOUT_MS, chooseAutomaticAction, judgeChecks, MAX_AUTOMATIC_RESOLVES,
@@ -314,6 +315,8 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
     planUnfinished: false,
     /** A person's message reaches the task after automation looked at it and before its next call. */
     messageFirst: false,
+    /** The person starts a review just before automation does. */
+    reviewFirst: false,
     checks: { state: "passed", headSha: HEAD, total: 2, failed: [] } as PullRequestChecks,
     wait: undefined as { head: string; since: string; rerun?: { at: string; runs: number; times?: number; checks?: string[] } } | undefined,
     /** What GitHub does when asked to run failed checks again: nothing can be run again, it takes the
@@ -562,6 +565,8 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
     start: async (_p: string, _s: string, opts: { model?: string } = {}) => {
       messageFirst();
       if (task.startFails) throw new Error(task.startFails);
+      if (task.reviewFirst) reviewing = true;
+      if (reviewing) throw new ProjectChatError(409, "A review is already running for this task.", REVIEW_RUNNING);
       calls.push(`review ${task.detail.headSha?.slice(0, 7)}${opts.model ? ` on ${opts.model}` : ""}`);
       reviewing = true;
       return { ok: true as const, reviewId: "x", model: opts.model ?? "claude:reviewer" };
@@ -610,7 +615,7 @@ describe("TaskAutomation: acting once per state", () => {
     again.notifyAll();
     await again.idle();
     expect(w.calls).toEqual(["review aaaaaaa"]);
-    expect(w.task.activity).toEqual({ state: "stalled", detail: "Meridian already started a review of aaaaaaa, and there is no result of it. Start one yourself." });
+    expect(w.task.activity).toEqual({ state: "stalled", brief: "Review gave no result", detail: "Meridian already started a review of aaaaaaa, and there is no result of it. Start one yourself." });
   });
 
   it("walks a task from review to findings to the fix to a second review, each once", async () => {
@@ -667,6 +672,17 @@ describe("TaskAutomation: acting once per state", () => {
     await w.settle();
     expect(w.calls).toEqual([]);
     expect(w.paused()?.reason).toBe("Could not start the review: No reviewer model is available.");
+  });
+
+  it("leaves a review the person started first alone: it runs once, and nothing is paused", async () => {
+    const w = world(on({ autoReview: "on" }));
+    // Run Review was pressed after automation read the task and before its own start.
+    w.task.reviewFirst = true;
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.paused()).toBeUndefined();
+    expect(w.task.activity).toBeNull();
+    expect(w.notices.filter((line) => /paused|Could not/.test(line))).toEqual([]);
   });
 
   it("steps aside, with nothing counted as tried, when a message reaches the task between the look and the action", async () => {

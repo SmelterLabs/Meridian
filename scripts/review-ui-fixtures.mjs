@@ -567,7 +567,7 @@ const SESSIONS = [
  * `review` its latest review, `status` what Details reads beyond the row; `words` is what the row must say
  * and `press` the one highlighted button. An entry with `base` is one of the usual tasks, kept as it is.
  */
-const walkScene = { on: false, refuseSend: "", fixingCommit: false };
+const walkScene = { on: false, refuseSend: "", fixingCommit: false, turns: false };
 const WALK_HEAD = REVIEW_RUN.commitSha;
 const WALK_OLD = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
 const walkPr = (number, extra = {}) => ({ number, url: `https://example.com/orchard/pull/${number}`, state: "open", base: "main", mergeableHead: WALK_HEAD, ...extra });
@@ -711,10 +711,40 @@ const WALK = [
     },
     words: "Resume automation", press: "Resume automation" },
 ].map((entry) => ({ ...entry, id: entry.base ?? `walk-${entry.slug}` }));
-const WALK_BY_ID = Object.fromEntries(WALK.map((entry) => [entry.id, entry]));
+/*
+ * A list with every turn in it (`walkScene.turns`): the agent at work, Meridian with the next step, and the
+ * person's turn. `automationStatus` is what the Bridge says automation is doing; `words` is what the row says,
+ * `who` whose turn its icon shows, and `path` the line its tooltip and the card in Details give.
+ */
+const TURNS_REVIEW = { autoReview: "on", autoSendFindings: "blockers_and_warnings" };
+const TURNS = [
+  { slug: "at-work", title: "Express checkout", row: { running: true, commits: 1, autoBase: AUTOMATION_ALL, lastTurnAt: ago(1) }, who: "agent", words: "Working" },
+  { slug: "next-review", title: "Stock alerts by email", row: { commits: 2, autoBase: AUTOMATION_ALL, automationStatus: { state: "looking", next: "review" } },
+    who: "meridian", words: "Next: review", path: "Built. In line for review. Then checks, then merge unless UI files changed." },
+  { slug: "in-line", title: "Order search by date", row: { commits: 3, autoBase: AUTOMATION_ALL, automationStatus: { state: "review_queue", ahead: 2 } },
+    who: "meridian", words: "Next: review (2 ahead)", path: "Built. In line for review, 2 ahead. Then checks, then merge unless UI files changed." },
+  { slug: "in-review", title: "Bulk price editor", review: { ...walkApproved("turns-review-price"), status: "running", verdict: null, summary: "", finishedAt: null },
+    row: { commits: 2, autoBase: TURNS_REVIEW, automationStatus: { state: "reviewing" } }, who: "meridian", words: "Reviewing…", path: "Built. In review. Then you merge." },
+  { slug: "sending", title: "Refund reasons", review: walkFindings("turns-review-refund"), row: { commits: 2, autoBase: AUTOMATION_ALL, automationStatus: { state: "sending" } },
+    who: "meridian", words: "Sending findings back", path: "Built and reviewed. Sending the findings back. Then the fix, then review, then checks, then merge unless UI files changed." },
+  { slug: "opening-pr", title: "Gift wrapping", review: walkApproved("turns-review-wrap"), row: { commits: 2, autoBase: AUTOMATION_ALL, automationStatus: { state: "opening_pr" } },
+    who: "meridian", words: "Opening pull request", path: "Built and approved. Opening the pull request. Then checks, then merge." },
+  { slug: "checks", title: "Local pickup times", review: walkApproved("turns-review-pickup"),
+    row: { commits: 2, autoBase: AUTOMATION_ALL, pr: walkPr(321, { checks: walkChecks("pending") }), automationStatus: { state: "waiting_checks", detail: "its checks are still running" } },
+    who: "meridian", words: "Waiting for checks, then merges", path: "Built and approved. Waiting for checks. Then merge." },
+  { slug: "question", title: "Delivery estimates", row: { commits: 1, autoBase: AUTOMATION_ALL, waitingFor: "Which carrier's rates should the estimate use?" }, who: "person", words: "Waiting for your answer" },
+  { slug: "yours-to-merge", title: "Compare products", review: walkApproved("turns-review-compare"), row: { commits: 2, autoBase: TURNS_REVIEW }, who: "person", words: "Approved · ready to merge" },
+  { slug: "stalled", title: "Customer notes",
+    row: { commits: 2, autoBase: AUTOMATION_ALL, automationStatus: { state: "stalled", brief: "Review gave no result", detail: "Meridian already started a review of 9c0f2ab, and there is no result of it. Start one yourself." } },
+    who: "person", words: "Review gave no result" },
+  { slug: "pull-request", title: "Store hours", review: walkApproved("turns-review-hours"),
+    row: { commits: 2, pr: walkPr(322, { checks: walkChecks("passed") }) }, who: "person", words: "PR #322 · approved" },
+  { slug: "not-reviewed", title: "Size filter", row: { commits: 1 }, who: "person", words: "Not reviewed · 1 commit" },
+].map((entry) => ({ ...entry, id: `turns-${entry.slug}` }));
+const WALK_BY_ID = Object.fromEntries([...WALK, ...TURNS].map((entry) => [entry.id, entry]));
 /** The walk's tasks as rows: the usual ones as they are, the others made from the table. */
 function walkRows() {
-  return WALK.map((entry) => entry.base ? { ...SESSIONS.find((row) => row.id === entry.base), ...entry.row }
+  return (walkScene.turns ? TURNS : WALK).map((entry) => entry.base ? { ...SESSIONS.find((row) => row.id === entry.base), ...entry.row }
     : session(entry.id, entry.title, {
       // The task's last reply came before anything automation stopped for.
       lastCommitModel: MODELS[0].id, lastTurnAt: ago(45),
@@ -921,7 +951,7 @@ function listedSessions() {
   const shown = !walkScene.on ? SESSIONS : [SESSIONS[0], ...walkRows().map((row) =>
     // The same refused step with automation on: it is about to be sent back, and is nobody else's to press.
     walkScene.fixingCommit && row.id === "walk-plan-step-commit-refused"
-      ? { ...row, autoBase: AUTOMATION_ALL, commitFailure: { ...row.commitFailure, automatic: true } } : row)];
+      ? { ...row, autoBase: AUTOMATION_ALL, commitFailure: { ...row.commitFailure, automatic: true }, automationStatus: { state: "sending_commit" } } : row)];
   return shown.map(({ autoBase, autoPaused, ...listed }) => {
     const row = listed.id === TASK_STEP_REVIEWING && stepScene.reviewFinished ? { ...listed, latestReview: stepSummary(finishedStepReview) }
       : listed.id === TASK_STEP_APPROVED && stepScene.conflicted
@@ -1313,6 +1343,7 @@ export function resetStepScene() {
   walkScene.on = false;
   walkScene.refuseSend = "";
   walkScene.fixingCommit = false;
+  walkScene.turns = false;
   stepScene.baseWaiting = false;
   moreProjectsScene.on = false;
   moreProjectsScene.waiting = false;
@@ -2486,6 +2517,83 @@ async function openWithLiveChat(page, title) {
 }
 const showWalkRow = (page, title) => page.evaluate(`[...document.querySelectorAll(".project-chat-session")]
   .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)})?.scrollIntoView({ block: "center" })`);
+
+/**
+ * Every row of the turns list as a person meets it: its group, whose turn its icon shows, its words and its
+ * tooltip. The three turns differ by the icon's shape, the words are readable and whole, and the icon of a task
+ * that only waits does not move.
+ */
+const TURNS_FAULT = `((turns) => {
+  const lum = (rgb) => { const [r, g, b] = rgb.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const dot = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const rgba = (css) => { dot.clearRect(0, 0, 1, 1); dot.fillStyle = css; dot.fillRect(0, 0, 1, 1); const d = dot.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
+  const behind = (el) => {
+    const layers = [];
+    for (let at = el; at; at = at.parentElement) { const c = rgba(getComputedStyle(at).backgroundColor); if (c[3] > 0) layers.push(c); if (c[3] >= 0.999) break; }
+    return layers.reverse().reduce((under, over) => under.map((v, i) => over[i] * over[3] + v * (1 - over[3])), [255, 255, 255]);
+  };
+  const contrast = (el) => { const [a, b] = [lum(rgba(getComputedStyle(el).color)), lum(behind(el))]; return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+  const shapes = {};
+  for (const want of turns) {
+    const row = [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent.trim() === want.title);
+    if (!row) return want.title + " is not listed";
+    const stand = row.querySelector(".project-chat-task-stand"), icon = row.querySelector(".project-chat-task-status");
+    const group = row.closest(".project-chat-group")?.getAttribute("aria-label");
+    const said = want.title + ": ";
+    if (group !== (want.who === "person" ? "Needs you" : "Working")) return said + "is under " + group;
+    if (stand.textContent.trim() !== want.words) return said + "reads '" + stand.textContent.trim() + "'";
+    if (stand.scrollWidth > stand.clientWidth + 1 || stand.scrollHeight > stand.clientHeight + 1) return said + "its words are cut short";
+    const heard = { agent: "The agent is working: ", meridian: "Meridian has the next step: ", person: "Your turn: " }[want.who];
+    if (!icon.getAttribute("aria-label").startsWith(heard)) return said + "a screen reader hears '" + icon.getAttribute("aria-label") + "'";
+    if (want.path && (stand.title !== want.path || !row.title.endsWith(want.path))) return said + "its tooltip is '" + row.title + "' and '" + stand.title + "'";
+    if (contrast(stand) < 4.5) return said + "the contrast of its words is " + contrast(stand).toFixed(2);
+    if (contrast(icon) < 4.5) return said + "the contrast of its icon is " + contrast(icon).toFixed(2);
+    const moving = [icon, ...icon.querySelectorAll("*")].some((el) => getComputedStyle(el).animationName !== "none");
+    if (moving !== (want.who === "agent")) return said + (moving ? "its icon moves" : "its icon stands still");
+    (shapes[want.who] ??= new Set()).add(icon.innerHTML);
+  }
+  if (shapes.agent.size !== 1 || shapes.meridian.size !== 1) return "a turn has more than one icon";
+  const all = Object.values(shapes).flatMap((set) => [...set]);
+  if (new Set(all).size !== all.length) return "two turns share an icon";
+  const count = turns.filter((want) => want.who === "person").length;
+  if (matchMedia("(max-width: 600px)").matches && !String(document.querySelector(".phone-pane-tab")?.textContent).includes(String(count))) return "the phone's Tasks badge is not " + count;
+  if (document.documentElement.scrollWidth > innerWidth) return "the page scrolls sideways";
+  return "";
+})`;
+async function checkTurns(page, { phone = false } = {}) {
+  resetAutomation();
+  await page.waitFor(".project-chat-transcript");
+  if (phone) await tapPhoneTab(page, "Tasks");
+  await page.waitFor(".project-chat-session");
+  await page.settle();
+  const fault = await page.evaluate(`${TURNS_FAULT}(${JSON.stringify(TURNS)})`);
+  if (fault) throw new Error(`Whose turn it is: ${fault}.`);
+  if (phone) await page.evaluate(`document.querySelector(".project-chat-group[aria-label='Working']").scrollIntoView({ block: "start" })`);
+}
+/** A task Meridian has: the card, Pull Request and Review say the row's path, no button is drawn as the one to
+ *  press, and the task's own can still be pressed. A stalled one says why, with one button. */
+async function checkTurnDetails(page) {
+  resetAutomation();
+  await page.waitFor(".project-chat-transcript");
+  const handled = TURNS.filter((entry) => entry.path && entry.slug !== "in-review");
+  for (const entry of [...handled, TURNS.find((one) => one.slug === "stalled"), handled[1]]) {
+    if (page.touch) await tapTask(page, entry.title);
+    else await openTask(page, entry.title);
+    await page.waitFor(`.project-chat-session[aria-current='true'][title^=${JSON.stringify(entry.title)}]`);
+    await page.waitFor("[data-testid='task-review-panel']");
+    await page.settle();
+    const seen = await page.evaluate(`(() => ({
+      ...${ANSWER_SEEN},
+      pr: document.querySelector("[data-testid='pr-next-step']")?.textContent ?? "", review: document.querySelector("[data-testid='review-next-step']")?.textContent ?? "",
+      marked: document.querySelectorAll(".project-chat-details [data-recommended='true']").length,
+      run: document.querySelector("[data-testid='review-run-btn']")?.disabled ?? null,
+    }))()`);
+    const fault = entry.path
+      ? seen.needsYou !== "false" || seen.happened !== entry.path || seen.pr !== entry.path || seen.review !== entry.path || seen.primary || seen.highlighted || seen.marked || seen.run !== false
+      : seen.needsYou !== "true" || !seen.happened.startsWith(entry.row.automationStatus.detail) || seen.primary !== "Run Review" || seen.highlighted !== "Run Review";
+    if (fault) throw new Error(`Details of "${entry.title}": ${JSON.stringify(seen)}`);
+  }
+}
 
 export const SHOTS = [
   {
@@ -3859,8 +3967,8 @@ export const SHOTS = [
   },
   ...[
     // What the card at the top of Details says for each, the strip under it, the one highlighted button, and the row.
-    ["30-automation-reviewing.png", "Gift notes at checkout", "busy", "Nothing needed from you. A review of this task is running. Meridian sends what it finds back to the task.", "", "Reviewing…"],
-    ["31-automation-waiting-checks.png", "Loyalty tiers", "waiting", "Nothing needed from you. Waiting for this pull request's checks. When they pass, Meridian merges it.", "", "PR #231 · checks running"],
+    ["30-automation-reviewing.png", "Gift notes at checkout", "busy", "Nothing needed from you. Built. In review. Then you merge.", "", "Reviewing…"],
+    ["31-automation-waiting-checks.png", "Loyalty tiers", "waiting", "Nothing needed from you. Built and approved. Waiting for checks. Then merge.", "", "Waiting for checks, then merges"],
     ["32-automation-paused.png", "Size guide on product pages", "paused", "You paused automation for this task. This task has finished work that nobody has reviewed yet. Press Run Review. A reviewer model checks the work as it is now and says what it found.", "Run Review", "Paused: you stopped the task"],
     ["33-automation-stopped.png", "Delivery slots", "stopped", "The check “unit tests” failed on this pull request. Press View failed checks to see why. Then ask the task for a fix, or run it again on GitHub. Once the checks pass here, the merge is yours to press.", "View failed checks", "PR #233 · checks failed"],
     ["34-automation-held.png", "Wishlist badge in the header", "held", "The review approved and the branch is up to date with main. Meridian left the merge to you: UI files changed. Press Ship & Merge. Meridian opens a pull request and merges it into main once its checks pass.", "Ship & Merge", "Approved · ready to merge"],
@@ -3883,7 +3991,8 @@ export const SHOTS = [
       if (seen.tone !== (off ? "paused" : "on") || !seen.line.startsWith(strip)) throw new Error(`The strip reads "${seen.line}" (${seen.tone}).`);
       // The row names what the card names: a stop over checks that still fail is the checks, in the row's usual words.
       if (seen.row !== row) throw new Error(`The task's row reads "${seen.row}".`);
-      if (seen.marked !== !off) throw new Error(`The row's automation marker is ${seen.marked ? "shown" : "missing"}.`);
+      // The dot says automation may act; a row whose icon and words say what it does next needs no dot.
+      if (seen.marked !== (tone === "held")) throw new Error(`The row's automation marker is ${seen.marked ? "shown" : "missing"}.`);
       const buttons = off ? "Resume automation, Change" : "Pause, Change";
       if (seen.buttons !== buttons) throw new Error(`The strip offers "${seen.buttons}".`);
       // The screenshot shows the row these checks read.
@@ -5260,6 +5369,31 @@ export const SHOTS = [
       if (fault) throw new Error(`The Needs you rows on a phone: ${fault}.`);
     },
   })),
+  // Whose turn it is, in every theme and on a phone: the agent at work, Meridian with the next step, and the
+  // person's turn, told apart by the icon's shape and by the words.
+  ...["celestial", "night-circuit", "dusk"].flatMap((theme) => [
+    {
+      file: `75-whose-turn-${theme}.png`,
+      width: 1440, height: 1200,
+      storage: { "meridian.theme": theme, "meridian.taskSidebarGroupBy": "status", "meridian.taskSidebarWidth": "300" },
+      scene() { walkScene.on = true; walkScene.turns = true; },
+      prepare: (page) => checkTurns(page),
+    },
+    {
+      file: `75-phone-whose-turn-${theme}.png`,
+      ...PHONE,
+      storage: { ...STEP_STORAGE, "meridian.theme": theme, "meridian.taskSidebarGroupBy": "status" },
+      scene() { walkScene.on = true; walkScene.turns = true; },
+      prepare: (page) => checkTurns(page, { phone: true }),
+    },
+  ]),
+  {
+    file: "75-whose-turn-details.png",
+    width: 1440, height: 1200,
+    storage: { "meridian.taskSidebarGroupBy": "status", "meridian.taskSidebarWidth": "300" },
+    scene() { walkScene.on = true; walkScene.turns = true; },
+    prepare: checkTurnDetails,
+  },
   // What waits in a folded group shows on the group's own line, in every theme and on every screen. Dusk
   // has the sidebar at its narrowest.
   ...["celestial", "night-circuit", "dusk"].map((theme) => ({

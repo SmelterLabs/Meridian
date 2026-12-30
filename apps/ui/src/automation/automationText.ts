@@ -192,6 +192,7 @@ export function automationStopRowLabel(reason: string): string {
   if (/^The checks of pull request #\d+ had not finished\b/i.test(said)) return "Checks did not finish";
   if (/^The checks of pull request #\d+ could not be read\b/i.test(said)) return "Checks could not be read";
   if (/\banswered the findings without a new commit\b/i.test(said)) return "Task replied · no new commit";
+  if (/^The review failed twice\b/i.test(said)) return "Review failed twice";
   const whole = `Automation stopped: ${said}`;
   return whole.length <= ROW_WORDS_MAX ? whole : "Automation stopped";
 }

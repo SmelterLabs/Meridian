@@ -172,7 +172,7 @@ describe("a look that goes wrong", () => {
     await w.finish("a", "b", "c", "d");
     w.control.onRead = async (name) => { if (name === "c") throw new Error("git went away"); };
     await w.finish("c");
-    expect(w.says("c")).toEqual({ state: "stalled", detail: "Meridian could not work out this task's next step: git went away" });
+    expect(w.says("c")).toEqual({ state: "stalled", brief: "Next step could not be worked out", detail: "Meridian could not work out this task's next step: git went away" });
     expect(w.says("d")).toEqual({ state: "review_queue", ahead: 0 });
     // Looked at again, it carries on.
     w.control.onRead = async () => {};

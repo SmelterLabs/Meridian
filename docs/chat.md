@@ -1307,20 +1307,26 @@ decides nothing from it. The rule and its reason are in the
 
 | `state` | Said when | `detail` |
 |---|---|---|
-| `looking` | A turn, plan, review or check ended, or a setting or pause changed (`oweAutomationLook`) | |
+| `looking` | A turn, plan, review or check ended, or a setting or pause changed (`oweAutomationLook`); `next` is the step the look will come to: `review`, `send`, `send_commit`, `resolve`, `checks` or `merge` | |
 | `review_queue` | Two automatic reviews run already; `ahead` is how many tasks joined the line earlier | |
 | `reviewing`, `sending`, `sending_checks`, `sending_commit`, `resolving`, `opening_pr`, `merging` | The executor starts that step | |
 | `waiting_checks`, `waiting_base` | A re-read of the checks or of the base branch is due | What is waited for |
 | `held` | Ready, and a hold leaves the merge to the person | The hold |
-| `stalled` | The task is given back: the look threw, the step was tried before without a result, or nothing was heard of it for `AUTOMATION_STALL_MS` | The reason, as a sentence |
+| `stalled` | The task is given back: the look threw, the step was tried before without a result, or nothing was heard of it for `AUTOMATION_STALL_MS`; `brief` is the reason in the few words a row has room for | The reason, as a sentence |
 
 A look replaces it, a look with nothing to say clears it (`endAutomationLook`), and a pause clears it.
-`shownAutomationStatus` puts it on the row, and leaves `looking` and `stalled` out unless `automationMayAct`
-says that automation has a step for the task. The watchdog (`automationMadeNoProgress`) goes on waiting while
+`shownAutomationStatus` puts it on the row, and leaves `looking` and `stalled` out unless `automationNext`
+finds a step of automation's for the task, which it adds to `looking` as `next`. The watchdog (`automationMadeNoProgress`) goes on waiting while
 a turn, plan worker, review, merge or close of the task runs, or while `TaskAutomation.isWaiting` says that the
 task is in line with every slot taken or has a re-read due. `taskTurn(row)`
 ([`shared/task-turn.js`](../shared/task-turn.js)) turns a row into whose turn it is: `agent`, `meridian`,
-`person` or `null`, with the words that go with it.
+`person` or `null`, with a `label` for the row and `says` for everything longer: the path of a task Meridian
+has, or the reason a task was given back. The UI reads it through `meridianStep` and `stalledReason`
+([`taskAnswer.ts`](../apps/ui/src/chat/taskAnswer.ts);
+[words and icons](../TECHNICAL-GUIDE.md#sidebar-status-vocabulary)).
+
+A review start that is refused because one runs already carries `reviewRunning` (`REVIEW_RUNNING`). The executor
+then clears what it said and leaves the task to that review.
 
 **On screen.** Settings → Automation reads and writes `/review/settings`; a project's Automation
 category is part of `PATCH /projects/settings`; the strip near the top of a task's Details

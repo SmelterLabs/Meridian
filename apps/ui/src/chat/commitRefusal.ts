@@ -1,6 +1,6 @@
 import { commitFailureSentence, isCommitHold, planCommitRefused, planCommitRefusedSentence, refusedPlanStepIndex } from "../../../../shared/commit-failure.js";
 import type { TaskPlanRun, TaskPlanStep } from "../../../../shared/contracts/project-chat";
-import { readResolvedAutomation } from "../automation/automationText";
+import { COMMIT_FIXING_LABEL, taskTurn } from "../../../../shared/task-turn.js";
 import type { ChatSessionSummary } from "./chatClient";
 
 /*
@@ -8,22 +8,13 @@ import type { ChatSessionSummary } from "./chatClient";
  * it, and nothing is needed from the person; or it is theirs, and Send to task is the one thing to press.
  */
 
-/** What a plan and its step say while the task is putting a refused commit right. */
-export const COMMIT_FIXING_LABEL = "Fixing the commit";
+export { COMMIT_FIXING_LABEL };
 
-type Row = Partial<Pick<ChatSessionSummary, "running" | "commitFailure" | "automation" | "automationPaused">>;
-
-/** Whether automation is about to send the refusal to the task itself: the Bridge says it is one to send
- *  (`automatic`), and the setting that sends it is on with nothing paused. */
-export function commitGoesBack(row: Row): boolean {
-  return Boolean(row.commitFailure?.automatic) && !row.automationPaused &&
-    (readResolvedAutomation(row.automation)?.values.autoSendFindings ?? "off") !== "off";
-}
-
-/** Whether a refused commit is being dealt with: the task is at work, or automation is about to put it to work. */
-export function commitBeingFixed(row: Row): boolean {
+/** Whether a refused commit is being dealt with: the task is at work, or Meridian has the next step and is
+ *  about to put it to work. */
+export function commitBeingFixed(row: Partial<ChatSessionSummary>): boolean {
   if (!row.commitFailure || isCommitHold(row.commitFailure)) return false;
-  return Boolean(row.running) || commitGoesBack(row);
+  return Boolean(row.running) || taskTurn({ id: "", ...row }).who === "meridian";
 }
 
 /** Whether this is the finished step whose commit was refused. */

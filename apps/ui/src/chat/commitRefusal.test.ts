@@ -33,12 +33,12 @@ const task = (extra: Partial<ChatSessionSummary>): ChatSessionSummary => ({
 describe("while automation is dealing with it", () => {
   it.each([["alone", {}], ["with a plan", { plan }], ["over a conflict", { pr: { number: 3, url: "https://example.com/pull/3", state: "open" as const, base: "main", conflicted: true } }]])(
     "is in Working and asks for nothing (%s)", (_what, extra) => {
-      const row = task({ commitFailure: { ...refused, automatic: true }, automation: automation("blockers"), ...extra });
-      expect(taskStatus(row)).toMatchObject({ kind: "working", label: "Fixing the commit" });
+      const row = task({ commitFailure: { ...refused, automatic: true }, automation: automation("blockers"), automationStatus: { state: "sending_commit" }, ...extra });
+      expect(taskStatus(row)).toMatchObject({ kind: "next", label: "Fixing the commit" });
       expect(taskStatusTone(taskStatus(row))).toBe("active");
       expect(sidebarState(row)).toBe("Working");
       expect(taskAnswer(row)).toMatchObject({ needsYou: false, step: null, needed: "Nothing needed from you." });
-      expect(phoneNextStep({ row })).toBeNull();
+      expect(phoneNextStep({ row })).toMatchObject({ kind: "quiet", words: "Fixing the commit" });
     });
   it("stays in Working while the task fixes it", () => {
     const row = task({ running: true, plan, automation: automation("blockers") });
@@ -51,6 +51,7 @@ describe("when the person is needed", () => {
   it.each([
     ["automation is off", { commitFailure: { ...refused, automatic: true as const }, automation: automation("off") }],
     ["the task is paused", { commitFailure: { ...refused, automatic: true as const }, automation: automation("blockers"), automationPaused: { reason: "Not now.", at: stopped.at } }],
+    ["automation could have sent it and says nothing of it", { commitFailure: { ...refused, automatic: true as const }, automation: automation("blockers") }],
     ["the Bridge says it is not one to send", { automation: automation("blockers") }],
     ["an older Bridge says nothing of it", {}],
   ])("names Send to task everywhere: %s", (_what, extra) => {

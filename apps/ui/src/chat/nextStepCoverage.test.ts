@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { AutomationSettings, TaskAutomationStatus } from "../../../../shared/contracts/automation";
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary, TaskSendBackStanding } from "../../../../shared/contracts/review";
 import { taskTurn } from "../../../../shared/task-turn.js";
@@ -6,7 +7,7 @@ import { taskStatus, taskStatusText, taskStatusTone, type ChatSessionSummary } f
 import { sidebarState } from "./needsYou";
 import { phoneNextStep, type DetailsStepFacts } from "./phoneNextStep";
 import { recommendForTask, recommendationSection, type ShownRecommendation } from "./reviewRecommendation";
-import { taskAnswer } from "./taskAnswer";
+import { meridianStep, taskAnswer } from "./taskAnswer";
 
 /*
  * Every task in "Needs you" with nothing running says what to do next.
@@ -315,7 +316,7 @@ describe("the card, the row and the phone's bar say the same thing", () => {
     const facts: Facts = { review: "approved", sent: "not_sent", newCommit: false, uncommitted: false, pr: "open", localConflict: false, plan: "none", fast: false, commits: 2 };
     const waiting = withPause(row(facts), "none");
     expect(sidebarState(waiting)).toBe("Working");
-    expect(taskAnswer(waiting)).toMatchObject({ needsYou: false, needed: "Nothing needed from you.", after: "When they pass, Meridian merges it." });
+    expect(taskAnswer(waiting)).toMatchObject({ needsYou: false, needed: "Nothing needed from you.", happened: "Built and approved. Waiting for checks. Then merge." });
     const stopped = withPause(row(facts), "older");
     expect(sidebarState(stopped)).toBe("Needs you");
     expect(taskStatusText(taskStatus(stopped), 2)).toBe("Resume automation");
@@ -430,5 +431,100 @@ describe("whose turn a task is and its group in the sidebar", () => {
       if (said) wrong.push(`${name}${unread ? " (unread)" : ""}: ${said}`);
     }
     expect(wrong).toEqual([]);
+  });
+});
+
+/*
+ * What was agreed for a task automation handles: it is in "Needs you" only when nothing will happen until the
+ * person acts; while Meridian has it, it says what comes next; and a stalled one always reaches the person
+ * with a reason. Asked of the row, its group, the card and the phone's bar for every state automation can
+ * say, under every setting on its own and together, over every place a task's work can be.
+ */
+describe("a task that automation handles", () => {
+  const OFF: AutomationSettings = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" };
+  const SETTINGS: Record<string, AutomationSettings> = {
+    everything: { ...OFF, autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off" },
+    "everything, with the holds": { ...OFF, autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "on", autoMerge: "on" },
+    "review only": { ...OFF, autoReview: "on" }, "sending only": { ...OFF, autoSendFindings: "blockers" },
+    "conflicts only": { ...OFF, autoResolveConflicts: "on" }, "merging only": { ...OFF, autoMerge: "on" },
+    "all but the merge": { ...OFF, autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on" },
+  };
+  const DOING: TaskAutomationStatus[] = [
+    { state: "looking" }, ...(["review", "send", "send_commit", "resolve", "checks", "merge"] as const).map((next) => ({ state: "looking" as const, next })),
+    { state: "review_queue", ahead: 0 }, { state: "review_queue", ahead: 12 }, { state: "reviewing" }, { state: "sending" }, { state: "sending_checks" }, { state: "sending_commit" },
+    { state: "resolving" }, { state: "opening_pr" }, { state: "waiting_checks", detail: "its checks are still running" },
+    { state: "waiting_base", detail: "main" }, { state: "waiting_base", detail: "release/2027-spring-campaign-long" }, { state: "merging" },
+  ];
+  const STALLED: TaskAutomationStatus[] = [
+    { state: "stalled", brief: "Review gave no result", detail: "Meridian already started a review, and there is no result of it. Start one yourself." },
+    { state: "stalled", detail: "The review failed twice." }, { state: "stalled", detail: "Could not open the pull request: the push was refused by the server, which gave no reason at all." }, { state: "stalled" },
+  ];
+  /** Every place the work can be, without the many ways a hand-back stands. */
+  const places = () => [...everyCombination()].filter(({ sent, commits }) => sent === "not_sent" && commits > 0);
+  const under = (facts: Facts, values: AutomationSettings, automationStatus: TaskAutomationStatus) =>
+    ({ ...row(facts), automation: { values, sources: {} }, automationStatus }) as unknown as ChatSessionSummary;
+  /** Every task of the table, with the first fault of each kind. */
+  const faults = (statuses: TaskAutomationStatus[], find: (task: ChatSessionSummary, values: AutomationSettings) => string | null) => {
+    const found = new Map<string, unknown>();
+    let checked = 0;
+    for (const facts of places()) for (const [name, values] of Object.entries(SETTINGS)) for (const status of statuses) {
+      const fault = find(under(facts, values, status), values);
+      checked += 1;
+      if (fault && !found.has(fault)) found.set(fault, { name, status, facts });
+    }
+    expect(checked).toBeGreaterThan(5000);
+    return [...found].map(([fault, example]) => `${fault} e.g. ${JSON.stringify(example)}`);
+  };
+
+  it("is in Working and says what comes next, the same everywhere, in every state Meridian can be in", () => {
+    expect(faults(DOING, (task, values) => {
+      const status = taskStatus(task);
+      const answer = taskAnswer(task);
+      const bar = phoneNextStep({ row: task });
+      const said = `${task.automationStatus!.state}/${task.automationStatus!.next ?? ""}`;
+      if (sidebarState(task) !== "Working") return `${said}: the row is in ${sidebarState(task)}`;
+      if (status.kind !== "next" || taskStatusTone(status) !== "active") return `${said}: the row is drawn as ${status.kind}`;
+      if (!status.label || status.label.length > 34) return `${said}: the row's words do not fit: ${status.label}`;
+      if (!/^[A-Z].*\. .*\.$/.test(status.detail ?? "")) return `${said}: the path is not a line: ${status.detail}`;
+      if (answer.needsYou || answer.label || answer.where !== "none" || answer.needed !== "Nothing needed from you.") return `${said}: the card asks for something`;
+      if (answer.happened !== status.detail || answer.after) return `${said}: the card's path is not the row's`;
+      if (bar?.kind !== "quiet" || !bar.meridian || bar.words !== status.label || bar.detail !== status.detail) return `${said}: the phone's bar says something else`;
+      // A merge is promised only where the settings make it.
+      const path = `${status.label} ${status.detail}`.replace(/you merge/g, "");
+      if (values.autoMerge !== "on" && /merge/i.test(path) && !["merging"].includes(task.automationStatus!.state) && task.automationStatus!.next !== "merge") return `${said}: promises a merge: ${path}`;
+      if (values.autoReview !== "on" && /then review/.test(path)) return `${said}: promises a review: ${path}`;
+      return null;
+    })).toEqual([]);
+  });
+
+  it("is in Needs you with the reason on its row and one button on its card, however it stalled", () => {
+    expect(faults(STALLED, (task) => {
+      const status = taskStatus(task);
+      const answer = taskAnswer(task);
+      const reason = task.automationStatus!.detail ?? "Meridian could not go on with this task.";
+      if (sidebarState(task) !== "Needs you") return `the row is in ${sidebarState(task)}`;
+      if (status.kind !== "waiting" || taskStatusTone(status) !== "attention") return `the row is drawn as ${status.kind}`;
+      if (!status.label || status.label.length > 34) return `the row's words do not fit: ${status.label}`;
+      if (task.automationStatus!.brief && status.label !== task.automationStatus!.brief) return `the row does not give the reason: ${status.label}`;
+      if (!status.detail?.includes(reason)) return `the tooltip does not give the reason: ${status.detail}`;
+      if (!answer.needsYou || !answer.label || answer.where === "none") return "the card has no button";
+      if (!answer.happened.startsWith(reason)) return `the card does not start with the reason: ${answer.happened}`;
+      if (phoneNextStep({ row: task })?.kind === "quiet") return "the phone's bar has no button";
+      return null;
+    })).toEqual([]);
+  });
+
+  it("looks and behaves as it did with automation off, and while it is paused", () => {
+    const seen = (task: ChatSessionSummary) => ({ status: taskStatus(task), state: sidebarState(task), bar: phoneNextStep({ row: task }) });
+    for (const facts of everyCombination()) {
+      const plain = row(facts);
+      expect(seen({ ...plain, automation: { values: OFF, sources: {} } } as never)).toEqual(seen(plain));
+      expect(taskStatus(plain).kind).not.toBe("next");
+      // A pause ends what was being done: only the pause is said, and no step is promised.
+      const paused = { ...under(facts, SETTINGS.everything!, { state: "looking", next: "review" }), automationPaused: { reason: "Paused by you.", at: "2026-12-08T10:01:00Z" } };
+      expect(taskStatus(paused).kind).not.toBe("next");
+      expect(meridianStep(paused)).toBeNull();
+      expect(sidebarState(paused)).toBe(sidebarState(plain));
+    }
   });
 });

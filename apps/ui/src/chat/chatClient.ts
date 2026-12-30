@@ -12,8 +12,8 @@ export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
 import { planCommitWait, planCommitWaitSentence } from "../../../../shared/commit-failure.js";
-import { COMMIT_FIXING_LABEL, commitBeingFixed, commitGoesBack, commitRefusedDetail, isRefusedStep, planHasRefusedStep } from "./commitRefusal";
-import { answerLine, rowStopStanding, taskAnswer } from "./taskAnswer";
+import { COMMIT_FIXING_LABEL, commitRefusedDetail, isRefusedStep, planHasRefusedStep } from "./commitRefusal";
+import { answerLine, meridianStep, rowStopStanding, stalledReason, taskAnswer } from "./taskAnswer";
 import { RESUME_AUTOMATION_LABEL } from "../../../../shared/review-recommendation.js";
 import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
@@ -880,7 +880,8 @@ export function taskProgress(
   return { label: count, sentence: `${count} ready to ship.`, action: "ship" };
 }
 
-export type TaskStatusKind = "merging" | "working" | "reviewing" | "waiting" | "pr" | "replied" | "draft" | "done" | "idle" | "failed";
+/** `next`: Meridian has the next step and takes it by itself. */
+export type TaskStatusKind = "merging" | "working" | "reviewing" | "next" | "waiting" | "pr" | "replied" | "draft" | "done" | "idle" | "failed";
 export type TaskReviewState = "none" | "approved" | "advisory" | "changes" | "stale" | "warnings" | "reviewed" | "failed"
   | "decision" | "reply" | "sent" | "unworked" | "canceled" | "fast" | "check";
 export type RowTone = "ready" | "attention" | "failed" | "active" | "rest";
@@ -948,7 +949,7 @@ export function taskReviewState(
 /** One semantic colour for every status-bearing element, including PR and step chips. A review's colour is
  *  the worst finding it left open: red for a blocker, amber otherwise. */
 export function taskStatusTone({ kind, review, cleanupFailed, severity }: TaskStatus): RowTone {
-  if (kind === "working" || kind === "reviewing" || kind === "merging") return "active";
+  if (kind === "working" || kind === "reviewing" || kind === "merging" || kind === "next") return "active";
   if (cleanupFailed || kind === "failed" || review === "failed" || (kind === "pr" && !review)) return "failed";
   if (severity === "blocker") return "failed";
   if (kind === "done" || kind === "draft" || kind === "idle" || review === "sent") return "rest";
@@ -985,10 +986,18 @@ const CHECKS_OVERDUE_DETAIL = "They have not finished in half an hour: open the 
 
 type StatusRow = Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> & Partial<ChatSessionSummary>;
 
+/** A paused task as it stands without automation: what its row would say if nothing were automatic for it. */
+function atRest({ automationPaused: _pause, automation: _automation, automationStatus: _status, ...row }: StatusRow): StatusRow {
+  return row;
+}
+
 export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskStatus {
   const { id, kind, running, merging, needsAttention, latestReview, landed, pr, done, draft, plan, cleanupError } = row;
   const commits = row.commits ?? 0;
   const open = pr?.state === "open" ? pr : null;
+  // Meridian has the task's next step: the row says which, whatever the task's own state would name.
+  const step = meridianStep(row);
+  if (step) return { kind: "next", label: step.label, detail: step.says };
   if (merging) return { kind: "merging", label: pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…" };
   if (needsAttention) return { kind: "waiting", label: "Needs approval" };
   // A copy that holds a test slot is testing, even while a second command of its own is in line.
@@ -1010,10 +1019,9 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   // own state would name. The card in Details says the same (`answerBlock`), on every width.
   const asked = typeof row.waitingFor === "string" ? row.waitingFor.trim() : "";
   if (asked) return { kind: "waiting", label: WAITING_FOR_ANSWER, detail: asked };
-  // Automation is about to send the refused commit to the task, whatever else the task's state would name.
-  if (commitGoesBack(row) && commitBeingFixed(row)) {
-    return { kind: "working", label: COMMIT_FIXING_LABEL, detail: "Meridian is sending what the check said back to the task." };
-  }
+  // Meridian could not go on and gave the task back: the reason comes first, short here and whole in the tooltip.
+  const stalled = stalledReason(row);
+  if (stalled) return { kind: "waiting", automation: "stopped", label: stalled.label, detail: answerLine(taskAnswer(row)) };
   const recovery = automationRecoveryText(row, open?.number);
   if (open?.conflicted) return { kind: "pr", label: `PR #${open.number} · conflict`, ...(recovery ? { detail: recovery } : {}) };
   if (row.hasLocalConflicts) return { kind: "failed", label: "Merge conflict" };
@@ -1063,8 +1071,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
       if (stale) return { kind: "waiting", automation: "stopped", label: RESUME_AUTOMATION_LABEL, detail: said };
       return { kind: "waiting", automation: "stopped", label: automationStopRowLabel(stopped), detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
     }
-    const { automationPaused: _stop, ...unstopped } = row;
-    const under = taskStatus(unstopped, opts);
+    const under = taskStatus(atRest(row), opts);
     return { ...under, automation: "stopped", detail: said };
   }
   // A person paused automation for this task (Stop, or Pause in Details): the row says so, with the reason,
@@ -1072,8 +1079,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   // keeps its group and colour, and its words move to the tooltip.
   const paused = automationPauseWords(row);
   if (paused) {
-    const { automationPaused: _pause, ...unpaused } = row;
-    const under = taskStatus(unpaused, opts);
+    const under = taskStatus(atRest(row), opts);
     return { ...under, automation: "paused", label: paused.label, detail: `${paused.detail} The task: ${taskStatusText(under, commits)}.` };
   }
   if (open || commits > 0) {

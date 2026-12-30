@@ -2224,8 +2224,9 @@ describe("one plain answer at the top of a task that needs you", () => {
     } as Partial<chatClient.ChatSessionSummary>);
     await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: pending }), snapshot: makeSnapshot(makeRun()) });
     expect(card()!.getAttribute("data-needs-you")).toBe("false");
+    // The whole path in one line, and nothing after it.
     expect([cardText("needed"), cardText("happened"), cardText("after")]).toEqual([
-      "Nothing needed from you.", "Waiting for this pull request's checks.", "When they pass, Meridian merges it.",
+      "Nothing needed from you.", "Built and approved. Waiting for checks. Then merge.", undefined,
     ]);
     expect(drawnAsPrimary()).toEqual([]);
     expect(optional("task-answer-primary")).toBeUndefined();
@@ -2238,6 +2239,59 @@ describe("one plain answer at the top of a task that needs you", () => {
     root = null;
     await mountRail({ task: { ...task, automation: OFF, automationStatus: undefined } as never, status: makeStatus({ headSha: HEAD, pr: pending }), snapshot: makeSnapshot(makeRun()) });
     expect(cardText("after")).toBe("When they pass, the merge is yours to press.");
+  });
+
+  it("says the same path in every section while Meridian has the next step, marks no button, and still lets each be pressed", async () => {
+    const findings = [{ severity: "blocker" as const, title: "Totals are wrong", detail: "NaN for an empty cart." }];
+    const changes = { verdict: "changes_requested" as const, findingCount: 1, blockerCount: 1 };
+    const cases: { name: string; task: Partial<chatClient.ChatSessionSummary>; run: TaskReviewRun | null; path: string; button: string }[] = [
+      { name: "in line for a review", task: { automationStatus: { state: "review_queue", ahead: 2 } }, run: null, button: "review-run-btn",
+        path: "Built. In line for review, 2 ahead. Then checks, then merge." },
+      { name: "sending the findings", task: { latestReview: summaryOf({ headSha: HEAD, ...changes }), automationStatus: { state: "sending" } }, run: makeRun({ verdict: "changes_requested", findings }), button: "review-lifecycle-send-back-btn",
+        path: "Built and reviewed. Sending the findings back. Then the fix, then review, then checks, then merge." },
+      { name: "opening the pull request", task: { latestReview: summaryOf({ headSha: HEAD }), automationStatus: { state: "opening_pr" } }, run: makeRun(), button: "pr-ship-btn",
+        path: "Built and approved. Opening the pull request. Then checks, then merge." },
+    ];
+    for (const { name, task: over, run, path, button } of cases) {
+      const task = makeTask({ commits: 2, pr: null, automation: settings(), ...over } as Partial<chatClient.ChatSessionSummary>);
+      const seen: DetailsStepFacts[] = [];
+      await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: null }), snapshot: makeSnapshot(run), onNextStep: (next) => { seen.push(next); } });
+      expect(cardText("happened"), name).toBe(path);
+      expect(cardText("needed"), name).toBe("Nothing needed from you.");
+      expect(byTestId(container, "pr-next-step").textContent, name).toBe(path);
+      expect(byTestId(container, "review-next-step").textContent, name).toBe(path);
+      expect(chatClient.taskStatus(task).detail, name).toBe(path);
+      expect(phoneNextStep({ row: task, details: seen.at(-1)! }), name).toMatchObject({ kind: "quiet", detail: path });
+      // No button is drawn as the one to press, anywhere in Details.
+      expect(drawnAsPrimary(), name).toEqual([]);
+      expect(findAll(container, (n) => n.getAttribute("data-recommended") === "true" || n.getAttribute("data-prominence") === "primary").map((n) => n.textContent), name).toEqual([]);
+      // The task's own button is there to be pressed all the same.
+      expect(byTestId(container, button).getAttribute("disabled"), name).toBeNull();
+      expect(optional("task-automation-pause"), name).toBeDefined();
+      await act(async () => root?.unmount());
+      root = null;
+    }
+  });
+
+  it("gives a stalled task back with the reason and one button", async () => {
+    const reason = "Meridian got no further with starting a review, so the next step is yours.";
+    const status = { state: "stalled" as const, brief: "Review did not start", detail: reason };
+    const task = makeTask({ commits: 2, pr: null, automation: settings(), automationStatus: status } as Partial<chatClient.ChatSessionSummary>);
+    await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: null }), snapshot: makeSnapshot(null) });
+    expect(card()!.getAttribute("data-needs-you")).toBe("true");
+    expect(cardText("happened")).toContain(reason);
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Run Review"]);
+    expect(optional("review-next-step")).toBeUndefined();
+    await act(async () => root?.unmount());
+    root = null;
+    // Nothing of its own to press: Meridian is asked to look again, by the same call as Resume automation.
+    const resume = vi.spyOn(chatClient, "setTaskAutomationPaused").mockResolvedValue({ ok: true, overrides: {}, automation: settings(), automationPaused: null } as never);
+    const waiting = { ...task, pr: pending, latestReview: summaryOf({ headSha: HEAD }) } as chatClient.ChatSessionSummary;
+    await mountRail({ task: waiting, status: makeStatus({ headSha: HEAD, pr: pending }), snapshot: makeSnapshot(makeRun()) });
+    expect(cardText("happened")).toBe(reason);
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Resume automation"]);
+    await press(cardPrimary()!);
+    expect(resume).toHaveBeenCalledWith("proj", "sess-1", false);
   });
 
   it("shows a real alternative as a plain second choice with its consequence, and asks before it acts", async () => {

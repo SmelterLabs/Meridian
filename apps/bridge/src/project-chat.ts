@@ -45,7 +45,7 @@ import { explainMergeRefusal, MERGE_ATTEMPTS, mergeHeldForChecks, mergeRefusalPa
 import { taskPreview } from "../../../shared/task-preview.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
 import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, readStoredAutomation, resolveAutomation } from "../../../shared/automation-settings.js";
-import { automationMayAct, automationStopKey } from "./project-chat/automation.js";
+import { automationNext, automationStopKey } from "./project-chat/automation.js";
 import type {
   AutomationOverrides, AutomationPatch, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse,
   TaskAutomationStatus,
@@ -437,12 +437,13 @@ export const OVERDUE_CHECKS_RECHECK_MS = 10 * 60_000;
  *  the base branch) is not on a step. */
 export const AUTOMATION_STALL_MS = 2 * 60_000;
 /** What automation was at when it got no further, for the sentence the person reads. */
-const STALLED_AT: Partial<Record<TaskAutomationStatus["state"], string>> = {
-  looking: "looking at this task's finished work", review_queue: "waiting in line for a review", reviewing: "starting a review",
-  sending: "sending the review's findings to the task", sending_checks: "sending the failed checks to the task",
-  sending_commit: "sending the refused commit to the task", resolving: "asking the task to resolve the conflicts",
-  opening_pr: "opening the pull request", waiting_checks: "waiting for the pull request's checks",
-  waiting_base: "waiting for the base branch", merging: "merging the pull request",
+const STALLED_AT: Partial<Record<TaskAutomationStatus["state"], [whole: string, brief: string]>> = {
+  looking: ["looking at this task's finished work", "Stuck looking at the work"], review_queue: ["waiting in line for a review", "Stuck in line for a review"],
+  reviewing: ["starting a review", "Review did not start"], sending: ["sending the review's findings to the task", "Findings did not reach the task"],
+  sending_checks: ["sending the failed checks to the task", "Checks did not reach the task"], sending_commit: ["sending the refused commit to the task", "Commit did not reach the task"],
+  resolving: ["asking the task to resolve the conflicts", "Stuck resolving conflicts"], opening_pr: ["opening the pull request", "Pull request was not opened"],
+  waiting_checks: ["waiting for the pull request's checks", "Checks were not heard of again"], waiting_base: ["waiting for the base branch", "Stuck waiting for the base"],
+  merging: ["merging the pull request", "Merge did not go through"],
 };
 /** How long what a status read worked out from commits is used before git is asked again. The answers follow
  *  from the commits, but how git prints them also follows from its settings (`KEPT_GIT_ANSWER_MAX_AGE_MS` in
@@ -1020,6 +1021,8 @@ export const MERGE_WAIT_CANCELLED = "Merge when checks pass was cancelled:";
 /** The `detail` of a refusal made only because the task is working: nothing is wrong, and the same call
  *  is good again when its turn ends. Automation reads it to tell that from a refusal a person must see. */
 export const TASK_BUSY = { busy: true } as const;
+/** The detail of a refusal to start a review because one of the task is running. */
+export const REVIEW_RUNNING = { reviewRunning: true } as const;
 
 export class ProjectChatError extends Error {
   /** `detail` rides beside `error` in the JSON answer (e.g. the ignored files a close would delete). */
@@ -1645,7 +1648,8 @@ export class ProjectChat {
         this.latestReviewProvider?.(row.project, row.session, row.lastCommitSha ?? null)?.status === "running" ||
         this.automationWaits?.(row.project, row.session)) return this.watchAutomation(key, status);
     this.deps.log?.(`[automation] ${row.project}/${row.session}: no progress while ${status.state}`);
-    this.putAutomationActivity(key, { state: "stalled", detail: `Meridian got no further with ${STALLED_AT[status.state] ?? "this task"}, so the next step is yours.` });
+    const [whole, brief] = STALLED_AT[status.state] ?? ["this task", "Automation got no further"];
+    this.putAutomationActivity(key, { state: "stalled", brief, detail: `Meridian got no further with ${whole}, so the next step is yours.` });
   }
 
   /** Something ended or changed that automation answers to, and it is about to look at the task: the task says
@@ -1675,18 +1679,20 @@ export class ProjectChat {
   }
 
   /** What a task's row and Details are told automation is doing. `looking` and `stalled` are about a step that
-   *  would be automation's, so they are told only of a task that has one (`automationMayAct`): a finished task
+   *  would be automation's, so they are told only of a task that has one (`automationNext`): a finished task
    *  the settings leave to the person is theirs at once, also while automation still reads it. `shown` is the
    *  row as it is about to be answered; nothing is read for this. */
   private shownAutomationStatus(row: PersistedProject | undefined, shown: ChatSessionSummary, settings: AutomationSettings): TaskAutomationStatus | undefined {
     if (!row?.project || !row.session || row.automationPaused || isTaskMerged(row)) return undefined;
     const status = this.automationActivity.get(storeKey(row.project, row.session))?.status ?? (this.firstLooksOwed ? { state: "looking" as const } : undefined);
     if (!status) return undefined;
-    if ((status.state === "looking" || status.state === "stalled") && !automationMayAct({
+    if (status.state !== "looking" && status.state !== "stalled") return { ...status };
+    const next = automationNext({
       row: { ...shown, ...(row.mergeWhenChecksPass ? { mergeWhenChecksPass: row.mergeWhenChecksPass } : {}) },
       settings, lastTurn: row.lastTurn, resolves: row.automationResolves ?? 0, refusedCommit: this.refusalNext(row),
-    })) return undefined;
-    return { ...status };
+    });
+    if (!next) return undefined;
+    return { ...status, ...(status.state === "looking" && next !== "stop" ? { next } : {}) };
   }
 
   private automationRow(projectKey: string, session: string): PersistedProject {
@@ -9733,7 +9739,7 @@ export class ProjectChat {
       for (const task of this.automationTasks()) {
         const key = storeKey(task.project, task.session);
         if (!this.automationActivity.has(key)) {
-          this.putAutomationActivity(key, { state: "stalled", detail: "Meridian has not got to this task since it restarted, so the next step is yours." });
+          this.putAutomationActivity(key, { state: "stalled", brief: "Not looked at since the restart", detail: "Meridian has not got to this task since it restarted, so the next step is yours." });
         }
       }
       this.endFirstLooks();

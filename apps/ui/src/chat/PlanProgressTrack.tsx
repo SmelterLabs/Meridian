@@ -26,6 +26,7 @@ export function PlanProgressTrack({
   readOnly = false,
   isDraft = false,
   fixing = false,
+  next,
   onPlanUpdated,
   selectedStepIndex = null,
   onSelectStep,
@@ -39,6 +40,8 @@ export function PlanProgressTrack({
   isDraft?: boolean;
   /** The task's refused commit is being put right (`commitBeingFixed`): nothing stopped, and nothing is asked. */
   fixing?: boolean;
+  /** Meridian's next step for the finished plan, in the words of the task's row (`meridianStep`). */
+  next?: string | undefined;
   onPlanUpdated?: (session: ChatSessionSummary) => void;
   /** The step whose inspector is open in the task pane, if any. */
   selectedStepIndex?: number | null;
@@ -100,7 +103,7 @@ export function PlanProgressTrack({
           )}
           {plan.state === "completed" && (
             <span className="plan-track-current">
-              All {plan.steps.length} steps finished — ready to preview, review, or ship
+              All {plan.steps.length} steps finished — {next ?? "ready to preview, review, or ship"}
             </span>
           )}
         </button>
