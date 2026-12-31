@@ -24,7 +24,7 @@ export interface AutomationControlsProps {
   readonly countReady?: (() => Promise<number>) | undefined;
 }
 
-/** Said once starting drafts goes from off to on while the settings are open, and gone when it is off again. */
+/** Said once the person has turned starting drafts on here, and gone when it is off again. */
 function ReadyDraftsNote({ on, count }: { on: boolean; count: () => Promise<number> }) {
   const was = useRef(on);
   const counting = useRef(count);
@@ -54,6 +54,14 @@ export function AutomationControls({ values, overrides, defaults, onChange, disa
   const inherits = overrides !== undefined;
   const mergeOn = values.autoMerge === "on";
   const reviewOff = values.autoReview !== "on";
+  const startsDrafts = values.autoStartDrafts === "on";
+  // The values can also turn on by themselves, when the install's arrive after the project's. Nobody turned
+  // anything on then, so only a choice made here asks what stays.
+  const [turnedOn, setTurnedOn] = useState(false);
+  const change = (key: keyof AutomationSettings, value: string | null) => {
+    if (key === "autoStartDrafts") setTurnedOn((was) => value !== "off" && (was || !startsDrafts));
+    onChange(key, value);
+  };
 
   const row = (key: keyof AutomationSettings, hold = false) => {
     const own = overrides?.[key];
@@ -70,7 +78,7 @@ export function AutomationControls({ values, overrides, defaults, onChange, disa
           data-testid={`automation-${key}`}
           disabled={disabled}
           value={inherits ? own ?? "" : values[key]}
-          onChange={(event) => onChange(key, event.currentTarget.value || null)}
+          onChange={(event) => change(key, event.currentTarget.value || null)}
         >
           {inherits && <option value="">{usual ? `Use default · ${automationValueLabel(usual)}` : "Use default"}</option>}
           {automationChoices(key).map((choice) => <option key={choice} value={choice}>{automationValueLabel(choice)}</option>)}
@@ -98,7 +106,7 @@ export function AutomationControls({ values, overrides, defaults, onChange, disa
         </div>
       )}
       {!compact && row("autoStartDrafts")}
-      {!compact && countReady && <ReadyDraftsNote on={values.autoStartDrafts === "on"} count={countReady} />}
+      {!compact && countReady && <ReadyDraftsNote on={turnedOn && startsDrafts} count={countReady} />}
     </div>
   );
 }

@@ -75,7 +75,7 @@ import {
   SESSION_KEY_PREFIX, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
   canMoveProjectBy, closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
   readAttachments, registeredProject, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
-  subscribeSelection,
+  subscribeSelection, withAnsweredRow,
   type RegisteredProject,
 } from "./chatShared";
 import "./projectChat.css";
@@ -940,7 +940,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setSessionsByProject((prev) => {
       const rows = prev[proj.key];
       if (!rows) return prev;
-      return { ...prev, [proj.key]: rows.map((row) => row.id === updated.id ? updated : row) };
+      return { ...prev, [proj.key]: withAnsweredRow(rows, updated) };
     });
   }
 
@@ -961,7 +961,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       const rows = prev[proj.key];
       if (!rows) return prev;
       if (rows.some((row) => row.id === started.id)) {
-        return { ...prev, [proj.key]: rows.map((row) => row.id === started.id ? started : row) };
+        return { ...prev, [proj.key]: withAnsweredRow(rows, started) };
       }
       const insertAt = rows.reduce((idx, r, i) => isProjectChatSession(r) ? i + 1 : idx, 1);
       return { ...prev, [proj.key]: [...rows.slice(0, insertAt), started, ...rows.slice(insertAt)] };
@@ -1885,10 +1885,10 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
           models={models}
           onClose={onClose}
           onUpdated={(updated) => {
-            setSessions((rows) => rows ? rows.map((row) => row.id === updated.id ? updated : row) : rows);
+            setSessions((rows) => rows ? withAnsweredRow(rows, updated) : rows);
           }}
           onStarted={(started) => {
-            setSessions((rows) => rows ? rows.map((row) => row.id === started.id ? started : row) : rows);
+            setSessions((rows) => rows ? withAnsweredRow(rows, started) : rows);
             void refresh();
           }}
           onDeleted={() => {

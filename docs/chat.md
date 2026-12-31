@@ -1373,6 +1373,10 @@ where `state` is `waiting`, `starting` (`due` on disk) or `ready`. `after` lists
 `check: true` says that something only a person can settle stands in the way (a condition, or a task that closed, is missing or is ambiguous).
 `draftStart(row)` in `shared/draft-start.js` words it for every surface; `draftsAfter(id, rows)` gives the drafts that wait for a task.
 
+The screen puts the `session` that a create, a draft's save or start, or a plan's button answers with in place of the listed row. The
+Bridge therefore gives it the same `automation`, `automationPaused` and `automationStatus` as the list (`answeredSession`), and
+`withAnsweredRow` in the UI keeps the row's own when a Bridge of an earlier version sends none.
+
 A row with `creating` set is left out of the list, with one exception: a draft in `draftStarts` stays in it as a draft, with no branch and
 no folder, until it is a task.
 

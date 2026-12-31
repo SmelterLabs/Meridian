@@ -1604,6 +1604,22 @@ export class ProjectChat {
     };
   }
 
+  /** Everything a task's row says about automation, for the session list and for a row that answers a write. */
+  private shownAutomation(row: PersistedProject | undefined, shown: ChatSessionSummary, settings: ProjectSettings | null) {
+    const resolved = this.taskAutomation(row, settings);
+    const status = this.shownAutomationStatus(row, shown, resolved.automation.values);
+    return { ...resolved, ...(status ? { automationStatus: status } : {}) };
+  }
+
+  /** The row a create, a draft's save or start, or a plan's button answers with. The screen puts it in place of
+   *  the listed one, so it has to say what the list says: without its automation, a waiting draft would claim
+   *  that starting by itself is off. */
+  async answeredSession(projectKey: string, session: ChatSessionSummary): Promise<ChatSessionSummary> {
+    if (session.kind !== "task") return session;
+    const settings = await this.projectSettings(projectKey).catch(() => null);
+    return { ...session, ...this.shownAutomation(this.loadStore().get(storeKey(projectKey, session.id)), session, settings) };
+  }
+
   /** What automation is doing for each task right now. In memory only: it describes this Bridge's own work.
    *  `timer` runs out when it has made no progress for `AUTOMATION_STALL_MS`. */
   private readonly automationActivity = new Map<string, { status: TaskAutomationStatus; timer?: ReturnType<typeof setTimeout> }>();
@@ -6428,10 +6444,7 @@ export class ProjectChat {
     // Last, with nothing awaited after it: what automation is doing is then never older than the review and
     // the turn the row shows, so a task whose review ended during this read is not shown without its look.
     for (const task of tasks) {
-      const row = store.get(storeKey(projectKey, task.id));
-      const automation = this.taskAutomation(row, settings);
-      const status = this.shownAutomationStatus(row, task, automation.automation.values);
-      Object.assign(task, automation, status ? { automationStatus: status } : {});
+      Object.assign(task, this.shownAutomation(store.get(storeKey(projectKey, task.id)), task, settings));
     }
     projectChats.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
     const orderedAt = (row: ChatSessionSummary) => row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "";

@@ -99,6 +99,16 @@ export function draftStartsAreOff(row: ChatSessionSummary): boolean {
   return row.automation?.values.autoStartDrafts !== "on";
 }
 
+/** The list with the row a save or a start answered with in place of the one it had. An answer that says nothing of
+ *  automation (a Bridge of an earlier version) changed nothing about it: the row keeps what the list last said. */
+export function withAnsweredRow(rows: ChatSessionSummary[], answered: ChatSessionSummary): ChatSessionSummary[] {
+  return rows.map((row) => row.id !== answered.id ? row : answered.automation ? answered : {
+    ...answered,
+    ...(row.automation ? { automation: row.automation } : {}),
+    ...(row.automationPaused ? { automationPaused: row.automationPaused } : {}),
+  });
+}
+
 export function draftStartConfirmation(row: ChatSessionSummary): ConfirmOptions | undefined {
   if (draftDependencyState(row.draftDependency) !== "waiting") return;
   return {

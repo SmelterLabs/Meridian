@@ -286,7 +286,7 @@ export function createProjectChatFeature(
           requestId: body?.requestId as string | undefined,
           ...(planSteps ? { planSteps } : {}),
         });
-        sendJson(res, 200, { ok: true, session });
+        sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, session) });
         return true;
       }
 
@@ -338,7 +338,7 @@ export function createProjectChatFeature(
             model: body.model as string | undefined,
             effort: body.effort as string | undefined,
           });
-          sendJson(res, 200, { ok: true, session: updated });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/session/start": {
@@ -358,7 +358,7 @@ export function createProjectChatFeature(
             model: body.model as string | undefined,
             effort: body.effort as string | undefined,
           });
-          sendJson(res, 200, { ok: true, session: started });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, started) });
           return true;
         }
         case "/project-chat/session/rename":
@@ -438,12 +438,12 @@ export function createProjectChatFeature(
           break;
         case "/project-chat/plan/start": {
           const updated = chat.startPlan(root, session);
-          sendJson(res, 200, { ok: true, session: updated });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/plan/pause": {
           const updated = chat.pausePlan(root, session);
-          sendJson(res, 200, { ok: true, session: updated });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/plan/retry":
@@ -458,12 +458,12 @@ export function createProjectChatFeature(
           const updated = path === "/project-chat/plan/done"
             ? chat.markPlanStepDone(root, session, stepIndex)
             : chat.retryPlanStep(root, session, stepIndex);
-          sendJson(res, 200, { ok: true, session: updated });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/plan/skip": {
           const updated = chat.skipPlanStep(root, session);
-          sendJson(res, 200, { ok: true, session: updated });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/pr":

@@ -1290,10 +1290,12 @@ describe("quick task routes", () => {
   });
 
   it("holds a draft at creation or later, takes word of unsaved edits, and refuses anything else", async () => {
-    const { base } = await startBridge();
+    type AnsweredRow = { id: string; draftStart?: object; automation?: { values: Record<string, string> }; automationPaused?: object };
+    const { base } = await startBridge((root) =>
+      writeFileSync(join(root, "review-settings.json"), JSON.stringify({ rankedModels: [], automation: { autoStartDrafts: "on" } })));
     const post = async (path: string, body: Record<string, unknown>) => {
       const res = await fetch(`${base}/${path}`, { method: "POST", headers, body: JSON.stringify({ project: "alpha", ...body }) });
-      return { status: res.status, session: (await res.json() as { session?: { id: string; draftStart?: object } }).session };
+      return { status: res.status, session: (await res.json() as { session?: AnsweredRow }).session };
     };
     const file = { title: "Next", model: "grok:grok-4.7", prompt: "p", draft: true, after: ["missing-task"] };
     for (const bad of [{ hold: "yes" }, { hold: true, draft: false, after: undefined }]) {
@@ -1307,6 +1309,20 @@ describe("quick task routes", () => {
     const session = held.session!.id;
     expect((await post("session/draft", { session, hold: false })).session!.draftStart).toMatchObject({ hold: false, holdBy: "choice" });
     expect((await post("session/draft", { session, editing: true })).status).toBe(200);
+
+    // The screen puts each answer in place of the listed row, so it says what the list says of automation.
+    const listed = async () => (await (await fetch(`${base}/sessions?project=alpha`, { headers })).json() as { sessions: AnsweredRow[] })
+      .sessions.find(({ id }) => id === session)!;
+    const pause = await post("automation/pause", { session, paused: true, reason: "Wait for the review." });
+    expect(pause.status).toBe(200);
+    expect(held.session!.automation?.values.autoStartDrafts).toBe("on");
+    for (const change of [{ hold: true }, { hold: false }, { title: "Next, renamed" }, { editing: true }]) {
+      const answer = (await post("session/draft", { session, ...change })).session!;
+      expect(answer.automation?.values.autoStartDrafts).toBe("on");
+      expect(answer.automationPaused).toMatchObject({ reason: "Wait for the review." });
+      const row = await listed();
+      expect([answer.automation, answer.automationPaused, answer.draftStart]).toEqual([row.automation, row.automationPaused, row.draftStart]);
+    }
     for (const bad of [{ hold: 1 }, { editing: false }]) expect((await post("session/draft", { session, ...bad })).status).toBe(400);
   });
 

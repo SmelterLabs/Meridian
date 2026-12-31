@@ -211,6 +211,21 @@ describe("the choice", () => {
     expect(findOptional(body(), byClass("project-chat-draft-banner"))).toBeUndefined();
   });
 
+  it("keeps saying that it starts by itself when the answer to a save says nothing of automation", async () => {
+    const held = draft({ hold: true, holdBy: "choice" });
+    const { automation: _left, ...answer } = draft();
+    update.mockResolvedValue(answer);
+    await show(first, held);
+    openRow(held.title);
+    choose("Start by itself");
+    await flush();
+    expect(update).toHaveBeenCalledWith("shop", "next", { hold: false });
+    expect(chosen()).toBe("Start by itself");
+    expect(byTestId("draft-hold-off")).toBeUndefined();
+    expect(rowWords(held.title).textContent).toContain("Starts after 1/3 merges");
+    expect(rowWords(held.title).getAttribute("data-state")).toBe("next");
+  });
+
   it("says that the setting is off, and leads to this project's Automation from both places", async () => {
     const off = draft({}, { automation: automation("off") });
     await show(first, off);
