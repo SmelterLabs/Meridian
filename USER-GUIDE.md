@@ -95,7 +95,9 @@ Use **Save as draft** to keep the request, model and effort without starting the
 
 For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build chart`. Select a step chip to find siblings, including hidden steps. Numbers group tasks; they do not create dependencies. Ask Project Chat to record which tasks must merge first. A numbered draft can also start its prompt with a complete requirement such as `Wait for step 1 to merge.`
 
-The sidebar and draft editor show which steps still need to merge. Marking a step done does not prove it merged. Check ambiguous or manual conditions yourself. The dimmed pencil still works. Choose **Start anyway** to proceed early, or **Cancel** to keep the draft. When Meridian confirms all required merges and no checks remain, both views show **Ready to start**. You still decide when to start.
+The sidebar and draft editor show which steps still need to merge. Marking a step done does not prove it merged. Check ambiguous or manual conditions yourself. The dimmed pencil still works. Choose **Start anyway** to proceed early, or **Cancel** to keep the draft. When Meridian confirms all required merges and no checks remain, both views show **Ready to start**, and you start it when you want to.
+
+**Starting by itself.** With [Start waiting drafts automatically](#start-the-next-draft-by-itself) on, a draft that was filed to wait for other tasks starts once they have all merged. It is off unless you turn it on. Tell Project Chat when it files a draft that should wait for you either way, such as a release, and it is held.
 
 ### Grouped Plan Runs
 
@@ -247,7 +249,7 @@ The ranking, **Prefer different provider than author** and the live UI settings 
 
 ## Let Meridian finish a task for you
 
-You start every task. What happens after it has done its work can be automated, one step at a time, by four settings. All are **off** unless you turn them on, and with them off nothing here applies.
+You decide every piece of work and its order. What happens after a task has done its work can be automated, one step at a time, by the four settings below. A fifth, [Start waiting drafts automatically](#start-the-next-draft-by-itself), starts the next task you have lined up. All are **off** unless you turn them on, and with them off nothing here applies.
 
 | Setting | What Meridian does when it is on |
 | --- | --- |
@@ -325,9 +327,26 @@ With the setting off, or when it cannot go on, automation pauses and the card na
 - **The pull request's checks have all finished and none failed.** Meridian waits for them. If one fails, it never merges: with **Send findings automatically** on the failure goes to the task to fix, and otherwise, or when a check was cancelled or timed out, automation pauses for the task and names the check. If the checks are still running after 30 minutes, or cannot be read, it pauses and says so. A pull request with no checks at all is merged, and the line in the conversation says there were none. A merge you start yourself waits for them too, without any of these settings ([Publish, merge or close](#publish-merge-or-close)).
 - Neither hold applies. A held task stops at ready to merge, with one line saying which hold kept it.
 
-**What it never does.** It does not use an admin merge, skip a hook or a branch protection rule, or force-push. If GitHub refuses the merge, that is final for that commit: automation pauses for the task with GitHub's reason. It merges one task of a project at a time, and looks at the project's other tasks again after each merge, so a task that now conflicts is resolved and re-checked before it can merge. It does not start a draft that was waiting for the merged task (the draft turns **Ready to start**, and starting it is yours), and it does not tag or publish a release.
+**What it never does.** It does not use an admin merge, skip a hook or a branch protection rule, or force-push. If GitHub refuses the merge, that is final for that commit: automation pauses for the task with GitHub's reason. It merges one task of a project at a time, and looks at the project's other tasks again after each merge, so a task that now conflicts is resolved and re-checked before it can merge. It does not create tasks, and it does not tag or publish a release. A draft that was waiting for the merged task turns **Ready to start**, and starting it is yours unless **Start waiting drafts automatically** is on.
 
 With **Review automatically** on and **Merge automatically** off, a task that could have been merged gets one line: `Ready to merge. Automatic merge is off.`
+
+### Start the next draft by itself
+
+When you file several drafts and say which waits for which, you have already decided to do that work. **Start waiting drafts automatically** saves you the press in between: when the last task a draft waits for has merged, Meridian starts the draft with its own model and effort, from the newest base branch, so the new task has the merged work in it. It can be set for everything, for one project or for one task, like the settings above. It works on its own: whether you or Meridian merged the earlier tasks makes no difference.
+
+**What still waits for you:**
+
+- a draft that waits for nothing, or whose wait is only written in its text;
+- a draft with a check only you can make, or that waits for a task whose pull request was closed without merging;
+- a draft that is **held**. Project Chat holds a draft that releases, deploys, publishes or cannot be undone. A draft with the word release or deploy in its title is held even if nobody said so. The hold is saved with the draft and can be changed while it waits;
+- a draft that was already **Ready to start** when you turned the setting on;
+- a draft whose automation you paused;
+- a draft you are editing. If it has unsaved changes when the last task merges, it becomes ready and says why it waited.
+
+The new task's conversation says how it started, naming the setting and what the draft waited for.
+
+**If it cannot start** (no account left, the copy cannot be made, the base branch cannot be fetched or does not hold the merged work), it stays a draft and moves to **Needs you** as **Could not start**, with the reason. Meridian does not try again by itself: put the cause right and start it yourself.
 
 ## Publish, merge or close
 

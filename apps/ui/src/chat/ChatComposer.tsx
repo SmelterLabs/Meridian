@@ -3,9 +3,10 @@ import { createPortal } from "react-dom";
 import { isPhoneOrTouchScreen } from "../smallScreen";
 import { getAppearance, subscribeAppearance } from "../theme/appearance";
 import { chatEffort } from "../../../../shared/chat-effort.js";
+import { DRAFT_EDIT_MS } from "../../../../shared/draft-start.js";
 import type { ProjectChatAttachment, ProjectChatContextUsage, ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import {
-  ChatSession, closeChatSession, startDraftSession, updateDraftSession,
+  ChatSession, closeChatSession, reportDraftEditing, startDraftSession, updateDraftSession,
   type ChatSessionSummary,
 } from "./chatClient";
 import { useConfirmDialog } from "../components/ConfirmDialog";
@@ -679,12 +680,31 @@ export function DraftTaskEditor({
     return () => onRegisterStartHandle(null);
   }, [onRegisterStartHandle, task.title, launchChoice]);
 
+  // Only a draft that can start by itself has anything to be kept from. Said at the first unsaved change and
+  // again well before the last word on it lapses, for as long as something is unsaved (a save that fails).
+  const startsByItself = Boolean(task.draftStart?.able) && task.draftStart?.state !== "ready";
+  const editsReportedAt = useRef(0);
+  const reportUnsaved = useCallback(() => {
+    if (!startsByItself || Date.now() - editsReportedAt.current < DRAFT_EDIT_MS / 2) return;
+    editsReportedAt.current = Date.now();
+    void reportDraftEditing(project.key, task.id).catch(() => { editsReportedAt.current = 0; });
+  }, [startsByItself, project.key, task.id]);
+  useEffect(() => {
+    if (!startsByItself) return;
+    const timer = setInterval(() => {
+      const [now, saved] = [fieldsRef.current, savedRef.current];
+      if ((titleEdited.current && (now.title.trim() || "Draft task") !== saved.title) || now.prompt !== saved.prompt) reportUnsaved();
+    }, DRAFT_EDIT_MS / 4);
+    return () => clearInterval(timer);
+  }, [startsByItself, reportUnsaved]);
+
   const scheduleSave = useCallback((nextTitle: string, nextPrompt: string, nextModel: string) => {
+    reportUnsaved();
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
       void flushSave(nextTitle, nextPrompt, nextModel, fieldsRef.current.effort);
     }, 450);
-  }, [flushSave]);
+  }, [flushSave, reportUnsaved]);
 
   const [picking, setPicking] = useState(false);
   const busy = starting || deleting || startingElsewhere || picking;

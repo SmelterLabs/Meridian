@@ -368,7 +368,7 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
   };
   const resolved = (): ResolvedAutomation => ({
     values: task.settings,
-    sources: { autoReview: "global", autoSendFindings: "project", autoResolveConflicts: "task", autoMerge: "global", holdUiChanges: "global", holdDeepLane: "global" },
+    sources: { autoReview: "global", autoSendFindings: "project", autoResolveConflicts: "task", autoMerge: "global", autoStartDrafts: "global", holdUiChanges: "global", holdDeepLane: "global" },
   });
   const statusReads: unknown[][] = [];
   /** What each service call does when the task has started working: it refuses, as busy, and does nothing. */

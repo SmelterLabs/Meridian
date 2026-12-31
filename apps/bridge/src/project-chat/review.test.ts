@@ -2092,7 +2092,7 @@ describe("Bridge /review/settings HTTP routes", () => {
         verifyUiByDefault: false,
         uiVerifyMode: "visible",
         instructions: "",
-        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" },
+        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" },
       });
 
       const badPut = await fetch(`${base}/review/settings`, {
@@ -2127,7 +2127,7 @@ describe("Bridge /review/settings HTTP routes", () => {
         verifyUiByDefault: false,
         uiVerifyMode: "headless",
         instructions: "Always check edge cases.",
-        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" },
+        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" },
       });
 
       const reloaded = await fetch(`${base}/review/settings`, { headers });
@@ -2139,7 +2139,7 @@ describe("Bridge /review/settings HTTP routes", () => {
         verifyUiByDefault: false,
         uiVerifyMode: "headless",
         instructions: "Always check edge cases.",
-        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" },
+        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" },
       });
 
       // The automation settings ride on the same route: a write names the keys it changes, a body
@@ -2151,7 +2151,7 @@ describe("Bridge /review/settings HTTP routes", () => {
       const turnedOn = await put({ ...whole, automation: { autoReview: "on", autoSendFindings: "blockers_and_warnings" } });
       expect(turnedOn.status).toBe(200);
       expect((await turnedOn.json()).automation).toEqual({
-        autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "off", autoMerge: "off",
+        autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off",
         holdUiChanges: "on", holdDeepLane: "on",
       });
       expect((await put({ ...whole, automation: { autoMerge: "yes" } })).status).toBe(400);

@@ -1,3 +1,4 @@
+import contextlib
 import io
 import os
 import sys
@@ -120,6 +121,28 @@ class SpawnTaskTests(unittest.TestCase):
         self.assertEqual(calls[0][1]["condition"], "Confirm rollout")
         with self.assertRaises(SystemExit):
             spawn_task.spawn_task("alpha", "Verify", "Check both.", after=["first"], call_fn=create)
+
+    def test_hold_goes_with_a_draft_and_only_when_asked_for(self):
+        bodies = []
+
+        def create(method, path, body, timeout):
+            bodies.append(body)
+            return {"session": {"id": "draft-release"}}
+
+        spawn_task.spawn_task("alpha", "Ship it", "Publish.", model="codex:gpt", draft=True, after=["first"], hold=True, call_fn=create)
+        spawn_task.spawn_task("alpha", "Next", "Go on.", model="codex:gpt", draft=True, after=["first"], call_fn=create)
+        self.assertIs(bodies[0]["hold"], True)
+        self.assertNotIn("hold", bodies[1])
+        with self.assertRaises(SystemExit):
+            spawn_task.spawn_task("alpha", "Ship it", "Publish.", model="codex:gpt", hold=True, call_fn=create)
+        self.assertEqual(len(bodies), 2)
+
+    def test_hold_is_read_from_the_command_line(self):
+        with patch.object(spawn_task, "resolve_project_key", return_value="alpha"), \
+                patch.object(spawn_task, "spawn_task", return_value={"id": "draft-release"}) as spawn, \
+                contextlib.redirect_stdout(io.StringIO()):
+            spawn_task.main(["--title", "Ship it", "--prompt", "Publish.", "--draft", "--after", "first", "--hold"])
+        self.assertIs(spawn.call_args.kwargs["hold"], True)
 
     def test_spawn_task_draft_creates_without_sending(self):
         calls = []

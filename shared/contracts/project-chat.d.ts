@@ -371,7 +371,7 @@ export interface ProjectChatSessionSummary {
   draft?: boolean;
   /** Quick Task drafts resolve their saved model against the live catalogue at start. */
   quickContext?: boolean;
-  /** Saved prompt for a draft task, dispatched automatically when the user starts it. */
+  /** Saved prompt for a draft task, dispatched when the draft is started. */
   draftPrompt?: string;
   /** Stable slots in the draft's private attachment file. Never poll the bytes. */
   draftFiles?: (ProjectChatFileRef & { slot: number })[];
@@ -379,6 +379,9 @@ export interface ProjectChatSessionSummary {
   draftContext?: string;
   /** Advisory, resolved against the entire project before sidebar filtering. */
   draftDependency?: string | undefined;
+  /** Drafts that wait for something: what decides whether it starts by itself. `draftStart()` in
+   *  `shared/draft-start.js` turns it, with the row's automation settings, into the one sentence to show. */
+  draftStart?: ProjectChatDraftStart | undefined;
   messageCount?: number;
   /** ID of the latest assistant message in this session's transcript, used by the UI to detect new unread replies. */
   lastAssistantMessageId?: string | null;
@@ -427,6 +430,40 @@ export interface ProjectChatSessionSummary {
    *  null on a task finished before the field existed: order those by `lastTurnAt`, `updatedAt`, `createdAt`. */
   completedAt?: string | null;
 }
+/** Why a draft that became ready was left to the person: the setting was off, the draft was held, its automation
+ *  was paused, it was being edited, or the start was tried and failed. */
+export type DraftStayedReason = "off" | "held" | "paused" | "edited" | "failed";
+/** What decides whether a waiting draft starts by itself (`shared/draft-start.js`). */
+export interface ProjectChatDraftStart {
+  /** It names the tasks it waits for, asks for nothing else, and each of them has merged or still can. Only
+   *  such a draft ever starts by itself. */
+  able: boolean;
+  /** It waits for the person even once it is ready. */
+  hold: boolean;
+  /** `choice`: said when it was filed, or changed on the draft. `title`: nobody said, so its title decides. */
+  holdBy: "choice" | "title";
+  /** `starting`: everything has merged and Meridian is starting it. `ready`: the start is the person's. */
+  state: "waiting" | "starting" | "ready";
+  /** Only with `ready`: why Meridian did not start it. Absent when it was ready before it could be asked.
+   *  `reason`: only with `failed`, one plain sentence. */
+  stayed?: { why: DraftStayedReason; at: string; reason?: string };
+}
+/** POST /project-chat/session/draft: changes a saved draft. A field left out is unchanged. */
+export interface ProjectChatDraftUpdate {
+  project: string;
+  session: string;
+  title?: string;
+  prompt?: string;
+  model?: string;
+  effort?: string | undefined;
+  /** The slot of a saved attachment to remove. */
+  removeAttachment?: number;
+  /** `true`: wait for me. `false`: start by itself once everything it waits for has merged. */
+  hold?: boolean;
+  /** The draft is open with changes that are not saved yet. Nothing is changed by this alone: for the next
+   *  `DRAFT_EDIT_MS` (`shared/draft-start.js`) the draft is not started by itself. Sent again while it holds. */
+  editing?: true;
+}
 /** POST /project-chat/session/create. With neither `projectChat` nor `draft` it creates a live task in its own
  *  worktree; the opening turn then comes from POST /project-chat/send unless `start` is set. Responds
  *  `{ ok: true, session: ProjectChatSessionSummary }`. */
@@ -450,6 +487,9 @@ export interface ProjectChatSessionCreate {
   after?: string[];
   /** Drafts only: an extra requirement in plain words, up to 512 characters. */
   condition?: string;
+  /** Drafts only: `true` waits for the person even once everything it waits for has merged, `false` starts by
+   *  itself where the setting is on. Left out, a title that says release or deploy holds it. */
+  hold?: boolean;
   /** Plan a single Quick Task from its request, attachments and project evidence. Needs `start` or `draft`:
    *  a started task gets it after the prompt in its opening turn, a draft records the opt-in and resolves evidence on start. */
   context?: boolean;

@@ -104,12 +104,13 @@ export async function reserveSessionNames(
   }
 }
 
-/** Pin the starting commit. A named base never silently falls back to an unrelated HEAD. */
+/** Pin the starting commit. A named base never silently falls back to an unrelated HEAD. `startAt` is a commit
+ *  the caller has already settled on (`mergedBase`); without it the names in this repository decide. */
 export async function createSessionWorktree(
-  { root, folder, branch }: TaskPlace, git: GitRunner = runGit, baseBranch?: string,
+  { root, folder, branch }: TaskPlace, git: GitRunner = runGit, baseBranch?: string, startAt?: string,
 ): Promise<string> {
   // A remote-tracking ref is a cache and can be older than unpublished local commits.
-  const refs = baseBranch ? [`refs/heads/${baseBranch}`, `refs/remotes/origin/${baseBranch}`] : ["HEAD"];
+  const refs = startAt ? [startAt] : baseBranch ? [`refs/heads/${baseBranch}`, `refs/remotes/origin/${baseBranch}`] : ["HEAD"];
   let base = "";
   for (const ref of refs) {
     const head = await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], root);

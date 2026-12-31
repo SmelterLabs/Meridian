@@ -1245,13 +1245,14 @@ describe("quick task routes", () => {
   const headers = { Authorization: "Bearer test-chat-token", "Content-Type": "application/json" };
   let bridge: BridgeServer | undefined;
 
-  async function startBridge(): Promise<{ base: string; alpha: string; root: string }> {
+  async function startBridge(seed?: (root: string, alpha: string) => void): Promise<{ base: string; alpha: string; root: string }> {
     const root = tempDir("meridian-quick-bridge-");
     const alpha = join(root, "project-a");
     const homes = [join(root, "claude-home"), join(root, "codex-home")];
     for (const dir of [alpha, ...homes]) mkdirSync(dir, { recursive: true });
     const registryPath = join(root, "registry.json");
     writeFileSync(registryPath, JSON.stringify([{ key: "alpha", folder: alpha }]));
+    seed?.(root, alpha);
     bridge = createBridgeServer({
       config: { host: "127.0.0.1", port: 0, appDataDir: root, tokenFile: join(root, "unused"), maxBodyBytes: 65536, taskHome: join(root, "task-home") },
       token: "test-chat-token",
@@ -1271,6 +1272,7 @@ describe("quick task routes", () => {
       projectChatSpawn: (req) => spawn(process.execPath, [fixture, req.provider, req.modelId, req.resumeId ?? ""], {
         stdio: "pipe", cwd: req.cwd, env: req.env,
       }),
+      restartResumeOnStart: Boolean(seed),
       findProcessesInFolder: async () => ({ status: "ok" as const, processes: [] }),
     });
     await new Promise<void>((resolve) => bridge!.server.listen(0, "127.0.0.1", resolve));
@@ -1286,6 +1288,40 @@ describe("quick task routes", () => {
     expect(PROJECT_CHAT_PATHS).toContain("/project-chat/context");
     expect(allowedMethodsFor("/project-chat/context")).toBe("GET");
   });
+
+  it("holds a draft at creation or later, takes word of unsaved edits, and refuses anything else", async () => {
+    const { base } = await startBridge();
+    const post = async (path: string, body: Record<string, unknown>) => {
+      const res = await fetch(`${base}/${path}`, { method: "POST", headers, body: JSON.stringify({ project: "alpha", ...body }) });
+      return { status: res.status, session: (await res.json() as { session?: { id: string; draftStart?: object } }).session };
+    };
+    const file = { title: "Next", model: "grok:grok-4.7", prompt: "p", draft: true, after: ["missing-task"] };
+    for (const bad of [{ hold: "yes" }, { hold: true, draft: false, after: undefined }]) {
+      expect((await post("session/create", { ...file, ...bad })).status).toBe(400);
+    }
+    const held = await post("session/create", { ...file, hold: true });
+    expect(held.session!.draftStart).toEqual({ able: false, hold: true, holdBy: "choice", state: "waiting" });
+    expect((await post("session/create", { ...file, title: "Release 2.0" })).session!.draftStart).toMatchObject({ hold: true, holdBy: "title" });
+    const session = held.session!.id;
+    expect((await post("session/draft", { session, hold: false })).session!.draftStart).toMatchObject({ hold: false, holdBy: "choice" });
+    expect((await post("session/draft", { session, editing: true })).status).toBe(200);
+    for (const bad of [{ hold: 1 }, { editing: false }]) expect((await post("session/draft", { session, ...bad })).status).toBe(400);
+  });
+
+  it("starts, once the Bridge is up, the draft whose last prerequisite merged before it stopped", async () => {
+    const { base } = await startBridge((root, alpha) => {
+      initGitRepo(alpha);
+      const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: alpha, encoding: "utf8" }).trim();
+      writeFileSync(join(root, "review-settings.json"), JSON.stringify({ rankedModels: [], automation: { autoStartDrafts: "on" } }));
+      const row = { project: "alpha", session: "draft-next", kind: "task", title: "Next", draft: true, draftPrompt: "Go on.", provider: "grok", model: "grok:grok-4.7", sessionId: "", messageCount: 0,
+        draftWait: { after: ["cleared"], links: [{ label: "1/2", session: "cleared", merged: true, commit }] }, draftStart: { state: "due" } };
+      writeFileSync(join(root, "project-chat.json"), JSON.stringify({ [`alpha\u0000draft-next`]: row }));
+    });
+    await vi.waitFor(async () => {
+      const { sessions } = await (await fetch(`${base}/sessions?project=alpha`, { headers })).json() as { sessions: { id: string; draft?: boolean; folder: string | null }[] };
+      expect(sessions.find(({ id }) => id === "draft-next")).toMatchObject({ folder: expect.stringContaining("task-home") });
+    }, { timeout: 12_000, interval: 50 });
+  }, 20_000);
 
   it("serves the brief, and creates a started task or a draft with it over POST /project-chat/session/create", async () => {
     const { base, alpha, root } = await startBridge();

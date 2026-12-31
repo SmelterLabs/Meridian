@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { DRAFT_EDIT_MS } from "../../../../shared/draft-start.js";
 import * as httpTransport from "../transport/http";
 import * as chatClient from "./chatClient";
 import { SESSION_POLL_MS } from "./chatShared";
@@ -147,6 +148,37 @@ async function succeed() {
   await act(async () => { settleStart.at(-1)!.resolve(started); });
   await flush();
 }
+
+describe("unsaved changes to a draft that can start by itself", () => {
+  const promptBox = () => findOne(editor()!, labelled("Task prompt"));
+  const able = { able: true, hold: false, holdBy: "title" as const, state: "waiting" as const };
+
+  it("are reported at the first keystroke, again while they stay unsaved, and never for another draft", async () => {
+    vi.useFakeTimers();
+    const report = vi.spyOn(chatClient, "reportDraftEditing").mockResolvedValue();
+    await mountWorkspace([summary({}), { ...draft, draftStart: able }]);
+    click(rowButton());
+    expect(report).not.toHaveBeenCalled();
+    setTextareaValue(promptBox(), "New words");
+    expect(report.mock.calls).toEqual([[PROJECT.key, draft.id]]);
+    // Before the save was even sent, and not for every keystroke.
+    expect(updateSpy).not.toHaveBeenCalled();
+    setTextareaValue(promptBox(), "New words, more");
+    expect(report).toHaveBeenCalledTimes(1);
+    // The save hangs: the change is still unsaved, so it is said again before the first word on it lapses.
+    await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_EDIT_MS); });
+    expect(report.mock.calls.length).toBeGreaterThanOrEqual(2);
+    report.mockClear();
+    await act(async () => { settleUpdate.at(-1)!.resolve({ ...draft, draftStart: able, draftPrompt: "New words, more" }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_EDIT_MS * 2); });
+    expect(report).not.toHaveBeenCalled();
+
+    await mountWorkspace([summary({}), draft]);
+    click(rowButton());
+    setTextareaValue(promptBox(), "Plain words");
+    expect(report).not.toHaveBeenCalled();
+  });
+});
 
 describe("draft row start button", () => {
   const waiting = { ...draft, draftDependency: "Waiting for 1/4 and 2/4 to merge" };

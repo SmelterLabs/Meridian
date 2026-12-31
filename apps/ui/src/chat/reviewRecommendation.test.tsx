@@ -1394,8 +1394,8 @@ describe("an approved task whose pull request checks failed", () => {
   const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["semgrep", "unit tests"] } };
   const STOP = "Checks failed on pull request #18: semgrep, unit tests.";
   const automation = {
-    values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off" },
-    sources: { autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", holdUiChanges: "global", holdDeepLane: "global" },
+    values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off" },
+    sources: { autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", autoStartDrafts: "global", holdUiChanges: "global", holdDeepLane: "global" },
   };
   const stoppedTask = (pr: ProjectChatPullRequest) => makeTask({
     pr, latestReview: summaryOf({ headSha: HEAD }), automation, automationPaused: { reason: STOP, at: "2026-12-08T10:20:00Z", by: "automation" },
@@ -1578,7 +1578,7 @@ describe("an approved task whose pull request checks failed", () => {
     const pr: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
     const task = stoppedTask(pr);
     task.automation = { ...task.automation!, values: { autoReview: "off", autoMerge: "off", autoResolveConflicts: "off",
-      autoSendFindings: "off", holdUiChanges: "on", holdDeepLane: "on" } };
+      autoSendFindings: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" } };
     task.automationPaused = { ...task.automationPaused!, cause: { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] } };
     const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr }), snapshot: approved() });
     const message = "Automation is off. Turn on an automatic action to check again.";
@@ -2063,7 +2063,7 @@ describe("a task that waits for a review nobody started", () => {
   const url = "https://example.test/o/r/pull/18";
   const running: ProjectChatPullRequest = { number: 18, url, state: "open", base: "main", checks: { state: "pending", headSha: HEAD, failed: [] } };
   const automation = (values: Record<string, string> = {}) => {
-    const all = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on", ...values };
+    const all = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", ...values };
     return { values: all, sources: Object.fromEntries(Object.keys(all).map((key) => [key, "project"])) };
   };
   const SEND_ONLY = automation({ autoSendFindings: "blockers_and_warnings" });
@@ -2143,7 +2143,7 @@ describe("one plain answer at the top of a task that needs you", () => {
   const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["unit tests"] } };
   const STOP = "Checks failed on pull request #18: unit tests.";
   const settings = (values: Record<string, string> = {}) => {
-    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off", ...values };
+    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", ...values };
     return { values: all, sources: Object.fromEntries(Object.keys(all).map((key) => [key, "global"])) };
   };
   const OFF = settings({ autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off" });
@@ -2435,7 +2435,7 @@ describe("every way a task needs you, as a first-time user meets it", () => {
   const pending: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
   const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["unit tests"], fixable: ["unit tests"] } };
   const settings = (values: Record<string, string> = {}) => {
-    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off", ...values };
+    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", ...values };
     return { values: all, sources: Object.fromEntries(Object.keys(all).map((key) => [key, "global"])) };
   };
   const ON = settings();

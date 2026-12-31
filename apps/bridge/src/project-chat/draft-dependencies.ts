@@ -1,9 +1,12 @@
+import { draftHold, MAX_DRAFT_START_REASON } from "../../../../shared/draft-start.js";
+import type { DraftStayedReason, ProjectChatDraftStart } from "../../../../shared/contracts/project-chat.js";
 import { DRAFT_READY, parseTaskStep } from "../../../../shared/task-preview.js";
 import type { PersistedSessionMeta as Row } from "./store.js";
 import { fields, limitedString } from "./acp.js";
 
 type Index = Map<string, Row>;
-type Link = { label: string; session?: string; merged?: boolean; ambiguous?: boolean };
+/** `commit`: what the task merged as, kept because the task may be cleared before this draft starts. */
+type Link = { label: string; session?: string; merged?: boolean; ambiguous?: boolean; commit?: string };
 export type DraftWait = {
   after?: string[];
   condition?: string;
@@ -11,6 +14,30 @@ export type DraftWait = {
   links?: Link[];
   series?: string;
 };
+
+/**
+ * Where a draft with explicit prerequisites stands, saved with it, so that the change from waiting to ready is
+ * seen once and is not lost in a restart. `waiting`: this Bridge saw that not all of them had merged. `due`: the
+ * last of them merged since, and whether the draft starts by itself has not been settled yet. `ready`: the
+ * start is the person's, and `stayed` says why when Meridian had been able to start it.
+ */
+export type DraftStartRecord = {
+  state: "waiting" | "due" | "ready";
+  stayed?: { why: DraftStayedReason; at: string; reason?: string };
+};
+
+/** A record that cannot be read leaves the start to the person. */
+export function readDraftStart(raw: unknown): DraftStartRecord {
+  const obj = fields(raw);
+  if (obj?.state === "waiting" || obj?.state === "due") return { state: obj.state };
+  const stayed = fields(obj?.stayed);
+  const why = (["off", "held", "paused", "edited", "failed"] as const).find((known) => known === stayed?.why);
+  if (!why || !limitedString(stayed?.at, 64)) return { state: "ready" };
+  return {
+    state: "ready",
+    stayed: { why, at: stayed.at, ...(limitedString(stayed.reason, MAX_DRAFT_START_REASON) ? { reason: stayed.reason } : {}) },
+  };
+}
 
 export function validPrerequisites(value: unknown): value is string[] {
   return Array.isArray(value) && value.length > 0 && value.length <= 100 &&
@@ -44,6 +71,7 @@ export function readDraftWait(raw: unknown): DraftWait {
         ...(typeof ref.session === "string" ? { session: ref.session } : {}),
         ...(ref.merged === true ? { merged: true } : {}),
         ...(ref.ambiguous === true ? { ambiguous: true } : {}),
+        ...(limitedString(ref.commit, 64) && /^[0-9a-f]{7,64}$/.test(ref.commit) ? { commit: ref.commit } : {}),
       });
     }
   }
@@ -159,14 +187,51 @@ export function refreshDraftWaits(index: Index): boolean {
     for (const link of wait.links ?? []) {
       const row = link.session && task(index, project, link.session);
       if (!row) continue; // Only an earlier positive observation survives removal.
-      if (confirmedMerge(row)) link.merged = true;
-      else delete link.merged;
+      if (confirmedMerge(row)) {
+        link.merged = true;
+        if (row.pr?.mergeCommitSha) link.commit = row.pr.mergeCommitSha;
+      } else {
+        delete link.merged;
+        delete link.commit;
+      }
     }
     if (wait.after || wait.condition || wait.links) draft.draftWait = wait;
     else delete draft.draftWait;
     if (before !== JSON.stringify(draft.draftWait)) changed = true;
+    if (noteReadiness(index, draft)) changed = true;
   }
   return changed;
+}
+
+/** Only a draft that was told which tasks it waits for can start by itself, never one whose wait was read from
+ *  its text. The change is written in the save that saw the merge. */
+function noteReadiness(index: Index, draft: Row): boolean {
+  const before = draft.draftStart?.state;
+  if (!draft.draftWait?.after?.length) {
+    delete draft.draftStart;
+    return before !== undefined;
+  }
+  const state = draftDependency(index, draft) !== DRAFT_READY ? "waiting" : before === "waiting" ? "due" : before ?? "ready";
+  if (state === before) return false;
+  draft.draftStart = { state };
+  return true;
+}
+
+/** What the task list is told about the start of a draft that waits for something; undefined for one that does not. */
+export function draftStartSummary(index: Index, draft: Row): ProjectChatDraftStart | undefined {
+  if (!draft.draft || !draft.project || draftDependency(index, draft) === undefined) return undefined;
+  const { links = [], after, condition } = draft.draftWait ?? {};
+  const able = Boolean(after?.length) && !condition && after!.every((id) => {
+    const link = links.find((item) => item.session === id);
+    const row = task(index, draft.project!, id);
+    return link && !link.ambiguous && row !== draft && (row ? row.pr?.state !== "closed" : link.merged);
+  });
+  const state = draft.draftStart?.state;
+  return {
+    able, ...draftHold(draft),
+    state: state === "due" ? "starting" : state ?? (draftDependency(index, draft) === DRAFT_READY ? "ready" : "waiting"),
+    ...(draft.draftStart?.stayed ? { stayed: { ...draft.draftStart.stayed } } : {}),
+  };
 }
 
 export function draftDependency(index: Index, draft: Row): string | undefined {

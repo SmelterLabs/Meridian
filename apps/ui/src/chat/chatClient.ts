@@ -1287,6 +1287,11 @@ export async function updateDraftSession(
   return normalizeSessionSummary(reply.session);
 }
 
+/** Says that the draft is open with changes that are not saved yet, so Meridian does not start it under them. */
+export async function reportDraftEditing(project: string, session: string): Promise<void> {
+  await postSession("session/draft", { project, session, editing: true }, "Couldn’t reach Meridian.");
+}
+
 export async function startDraftSession(
   project: string,
   session: string,

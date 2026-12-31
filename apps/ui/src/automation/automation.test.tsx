@@ -25,7 +25,7 @@ function resolved(values: Partial<AutomationSettings> = {}, sources: Partial<Res
   return {
     values: on(values),
     sources: {
-      autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global",
+      autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", autoStartDrafts: "global",
       holdUiChanges: "global", holdDeepLane: "global", ...sources,
     },
   };

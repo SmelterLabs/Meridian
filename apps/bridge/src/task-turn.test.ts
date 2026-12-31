@@ -133,6 +133,17 @@ describe("taskTurn", () => {
     expect(taskTurn(row({ commits: 0 }), { unread: true }).who).toBe("person");
   });
 
+  it("is the person's for a draft Meridian could not start, and only for that one of the waiting drafts", () => {
+    const start = { able: true, hold: false, holdBy: "title" as const, state: "ready" as const };
+    const draft = (over: object) => taskTurn(row({ draft: true, commits: 0, draftStart: { ...start, ...over } }));
+    const at = "2026-12-01T10:00:00.000Z";
+    expect(draft({ stayed: { why: "failed", at, reason: "No account is left." } }))
+      .toEqual({ who: "person", says: "No account is left.", label: "Could not start" });
+    for (const over of [{ state: "waiting" }, { state: "starting" }, {}, { stayed: { why: "held", at } }, { stayed: { why: "edited", at } }]) {
+      expect(draft(over).who, JSON.stringify(over)).toBeNull();
+    }
+  });
+
   it("leaves a wait for checks or for the base branch with Meridian when nothing is to be pressed", () => {
     expect(taskTurn(row({ latestReview: review(), pr: pr({ checks: pending }) })).who).toBe("meridian");
     expect(taskTurn(row({ pr: pr({ checks: pending }), mergeWhenChecksPass: { since: "t", head: HEAD } })).who).toBe("meridian");
