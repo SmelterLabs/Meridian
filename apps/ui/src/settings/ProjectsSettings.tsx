@@ -13,7 +13,7 @@ import { getTransport } from "../transport";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ProjectDefaults } from "./ProjectDefaults";
 import { ProjectsFolderField } from "./ProjectsFolderField";
-import type { SettingsLeaveGuard } from "./settingsStore";
+import { getSettingsState, type SettingsLeaveGuard } from "./settingsStore";
 
 /** Matches the Bridge's limit on a saved preview command. */
 const MAX_PREVIEW_COMMAND_LENGTH = 500;
@@ -44,7 +44,9 @@ function ProjectPin({ project, onToggle }: { project: Project; onToggle: () => v
 export function ProjectsSettings({
   projects, activeFolder, loadError, actionError, onRefreshProjects, onCloseProject, onDeleteProject,
 }: Props) {
-  const [selectedFolder, setSelectedFolder] = useState(activeFolder);
+  // A link can name the project it is about; it is read once, as the section opens.
+  const [asked] = useState(() => getSettingsState().project);
+  const [selectedFolder, setSelectedFolder] = useState(() => projects.find((project) => asked && project.key === asked)?.folder ?? activeFolder);
   const [pendingRemoval, setPendingRemoval] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const leaveGuard = useRef<SettingsLeaveGuard | null>(null);
@@ -275,6 +277,7 @@ export function ProjectsSettings({
             </header>
             {selected.key ? (
               <ProjectDefaults key={selected.key} projectKey={selected.key} leaveGuard={leaveGuard}
+                initialSection={selected.key === asked ? "Automation" : undefined}
                 hasStoredOverrides={selected.project_settings !== undefined || selected.preview_command !== undefined}
                 onSaved={() => { onRefreshProjects(); notifyProjectsChanged(); }} />
             ) : (() => {

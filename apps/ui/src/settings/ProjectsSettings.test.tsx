@@ -30,6 +30,7 @@ vi.mock("../transport", () => ({ getTransport: () => ({ call: hooks.call }) }));
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ProjectsSettings } from "./ProjectsSettings";
 import { ProjectDefaults } from "./ProjectDefaults";
+import { openProjectAutomation, settingsStoreForTests } from "./settingsStore";
 
 const arbor = { name: "Arbor", folder: "C:\\dev\\Arbor", order: 0, createdAt: "", lastActiveAt: "" } satisfies Project;
 const bolt = { name: "Bolt", folder: "C:\\dev\\Bolt", order: 1, createdAt: "", lastActiveAt: "" } satisfies Project;
@@ -80,6 +81,20 @@ it("opens an isolated settings panel for the selected project on desktop and mob
   expect(panel().key).toBe("bolt");
   all(render().tree, node => node.props.id === "settings-project-picker")[0].props.onChange({ currentTarget: { value: arbor.folder } });
   expect(panel().key).toBe("arbor");
+});
+
+it("opens on the Automation of the project a link asked for, and on Review for any other", () => {
+  openProjectAutomation("bolt");
+  try {
+    const { render, props } = fixture();
+    props.projects = props.projects.map(row => ({ ...row, key: row.name.toLowerCase() }));
+    const panel = () => all(render().tree, node => node.type === ProjectDefaults)[0];
+    expect(panel().props).toMatchObject({ projectKey: "bolt", initialSection: "Automation" });
+    render().picks[0].props.onClick();
+    expect(panel().props).toMatchObject({ projectKey: "arbor", initialSection: undefined });
+  } finally {
+    settingsStoreForTests.reset();
+  }
 });
 
 it("lists projects in rail order and shows the picked project's page", () => {

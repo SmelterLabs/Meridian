@@ -1,7 +1,7 @@
 import type { AutomationPatch, TaskAutomationResponse } from "../../../../shared/contracts/automation";
 import { automationPauseWords, automationRecoveryText, automationStopReason, automationStopRowLabel } from "../automation/automationText";
 import type {
-  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatEarlierSession, ProjectChatFileRef,
+  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatDraftStart, ProjectChatEarlierSession, ProjectChatFileRef,
   ProjectChatInterrupt,
   ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice, ProjectChatShownImage,
   ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
@@ -13,6 +13,7 @@ import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
 import { planCommitWait, planCommitWaitSentence } from "../../../../shared/commit-failure.js";
 import { COMMIT_FIXING_LABEL, commitRefusedDetail, isRefusedStep, planHasRefusedStep } from "./commitRefusal";
+import { taskTurn } from "../../../../shared/task-turn.js";
 import { answerLine, meridianStep, rowStopStanding, stalledReason, taskAnswer } from "./taskAnswer";
 import { RESUME_AUTOMATION_LABEL } from "../../../../shared/review-recommendation.js";
 import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
@@ -730,6 +731,12 @@ const taskPlanRun = (value: unknown): value is TaskPlanRun =>
   typeof value.currentStepIndex === "number" && Number.isInteger(value.currentStepIndex) &&
   Array.isArray(value.steps) && value.steps.every(taskPlanStep);
 
+const draftStartSummary = (value: unknown): value is ProjectChatDraftStart =>
+  object(value) && typeof value.able === "boolean" && typeof value.hold === "boolean" &&
+  (value.state === "waiting" || value.state === "starting" || value.state === "ready") &&
+  (value.after === undefined || (Array.isArray(value.after) && value.after.every((task) => object(task) && typeof task.title === "string"))) &&
+  (value.stayed === undefined || (object(value.stayed) && string(value.stayed.why) && (value.stayed.reason === undefined || typeof value.stayed.reason === "string")));
+
 /** Advisory `latestReview` and `plan` payloads from a newer Bridge may carry shapes this tab does not
  *  know yet; normalize unrecognized shapes rather than rejecting the entire session list. */
 function normalizeSessionSummary(row: ChatSessionSummary): ChatSessionSummary {
@@ -739,6 +746,10 @@ function normalizeSessionSummary(row: ChatSessionSummary): ChatSessionSummary {
   }
   if (next.plan !== undefined && !taskPlanRun(next.plan)) {
     const { plan: _dropped, ...rest } = next;
+    next = rest;
+  }
+  if (next.draftStart !== undefined && !draftStartSummary(next.draftStart)) {
+    const { draftStart: _dropped, ...rest } = next;
     next = rest;
   }
   if (next.commitFailure !== undefined && !isCommitFailure(next.commitFailure)) {
@@ -1008,7 +1019,12 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   }
   if (running || (!draft && plan?.state === "running")) return { kind: "working", label: plan?.state === "running" ? "Running plan" : "Working" };
   if (isTaskReviewing(row)) return { kind: "reviewing", label: "Reviewing…" };
-  if (draft) return { kind: "draft", label: "Draft" };
+  if (draft) {
+    const { who, label, says } = taskTurn(row);
+    // Only a draft Meridian is starting, or could not start, is more than a draft.
+    if (who) return { kind: who === "meridian" ? "next" : "waiting", label, detail: says };
+    return { kind: "draft", label: "Draft" };
+  }
   if (isTaskMerged({ landed, pr })) {
     if (cleanupError && !retainedFiles(cleanupError)) return { kind: "done", cleanupFailed: true, label: "Merged · cleanup failed" };
     return { kind: "done", label: pr?.revertedAt ? "Reverted" : "Merged" };
@@ -1271,12 +1287,13 @@ export async function createChatSession(
 export async function updateDraftSession(
   project: string,
   session: string,
-  patch: { removeAttachment?: number; title?: string; prompt?: string; model?: string; effort?: string | undefined },
+  patch: { hold?: boolean; removeAttachment?: number; title?: string; prompt?: string; model?: string; effort?: string | undefined },
 ): Promise<ChatSessionSummary> {
   const fallback = "Couldn’t save the draft.";
   const reply = await postSession("session/draft", {
     project,
     session,
+    ...(patch.hold !== undefined ? { hold: patch.hold } : {}),
     ...(patch.title !== undefined ? { title: patch.title } : {}),
     ...(patch.removeAttachment !== undefined ? { removeAttachment: patch.removeAttachment } : {}),
     ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),

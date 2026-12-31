@@ -1610,6 +1610,10 @@ a.project-chat-pill-btn { text-decoration: none; }
 .task-answer :is(.task-answer-after, .task-answer-consequence, .task-answer-detail) { color: color-mix(in srgb, var(--text) 72%, var(--text-dim)); }
 .task-answer .task-answer-after { margin-top: 5px; }
 .task-answer[data-needs-you="false"] .task-answer-after { margin-top: 2px; }
+/* What is lined up behind the task: one line whatever the title's length, with who starts it always in view. */
+.task-answer .task-answer-then { display: flex; min-width: 0; margin-top: 5px; color: color-mix(in srgb, var(--text) 72%, var(--text-dim)); white-space: nowrap; }
+.task-answer-then > span { flex: none; }
+.task-answer-then > .task-answer-then-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .task-answer .task-review-deadlock { margin-top: 10px; }
 .task-answer-actions { display: grid; justify-items: start; gap: 10px; margin-top: 13px; }
 /* The one highlighted button is filled, in every theme (the glass themes restyle every pill button). */
@@ -3668,6 +3672,11 @@ a.project-chat-pill-btn { text-decoration: none; }
   height: 22px;
 }
 
+/* A finger gets a larger button around the icon; the icon stays in its slot, clear of the title beside it. */
+@media (pointer: coarse), (max-width: 600px) {
+  .project-chat .project-chat-draft-start { align-items: flex-start; justify-content: flex-start; padding: 3px 0 0 3px; }
+}
+
 .project-chat-draft-start:hover:enabled {
   color: var(--accent);
 }
@@ -3675,6 +3684,14 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-draft-start[data-state="waiting"]:enabled:not(:hover):not(:focus-visible) {
   opacity: 0.6;
 }
+
+/* A draft Meridian will start carries its two arrows; the pencil that starts it now shows where it can be pressed. */
+.project-chat-draft-start[data-state="next"]:not(:hover):not(:focus-visible) { color: var(--indigo); }
+.project-chat-draft-next, .project-chat-draft-pencil { display: inline-flex; }
+.project-chat-draft-pencil,
+.project-chat-draft-start:is(:hover, :focus-visible):enabled > .project-chat-draft-next { display: none; }
+.project-chat-draft-start:is(:hover, :focus-visible):enabled > .project-chat-draft-pencil { display: inline-flex; }
+.project-chat-draft-start[data-state="next"]:disabled { opacity: 1; }
 
 /* Drawn inside the button: the title starts two pixels to its right and an outer ring would run into it. */
 .project-chat .project-chat-draft-start:focus-visible {
@@ -3851,6 +3868,16 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-draft-dependency[data-state="ready"],
 .project-chat-draft-banner[data-state="ready"] {
   color: var(--ok-text);
+}
+
+.project-chat-draft-dependency[data-state="next"],
+.project-chat-draft-banner[data-state="next"] {
+  color: var(--indigo);
+}
+
+.project-chat-draft-dependency[data-state="failed"],
+.project-chat-draft-banner[data-state="failed"] {
+  color: var(--err-text);
 }
 
 .project-chat-row-line2 {
@@ -6448,6 +6475,28 @@ a.project-chat-review-pill { text-decoration: none; }
   font-size: 13px;
   line-height: 1.4;
   overflow-wrap: anywhere;
+}
+
+.project-chat-draft-banner > strong { display: block; }
+.project-chat-draft-banner-more { display: block; margin-top: 4px; color: var(--text); }
+
+.project-chat-draft-hold { margin: 0; padding: 0; border: 0; min-width: 0; }
+.project-chat-draft-hold > legend { padding: 0; margin-bottom: 6px; }
+.project-chat-draft-hold-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.project-chat-draft-hold-options > label {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 32px; box-sizing: border-box; padding: 4px 12px;
+  border: 1px solid var(--panel-border); border-radius: var(--radius); background: var(--panel);
+  color: var(--text); font-size: 13px; cursor: pointer;
+}
+.project-chat-draft-hold-options > label[data-chosen="true"] { border-color: var(--accent); }
+.project-chat-draft-hold-options > label:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.project-chat-draft-hold-options input { margin: 0; accent-color: var(--accent); outline: none; }
+.project-chat-draft-hold:disabled label { cursor: default; opacity: 0.6; }
+.project-chat-draft-hold-off { margin: 8px 0 0; color: var(--text-dim); font-size: 12.5px; line-height: 1.5; }
+@media (pointer: coarse), (max-width: 600px) {
+  .project-chat-draft-hold-options > label { min-height: 44px; }
+  /* A finger-high link inside a sentence would push its lines apart. */
+  :is(.project-chat-draft-hold-off, .project-chat-draft-banner-more) > .automation-link { display: block; }
 }
 
 .project-chat-draft-footer {

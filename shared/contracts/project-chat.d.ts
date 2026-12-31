@@ -438,6 +438,11 @@ export interface ProjectChatDraftStart {
   /** It names the tasks it waits for, asks for nothing else, and each of them has merged or still can. Only
    *  such a draft ever starts by itself. */
   able: boolean;
+  /** The tasks it waits for, by title, with whether each has merged. */
+  after?: { title: string; session?: string; merged: boolean }[];
+  /** Something other than a merge stands in the way, which only a person can settle: a condition, or a task that
+   *  closed without merging, is missing or cannot be told apart. `draftDependency` says what. */
+  check?: boolean;
   /** It waits for the person even once it is ready. */
   hold: boolean;
   /** `choice`: said when it was filed, or changed on the draft. `title`: nobody said, so its title decides. */

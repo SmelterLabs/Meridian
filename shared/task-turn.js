@@ -9,7 +9,7 @@
  * is known to be the person's. Everything else here is the recommendation (`recommendNextAction`).
  */
 import { anyAutomationOn } from "./automation-settings.js";
-import { DRAFT_START_FAILED } from "./draft-start.js";
+import { draftStart } from "./draft-start.js";
 import { recommendationStateForTask, recommendNextAction, stopStanding } from "./review-recommendation.js";
 
 /** The commit a task is on as far as its row knows: the pull request's head as GitHub last gave it, or the
@@ -203,10 +203,11 @@ export function taskTurn(row, opts = {}) {
   if (row.latestReview?.status === "running") {
     return meridians(row, { label: "Reviewing…", now: "In review.", after: afterReview(row) });
   }
-  // Meridian took this draft on and could not start it: nothing happens to it until the person does something.
-  if (row.draft && row.draftStart?.stayed?.why === "failed") {
-    return turn("person", row.draftStart.stayed.reason || "Meridian could not start this draft.", DRAFT_START_FAILED);
-  }
+  // A draft at rest is nobody's turn, ready or not: it keeps until the person wants it. Two are not at rest: one
+  // Meridian is starting, and one it took on and could not start, which nothing happens to until the person acts.
+  const start = row.draft ? draftStart(row) : null;
+  if (start && row.draftStart?.stayed?.why === "failed") return turn("person", start.says, start.label);
+  if (start?.who === "meridian" && row.draftStart?.state === "starting") return turn("meridian", start.says, start.label);
   if (row.draft || row.landed || row.pr?.state === "merged") return turn(null);
   const resting = () => opts.unread ? turn("person", "The task replied.") : turn(null);
   if (row.id === "main" || row.kind === "project-chat") return resting();

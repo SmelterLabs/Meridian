@@ -65,7 +65,7 @@ function show(sessions: Sessions, attention = attentionOf(sessions), activeTab =
       startingDrafts={new Set()} error={null} sidebarWidth={272} chatAttention={attention} taskReadMap={{}}
       onResizeWidth={vi.fn()} onSelectTask={vi.fn()} onOpenNewTask={vi.fn()} onOpenQuickTask={vi.fn()}
       onRenameTask={vi.fn()} onPreviewTask={vi.fn()} onCopyTaskBranch={vi.fn()} onToggleTaskDone={vi.fn()}
-      onMarkTasksDone={vi.fn()} onCloseTask={vi.fn()} onStartDraft={vi.fn()} onToggleProjectPin={vi.fn()}
+      onMarkTasksDone={vi.fn()} onCloseTask={vi.fn()} onStartDraft={vi.fn()} onHoldDraft={vi.fn()} onToggleProjectPin={vi.fn()}
       onMoveProjectBy={vi.fn()} onRemoveProject={vi.fn()} onOpenProjectTerminals={vi.fn()}
       onCopyProjectPath={vi.fn()} onAddProject={vi.fn()}
     />,

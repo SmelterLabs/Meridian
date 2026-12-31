@@ -3,6 +3,7 @@ import {
   closeSettings,
   getSettingsPhoneList,
   getSettingsState,
+  openProjectAutomation,
   openSettings,
   setSettingsLeaveGuard,
   settingsStoreForTests,
@@ -77,6 +78,16 @@ describe("settings store", () => {
     openSettings();
     expect(getSettingsPhoneList()).toBe(true);
     expect(getSettingsState().section).toBe("updates");
+  });
+
+  it("opens on the project a link names, once: the next open names none", () => {
+    openProjectAutomation("orchard");
+    expect(getSettingsState()).toEqual({ open: true, section: "projects", project: "orchard" });
+    expect(getSettingsPhoneList()).toBe(false);
+    closeSettings();
+    expect(getSettingsState()).toEqual({ open: false, section: "projects" });
+    openSettings();
+    expect(getSettingsState()).toEqual({ open: true, section: "projects" });
   });
 
   it("consults a leave guard before closing or changing section, and lets it carry on later", () => {

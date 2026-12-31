@@ -1300,7 +1300,9 @@ describe("quick task routes", () => {
       expect((await post("session/create", { ...file, ...bad })).status).toBe(400);
     }
     const held = await post("session/create", { ...file, hold: true });
-    expect(held.session!.draftStart).toEqual({ able: false, hold: true, holdBy: "choice", state: "waiting" });
+    expect(held.session!.draftStart).toEqual({
+      able: false, hold: true, holdBy: "choice", state: "waiting", check: true, after: [{ title: "missing-task", session: "missing-task", merged: false }],
+    });
     expect((await post("session/create", { ...file, title: "Release 2.0" })).session!.draftStart).toMatchObject({ hold: true, holdBy: "title" });
     const session = held.session!.id;
     expect((await post("session/draft", { session, hold: false })).session!.draftStart).toMatchObject({ hold: false, holdBy: "choice" });

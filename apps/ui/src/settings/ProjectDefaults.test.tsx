@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProjectSettings } from "../../../../shared/contracts/project-settings";
 import { findAll, findOne, installTestDom, type TestNode } from "../chat/testDom";
+import * as chatClient from "../chat/chatClient";
 import * as http from "../transport/http";
 import { ProjectDefaults } from "./ProjectDefaults";
 import { settingsStoreForTests, type SettingsLeaveGuard } from "./settingsStore";
@@ -127,4 +128,20 @@ it("resets every category immediately and shows the inherited result", async () 
   });
   expect(ui.container.textContent).toContain("Check migrations.");
   expect(ui.button("Reset to global").disabled).toBe(true);
+});
+
+it("opens on the category asked for, and says how many of this project's drafts stay when starting them is turned on", async () => {
+  const ui = await mount({});
+  const ready = { id: "next", title: "Next", kind: "task", draft: true, draftDependency: "Ready to start", draftStart: { able: true, hold: false, holdBy: "title", state: "ready" } };
+  const list = vi.spyOn(chatClient, "listChatSessions").mockResolvedValue([ready] as never);
+  await act(async () => root.render(<ProjectDefaults key="again" projectKey="orchard" initialSection="Automation" leaveGuard={ui.leaveGuard} onSaved={ui.onSaved} />));
+  const byId = (id: string) => findOne(ui.container, node => node.getAttribute("data-testid") === id);
+  const select = byId("automation-autoStartDrafts");
+  select.value = "on";
+  const key = Object.keys(select).find(k => k.startsWith("__reactProps$"))!;
+  await act(async () => (select as unknown as Record<string, { onChange(event: unknown): void }>)[key]!.onChange({ target: select, currentTarget: select }));
+  expect(byId("automation-ready-drafts").textContent).toBe("Drafts that are already ready stay for you to start. There is 1 now.");
+  expect(list.mock.calls).toEqual([["orchard"]]);
+  await ui.save();
+  expect(ui.patch).toHaveBeenCalledWith({ automation: { autoStartDrafts: "on" } });
 });

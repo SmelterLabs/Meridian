@@ -9,6 +9,8 @@ export type SettingsSectionId = "projects" | "accounts" | "permissions" | "local
 export interface SettingsState {
   readonly open: boolean;
   readonly section: SettingsSectionId;
+  /** The project, by its registry key, whose Automation settings a link asked for. */
+  readonly project?: string;
 }
 
 const CLOSED_SETTINGS: SettingsState = { open: false, section: "projects" };
@@ -23,9 +25,9 @@ let phoneList = true;
 const settingsListeners = new Set<() => void>();
 
 function setSettings(next: SettingsState, list: boolean = phoneList): void {
-  if (next.open === settingsState.open && next.section === settingsState.section && list === phoneList) return;
+  if (next.open === settingsState.open && next.section === settingsState.section && next.project === settingsState.project && list === phoneList) return;
   // The same object while nothing in it changed, so a reader of the state alone is not woken for the list.
-  if (next.open !== settingsState.open || next.section !== settingsState.section) settingsState = next;
+  if (next.open !== settingsState.open || next.section !== settingsState.section || next.project !== settingsState.project) settingsState = next;
   phoneList = list;
   for (const listener of settingsListeners) listener();
 }
@@ -72,8 +74,13 @@ export function openSettings(section?: SettingsSectionId): void {
   leaveTo({ open: true, section: section ?? settingsState.section }, section === undefined && (settingsState.open ? phoneList : true));
 }
 
+/** Open Settings → Projects on one project's Automation, where a word about its automation leads. */
+export function openProjectAutomation(project: string): void {
+  leaveTo({ open: true, section: "projects", project }, false);
+}
+
 export function closeSettings(): void {
-  leaveTo({ ...settingsState, open: false });
+  leaveTo({ open: false, section: settingsState.section });
 }
 
 export function showSettingsSection(section: SettingsSectionId): void {

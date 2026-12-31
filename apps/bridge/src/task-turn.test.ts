@@ -133,13 +133,14 @@ describe("taskTurn", () => {
     expect(taskTurn(row({ commits: 0 }), { unread: true }).who).toBe("person");
   });
 
-  it("is the person's for a draft Meridian could not start, and only for that one of the waiting drafts", () => {
+  it("is the person's for a draft Meridian could not start, Meridian's for one it is starting, and nobody's for the other waiting drafts", () => {
     const start = { able: true, hold: false, holdBy: "title" as const, state: "ready" as const };
-    const draft = (over: object) => taskTurn(row({ draft: true, commits: 0, draftStart: { ...start, ...over } }));
+    const draft = (over: object) => taskTurn(row({ draft: true, commits: 0, draftStart: { ...start, ...over }, automation: { values: { autoStartDrafts: "on" } } as never }));
     const at = "2026-12-01T10:00:00.000Z";
     expect(draft({ stayed: { why: "failed", at, reason: "No account is left." } }))
       .toEqual({ who: "person", says: "No account is left.", label: "Could not start" });
-    for (const over of [{ state: "waiting" }, { state: "starting" }, {}, { stayed: { why: "held", at } }, { stayed: { why: "edited", at } }]) {
+    expect(draft({ state: "starting" })).toMatchObject({ who: "meridian", label: "Starting" });
+    for (const over of [{ state: "waiting" }, { state: "waiting", hold: true }, { state: "starting", hold: true }, {}, { stayed: { why: "held", at } }, { stayed: { why: "edited", at } }]) {
       expect(draft(over).who, JSON.stringify(over)).toBeNull();
     }
   });

@@ -1,6 +1,7 @@
+import { draftHasChoice } from "../../../../shared/draft-start.js";
 import { menuSections as sections, type ContextMenuItem } from "../components/ContextMenu";
 import { MAIN_SESSION, isTaskDone, isTaskMerged, type ChatSessionSummary } from "./chatClient";
-import { canMoveProjectBy, type RegisteredProject } from "./chatShared";
+import { canMoveProjectBy, draftStartsAreOff, DRAFT_HOLD_LABELS, type RegisteredProject } from "./chatShared";
 import { QUICK_TASK_SHORTCUT_LABEL } from "./QuickTaskPopover";
 
 /**
@@ -28,6 +29,9 @@ export type SidebarMenuHandlers = {
   onToggleTaskDone: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   onCloseTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   onStartDraft: (proj: RegisteredProject, row: ChatSessionSummary) => void;
+  /** Saves "Wait for me" (`true`) or "Start by itself" on a draft, as its editor does. */
+  onHoldDraft: (proj: RegisteredProject, row: ChatSessionSummary, hold: boolean) => void;
+  onOpenProjectAutomation: (proj: RegisteredProject) => void;
 };
 
 /** What a list needs to know about the sidebar beyond the row itself. */
@@ -153,6 +157,9 @@ export function draftMenuItems(
   handlers: SidebarMenuHandlers,
 ): ContextMenuItem[] {
   const starting = Boolean(state.startingDraft);
+  const choice = draftHasChoice(row);
+  const hold = Boolean(row.draftStart?.hold);
+  const failed = row.draftStart?.stayed?.why === "failed";
   return sections(
     [
       {
@@ -163,6 +170,14 @@ export function draftMenuItems(
       },
       // Opening a draft is editing it: the draft's row opens its editor.
       { key: "edit", label: "Edit", onSelect: () => handlers.onSelectTask(proj.key, row.id, proj.folder) },
+    ],
+    [
+      choice && { key: "start-by-itself", label: DRAFT_HOLD_LABELS.start, checked: !hold, disabled: starting, onSelect: () => handlers.onHoldDraft(proj, row, false) },
+      choice && { key: "wait-for-me", label: DRAFT_HOLD_LABELS.hold, checked: hold, disabled: starting, onSelect: () => handlers.onHoldDraft(proj, row, true) },
+      // The choice above has no effect while the setting is off, so the menu says so and leads there.
+      choice && draftStartsAreOff(row) && { key: "auto-start-setting", label: "Starting by itself is off: settings…", onSelect: () => handlers.onOpenProjectAutomation(proj) },
+      // Not a choice any more, but an answer to a start that failed: the draft goes back to rest.
+      failed && { key: "wait-for-me", label: DRAFT_HOLD_LABELS.hold, disabled: starting, onSelect: () => handlers.onHoldDraft(proj, row, true) },
     ],
     [
       {

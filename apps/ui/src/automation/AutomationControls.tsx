@@ -1,8 +1,9 @@
-import { useId } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { AutomationOverrides, AutomationSettings } from "../../../../shared/contracts/automation";
 import {
   AUTOMATION_ACTIONS, AUTOMATION_HOLDS, AUTOMATION_SENTENCES, AUTOMATION_SETTING_NAMES, automationChoices, automationValueLabel,
 } from "./automationText";
+import { readyDraftsText } from "./readyDrafts";
 import "./automation.css";
 
 export interface AutomationControlsProps {
@@ -19,15 +20,36 @@ export interface AutomationControlsProps {
   readonly disabled?: boolean | undefined;
   /** The narrow form for a task's Details pane: the sentences are tooltips. */
   readonly compact?: boolean | undefined;
+  /** Counts the drafts that are ready now, asked when starting drafts is turned on here. */
+  readonly countReady?: (() => Promise<number>) | undefined;
+}
+
+/** Said once starting drafts goes from off to on while the settings are open, and gone when it is off again. */
+function ReadyDraftsNote({ on, count }: { on: boolean; count: () => Promise<number> }) {
+  const was = useRef(on);
+  const counting = useRef(count);
+  counting.current = count;
+  const [text, setText] = useState<string | null>(null);
+  useEffect(() => {
+    if (was.current === on) return;
+    was.current = on;
+    setText(null);
+    if (!on) return;
+    let current = true;
+    counting.current().catch(() => null).then((ready) => { if (current) setText(readyDraftsText(ready)); });
+    return () => { current = false; };
+  }, [on]);
+  return <div role="status">{text && <p className="automation-note automation-ready-drafts" data-testid="automation-ready-drafts">{text}</p>}</div>;
 }
 
 /**
  * The four automation settings, in the order they happen to a task, and the two holds under Merge
- * while Merge is on. One component for Settings, a project's settings and a task's own menu, so the
+ * while Merge is on; then the one that starts the next draft, except in a task's own menu, where the task has
+ * started already (a draft has a choice of its own). One component for Settings, a project's settings and a task's own menu, so the
  * three always offer the same choices in the same words. Native selects: they work from the keyboard,
  * with a screen reader and under a finger without anything of their own.
  */
-export function AutomationControls({ values, overrides, defaults, onChange, disabled, compact }: AutomationControlsProps) {
+export function AutomationControls({ values, overrides, defaults, onChange, disabled, compact, countReady }: AutomationControlsProps) {
   const id = useId();
   const inherits = overrides !== undefined;
   const mergeOn = values.autoMerge === "on";
@@ -75,6 +97,8 @@ export function AutomationControls({ values, overrides, defaults, onChange, disa
           {AUTOMATION_HOLDS.map((key) => row(key, true))}
         </div>
       )}
+      {!compact && row("autoStartDrafts")}
+      {!compact && countReady && <ReadyDraftsNote on={values.autoStartDrafts === "on"} count={countReady} />}
     </div>
   );
 }

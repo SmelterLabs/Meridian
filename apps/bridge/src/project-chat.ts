@@ -6333,8 +6333,11 @@ export class ProjectChat {
         projectChats.push(this.summary(key, store.get(key) ?? row, row.session!, fallback));
         continue;
       }
-      if (this.isDraftRow(key, row, projectKey)) {
-        tasks.push(this.summary(key, store.get(key) ?? row, row.session!, fallback));
+      // A draft Meridian is starting stays in the list while its copy is made: a person may have it open.
+      const starting = row.project === projectKey && row.draft && row.creating && this.draftStarts.has(key);
+      if (starting || this.isDraftRow(key, row, projectKey)) {
+        const draft = this.summary(key, store.get(key) ?? row, row.session!, fallback);
+        tasks.push(starting ? { ...draft, branch: null, folder: null } : draft);
         continue;
       }
       if (!this.isTask(key, row, projectKey)) continue;

@@ -8,6 +8,7 @@ import { commitBeingFixed } from "./commitRefusal";
 import { CommitBlockedCallout, isCommitFailure, nothingCommitted } from "./commitBlocked";
 import { commitChecksUndoMessage, planCommitRefused, planCommitWait } from "../../../../shared/commit-failure.js";
 import { OFF_BRANCH_DISABLED, OffBranchCallout, OutsideMergeCallout } from "./taskBranch";
+import type { draftsAfter } from "../../../../shared/draft-start.js";
 import { taskWorkingReason } from "../../../../shared/review-coverage.js";
 import type { ChatTarget, DetailsSection, DetailsStepFacts } from "./phoneNextStep";
 import { useAskTask, type AskStep, type SendMessage } from "./askTask";
@@ -198,13 +199,15 @@ export interface DetailsArrival {
 
 export type LiveRowChecks = Pick<ChatSessionSummary, "pr" | "suggestedLane" | "reviewLaneOverride" | "hasUncommitted" | "hasLocalConflicts" | "offBranch">;
 
-export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, taskActionBusy = false, signalKey, sidebarWidth = 272, phone = false, arrival = null, onNextStep, runRecommendedRef, onPlanUpdated, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onMarkTaskDone, onCloseTask, onFocusChat, onSendMessage, onClose }: {
+export function TaskDetailsDrawer({ project, sessionId, task, models = [], follows, subagents = [], otherProjectTaskMerging = false, taskActionBusy = false, signalKey, sidebarWidth = 272, phone = false, arrival = null, onNextStep, runRecommendedRef, onPlanUpdated, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onMarkTaskDone, onCloseTask, onFocusChat, onSendMessage, onClose }: {
   project: RegisteredProject;
   sessionId: string;
   /** The task's row from the list: what it offers to do with its pull request. None for the project chat. */
   task?: ChatSessionSummary | undefined;
   /** Available fleet models for the Review section model picker. */
   models?: readonly ProjectChatModel[];
+  /** The drafts that wait for this task, each with who starts it. */
+  follows?: ReturnType<typeof draftsAfter> | undefined;
   /** Live and recent subagents extracted from the active conversation stream. */
   subagents?: readonly LiveSubagent[];
   /** True when another task in the same project is currently merging according to the session list. */
@@ -1797,6 +1800,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               ? <DecisionEvidence evidence={currentLive?.evidence} severity={recommendation.severity} /> : undefined}
             error={answerError ?? decisionActions?.error}
             arrived={cardArrived}
+            follows={isMerged ? undefined : follows}
           />
         )}
         {liveRow && task && (

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AUTOMATION_DEFAULTS } from "../../../shared/automation-settings.js";
 import type { ProjectChatDraftStart } from "../../../shared/contracts/project-chat.js";
-import { draftHold, draftStart, titleHoldsDraft, type DraftStartRow } from "../../../shared/draft-start.js";
+import { draftHasChoice, draftHold, draftsAfter, draftStart, titleHoldsDraft, type DraftStartRow } from "../../../shared/draft-start.js";
 import { DRAFT_READY } from "../../../shared/task-preview.js";
 import { draftStartSummary, readDraftStart, refreshDraftWaits } from "./project-chat/draft-dependencies.js";
 import { ProjectChatStore, type PersistedSessionMeta } from "./project-chat/store.js";
@@ -36,17 +36,77 @@ describe("what a waiting draft says", () => {
     });
   };
 
-  it("is always one of the two: it starts by itself, or it waits for the person and why", () => {
-    expect(says()).toEqual({ who: "meridian", label: "Starts by itself", says: "Starts by itself once everything it waits for has merged." });
-    expect(says({ state: "starting" })!.who).toBe("meridian");
-    const at = "2026-12-01T10:00:00.000Z";
-    const persons = [
-      says({}, { setting: "off" }), says({ hold: true }), says({ hold: true, holdBy: "choice" }), says({ able: false }),
-      says({}, { automationPaused: { reason: "Paused.", at } }), says({ state: "ready" }), says({ state: "ready", able: false }),
-      ...(["off", "held", "paused", "edited", "failed"] as const).map((why) => says({ state: "ready", stayed: { why, at } })),
+  const [one, two] = [{ title: "Shop 1/3: Add the basket", session: "one", merged: false }, { title: "Shop 2/3: Take a payment", session: "two", merged: false }];
+  const step = { title: "Shop 3/3: Send a receipt" };
+  const at = "2026-12-01T10:00:00.000Z";
+
+  it("names what a draft that starts by itself starts after, as short as a row needs it", () => {
+    expect(says({ after: [one] }, step)).toEqual({ who: "meridian", label: "Starts after 1/3 merges", says: "It waits for “Shop 1/3: Add the basket” to merge. Then it starts by itself." });
+    expect(says({ after: [one, two] }, step)).toEqual({
+      who: "meridian", label: "Starts after 2 tasks merge",
+      says: "It waits for “Shop 1/3: Add the basket” and “Shop 2/3: Take a payment” to merge. Then it starts by itself.",
+    });
+    // Only what has not merged yet is still in the way.
+    expect(says({ after: [{ ...one, merged: true }, two] }, step)!.label).toBe("Starts after 2/3 merges");
+    // The step number of other work would say nothing here, and a long title is cut for the row only.
+    expect(says({ after: [one] }, { title: "Tidy up" })!.label).toBe("Starts after Shop 1/3: Add the basket merges");
+    const long = says({ after: [{ title: "Rewrite the importer so that it reads every format", merged: false }] }, step)!;
+    expect(long.label).toBe("Starts after Rewrite the importer so tha… merges");
+    expect(long.says).toContain("“Rewrite the importer so that it reads every format”");
+    expect(says({ state: "starting", after: [{ ...one, merged: true }] }, step))
+      .toEqual({ who: "meridian", label: "Starting", says: "“Shop 1/3: Add the basket” merged. Meridian is starting this draft." });
+  });
+
+  it("says that a draft waits for the person, and why", () => {
+    const label = "Waiting for 1/3, then for you";
+    const waits = "It waits for “Shop 1/3: Add the basket” to merge. Then you start it: ";
+    const after = [one];
+    expect(says({ after, hold: true, holdBy: "choice" }, step)).toEqual({ who: "person", label, says: `${waits}it is held for you.` });
+    expect(says({ after, hold: true, holdBy: "title" }, step)).toEqual({ who: "person", label, says: `${waits}its title says release or deploy, so it is held for you.` });
+    expect(says({ after }, { ...step, setting: "off" })).toEqual({ who: "person", label, says: `${waits}“Start waiting drafts automatically” is off.` });
+    expect(says({ after }, { ...step, automationPaused: { reason: "Paused.", at } })).toEqual({ who: "person", label, says: `${waits}its automation is paused.` });
+    expect(says({ after, able: false }, step)).toEqual({ who: "person", label, says: `${waits}only a draft that was filed to wait for other tasks starts by itself.` });
+    expect(says({ after: [one, two], hold: true }, step)!.label).toBe("Waiting for 2 tasks, then for you");
+  });
+
+  it("says what only a person can settle in its own words", () => {
+    expect(says({ after: [one], able: false, check: true }, { ...step, draftDependency: "Waiting for 1/3 to merge · Check: Look at the server" })).toEqual({
+      who: "person", label: "You start it · Waiting for 1/3 to merge · Check: Look at the server",
+      says: "Waiting for 1/3 to merge · Check: Look at the server. Meridian cannot confirm that by itself, so you start it.",
+    });
+  });
+
+  it("is the same few words for every draft that is ready, with the reason it is the person's", () => {
+    const after = [{ ...one, merged: true }];
+    const ready = [
+      says({ state: "ready", after }, step), says({ state: "ready", after, able: false }, step),
+      ...(["off", "held", "paused", "edited"] as const).map((why) => says({ state: "ready", after, stayed: { why, at } }, step)),
+      // Everything merged while it was held: it is about to be left to the person, and says so already.
+      says({ state: "starting", after, hold: true }, step),
     ];
-    for (const answer of persons) expect(answer).toMatchObject({ who: "person", says: expect.stringMatching(/\.$/) });
-    expect(new Set(persons.map((answer) => answer!.says)).size).toBe(persons.length);
+    for (const answer of ready) expect(answer).toMatchObject({ who: "person", label: "Ready, waiting for you", says: expect.stringMatching(/^“Shop 1\/3: Add the basket” merged\. .+\.$/) });
+    expect(new Set(ready.slice(0, 6).map((answer) => answer!.says)).size).toBe(6);
+    expect(ready[6]!.says).toBe(ready[3]!.says);
+    expect(says({ state: "ready", after, stayed: { why: "failed", at, reason: "No account is left." } }, step))
+      .toEqual({ who: "person", label: "Could not start", says: "No account is left." });
+  });
+
+  it("offers the choice only while it still decides something", () => {
+    const row = (start: Partial<ProjectChatDraftStart>) => ({ draft: true, draftStart: { able: true, hold: false, holdBy: "title" as const, state: "waiting" as const, ...start } });
+    expect(draftHasChoice(row({}))).toBe(true);
+    expect(draftHasChoice(row({ hold: true }))).toBe(true);
+    for (const start of [{ able: false }, { state: "ready" }, { state: "starting" }] as const) expect(draftHasChoice(row(start))).toBe(false);
+    expect(draftHasChoice({ draft: true })).toBe(false);
+  });
+
+  it("is what a task shows of the drafts that wait for it", () => {
+    const automation = { values: { ...AUTOMATION_DEFAULTS, autoStartDrafts: "on" as const }, sources: {} as never };
+    const row = (title: string, hold: boolean, after = [one]) => ({
+      title, draft: true, automation, draftStart: { able: true, hold, holdBy: "choice" as const, state: "waiting" as const, after },
+    });
+    const rows = [{ title: "Shop 1/3: Add the basket" }, row("Next", false), row("Held", true), row("Elsewhere", false, [two])];
+    expect(draftsAfter("one", rows).map(({ title, start }) => [title, start.who])).toEqual([["Next", "meridian"], ["Held", "person"]]);
+    expect(draftsAfter("three", rows)).toEqual([]);
   });
 
   it("is nothing for a draft that waits for nothing, a task, and a row without its settings", () => {
@@ -104,6 +164,10 @@ describe("the change from waiting to ready", () => {
       expect(draft.draftStart?.state, draft.session).not.toBe("due");
       expect(draftStartSummary(rows, draft), draft.session).toMatchObject({ able: false });
     }
+    const summary = (id: string) => draftStartSummary(rows, rows.get(key(id))!);
+    expect(summary("legacy")).not.toHaveProperty("check");
+    for (const id of ["conditional", "behind-closed", "missing", "itself"]) expect(summary(id), id).toMatchObject({ check: true });
+    expect(summary("behind-closed")!.after).toEqual([{ title: "Shop 1/2: First", session: "one", merged: true }, { title: "closed", session: "closed", merged: false }]);
     expect(draftStartSummary(rows, row("plain", { draft: true }))).toBeUndefined();
   });
 
@@ -139,6 +203,6 @@ describe("the change from waiting to ready", () => {
     const rows = index(row("one", { pr: pr("merged") }), row("next", { draft: true, draftWait: { after: ["one"] } }));
     refreshDraftWaits(rows);
     expect(draftStart({ draft: true, draftDependency: DRAFT_READY, draftStart: draftStartSummary(rows, rows.get(key("next"))!) }))
-      .toMatchObject({ who: "person", says: "It was ready before Meridian could start it, so you start it." });
+      .toMatchObject({ who: "person", says: "“one” merged. It was ready before Meridian could start it, so you start it." });
   });
 });

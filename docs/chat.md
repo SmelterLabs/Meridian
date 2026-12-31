@@ -1368,8 +1368,13 @@ Routes, besides `POST /project-chat/automation` for the setting on one draft:
 | `POST /project-chat/session/create` with `draft: true` | `hold` |
 | `POST /project-chat/session/draft` | `hold` saves the choice. `editing: true` says the draft is open with unsaved changes, and holds the start off for `DRAFT_EDIT_MS` (20 s); it saves nothing. Any other value is a 400 |
 
-A draft that waits for something carries `draftStart: { able, hold, holdBy, state, stayed? }` in `GET /project-chat/sessions`,
-where `state` is `waiting`, `starting` (`due` on disk) or `ready`. `draftStart(row)` in `shared/draft-start.js` words it.
+A draft that waits for something carries `draftStart: { able, hold, holdBy, state, after?, check?, stayed? }` in `GET /project-chat/sessions`,
+where `state` is `waiting`, `starting` (`due` on disk) or `ready`. `after` lists the tasks it waits for as `{ title, session?, merged }`, and
+`check: true` says that something only a person can settle stands in the way (a condition, or a task that closed, is missing or is ambiguous).
+`draftStart(row)` in `shared/draft-start.js` words it for every surface; `draftsAfter(id, rows)` gives the drafts that wait for a task.
+
+A row with `creating` set is left out of the list, with one exception: a draft in `draftStarts` stays in it as a draft, with no branch and
+no folder, until it is a task.
 
 ## 10. Build-cache pruning, sweeping, disk
 
@@ -1488,7 +1493,7 @@ the compiler's first error line with machine paths removed (`buildFailureLine`).
 | Which edited files are read for a diff | [`project-chat/edit-text.test.ts`](../apps/bridge/src/project-chat/edit-text.test.ts) |
 | Drivers | [`project-chat/cli-drivers.test.ts`](../apps/bridge/src/project-chat/cli-drivers.test.ts), [`project-chat/process-lifecycle.test.ts`](../apps/bridge/src/project-chat/process-lifecycle.test.ts) (fake CLI: [`project-chat/fake-cli.mjs`](../apps/bridge/src/project-chat/fake-cli.mjs)) |
 | Store | [`project-chat/store.test.ts`](../apps/bridge/src/project-chat/store.test.ts) |
-| Drafts that start by themselves: the rule, a chain on a real repository, exactly once, failures and edits | [`draft-start.test.ts`](../apps/bridge/src/draft-start.test.ts), [`project-chat-draft-start-flow.test.ts`](../apps/bridge/src/project-chat-draft-start-flow.test.ts), [`project-chat-draft-start-once.test.ts`](../apps/bridge/src/project-chat-draft-start-once.test.ts), [`project-chat-draft-start-failures.test.ts`](../apps/bridge/src/project-chat-draft-start-failures.test.ts) |
+| Drafts that start by themselves: the rule and its words, a chain on a real repository, exactly once, failures and edits | [`draft-start.test.ts`](../apps/bridge/src/draft-start.test.ts), [`project-chat-draft-start-flow.test.ts`](../apps/bridge/src/project-chat-draft-start-flow.test.ts), [`project-chat-draft-start-once.test.ts`](../apps/bridge/src/project-chat-draft-start-once.test.ts), [`project-chat-draft-start-failures.test.ts`](../apps/bridge/src/project-chat-draft-start-failures.test.ts) |
 | Draft prerequisites and title recovery | [`project-chat/draft-dependencies.test.ts`](../apps/bridge/src/project-chat/draft-dependencies.test.ts) |
 | Keep-alive | [`project-chat/stream-heartbeat.test.ts`](../apps/bridge/src/project-chat/stream-heartbeat.test.ts) |
 | Review engine | [`project-chat/review.test.ts`](../apps/bridge/src/project-chat/review.test.ts), [`project-chat/review-recommendation.test.ts`](../apps/bridge/src/project-chat/review-recommendation.test.ts), [`review-recommendation.test.ts`](../apps/bridge/src/review-recommendation.test.ts), [`review-settings.test.ts`](../apps/bridge/src/review-settings.test.ts) |

@@ -229,33 +229,49 @@ export function draftStartSummary(index: Index, draft: Row): ProjectChatDraftSta
   const state = draft.draftStart?.state;
   return {
     able, ...draftHold(draft),
+    ...(links.length ? { after: links.map((link) => {
+      const row = link.session ? task(index, draft.project!, link.session) : undefined;
+      return {
+        title: row?.title || link.label, merged: Boolean(row ? confirmedMerge(row) : link.merged),
+        ...(link.session ? { session: link.session } : {}),
+      };
+    }) } : {}),
+    ...(prerequisites(index, draft)?.checks.length ? { check: true } : {}),
     state: state === "due" ? "starting" : state ?? (draftDependency(index, draft) === DRAFT_READY ? "ready" : "waiting"),
     ...(draft.draftStart?.stayed ? { stayed: { ...draft.draftStart.stayed } } : {}),
   };
 }
 
-export function draftDependency(index: Index, draft: Row): string | undefined {
+/** What a draft still waits for: the tasks that can merge by themselves, and what only a person can settle. */
+function prerequisites(index: Index, draft: Row): { pending: string[]; checks: string[] } | undefined {
   if (!draft.draft || !draft.project) return;
   const { links = [], after, condition } = draft.draftWait ?? {};
   // Explicit --after prerequisites are the source of truth; do not parse line 1 of draftPrompt.
   const parsed = after?.length ? undefined : statement(draft);
   if (!parsed && !after && !condition) return;
-  const notes: string[] = [];
+  const checks: string[] = [];
   const pending: string[] = [];
   for (const link of links) {
     const row = link.session && task(index, draft.project, link.session);
-    if (link.ambiguous || row === draft) notes.push("Ambiguous step " + link.label);
+    if (link.ambiguous || row === draft) checks.push("Ambiguous step " + link.label);
     else if (row ? confirmedMerge(row) : link.merged) continue;
-    else if (!row) notes.push("Cannot find " + link.label);
-    else if (row.pr?.state === "closed") notes.push(link.label + " closed without merging");
+    else if (!row) checks.push("Cannot find " + link.label);
+    else if (row.pr?.state === "closed") checks.push(link.label + " closed without merging");
     else pending.push(link.label);
   }
-  if (pending.length) notes.unshift("Waiting for " + pending.join(" and ") + " to merge");
-  if (condition) notes.push("Check: " + condition);
-  if (parsed?.check && parsed.check !== condition) notes.push("Check: " + parsed.check);
+  if (condition) checks.push("Check: " + condition);
+  if (parsed?.check && parsed.check !== condition) checks.push("Check: " + parsed.check);
   if (after?.some(id => !links.some(link => link.session === id)) ||
       parsed?.labels.some(label => !links.some(link => link.label.toLowerCase() === label))) {
-    notes.push("Check draft prerequisites");
+    checks.push("Check draft prerequisites");
   }
-  return notes.join(" · ") || (links.length || parsed?.independent ? DRAFT_READY : "Check draft prerequisites");
+  if (!checks.length && !links.length && !parsed?.independent) checks.push("Check draft prerequisites");
+  return { pending, checks };
+}
+
+export function draftDependency(index: Index, draft: Row): string | undefined {
+  const found = prerequisites(index, draft);
+  if (!found) return;
+  const { pending, checks } = found;
+  return [...(pending.length ? ["Waiting for " + pending.join(" and ") + " to merge"] : []), ...checks].join(" · ") || DRAFT_READY;
 }

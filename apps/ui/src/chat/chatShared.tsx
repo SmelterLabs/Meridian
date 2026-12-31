@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { ProjectChatAttachment, ProjectChatMessage } from "../../../../shared/contracts/project-chat";
+import { draftStart } from "../../../../shared/draft-start.js";
 import { DRAFT_READY } from "../../../../shared/task-preview.js";
 import type { ConfirmOptions } from "../components/ConfirmDialog";
 import { formatModelDisplayName } from "../mc/modelDisplayName";
@@ -71,6 +72,31 @@ export const draftStartBusyKey = (projectKey: string, sessionId: string) => `${p
 export function draftDependencyState(dependency?: string) {
   if (!dependency) return;
   return dependency === DRAFT_READY ? "ready" : "waiting";
+}
+
+/** What a waiting draft says of itself, and how it is coloured: `next` is Meridian's to start. The sidebar row and
+ *  the editor both draw this, and the menu and Details read the same shared answer (`draftStart`). */
+export interface DraftWords { text: string; says: string; state: "waiting" | "ready" | "next" | "failed" }
+
+export function draftWords(row: ChatSessionSummary): DraftWords | null {
+  const start = draftStart(row);
+  if (!start) return row.draftDependency ? { text: row.draftDependency, says: row.draftDependency, state: draftDependencyState(row.draftDependency)! } : null;
+  return {
+    text: start.label, says: start.says,
+    state: row.draftStart?.stayed?.why === "failed" ? "failed" : start.who === "meridian" ? "next" : draftDependencyState(row.draftDependency) ?? "waiting",
+  };
+}
+
+/** Meridian is starting this draft now: every control that would start or change it rests. */
+export function startedByMeridian(row: ChatSessionSummary): boolean {
+  return row.draftStart?.state === "starting" && draftStart(row)?.who === "meridian";
+}
+
+export const DRAFT_HOLD_LABELS = { start: "Start by itself", hold: "Wait for me" } as const;
+
+/** Nothing starts by itself where the setting is off, whatever is chosen on the draft. */
+export function draftStartsAreOff(row: ChatSessionSummary): boolean {
+  return row.automation?.values.autoStartDrafts !== "on";
 }
 
 export function draftStartConfirmation(row: ChatSessionSummary): ConfirmOptions | undefined {

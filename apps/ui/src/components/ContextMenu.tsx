@@ -46,8 +46,18 @@ export type ContextMenuAction = {
   disabled?: boolean;
   /** A destructive action. */
   danger?: boolean;
+  /** One of a two-way or longer choice: `true` is what it is now. Drawn as a check mark and read out as chosen. */
+  checked?: boolean;
   onSelect: () => void;
 };
+
+function CheckMark() {
+  return (
+    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.5 6.5l2.4 2.4 4.6-5.3" />
+    </svg>
+  );
+}
 
 /** A line between sections. */
 export type ContextMenuDivider = { divider: true; key?: string };
@@ -371,7 +381,7 @@ export function ContextMenu({
   // must not reach the row underneath, which would select it or open the menu again.
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
 
-  const hasIcons = items.some((item) => !isContextMenuDivider(item) && item.icon != null);
+  const hasIcons = items.some((item) => !isContextMenuDivider(item) && (item.icon != null || item.checked !== undefined));
 
   const menu = (
     <div
@@ -408,7 +418,8 @@ export function ContextMenu({
               else itemRefs.current.delete(index);
             }}
             className="ctx-menu-item"
-            role="menuitem"
+            role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+            aria-checked={item.checked}
             tabIndex={-1}
             aria-disabled={disabled ? true : undefined}
             data-danger={item.danger ? "true" : undefined}
@@ -424,7 +435,7 @@ export function ContextMenu({
           >
             {hasIcons ? (
               <span className="ctx-menu-icon" aria-hidden="true">
-                {item.icon}
+                {item.checked ? <CheckMark /> : item.icon}
               </span>
             ) : null}
             <span className="ctx-menu-label">{item.label}</span>

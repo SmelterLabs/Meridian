@@ -15,7 +15,7 @@ describe("starting waiting drafts automatically", () => {
     const first = await scene.begin("[[write:one.txt]] chain piece one");
     const second = await draft(scene, "Cart 2/3: Totals", "[[write:two.txt]] chain piece two", { after: [first] });
     const third = await draft(scene, "Cart 3/3: Receipt", "[[write:three.txt]] chain piece three", { after: [second] });
-    expect(await answer(scene, third)).toMatchObject({ who: "meridian", label: "Starts by itself" });
+    expect(await answer(scene, third)).toMatchObject({ who: "meridian", label: "Starts after 2/3 merges" });
 
     await scene.merged(first);
     await scene.merged(second);
@@ -53,7 +53,7 @@ describe("starting waiting drafts automatically", () => {
     const scene = await open(world, {});
     const first = await scene.task("first");
     const next = await draft(scene, "Next", "the next piece", { after: [first] });
-    expect(await answer(scene, next)).toMatchObject({ who: "person", says: "You start it: “Start waiting drafts automatically” is off." });
+    expect(await answer(scene, next)).toMatchObject({ who: "person", says: "It waits for “Cart totals” to merge. Then you start it: “Start waiting drafts automatically” is off." });
     await merge(scene, world, first, "landed.txt");
     await quiet(scene);
     expect(await scene.row(next)).toMatchObject({ draft: true, draftDependency: DRAFT_READY });
@@ -81,7 +81,7 @@ describe("starting waiting drafts automatically", () => {
     const scene = await open(world, ON);
     await quiet(scene);
     expect((await scene.row(next)).draft).toBe(true);
-    expect((await answer(scene, next))!.says).toBe("It was ready before Meridian could start it, so you start it.");
+    expect((await answer(scene, next))!.says).toBe("“Cart totals” merged. It was ready before Meridian could start it, so you start it.");
   }, 60_000);
 
   it("never starts a plain draft, a held one or a release, and starts a release the person let go", async () => {
@@ -95,7 +95,7 @@ describe("starting waiting drafts automatically", () => {
     const conditional = await draft(scene, "Checked", "checked work", { after, condition: "The server was looked at" });
     const letGo = await draft(scene, "Deploy notes", "notes work", { after });
     expect((await answer(scene, release))!.says).toContain("its title says release or deploy");
-    expect((await answer(scene, held))!.label).toBe("Held for you");
+    expect(await answer(scene, held)).toMatchObject({ label: "Waiting for Cart totals, then for you", says: expect.stringContaining("it is held for you") });
     expect((await answer(scene, conditional))!.who).toBe("person");
     expect(await answer(scene, plain)).toBeNull();
     await scene.chat.updateDraft(scene.project, letGo, { hold: false });

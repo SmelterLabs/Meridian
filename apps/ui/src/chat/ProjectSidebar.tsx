@@ -8,7 +8,7 @@ import { useConfirmDialog } from "../components/ConfirmDialog";
 import { useContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { dropPlacementAt, type DropPlacement } from "../components/reorder";
-import { openSettings } from "../settings/settingsStore";
+import { openProjectAutomation, openSettings } from "../settings/settingsStore";
 import {
   MAIN_SESSION, cleanupNotice, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskReviewing,
   planProgressTitle, planStepTone, renameChatSession, setChatSessionDone, shownPlanState, shownPlanStepStatus, taskStatus, taskStatusText, taskStatusTone, retainedFiles,
@@ -38,7 +38,7 @@ import {
   IconCheck, IconChevron, IconClose, IconDraft, IconFilter, IconMerge, IconMore, IconNext, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
   ProjectChatAttentionBadges, SELECTED_TASK_KEY, SessionStand, TASK_COLLAPSED_KEY,
   TASK_SIDEBAR_CATEGORY_PROJECTS_KEY, TASK_SIDEBAR_FILTER_KEY, TASK_SIDEBAR_GROUP_BY_KEY, TASK_SIDEBAR_SORT_BY_KEY, TASK_SIDEBAR_WIDTH_KEY,
-  TaskStatusIcon, closeTaskAsking, draftDependencyState, draftStartBusyKey, shortModel, sidebarSessionRows,
+  TaskStatusIcon, closeTaskAsking, draftStartBusyKey, draftWords, shortModel, startedByMeridian, sidebarSessionRows,
   type RegisteredProject,
 } from "./chatShared";
 
@@ -360,6 +360,7 @@ export function ProjectSidebar({
   onMarkTasksDone,
   onCloseTask,
   onStartDraft,
+  onHoldDraft,
   onToggleProjectPin,
   onMoveProjectBy,
   onReorderPinnedProject,
@@ -397,6 +398,8 @@ export function ProjectSidebar({
   onMarkTasksDone: (items: ReadonlyArray<{ proj: RegisteredProject; row: ChatSessionSummary }>) => void;
   onCloseTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   onStartDraft: (proj: RegisteredProject, row: ChatSessionSummary) => void;
+  /** Saves whether a waiting draft waits for the person (`true`) or starts by itself. */
+  onHoldDraft: (proj: RegisteredProject, row: ChatSessionSummary, hold: boolean) => void;
   onToggleProjectPin: (proj: RegisteredProject) => void;
   onMoveProjectBy: (proj: RegisteredProject, delta: -1 | 1) => void;
   onReorderPinnedProject?: (sourceKey: string, targetKey: string, placement: DropPlacement) => void;
@@ -565,6 +568,8 @@ export function ProjectSidebar({
     onToggleTaskDone,
     onCloseTask,
     onStartDraft,
+    onHoldDraft,
+    onOpenProjectAutomation: (proj) => openProjectAutomation(proj.key),
   };
 
   /** Answers a right-click on a row. `menu.open` decides between the themed menu and the browser's own
@@ -839,12 +844,13 @@ export function ProjectSidebar({
               const tone = taskStatusTone(status);
               const standText = isMain
                 ? [status.label, projectChatTabCount > 1 ? `${projectChatTabCount} tabs` : ""].filter(Boolean).join(" · ")
-                : taskStatusText(status, row.commits);
+                // A waiting draft says the rest on a line of its own, above this one.
+                : row.draft ? "Draft" : taskStatusText(status, row.commits);
               const entry = seriesIndex.get(row);
               const displayTitle = entry ? `${entry.step.name}: ${entry.step.description}` : opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);
-              const dependencyState = draftDependencyState(row.draftDependency);
-              const startHint = dependencyState === "waiting" ? `${row.draftDependency} — click to start anyway` : undefined;
+              const words = isDraft ? draftWords(row) : null;
+              const startHint = words && words.state !== "ready" ? `${words.says} — click to start ${words.state === "failed" ? "it yourself" : "anyway"}` : undefined;
               const plan = !isMain ? row.plan : undefined;
               const fixingCommit = commitBeingFixed(row);
               const planKey = `${proj.key}:${row.id}`;
@@ -858,11 +864,12 @@ export function ProjectSidebar({
                 : null;
               // One highlighted row: the open step's while its row is in view, otherwise the task's own.
               const rowCurrent = isSelected && !(openStepIndex !== null && planExpanded);
-              const startingDraft = isDraft && startingDrafts.has(draftStartBusyKey(proj.key, row.id));
+              const meridianStarts = isDraft && startedByMeridian(row);
+              const startingDraft = meridianStarts || (isDraft && startingDrafts.has(draftStartBusyKey(proj.key, row.id)));
               const rowTooltip = opts?.projectChatRow
                 ? `${proj.name} — Project chat (works in the project folder)`
                 : row.draft
-                  ? "Draft task (not started yet)"
+                  ? words ? `${displayTitle}\n${words.says}` : "Draft task (not started yet)"
                   : isMain ? "Works in the project folder" : status.kind === "next" ? `${displayTitle}\n${status.detail}` : displayTitle;
               return (
                 <li
@@ -938,9 +945,13 @@ export function ProjectSidebar({
                           >{retainedFiles(row.cleanupError) ? "i" : "!"}</span>
                         )}
                       </span>
-                      {isDraft && row.draftDependency && (
-                        <span className="project-chat-draft-dependency" data-state={dependencyState} title={row.draftDependency}>
-                          {row.draftDependency}
+                      {words && (
+                        <span className="project-chat-draft-dependency" data-state={words.state} title={words.says}>
+                          {words.says === words.text ? words.text : <>
+                            <span aria-hidden="true">{words.state === "failed" ? `${words.text}: ${words.says}` : words.text}</span>
+                            {/* The row has room for the short form; a screen reader gets every name and the reason. */}
+                            <span className="phone-visually-hidden">{`${words.text}. ${words.says}`}</span>
+                          </>}
                         </span>
                       )}
                       <span className="project-chat-row-line2">
@@ -976,15 +987,18 @@ export function ProjectSidebar({
                       <button
                         type="button"
                         className="project-chat-icon-btn project-chat-draft-start"
-                        data-state={dependencyState}
-                        aria-label={startingDraft ? `Starting ${row.title}…` : `Start draft ${row.title}${startHint ? ". " + startHint : ""}`}
-                        title={startingDraft ? "Starting task…" : startHint ?? "Start this draft"}
+                        data-state={words?.state}
+                        aria-label={startingDraft ? `${meridianStarts ? "Meridian is starting" : "Starting"} ${row.title}…` : `Start draft ${row.title}${startHint ? ". " + startHint : ""}`}
+                        title={meridianStarts ? words?.says : startingDraft ? "Starting task…" : startHint ?? "Start this draft"}
                         aria-busy={startingDraft ? "true" : undefined}
                         disabled={startingDraft || busy !== null}
                         onClick={(event) => { event.stopPropagation(); onStartDraft(proj, row); }}
                         onDoubleClick={(event) => event.stopPropagation()}
                       >
-                        {startingDraft ? <span className="project-chat-task-spinner" /> : <IconDraft />}
+                        {startingDraft && !meridianStarts ? <span className="project-chat-task-spinner" />
+                          // Meridian has the next step, as on any other row; under the pointer it is the pencil that starts it now.
+                          : words?.state === "next" ? <><span className="project-chat-draft-next"><IconNext /></span><span className="project-chat-draft-pencil"><IconDraft /></span></>
+                          : <IconDraft />}
                       </button>
                     )}
                     {/* The right end of the row: one slot in the row's layout, so its controls never share a spot.

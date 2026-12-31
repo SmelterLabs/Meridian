@@ -47,15 +47,21 @@ describe("a start that fails", () => {
 
   it("because the copy cannot be made leaves nothing behind", async () => {
     const world = newWorld({ remote: true });
-    let refuse = false;
-    const runner: GitRunner = async (args, cwd, timeout) =>
-      refuse && args[0] === "worktree" && args[1] === "add" ? { code: 1, stdout: "", stderr: "No space left on device" } : runGit(args, cwd, timeout);
+    let making: (() => Promise<unknown>) | undefined;
+    const runner: GitRunner = async (args, cwd, timeout) => {
+      if (!making || args[0] !== "worktree" || args[1] !== "add") return runGit(args, cwd, timeout);
+      await making();
+      return { code: 1, stdout: "", stderr: "No space left on device" };
+    };
     const scene = await open(world, ON, { git: runner });
     const first = await scene.task("first");
     const next = await draft(scene, "Next", "the next piece", { after: [first] });
-    refuse = true;
+    const listed: unknown[] = [];
+    making = async () => listed.push(await scene.row(next));
     await merge(scene, world, first, "landed.txt");
     await failed(scene, next, /No space left on device/);
+    // Whoever has it open keeps it in the list while its copy is made, as a draft that is starting.
+    expect(listed).toEqual([expect.objectContaining({ draft: true, branch: null, folder: null, draftStart: expect.objectContaining({ state: "starting" }) })]);
     // Answering it with "wait for me" takes it out of Needs you.
     await scene.chat.updateDraft(scene.project, next, { hold: true });
     expect(taskTurn(await scene.row(next)).who).toBeNull();
@@ -107,7 +113,7 @@ describe("a person's edits", () => {
     await quiet(scene);
     const row = await scene.row(next);
     expect(row).toMatchObject({ draft: true, draftDependency: DRAFT_READY });
-    expect(draftStart(row)!.says).toBe("It became ready while it was being edited, so you start it.");
+    expect(draftStart(row)!.says).toMatch(/^“.+” merged\. It became ready while it was being edited, so you start it\.$/);
     expect(taskTurn(row).who).toBeNull();
   }, 60_000);
 

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { DraftStartAnswer } from "../../../../shared/draft-start.js";
 import type { TaskAnswer } from "./taskAnswer";
 
 /** How one of the card's buttons acts: a press, or a link that opens elsewhere. Neither: the button is not drawn. */
@@ -28,6 +29,20 @@ export interface TaskAnswerCardProps {
   readonly error?: string | null | undefined;
   /** An arrival from elsewhere has just landed on the card. */
   readonly arrived?: boolean | undefined;
+  /** The drafts that wait for this task to merge. One quiet line, so it never crowds the answer. */
+  readonly follows?: readonly { readonly title: string; readonly start: DraftStartAnswer }[] | undefined;
+}
+
+function Follows({ drafts }: { drafts: NonNullable<TaskAnswerCardProps["follows"]> }) {
+  const [first, ...more] = drafts;
+  if (!first) return null;
+  const who = first.start.who === "meridian" ? "starts by itself" : "waits for you";
+  return (
+    <p className="task-answer-then" data-testid="task-answer-then" title={drafts.map(({ title, start }) => `${title}: ${start.says}`).join("\n")}>
+      <span className="task-answer-then-title">Then: {first.title}</span>
+      <span>{`\u00a0· ${more.length ? `and ${more.length} more` : who}`}</span>
+    </p>
+  );
 }
 
 function PressButton({ press, className, testId, step, children }: {
@@ -49,7 +64,7 @@ function PressButton({ press, className, testId, step, children }: {
  * happens after they press. It holds the only highlighted button in Details. Real second choices follow it,
  * plain, each with what it comes to. The words are the shared rule's (`answerNextStep`); this only draws them.
  */
-export function TaskAnswerCard({ answer, primary, alternatives = {}, busy, rule, detail = [], evidence, error, arrived }: TaskAnswerCardProps) {
+export function TaskAnswerCard({ answer, primary, alternatives = {}, busy, rule, detail = [], evidence, error, arrived, follows = [] }: TaskAnswerCardProps) {
   const same = (line: string) => line.replace(/\s+/g, " ").trim().replace(/[.!?…]$/, "");
   const ruleReason = rule?.reason.trim() ?? "";
   const lines = [...answer.detail, ...detail]
@@ -78,6 +93,7 @@ export function TaskAnswerCard({ answer, primary, alternatives = {}, busy, rule,
         {answer.needsYou && answer.needed && <p className="task-answer-needed" data-testid="task-answer-needed">{answer.needed}</p>}
         {answer.after && <p className="task-answer-after" data-testid="task-answer-after">{answer.after}</p>}
       </div>
+      <Follows drafts={follows} />
       {evidence}
       {((answer.needsYou && answer.label && primary) || offered.length > 0) && (
         <div className="task-answer-actions">

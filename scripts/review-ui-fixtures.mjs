@@ -158,7 +158,7 @@ const TASK_STEP_REVIEWING = "task-barcode-scanner";
 // Findings were sent and the turn that carried them failed: nothing was worked on, and the step is to send again.
 const TASK_STEP_UNWORKED = "task-gift-balance";
 
-const AUTOMATION_OFF = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" };
+const AUTOMATION_OFF = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" };
 const AUTOMATION_ALL = { ...AUTOMATION_OFF, autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "on", autoMerge: "on" };
 /** What a write in a capture run changed: the install's values, the project's overrides, and each task's
  *  overrides and pause. Put back by `resetAutomation` before every state that reads it. */
@@ -741,6 +741,36 @@ const TURNS = [
     row: { commits: 2, pr: walkPr(322, { checks: walkChecks("passed") }) }, who: "person", words: "PR #322 · approved" },
   { slug: "not-reviewed", title: "Size filter", row: { commits: 1 }, who: "person", words: "Not reviewed · 1 commit" },
 ].map((entry) => ({ ...entry, id: `turns-${entry.slug}` }));
+/*
+ * A list with a waiting draft in every state (`draftScene.on`), behind the first task of a numbered piece of work.
+ * `text` is what the row says and `state` how it is coloured; `choice` is what its menu and its editor show as
+ * chosen, for the drafts that still have the choice.
+ */
+const draftScene = { on: false, holds: {} };
+const RETURNS_FIRST = { title: "Returns 1/3: Request form", session: "drafts-first" };
+const RETURNS_SECOND = { title: "Returns 2/3: Print the label", session: "drafts-one" };
+const waitingDraft = (id, title, draftDependency, start, extra = {}) => ({
+  start: { able: true, hold: false, holdBy: "title", state: "waiting", ...start }, id: `drafts-${id}`, title, row: { draftDependency, ...extra },
+});
+const DRAFTS = [
+  { ...waitingDraft("one", RETURNS_SECOND.title, "Waiting for 1/3 to merge", { after: [RETURNS_FIRST] }), text: "Starts after 1/3 merges", state: "next", choice: "Start by itself" },
+  { ...waitingDraft("two", "Returns 3/3: Refund the order", "Waiting for 1/3 and 2/3 to merge", { after: [RETURNS_FIRST, RETURNS_SECOND] }), text: "Starts after 2 tasks merge", state: "next", choice: "Start by itself" },
+  { ...waitingDraft("starting", "Refund emails", "Ready to start", { state: "starting", after: [{ title: "Email templates", merged: true }] }), text: "Starting", state: "next", group: "Working" },
+  { ...waitingDraft("ready", "Loyalty points", "Ready to start", { state: "ready", after: [{ title: "Customer accounts", merged: true }], stayed: { why: "held", at: ago(20) }, hold: true, holdBy: "choice" }), text: "Ready, waiting for you", state: "ready" },
+  { ...waitingDraft("held", "Discount codes", "Waiting for Tax by region to merge", { hold: true, holdBy: "choice", after: [{ title: "Tax by region", session: "elsewhere" }] }), text: "Waiting for Tax by region, then for you", state: "waiting", choice: "Wait for me" },
+  { ...waitingDraft("release", "Release the returns page", "Waiting for 3/3 to merge", { hold: true, after: [{ title: "Returns 3/3: Refund the order", session: "drafts-two" }] }), text: "Waiting for Returns 3/3: Refund the ord…, then for you", state: "waiting", choice: "Wait for me" },
+  { ...waitingDraft("off", "Barcode labels", "Waiting for Shelf numbers to merge", { after: [{ title: "Shelf numbers", session: "elsewhere" }] }, { autoBase: {} }), text: "Waiting for Shelf numbers, then for you", state: "waiting", choice: "Start by itself" },
+  { ...waitingDraft("check", "Courier pickup", "Check: Confirm the courier's account", { able: false, check: true }), text: "You start it · Check: Confirm the courier's account", state: "waiting" },
+  { ...waitingDraft("failed", "Store credit", "Ready to start", { state: "ready", after: [{ title: "Gift balance", merged: true }], stayed: { why: "failed", at: ago(4), reason: "No Claude account has usage left until 18:00." } }), text: "Could not start", state: "failed", group: "Needs you" },
+].map((entry) => ({ ...entry, shown: entry.title.replace(/ \d\/\d:/, ":") }));
+function draftRows() {
+  const automation = { ...TURNS_REVIEW, autoStartDrafts: "on" };
+  return [session(RETURNS_FIRST.session, RETURNS_FIRST.title, { commits: 2, lastCommitModel: MODELS[0].id, autoBase: automation, automationStatus: { state: "looking", next: "review" } }),
+    ...DRAFTS.map(({ id, title, start, row }) => session(id, title, {
+      draft: true, branch: null, folder: null, draftPrompt: `${title.replace(/^.*: /, "")}, as the plan describes it.`, messageCount: 0, autoBase: automation, ...row,
+      draftStart: { ...start, ...(id in draftScene.holds ? { hold: draftScene.holds[id], holdBy: "choice" } : {}) },
+    }))];
+}
 const WALK_BY_ID = Object.fromEntries([...WALK, ...TURNS].map((entry) => [entry.id, entry]));
 /** The walk's tasks as rows: the usual ones as they are, the others made from the table. */
 function walkRows() {
@@ -948,7 +978,7 @@ const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TAS
 
 /** The task list as the Bridge sends it: each task with its resolved automation and its pause. */
 function listedSessions() {
-  const shown = !walkScene.on ? SESSIONS : [SESSIONS[0], ...walkRows().map((row) =>
+  const shown = draftScene.on ? [SESSIONS[0], ...draftRows()] : !walkScene.on ? SESSIONS : [SESSIONS[0], ...walkRows().map((row) =>
     // The same refused step with automation on: it is about to be sent back, and is nobody else's to press.
     walkScene.fixingCommit && row.id === "walk-plan-step-commit-refused"
       ? { ...row, autoBase: AUTOMATION_ALL, commitFailure: { ...row.commitFailure, automatic: true }, automationStatus: { state: "sending_commit" } } : row)];
@@ -969,7 +999,7 @@ function listedSessions() {
                 pr: { ...listed.pr, checksOnBase: { headSha: REVIEW_RUN.commitSha, base: "main", failed: ["static analysis"], waiting: ago(40), overdue: true } },
               }
               : listed;
-    if (row.kind !== "task" || row.draft || row.landed) return row;
+    if (row.kind !== "task" || row.draft && !row.draftStart || row.landed) return row;
     const paused = row.id in automationState.paused ? automationState.paused[row.id] : autoPaused;
     return { ...row, automation: resolvedAutomation(row.id, autoBase), ...(paused ? { automationPaused: paused } : {}) };
   });
@@ -1344,6 +1374,7 @@ export function resetStepScene() {
   walkScene.refuseSend = "";
   walkScene.fixingCommit = false;
   walkScene.turns = false;
+  Object.assign(draftScene, { on: false, holds: {} });
   stepScene.baseWaiting = false;
   moreProjectsScene.on = false;
   moreProjectsScene.waiting = false;
@@ -1382,6 +1413,10 @@ export function answerRequest(method, url, postData) {
     const { session: task, automation } = sent();
     automationState.tasks[task] = patched(automationState.tasks[task] ?? {}, automation);
     return { body: automationAnswer(task) };
+  }
+  if (method === "POST" && path === "/project-chat/session/draft" && typeof sent().hold === "boolean") {
+    draftScene.holds[sent().session] = sent().hold;
+    return { body: { ok: true, session: listedSessions().find((row) => row.id === sent().session) } };
   }
   if (method === "POST" && path === "/models/new/seen") {
     const marked = new Set((sent().models ?? []).map((model) => model.provider + ":" + model.id));
@@ -2523,8 +2558,8 @@ const showWalkRow = (page, title) => page.evaluate(`[...document.querySelectorAl
  * tooltip. The three turns differ by the icon's shape, the words are readable and whole, and the icon of a task
  * that only waits does not move.
  */
-const TURNS_FAULT = `((turns) => {
-  const lum = (rgb) => { const [r, g, b] = rgb.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+/** In the page: how far a node's words stand out from what is really behind them. */
+const CONTRAST = `const lum = (rgb) => { const [r, g, b] = rgb.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const dot = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   const rgba = (css) => { dot.clearRect(0, 0, 1, 1); dot.fillStyle = css; dot.fillRect(0, 0, 1, 1); const d = dot.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
   const behind = (el) => {
@@ -2532,7 +2567,9 @@ const TURNS_FAULT = `((turns) => {
     for (let at = el; at; at = at.parentElement) { const c = rgba(getComputedStyle(at).backgroundColor); if (c[3] > 0) layers.push(c); if (c[3] >= 0.999) break; }
     return layers.reverse().reduce((under, over) => under.map((v, i) => over[i] * over[3] + v * (1 - over[3])), [255, 255, 255]);
   };
-  const contrast = (el) => { const [a, b] = [lum(rgba(getComputedStyle(el).color)), lum(behind(el))]; return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+  const contrast = (el) => { const [a, b] = [lum(rgba(getComputedStyle(el).color)), lum(behind(el))]; return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };`;
+const TURNS_FAULT = `((turns) => {
+  ${CONTRAST}
   const shapes = {};
   for (const want of turns) {
     const row = [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent.trim() === want.title);
@@ -2570,6 +2607,64 @@ async function checkTurns(page, { phone = false } = {}) {
   if (fault) throw new Error(`Whose turn it is: ${fault}.`);
   if (phone) await page.evaluate(`document.querySelector(".project-chat-group[aria-label='Working']").scrollIntoView({ block: "start" })`);
 }
+/** The rows of the waiting drafts: each under its group, in its own words, whole or cut only where the tooltip has the
+ *  rest, readable, and with the reason and every name for a screen reader. */
+const DRAFTS_FAULT = `((drafts) => {
+  ${CONTRAST}
+  for (const want of drafts) {
+    const row = [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent.trim() === want.shown);
+    if (!row) return want.shown + " is not listed";
+    const said = want.shown + ": ", group = row.closest(".project-chat-group")?.getAttribute("aria-label");
+    if (group !== (want.group ?? "Drafts")) return said + "is under " + group;
+    const words = row.querySelector(".project-chat-draft-dependency"), seen = words.querySelector("[aria-hidden]"), heard = words.querySelector(".phone-visually-hidden");
+    if (seen.textContent !== (want.state === "failed" ? want.text + ": " + words.title : want.text)) return said + "reads '" + seen.textContent + "'";
+    if (heard.textContent !== want.text + ". " + words.title || !row.title.endsWith(words.title)) return said + "a screen reader hears '" + heard.textContent + "'";
+    if (words.dataset.state !== want.state) return said + "is drawn as " + words.dataset.state;
+    if (contrast(words) < 4.5) return said + "the contrast of its words is " + contrast(words).toFixed(2);
+    const box = row.getBoundingClientRect(), text = words.getBoundingClientRect();
+    if (text.left < box.left || text.right > box.right + 1 || box.right > innerWidth + 1) return said + "its words leave the row";
+    const arrows = row.closest(".project-chat-task").querySelector(".project-chat-draft-next");
+    if (Boolean(arrows) !== (want.state === "next")) return said + (arrows ? "shows" : "lacks") + " the arrows of Meridian's turn";
+  }
+  return "";
+})`;
+async function checkDrafts(page, { phone = false } = {}) {
+  resetAutomation();
+  await page.waitFor(".project-chat-transcript");
+  if (phone) await tapPhoneTab(page, "Tasks");
+  await page.waitFor(".project-chat-draft-dependency");
+  await page.settle();
+  const fault = await page.evaluate(`${DRAFTS_FAULT}(${JSON.stringify(DRAFTS)})`);
+  if (fault) throw new Error(`The waiting drafts: ${fault}.`);
+  if (phone) await page.evaluate(`document.querySelector(".project-chat-group[aria-label='Drafts']").scrollIntoView({ block: "start" })`);
+}
+/** A waiting draft's editor and menu: both show what the row shows, and a choice made in one is in the other. */
+async function checkDraftChoice(page, shown) {
+  const want = DRAFTS.find((entry) => entry.shown === shown);
+  await page.waitFor(".project-chat-transcript");
+  if (page.touch) await tapTask(page, shown); else await openTask(page, shown);
+  await page.waitFor("[data-testid='draft-hold']");
+  await page.settle();
+  const seen = () => page.evaluate(`({
+    words: document.querySelector(".project-chat-draft-banner strong")?.textContent, chosen: document.querySelector("[data-testid='draft-hold'] [data-chosen='true']")?.textContent,
+    off: Boolean(document.querySelector("[data-testid='draft-hold-off']")),
+  })`);
+  const now = await seen();
+  if (now.words !== want.text || now.chosen !== want.choice || now.off !== (want.id === "drafts-off")) throw new Error(`The editor of "${shown}" shows ${JSON.stringify(now)}.`);
+  return seen;
+}
+
+/** The menu of a waiting draft whose project has the setting off: the choice, and where the setting is. */
+async function openDraftMenu(page, shown) {
+  await page.evaluate(`[...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent.trim() === ${JSON.stringify(shown)}).setAttribute("data-review-row", "")`);
+  // Only a phone-wide screen turns a held finger into the menu itself; a tablet's browser sends the event.
+  if (page.touch && await page.evaluate(`innerWidth <= 600`)) await page.longPress("[data-review-row]");
+  else await page.rightClick("[data-review-row]");
+  await page.waitFor(".ctx-menu");
+  const items = await page.evaluate(`[...document.querySelectorAll(".ctx-menu-item")].map((el) => el.textContent + (el.getAttribute("aria-checked") === "true" ? " (chosen)" : "")).join(" | ")`);
+  if (items !== "Start draft | Edit | Start by itself (chosen) | Wait for me | Starting by itself is off: settings… | Discard draft") throw new Error(`The menu reads "${items}".`);
+}
+
 /** A task Meridian has: the card, Pull Request and Review say the row's path, no button is drawn as the one to
  *  press, and the task's own can still be pressed. A stalled one says why, with one button. */
 async function checkTurnDetails(page) {
@@ -4156,7 +4251,7 @@ export const SHOTS = [
     },
   },
   {
-    // Settings → Automation: the four settings in order, the holds under Merge, and the review it needs.
+    // Settings → Automation: the settings in order, the holds under Merge, and the review it needs.
     file: "36-settings-automation.png",
     async prepare(page) {
       resetAutomation();
@@ -4166,7 +4261,7 @@ export const SHOTS = [
       await page.click("[data-settings-section='automation']");
       await page.waitFor("[data-testid='settings-automation'] [data-testid='automation-autoReview']");
       const names = await page.evaluate(`[...document.querySelectorAll("[data-testid='settings-automation'] .automation-row-name")].map((el) => el.textContent).join(" | ")`);
-      if (names !== "Review automatically | Send findings automatically | Resolve conflicts automatically | Merge automatically") {
+      if (names !== "Review automatically | Send findings automatically | Resolve conflicts automatically | Merge automatically | Start waiting drafts automatically") {
         throw new Error(`The settings read "${names}".`);
       }
       const saved = async (words) => {
@@ -5393,6 +5488,130 @@ export const SHOTS = [
     storage: { "meridian.taskSidebarGroupBy": "status", "meridian.taskSidebarWidth": "300" },
     scene() { walkScene.on = true; walkScene.turns = true; },
     prepare: checkTurnDetails,
+  },
+  // A waiting draft in every state, in every theme and on a phone, then the choice in its editor and its menu.
+  ...["celestial", "night-circuit", "dusk"].flatMap((theme) => [
+    {
+      file: `76-waiting-drafts-${theme}.png`,
+      width: 1440, height: 1600,
+      storage: { "meridian.theme": theme, "meridian.taskSidebarGroupBy": "status", "meridian.taskSidebarWidth": theme === "dusk" ? "210" : "300" },
+      scene() { draftScene.on = true; },
+      prepare: (page) => checkDrafts(page),
+    },
+    {
+      file: `76-phone-waiting-drafts-${theme}.png`,
+      ...PHONE,
+      storage: { ...STEP_STORAGE, "meridian.theme": theme, "meridian.taskSidebarGroupBy": "status" },
+      scene() { draftScene.on = true; },
+      prepare: (page) => checkDrafts(page, { phone: true }),
+    },
+    {
+      file: `76-draft-editor-choice-${theme}.png`,
+      width: 1440, height: 1000,
+      storage: { "meridian.theme": theme, "meridian.taskSidebarGroupBy": "status", "meridian.taskSidebarWidth": "300" },
+      scene() { draftScene.on = true; },
+      async prepare(page) {
+        resetAutomation();
+        const seen = await checkDraftChoice(page, "Returns: Print the label");
+        await page.evaluate(`[...document.querySelectorAll("[data-testid='draft-hold'] input")][1].click()`);
+        for (let i = 0; i < 40 && (await seen()).words !== "Waiting for 1/3, then for you"; i++) await new Promise((done) => setTimeout(done, 50));
+        const held = await seen();
+        if (held.words !== "Waiting for 1/3, then for you" || held.chosen !== "Wait for me") throw new Error(`Held, the editor shows ${JSON.stringify(held)}.`);
+      },
+    },
+    {
+      file: `76-draft-menu-choice-${theme}.png`,
+      width: 1440, height: 1000,
+      storage: { "meridian.theme": theme, "meridian.taskSidebarGroupBy": "status", "meridian.taskSidebarWidth": "300" },
+      scene() { draftScene.on = true; },
+      async prepare(page) {
+        resetAutomation();
+        await checkDraftChoice(page, "Barcode labels");
+        await openDraftMenu(page, "Barcode labels");
+      },
+    },
+    {
+      file: `76-task-then-${theme}.png`,
+      width: 1440, height: 1000,
+      storage: { "meridian.theme": theme, "meridian.taskSidebarGroupBy": "status", "meridian.taskSidebarWidth": "300" },
+      scene() { draftScene.on = true; },
+      async prepare(page) {
+        resetAutomation();
+        await openTask(page, "Returns: Request form");
+        await page.waitFor("[data-testid='task-answer-then']");
+        const line = await page.evaluate(`(() => { const el = document.querySelector("[data-testid='task-answer-then']"); return { text: el.textContent, lines: Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)) }; })()`);
+        if (line.text !== "Then: Returns 2/3: Print the label\u00a0· and 1 more" || line.lines > 1) throw new Error(`What follows reads ${JSON.stringify(line)}.`);
+      },
+    },
+    {
+      // Turning it on says that the drafts which are ready stay, and how many there are.
+      file: `76-settings-start-drafts-${theme}.png`,
+      width: 1440, height: 1100,
+      storage: { "meridian.theme": theme },
+      scene() { draftScene.on = true; },
+      async prepare(page) {
+        resetAutomation();
+        await page.waitFor(".project-chat-transcript");
+        await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+        await page.waitFor(".settings-window");
+        await page.click("[data-settings-section='automation']");
+        await page.waitFor("[data-testid='automation-autoStartDrafts']");
+        await choose(page, "automation-autoStartDrafts", "on");
+        await page.waitFor("[data-testid='automation-ready-drafts']");
+        const note = await page.evaluate(`document.querySelector("[data-testid='automation-ready-drafts']").textContent`);
+        if (note !== "Drafts that are already ready stay for you to start. There is 1 now.") throw new Error(`The note reads "${note}".`);
+        await page.evaluate(`document.querySelector("[data-testid='automation-ready-drafts']").scrollIntoView({ block: "center" })`);
+      },
+    },
+  ]),
+  {
+    file: "76-phone-draft-editor-choice.png",
+    ...PHONE,
+    storage: { ...STEP_STORAGE, "meridian.taskSidebarGroupBy": "status" },
+    scene() { draftScene.on = true; },
+    async prepare(page) {
+      resetAutomation();
+      await checkDraftChoice(page, "Barcode labels");
+      await page.evaluate(`document.querySelector("[data-testid='draft-hold']").scrollIntoView({ block: "center" })`);
+    },
+  },
+  {
+    file: "76-phone-draft-menu-choice.png",
+    ...PHONE,
+    storage: { ...STEP_STORAGE, "meridian.taskSidebarGroupBy": "status" },
+    scene() { draftScene.on = true; },
+    async prepare(page) {
+      resetAutomation();
+      await page.waitFor(".project-chat-transcript");
+      await tapPhoneTab(page, "Tasks");
+      await openDraftMenu(page, "Barcode labels");
+    },
+  },
+  {
+    file: "76-phone-draft-could-not-start.png",
+    ...PHONE,
+    storage: { ...STEP_STORAGE, "meridian.taskSidebarGroupBy": "status" },
+    scene() { draftScene.on = true; },
+    async prepare(page) {
+      resetAutomation();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Store credit");
+      await page.waitFor(".project-chat-draft-banner[data-state='failed'] .project-chat-draft-banner-more button");
+      await page.evaluate(`document.querySelector(".project-chat-draft-banner").scrollIntoView({ block: "center" })`);
+    },
+  },
+  {
+    file: "76-phone-task-then.png",
+    ...PHONE,
+    storage: { ...STEP_STORAGE, "meridian.taskSidebarGroupBy": "status" },
+    scene() { draftScene.on = true; },
+    async prepare(page) {
+      resetAutomation();
+      await page.waitFor(".project-chat-transcript");
+      await tapTask(page, "Returns: Request form");
+      await tapPhoneTab(page, "Details");
+      await page.waitFor("[data-testid='task-answer-then']");
+    },
   },
   // What waits in a folded group shows on the group's own line, in every theme and on every screen. Dusk
   // has the sidebar at its narrowest.
