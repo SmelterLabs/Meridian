@@ -23,6 +23,8 @@
   border-left: 2px solid var(--panel-border);
 }
 .automation-note { margin: 0; color: var(--text-dim); font-size: 12.5px; line-height: 1.5; }
+/* About the setting above it, so set apart from the cautions that follow. */
+.automation-ready-drafts { padding: 8px 0 10px; }
 .automation-link {
   font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline;
 }

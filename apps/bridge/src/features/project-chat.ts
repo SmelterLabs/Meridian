@@ -33,8 +33,37 @@ export function createProjectChatFeature(
   retryPrimary?: ProjectChatDeps["retryPrimary"],
 ) {
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
-  const chat = new ProjectChat(config.appDataDir, {
+  type RegistryRows = Awaited<ReturnType<typeof readProjectRegistryRows>>;
+  const readRows = () => readProjectRegistryRows(registryPath).catch(() => {
+    throw new ProjectChatError(503, "Project registry is unavailable.");
+  });
+  const projectIn = (rows: RegistryRows, key: string) => {
+    const matches = rows.filter((row) => row.key === key);
+    const folder = matches[0]?.folder;
+    if (matches.length !== 1 || typeof folder !== "string" || !isAbsolute(folder) || folder.includes("\0")) {
+      throw new ProjectChatError(400, "Unknown project registry key.");
+    }
+    return { key, folder };
+  };
+  /** A task's copy is never made inside a project's folder, whatever the task home is set to. Judged by where
+   *  this project's copies would go: `<task home>\<key>` can itself be a project's folder. */
+  const assertTaskHomeOutsideProjects = (rows: RegistryRows, key: string) => {
+    const copies = join(chat.taskHome, key);
+    const around = rows.find((row) => {
+      return typeof row.folder === "string" && isAbsolute(row.folder) && insideFolder(row.folder, copies);
+    });
+    if (around) {
+      throw new ProjectChatError(409, `Task copies would go in ${copies}, which is inside the folder of the project "${String(around.key)}". Set MERIDIAN_TASK_HOME to a folder outside every project.`);
+    }
+  };
+  const chat: ProjectChat = new ProjectChat(config.appDataDir, {
     projectSettings: key => readProjectSettings(registryPath, key),
+    projectRoot: async (key) => {
+      const rows = await readRows();
+      const root = projectIn(rows, key);
+      assertTaskHomeOutsideProjects(rows, key);
+      return root;
+    },
     toolSettings: options.toolSettings,
     onLanded,
     servedRepo,
@@ -100,16 +129,9 @@ export function createProjectChatFeature(
 
       const key = body ? body.project : url.searchParams.get("project");
       if (!limitedString(key, 256)) throw new ProjectChatError(400, "A project registry key is required.");
-      const rows = await readProjectRegistryRows(registryPath).catch(() => {
-        throw new ProjectChatError(503, "Project registry is unavailable.");
-      });
-      const matches = rows.filter((row) => row.key === key);
-      const folder = matches[0]?.folder;
-      if (matches.length !== 1 || typeof folder !== "string" || !isAbsolute(folder) || folder.includes("\0")) {
-        throw new ProjectChatError(400, "Unknown project registry key.");
-      }
+      const rows = await readRows();
+      const root = projectIn(rows, key);
       if (isClosing() || res.destroyed) throw new ProjectChatError(503, "Project chat is unavailable.");
-      const root = { key, folder };
       // A request that can change a task: a list read already running is not handed to callers that ask after it.
       if (method === "POST") {
         postProjectKey = key;
@@ -202,18 +224,6 @@ export function createProjectChatFeature(
         res.end(found.bytes);
         return true;
       }
-      const assertTaskHomeOutsideProjects = () => {
-        // A task's copy is never made inside a project's folder, whatever the task home is set to. Judged by
-        // where this project's copies would go: `<task home>\<key>` can itself be a project's folder.
-        const copies = join(chat.taskHome, key);
-        const around = rows.find((row) => {
-          return typeof row.folder === "string" && isAbsolute(row.folder) && insideFolder(row.folder, copies);
-        });
-        if (around) {
-          throw new ProjectChatError(409, `Task copies would go in ${copies}, which is inside the folder of the project "${String(around.key)}". Set MERIDIAN_TASK_HOME to a folder outside every project.`);
-        }
-      };
-
       if (body?.effort !== undefined && !limitedString(body.effort, 64)) {
         throw new ProjectChatError(400, "Invalid reasoning effort.");
       }
@@ -251,11 +261,14 @@ export function createProjectChatFeature(
             (condition !== undefined && (!draft || !limitedString(condition, 512) || !condition.trim()))) {
           throw new ProjectChatError(400, "Draft dependencies require task session IDs and an optional condition up to 512 characters.");
         }
+        if (body?.hold !== undefined && (!draft || typeof body.hold !== "boolean")) {
+          throw new ProjectChatError(400, "hold must be a boolean, and only a draft has one.");
+        }
         if (projectChat && draft) {
           throw new ProjectChatError(400, "A project chat tab cannot be a draft.");
         }
         if (!projectChat && !draft) {
-          assertTaskHomeOutsideProjects();
+          assertTaskHomeOutsideProjects(rows, key);
         }
         const session = await chat.createSession(root, {
           title,
@@ -265,6 +278,7 @@ export function createProjectChatFeature(
           draft,
           after,
           condition,
+          hold: body?.hold as boolean | undefined,
           prompt: body?.prompt as string | undefined,
           context: body?.context === true,
           start: body?.start === true,
@@ -272,7 +286,7 @@ export function createProjectChatFeature(
           requestId: body?.requestId as string | undefined,
           ...(planSteps ? { planSteps } : {}),
         });
-        sendJson(res, 200, { ok: true, session });
+        sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, session) });
         return true;
       }
 
@@ -309,14 +323,22 @@ export function createProjectChatFeature(
           if (body.removeAttachment !== undefined && !Number.isInteger(body.removeAttachment)) {
             throw new ProjectChatError(400, "Choose a draft attachment to remove.");
           }
+          if (body.hold !== undefined && typeof body.hold !== "boolean") {
+            throw new ProjectChatError(400, "hold must be a boolean.");
+          }
+          if (body.editing !== undefined && body.editing !== true) {
+            throw new ProjectChatError(400, "editing can only be true.");
+          }
           const updated = await chat.updateDraft(root, session, {
+            hold: body.hold as boolean | undefined,
+            editing: body.editing as true | undefined,
             removeAttachment: body.removeAttachment as number | undefined,
             title: body.title as string | undefined,
             prompt: body.prompt as string | undefined,
             model: body.model as string | undefined,
             effort: body.effort as string | undefined,
           });
-          sendJson(res, 200, { ok: true, session: updated });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/session/start": {
@@ -329,14 +351,14 @@ export function createProjectChatFeature(
           if (body.model !== undefined && !limitedString(body.model, 512)) {
             throw new ProjectChatError(400, "A model id is required.");
           }
-          assertTaskHomeOutsideProjects();
+          assertTaskHomeOutsideProjects(rows, key);
           const started = await chat.startDraft(root, session, {
             title: body.title as string | undefined,
             prompt: body.prompt as string | undefined,
             model: body.model as string | undefined,
             effort: body.effort as string | undefined,
           });
-          sendJson(res, 200, { ok: true, session: started });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, started) });
           return true;
         }
         case "/project-chat/session/rename":
@@ -416,12 +438,12 @@ export function createProjectChatFeature(
           break;
         case "/project-chat/plan/start": {
           const updated = chat.startPlan(root, session);
-          sendJson(res, 200, { ok: true, session: updated });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/plan/pause": {
           const updated = chat.pausePlan(root, session);
-          sendJson(res, 200, { ok: true, session: updated });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/plan/retry":
@@ -436,12 +458,12 @@ export function createProjectChatFeature(
           const updated = path === "/project-chat/plan/done"
             ? chat.markPlanStepDone(root, session, stepIndex)
             : chat.retryPlanStep(root, session, stepIndex);
-          sendJson(res, 200, { ok: true, session: updated });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/plan/skip": {
           const updated = chat.skipPlanStep(root, session);
-          sendJson(res, 200, { ok: true, session: updated });
+          sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/pr":

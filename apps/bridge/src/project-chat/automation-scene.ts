@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AUTOMATION_DEFAULTS } from "../../../../shared/automation-settings.js";
 import type { AutomationSettings } from "../../../../shared/contracts/automation.js";
 import { createReviewFeature } from "../features/review.js";
-import { ProjectChat } from "../project-chat.js";
+import { ProjectChat, type ProjectChatDeps } from "../project-chat.js";
 import type { ChatSpawnFn } from "./cli-drivers.js";
 import type { GitRunner } from "../sessions/worktree.js";
 import { FAILED_CHECKS_SEND_PREFIX } from "./failed-checks.js";
@@ -212,7 +212,7 @@ function fakeGitHub(world: World) {
 export function start(
   world: World,
   automation: Partial<AutomationSettings>,
-  opts: { now?: () => number; pendingChecksRecheckMs?: number; overdueChecksRecheckMs?: number; automationStallMs?: number } = {},
+  opts: { now?: () => number; pendingChecksRecheckMs?: number; overdueChecksRecheckMs?: number; automationStallMs?: number; deps?: Partial<ProjectChatDeps> } = {},
 ) {
   const { dataDir, repo, taskHome, scripts } = world;
   const prompts = join(scripts, "task-prompts.jsonl");
@@ -232,6 +232,8 @@ export function start(
     ...(opts.pendingChecksRecheckMs !== undefined ? { pendingChecksRecheckMs: opts.pendingChecksRecheckMs } : {}),
     ...(opts.overdueChecksRecheckMs !== undefined ? { overdueChecksRecheckMs: opts.overdueChecksRecheckMs } : {}),
     ...(opts.automationStallMs !== undefined ? { automationStallMs: opts.automationStallMs } : {}),
+    projectRoot: async () => ({ key: "alpha", folder: repo }), mergeRetryDelayMs: 5,
+    ...opts.deps,
   });
   const feature = createReviewFeature({
     config: { appDataDir: dataDir, maxBodyBytes: 1_000_000 },

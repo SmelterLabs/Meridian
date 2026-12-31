@@ -2047,6 +2047,11 @@ describe("Project Chat's standing instructions", () => {
     expect(briefing).toContain("make it a separate --draft task with --after <plan session id>");
   });
 
+  it("says that a waiting draft may start by itself, and which ones have to be held", () => {
+    expect(briefing).toContain("A draft may start by itself once its --after tasks merge");
+    expect(briefing).toContain("add --hold to a release, a deploy, or anything that publishes or cannot be undone");
+  });
+
   it("stays short, because it is paid for in every Project Chat session", () => {
     // The helper's own path is part of the text, so the count varies a little with where the checkout is.
     expect(briefing.length).toBeLessThan(3150);

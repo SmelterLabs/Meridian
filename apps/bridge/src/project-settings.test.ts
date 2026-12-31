@@ -113,7 +113,7 @@ it("reads a damaged automation override as its safe value, so it cannot inherit 
   });
   await write({ automation: "on" });
   expect((await readProjectSettings(path, "sample")).automation).toEqual({
-    autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on",
+    autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on",
   });
   // The next write stores what was read.
   expect((await patchProjectSettings(new RegistryWriter(path), "sample", { automation: { autoReview: "on" } })).automation)

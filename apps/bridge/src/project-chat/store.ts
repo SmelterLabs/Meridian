@@ -17,7 +17,7 @@ import type { AutomationOverrides, TaskAutomationPause } from "../../../../share
 import { readAutomationPause, readStoredAutomation } from "../../../../shared/automation-settings.js";
 import { isAccountId, type AccountId } from "../account-types.js";
 import { MAX_CHECKS_SENT_KEPT, type SeededFile, type TaskChecksSent, type TaskPullRequest } from "../sessions/worktree.js";
-import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
+import { readDraftStart, readDraftWait, refreshDraftWaits, type DraftStartRecord, type DraftWait } from "./draft-dependencies.js";
 import { readCommitSends, readKeptCommitFailure, type CommitSend, type KeptCommitFailure } from "./commit-refusal.js";
 import { failUncommittedPlanStep, persistedPlanWasRunning, readPersistedPlanRun } from "./plan-run.js";
 import { fields, limitedString } from "./acp.js";
@@ -91,6 +91,11 @@ export interface PersistedSessionMeta {
   /** Legacy transcripts do not identify the account per message. */
   mixedAccounts?: boolean;
   draftWait?: DraftWait;
+  /** Where a draft with explicit prerequisites stands on the way to starting by itself. */
+  draftStart?: DraftStartRecord;
+  /** The person's choice for this draft: `true` waits for them, `false` starts by itself. Absent: its title
+   *  decides (`draftHold`). */
+  draftHold?: boolean;
   /** A supplied, recovered or manually edited title is never a recovery candidate. */
   titleProtected?: boolean;
   /** Set on disk before a close deletes anything, and only after every check and agreement the close needs.
@@ -440,6 +445,8 @@ export class ProjectChatStore {
       maxSessionImageBytes?: number | undefined;
       maxSessionTranscriptBytes?: number | undefined;
       maxIndexBytes?: number | undefined;
+      /** Told after the index reached disk, with everything `refreshDraftWaits` changed in it. */
+      onIndexSaved?: (() => void) | undefined;
     } = {},
   ) {}
 
@@ -712,6 +719,9 @@ export class ProjectChatStore {
                   }
                 }
                 if (obj.draftWait !== undefined) row.draftWait = readDraftWait(obj.draftWait);
+                if (obj.draftStart !== undefined) row.draftStart = readDraftStart(obj.draftStart);
+                // A choice that cannot be read holds the draft: it never starts on a guess.
+                if (obj.draftHold !== undefined) row.draftHold = obj.draftHold !== false;
                 if (obj.quickContext === true || (typeof obj.draftContext === "string" && obj.draftContext)) {
                   row.quickContext = true;
                   if (obj.quickTitle === true) row.quickTitle = true;
@@ -926,6 +936,7 @@ export class ProjectChatStore {
     const json = JSON.stringify(rows);
     if (Buffer.byteLength(json) > maxIndex) return false;
     atomicWriteFile(this.indexPath, json);
+    this.opts.onIndexSaved?.();
     // Keep `_loadedCleanly` strictly tied to startup load: a store that started from a missing, corrupt,
     // or partially dropped file never upgrades to `loadedCleanly` on save, so rowless sweeping stays fail-closed.
     return true;

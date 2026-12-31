@@ -19,6 +19,7 @@ export const AUTOMATION_SENTENCES: Record<keyof AutomationSettings, string> = {
   autoSendFindings: "Sends a finished review’s findings back to the task. Blockers and warnings also sends warnings, until the third review; Blockers only sends when a blocker is open, with its warnings. Also sends back a commit that the project’s own checks refused, at most twice in a row.",
   autoResolveConflicts: "When a task’s pull request conflicts with its base, asks the task to resolve it, then reviews how it was resolved.",
   autoMerge: "Opens the pull request, waits for its checks, and merges a commit that a review approved.",
+  autoStartDrafts: "A draft that waits for other tasks starts once they have merged; other drafts and releases wait for you. A chain of drafts can run while you are away, and it uses your accounts’ limits.",
   holdUiChanges: "Leaves a task that changed UI files for you to merge.",
   holdDeepLane: "Leaves a task on the Deep review lane for you to merge.",
 };

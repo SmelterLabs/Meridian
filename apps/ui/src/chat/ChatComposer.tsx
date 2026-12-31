@@ -3,9 +3,10 @@ import { createPortal } from "react-dom";
 import { isPhoneOrTouchScreen } from "../smallScreen";
 import { getAppearance, subscribeAppearance } from "../theme/appearance";
 import { chatEffort } from "../../../../shared/chat-effort.js";
+import { DRAFT_EDIT_MS, draftHasChoice } from "../../../../shared/draft-start.js";
 import type { ProjectChatAttachment, ProjectChatContextUsage, ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import {
-  ChatSession, closeChatSession, startDraftSession, updateDraftSession,
+  ChatSession, closeChatSession, reportDraftEditing, startDraftSession, updateDraftSession,
   type ChatSessionSummary,
 } from "./chatClient";
 import { useConfirmDialog } from "../components/ConfirmDialog";
@@ -16,8 +17,9 @@ import { FirstMessageSent, ImageLightbox } from "./TranscriptView";
 import {
   IconCamera, IconClose, IconFile, IconFolder, IconImage, IconPaperclip, IconSend, IconStop,
   attachmentError, extractPastedImages, formatBytes, readAttachments,
-  draftDependencyState, draftStartConfirmation, drafts, type RegisteredProject, type ShownImage,
+  DRAFT_HOLD_LABELS, draftStartConfirmation, draftStartsAreOff, draftWords, drafts, startedByMeridian, type RegisteredProject, type ShownImage,
 } from "./chatShared";
+import { openProjectAutomation } from "../settings/settingsStore";
 import { NEW_TASK_DRAFT_KEY } from "./draftStore";
 import { composerViewport, watchComposerBounds } from "./composerViewport";
 import { pickerPosition } from "./modelPicker";
@@ -516,6 +518,36 @@ export type OpenDraftStartHandle = {
   prepareForStart: () => OpenDraftStartResult | Promise<OpenDraftStartResult>;
 };
 
+/**
+ * Whether a draft that waits for other tasks starts by itself or waits for the person. Saved the moment it is
+ * chosen; the words above it follow what the Bridge answers. Where the project's setting is off nothing starts by
+ * itself, so it says that and leads there: the choice is kept for when it is on.
+ */
+function DraftHoldChoice({ hold, off, disabled, onChoose, onOpenSettings }: {
+  hold: boolean; off: boolean; disabled: boolean; onChoose: (hold: boolean) => void; onOpenSettings: () => void;
+}) {
+  const id = useId();
+  return (
+    <fieldset className="project-chat-draft-hold" data-testid="draft-hold" disabled={disabled} aria-describedby={off ? `${id}-off` : undefined}>
+      <legend className="project-chat-draft-label">When what it waits for has merged</legend>
+      <div className="project-chat-draft-hold-options">
+        {([[false, DRAFT_HOLD_LABELS.start], [true, DRAFT_HOLD_LABELS.hold]] as const).map(([value, label]) => (
+          <label key={label} data-chosen={hold === value ? "true" : undefined}>
+            <input type="radio" name={id} checked={hold === value} onChange={() => onChoose(value)} />
+            {label}
+          </label>
+        ))}
+      </div>
+      {off && (
+        <p id={`${id}-off`} className="project-chat-draft-hold-off" data-testid="draft-hold-off">
+          Starting by itself is off for this project, so you start this draft either way.{" "}
+          <button type="button" className="automation-link" onClick={onOpenSettings}>Open the setting</button>
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
 export function DraftTaskEditor({
   project,
   task,
@@ -679,15 +711,51 @@ export function DraftTaskEditor({
     return () => onRegisterStartHandle(null);
   }, [onRegisterStartHandle, task.title, launchChoice]);
 
+  // Only a draft that can start by itself has anything to be kept from. Said at the first unsaved change and
+  // again well before the last word on it lapses, for as long as something is unsaved (a save that fails).
+  const startsByItself = Boolean(task.draftStart?.able) && task.draftStart?.state !== "ready";
+  const editsReportedAt = useRef(0);
+  const reportUnsaved = useCallback(() => {
+    if (!startsByItself || Date.now() - editsReportedAt.current < DRAFT_EDIT_MS / 2) return;
+    editsReportedAt.current = Date.now();
+    void reportDraftEditing(project.key, task.id).catch(() => { editsReportedAt.current = 0; });
+  }, [startsByItself, project.key, task.id]);
+  useEffect(() => {
+    if (!startsByItself) return;
+    const timer = setInterval(() => {
+      const [now, saved] = [fieldsRef.current, savedRef.current];
+      if ((titleEdited.current && (now.title.trim() || "Draft task") !== saved.title) || now.prompt !== saved.prompt) reportUnsaved();
+    }, DRAFT_EDIT_MS / 4);
+    return () => clearInterval(timer);
+  }, [startsByItself, reportUnsaved]);
+
   const scheduleSave = useCallback((nextTitle: string, nextPrompt: string, nextModel: string) => {
+    reportUnsaved();
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
       void flushSave(nextTitle, nextPrompt, nextModel, fieldsRef.current.effort);
     }, 450);
-  }, [flushSave]);
+  }, [flushSave, reportUnsaved]);
 
   const [picking, setPicking] = useState(false);
-  const busy = starting || deleting || startingElsewhere || picking;
+  const words = draftWords(task);
+  // Meridian leaves a draft with unsaved changes alone, so only one without them rests while it is started.
+  const unsaved = (titleEdited.current && (title.trim() || "Draft task") !== savedRef.current.title) || prompt !== savedRef.current.prompt;
+  const meridianStarts = startedByMeridian(task) && !unsaved;
+  const busy = starting || deleting || startingElsewhere || picking || meridianStarts;
+  const [holdChosen, setHoldChosen] = useState<boolean | null>(null);
+  async function chooseHold(hold: boolean) {
+    setHoldChosen(hold);
+    setError(null);
+    try {
+      const updated = await updateDraftSession(project.key, task.id, { hold });
+      if (mountedRef.current) onUpdated(updated);
+    } catch (failure) {
+      if (mountedRef.current) setError(failure instanceof Error ? failure.message : "Couldn’t save the draft.");
+    } finally {
+      if (mountedRef.current) setHoldChosen(null);
+    }
+  }
   const { confirm, dialog } = useConfirmDialog();
 
   async function handleStart() {
@@ -828,10 +896,20 @@ export function DraftTaskEditor({
               ))}
             </div>
           ) : null}
-          {task.draftDependency && (
-            <div className="project-chat-draft-banner" data-state={draftDependencyState(task.draftDependency)} role="status">
-              {task.draftDependency}
+          {words && (
+            <div className="project-chat-draft-banner" data-state={words.state} role="status">
+              {words.says === words.text ? words.text : <><strong>{words.text}</strong> {words.says}</>}
+              {words.state === "failed" && (
+                <span className="project-chat-draft-banner-more">
+                  Put that right and press Start task.{" "}
+                  <button type="button" className="automation-link" disabled={busy || holdChosen !== null} onClick={() => void chooseHold(true)}>Keep it as a draft</button>
+                </span>
+              )}
             </div>
+          )}
+          {draftHasChoice(task) && task.draftStart && (
+            <DraftHoldChoice hold={holdChosen ?? task.draftStart.hold} off={draftStartsAreOff(task)} disabled={busy || holdChosen !== null}
+              onChoose={(hold) => void chooseHold(hold)} onOpenSettings={() => openProjectAutomation(project.key)} />
           )}
           <div className="project-chat-draft-footer">
             <div className="project-chat-draft-footer-left">
@@ -874,7 +952,7 @@ export function DraftTaskEditor({
                 disabled={busy}
                 onClick={() => void handleStart()}
               >
-                {starting || startingElsewhere ? "Starting task…" : "Start task"}
+                {starting || startingElsewhere || meridianStarts ? "Starting task…" : "Start task"}
               </button>
             </div>
           </div>

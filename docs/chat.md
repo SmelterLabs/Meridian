@@ -26,7 +26,8 @@ service boundaries and the [user guide](../USER-GUIDE.md#review-a-change) for th
 | [`project-chat/preview.ts`](../apps/bridge/src/project-chat/preview.ts) | `PreviewRunner`: preview command validation and detection, port selection, readiness, log tail, supervisor process, teardown. Rules and reasons are in the [technical guide](../TECHNICAL-GUIDE.md#architecture). |
 | [`project-chat/review.ts`](../apps/bridge/src/project-chat/review.ts) | `TaskReviewRunner`: review runs, follow-up questions, prompt building, verdict parsing, integrity checks, per-task review files. |
 | [`review-settings.ts`](../apps/bridge/src/review-settings.ts) | Reviewer ranking, author exclusion, fallback ladder, `review-settings.json`. |
-| [`project-chat/draft-dependencies.ts`](../apps/bridge/src/project-chat/draft-dependencies.ts) | Draft prerequisites (`--after`, `--condition`, first-line dependency statements). |
+| [`project-chat/draft-dependencies.ts`](../apps/bridge/src/project-chat/draft-dependencies.ts) | Draft prerequisites (`--after`, `--condition`, first-line dependency statements), and the saved change from waiting to ready. |
+| [`sessions/merged-base.ts`](../apps/bridge/src/sessions/merged-base.ts), [`sessions/origin-branch.ts`](../apps/bridge/src/sessions/origin-branch.ts) | The base branch as `origin` has it now, and whether it holds the work a draft waited for. |
 | [`project-chat/recover-titles.ts`](../apps/bridge/src/project-chat/recover-titles.ts) | One-time recovery of numbered task titles on a clean index load. |
 | [`project-chat/stream-heartbeat.ts`](../apps/bridge/src/project-chat/stream-heartbeat.ts) | Blank-line keep-alive on NDJSON streams. |
 | [`sessions/worktree.ts`](../apps/bridge/src/sessions/worktree.ts) | Every git, `gh` and filesystem operation on a task copy: naming, create, commit, push, PR, merge, sync, close checks, removal, cache pruning, process probes. |
@@ -751,7 +752,7 @@ it runs `git checkout <branch>` and adds a notice. Nothing calls it but that rou
    The task exists from step 5 on: a `send` that throws leaves a task with no opening turn.
 
 A draft (`draft: true`) does none of steps 1 and 3 to 6: it saves a row with the prompt, and with
-`context` the opt-in flag as `quickContext`. Without `start`, a live create's `prompt` only names the copy.
+`context` the opt-in flag as `quickContext`. `after`, `condition` and `hold` (a boolean) are saved with it and are refused (400) without `draft`. Without `start`, a live create's `prompt` only names the copy.
 
 The creation marker makes an interrupted allocation observable on the next read. A CLI must not start in a folder whose row is still `creating`. Rowless copies need separate reconciliation (§10).
 
@@ -768,6 +769,7 @@ the sidebar and editor omit the model and effort unless the user selected them i
 The Bridge retains an available saved model and falls back to the project task default when
 it has left the catalogue. The resolved model determines the account, evidence and planning
 path before launch. Explicit model choices still require a current catalogue entry.
+A start Meridian makes by itself (§9.10) never falls back to another model.
 
 Same naming and worktree creation as §8.1, keyed to the existing draft row; on success the draft fields
 are removed, `commits = 0`, and the saved prompt and remaining attachment slots are sent in the first turn, followed by fresh
@@ -1106,20 +1108,20 @@ Completed round, open PR, not already posted, nothing active: `formatReviewPrCom
 
 ### 9.8 Automation settings (storage and resolution only)
 
-Six settings say whether Meridian may finish a task a person started. This section covers where they
-are saved and how one value is resolved; §9.9 is what acts on them
+Seven settings say whether Meridian may finish a task a person started, and start a draft that waited for
+others. This section covers where they are saved and how one value is resolved; §9.9 and §9.10 are what acts on them
 ([rules](../TECHNICAL-GUIDE.md#automation-settings), `shared/automation-settings.js`,
 [contract](../shared/contracts/automation.d.ts)).
 
 | Setting | Values | With nothing saved |
 |---|---|---|
-| `autoReview`, `autoResolveConflicts`, `autoMerge` | `off`, `on` | `off` |
+| `autoReview`, `autoResolveConflicts`, `autoMerge`, `autoStartDrafts` | `off`, `on` | `off` |
 | `autoSendFindings` | `off`, `blockers`, `blockers_and_warnings` | `off` |
 | `holdUiChanges`, `holdDeepLane` | `on`, `off` | `on` |
 
 | Level | Saved in | Read and write |
 |---|---|---|
-| Install | `automation` in `review-settings.json`, always all six keys | `GET` and `PUT /review/settings`. A `PUT` may name some keys; a body without `automation` keeps what is saved |
+| Install | `automation` in `review-settings.json`, always every key | `GET` and `PUT /review/settings`. A `PUT` may name some keys; a body without `automation` keeps what is saved |
 | Project | `automation` in the row's `project_settings`, only the overrides | `GET` and `PATCH /projects/settings?project=KEY`; a key set to `null` inherits again, `automation: null` clears them all |
 | Task | `automation` on the task's row in the chat index, only the overrides | `POST /project-chat/automation {project, session, automation}`; `null` for a key inherits again. Tasks and drafts; a Project Chat tab answers 404 |
 
@@ -1337,6 +1339,47 @@ state come from `automationLine` in
 [`automationText.ts`](../apps/ui/src/automation/automationText.ts)
 ([rules](../TECHNICAL-GUIDE.md#automation)).
 
+### 9.10 Drafts that start by themselves
+
+What `autoStartDrafts` acts on. The rule and its reasons are in the
+[technical guide](../TECHNICAL-GUIDE.md#drafts-that-start-by-themselves); the code is `startDueDrafts` in
+[`project-chat.ts`](../apps/bridge/src/project-chat.ts) and [`draft-start.js`](../shared/draft-start.js).
+
+| Saved on the draft's row | Meaning |
+|---|---|
+| `draftWait.links[].commit` | What a prerequisite merged as. Kept because the finished task may be cleared first |
+| `draftStart.state` | `waiting`; `due`, everything has merged and the start is not settled yet; `ready`, the start is the person's |
+| `draftStart.stayed` | `{ why, at, reason? }`: why Meridian left it: `off`, `held`, `paused`, `edited` or `failed` (with the reason) |
+| `draftHold` | `true` waits for the person, `false` starts by itself. Absent: the title decides |
+
+1. Each index save runs `refreshDraftWaits`, which turns `waiting` into `due` in the save that records the last
+   merge. After the save the store calls `startDueDrafts`. After a Bridge start it runs first when the restart pass (§5.3) has ended.
+2. For each `due` draft: wait for the project's merge lock, resolve the setting, and look at the hold, the pause and unsaved edits.
+   Anything that keeps it writes `ready` with `stayed`.
+3. `startDraft` (§8.2) with the draft's own model. It checks that an account is left, asks `origin` for the base branch
+   and checks that it contains every `links[].commit`, then makes the copy from that commit and reads the row and the
+   settings once more. A draft whose contents changed meanwhile begins again, up to three times.
+4. The transcript gets one line before the opening turn. A failure writes `ready` with `failed` and is not repeated.
+
+Routes, besides `POST /project-chat/automation` for the setting on one draft:
+
+| Route | Field |
+|---|---|
+| `POST /project-chat/session/create` with `draft: true` | `hold` |
+| `POST /project-chat/session/draft` | `hold` saves the choice. `editing: true` says the draft is open with unsaved changes, and holds the start off for `DRAFT_EDIT_MS` (20 s); it saves nothing. Any other value is a 400 |
+
+A draft that waits for something carries `draftStart: { able, hold, holdBy, state, after?, check?, stayed? }` in `GET /project-chat/sessions`,
+where `state` is `waiting`, `starting` (`due` on disk) or `ready`. `after` lists the tasks it waits for as `{ title, session?, merged }`, and
+`check: true` says that something only a person can settle stands in the way (a condition, or a task that closed, is missing or is ambiguous).
+`draftStart(row)` in `shared/draft-start.js` words it for every surface; `draftsAfter(id, rows)` gives the drafts that wait for a task.
+
+The screen puts the `session` that a create, a draft's save or start, or a plan's button answers with in place of the listed row. The
+Bridge therefore gives it the same `automation`, `automationPaused` and `automationStatus` as the list (`answeredSession`), and
+`withAnsweredRow` in the UI keeps the row's own when a Bridge of an earlier version sends none.
+
+A row with `creating` set is left out of the list, with one exception: a draft in `draftStarts` stays in it as a draft, with no branch and
+no folder, until it is a task.
+
 ## 10. Build-cache pruning, sweeping, disk
 
 * **Idle prune.** After a task turn or review ends, a timer (2 min) prunes ignored build folders
@@ -1421,6 +1464,8 @@ the compiler's first error line with machine paths removed (`buildFailureLine`).
 15. What a Bridge restart waits for and what is marked to resume come from `restartMarkFor` alone. Work
     is either marked, and cut off by a restart, or unmarked, and waited for; never neither.
 16. Clear chat copies a conversation before it empties it, and never applies to a task (§5.4).
+17. Only a draft whose saved state is `due` starts without a person, and every way out of `due` is saved, so one
+    change to ready leads to at most one automatic start (§9.10).
 
 ## 13. Tests
 
@@ -1452,6 +1497,7 @@ the compiler's first error line with machine paths removed (`buildFailureLine`).
 | Which edited files are read for a diff | [`project-chat/edit-text.test.ts`](../apps/bridge/src/project-chat/edit-text.test.ts) |
 | Drivers | [`project-chat/cli-drivers.test.ts`](../apps/bridge/src/project-chat/cli-drivers.test.ts), [`project-chat/process-lifecycle.test.ts`](../apps/bridge/src/project-chat/process-lifecycle.test.ts) (fake CLI: [`project-chat/fake-cli.mjs`](../apps/bridge/src/project-chat/fake-cli.mjs)) |
 | Store | [`project-chat/store.test.ts`](../apps/bridge/src/project-chat/store.test.ts) |
+| Drafts that start by themselves: the rule and its words, a chain on a real repository, exactly once, failures and edits | [`draft-start.test.ts`](../apps/bridge/src/draft-start.test.ts), [`project-chat-draft-start-flow.test.ts`](../apps/bridge/src/project-chat-draft-start-flow.test.ts), [`project-chat-draft-start-once.test.ts`](../apps/bridge/src/project-chat-draft-start-once.test.ts), [`project-chat-draft-start-failures.test.ts`](../apps/bridge/src/project-chat-draft-start-failures.test.ts) |
 | Draft prerequisites and title recovery | [`project-chat/draft-dependencies.test.ts`](../apps/bridge/src/project-chat/draft-dependencies.test.ts) |
 | Keep-alive | [`project-chat/stream-heartbeat.test.ts`](../apps/bridge/src/project-chat/stream-heartbeat.test.ts) |
 | Review engine | [`project-chat/review.test.ts`](../apps/bridge/src/project-chat/review.test.ts), [`project-chat/review-recommendation.test.ts`](../apps/bridge/src/project-chat/review-recommendation.test.ts), [`review-recommendation.test.ts`](../apps/bridge/src/review-recommendation.test.ts), [`review-settings.test.ts`](../apps/bridge/src/review-settings.test.ts) |

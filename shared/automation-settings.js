@@ -1,14 +1,14 @@
 // @ts-check
 /**
- * The settings that let Meridian finish a task a person started: what each may be, what it is when
- * nothing is saved, and how the three places it can be saved (a task, its project, the install)
- * resolve to one value. Imported by the Bridge and the cockpit alike; plain JavaScript with a
+ * The settings that let Meridian finish a task a person started, and start a draft a person filed to wait
+ * for other tasks once those have merged: what each may be, what it is when nothing is saved, and how the
+ * three places it can be saved (a task, its project, the install) resolve to one value. Imported by the Bridge and the cockpit alike; plain JavaScript with a
  * hand-written `automation-settings.d.ts` beside it, like `review-recommendation.js`.
  *
  * Nothing here acts. This file only answers "what is this setting for this task, and who said so".
  *
  * Two rules hold everywhere:
- * - Nothing saved means nothing is automated: the four actions are off, the two holds are on.
+ * - Nothing saved means nothing is automated: the five actions are off, the two holds are on.
  * - A saved value that cannot be read is the safe one, never an inherited one. A task whose
  *   override is damaged must not pick up "on" from its project.
  */
@@ -19,6 +19,7 @@ export const AUTOMATION_VALUES = Object.freeze({
   autoSendFindings: Object.freeze(["off", "blockers", "blockers_and_warnings"]),
   autoResolveConflicts: Object.freeze(["off", "on"]),
   autoMerge: Object.freeze(["off", "on"]),
+  autoStartDrafts: Object.freeze(["off", "on"]),
   // A hold stops an automatic merge, so the safe value of a hold is "on".
   holdUiChanges: Object.freeze(["on", "off"]),
   holdDeepLane: Object.freeze(["on", "off"]),
@@ -34,6 +35,7 @@ export const AUTOMATION_DEFAULTS = Object.freeze({
   autoSendFindings: "off",
   autoResolveConflicts: "off",
   autoMerge: "off",
+  autoStartDrafts: "off",
   holdUiChanges: "on",
   holdDeepLane: "on",
 });
@@ -45,6 +47,7 @@ export const AUTOMATION_SETTING_NAMES = Object.freeze({
   autoSendFindings: "Send findings automatically",
   autoResolveConflicts: "Resolve conflicts automatically",
   autoMerge: "Merge automatically",
+  autoStartDrafts: "Start waiting drafts automatically",
   holdUiChanges: "Hold UI changes",
   holdDeepLane: "Hold Deep-lane tasks",
 });
@@ -184,7 +187,8 @@ export function automationPauseReason(raw) {
   return text || "Paused.";
 }
 
-/** Whether any setting is on that could make Meridian act for a task. The holds do nothing by themselves.
+/** Whether any setting is on that could make Meridian act for a task that has started. The holds do nothing by
+ *  themselves, and `autoStartDrafts` ends where the task begins (`draft-start.js`).
  *  @param {{ autoReview?: string, autoSendFindings?: string, autoResolveConflicts?: string, autoMerge?: string }} settings */
 export function anyAutomationOn(settings) {
   return settings.autoReview === "on" || (settings.autoSendFindings !== undefined && settings.autoSendFindings !== "off") ||

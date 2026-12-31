@@ -9,6 +9,7 @@
  * is known to be the person's. Everything else here is the recommendation (`recommendNextAction`).
  */
 import { anyAutomationOn } from "./automation-settings.js";
+import { draftStart } from "./draft-start.js";
 import { recommendationStateForTask, recommendNextAction, stopStanding } from "./review-recommendation.js";
 
 /** The commit a task is on as far as its row knows: the pull request's head as GitHub last gave it, or the
@@ -184,7 +185,7 @@ function meridians(row, step) {
 
 /**
  * Whose turn it is. `person` means that nothing will happen until the person acts; `null` that nothing is
- * owed by anyone (a draft, a finished task, a chat at rest). For `meridian`, `label` is what is happening in the
+ * owed by anyone (a draft at rest, a finished task, a chat at rest). For `meridian`, `label` is what is happening in the
  * few words a row has room for and `says` the whole path in one line: what is done, what is happening and what
  * follows. For `person` they are the reason, short and whole, where Meridian gave the task back.
  *
@@ -202,6 +203,11 @@ export function taskTurn(row, opts = {}) {
   if (row.latestReview?.status === "running") {
     return meridians(row, { label: "Reviewing…", now: "In review.", after: afterReview(row) });
   }
+  // A draft at rest is nobody's turn, ready or not: it keeps until the person wants it. Two are not at rest: one
+  // Meridian is starting, and one it took on and could not start, which nothing happens to until the person acts.
+  const start = row.draft ? draftStart(row) : null;
+  if (start && row.draftStart?.stayed?.why === "failed") return turn("person", start.says, start.label);
+  if (start?.who === "meridian" && row.draftStart?.state === "starting") return turn("meridian", start.says, start.label);
   if (row.draft || row.landed || row.pr?.state === "merged") return turn(null);
   const resting = () => opts.unread ? turn("person", "The task replied.") : turn(null);
   if (row.id === "main" || row.kind === "project-chat") return resting();

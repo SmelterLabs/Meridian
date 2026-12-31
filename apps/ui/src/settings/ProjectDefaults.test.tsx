@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProjectSettings } from "../../../../shared/contracts/project-settings";
 import { findAll, findOne, installTestDom, type TestNode } from "../chat/testDom";
+import * as chatClient from "../chat/chatClient";
 import * as http from "../transport/http";
 import { ProjectDefaults } from "./ProjectDefaults";
 import { settingsStoreForTests, type SettingsLeaveGuard } from "./settingsStore";
@@ -15,7 +16,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mount(initial: ProjectSettings, inventory?: unknown, hasStoredOverrides = false) {
+async function mount(initial: ProjectSettings, inventory?: unknown, hasStoredOverrides = false, review: () => unknown = () => ({ instructions: "Check migrations." })) {
   const { container } = installTestDom(new Map());
   vi.stubGlobal("fetch", vi.fn(async () => {
     if (!inventory) throw new Error("No account inventory");
@@ -28,7 +29,7 @@ async function mount(initial: ProjectSettings, inventory?: unknown, hasStoredOve
     if (url.endsWith("/projects/settings?project=orchard")) {
       return Response.json(init.method === "PATCH" ? await patch(JSON.parse(String(init.body))) : initial);
     }
-    if (url.endsWith("/review/settings")) return Response.json({ instructions: "Check migrations." });
+    if (url.endsWith("/review/settings")) return Response.json(await review());
     throw new Error("No live inventory");
   });
   root = createRoot(container as unknown as Element);
@@ -127,4 +128,45 @@ it("resets every category immediately and shows the inherited result", async () 
   });
   expect(ui.container.textContent).toContain("Check migrations.");
   expect(ui.button("Reset to global").disabled).toBe(true);
+});
+
+it("opens on the category asked for, and says how many of this project's drafts stay when starting them is turned on", async () => {
+  const ui = await mount({});
+  const ready = { id: "next", title: "Next", kind: "task", draft: true, draftDependency: "Ready to start", draftStart: { able: true, hold: false, holdBy: "title", state: "ready" } };
+  const list = vi.spyOn(chatClient, "listChatSessions").mockResolvedValue([ready] as never);
+  await act(async () => root.render(<ProjectDefaults key="again" projectKey="orchard" initialSection="Automation" leaveGuard={ui.leaveGuard} onSaved={ui.onSaved} />));
+  const byId = (id: string) => findOne(ui.container, node => node.getAttribute("data-testid") === id);
+  const select = byId("automation-autoStartDrafts");
+  select.value = "on";
+  const key = Object.keys(select).find(k => k.startsWith("__reactProps$"))!;
+  await act(async () => (select as unknown as Record<string, { onChange(event: unknown): void }>)[key]!.onChange({ target: select, currentTarget: select }));
+  expect(byId("automation-ready-drafts").textContent).toBe("Drafts that are already ready stay for you to start. There is 1 now.");
+  expect(list.mock.calls).toEqual([["orchard"]]);
+  await ui.save();
+  expect(ui.patch).toHaveBeenCalledWith({ automation: { autoStartDrafts: "on" } });
+});
+
+it("says nothing of ready drafts when the install's values arrive after the project's, only when starting them is chosen", async () => {
+  let arrive!: (settings: unknown) => void;
+  const late = new Promise(resolve => { arrive = resolve; });
+  const ui = await mount({}, undefined, false, () => late);
+  const list = vi.spyOn(chatClient, "listChatSessions").mockResolvedValue([]);
+  await ui.click("Automation");
+  const byId = (id: string) => findAll(ui.container, node => node.getAttribute("data-testid") === id)[0];
+  const pick = async (value: string) => {
+    const select = byId("automation-autoStartDrafts")!;
+    select.value = value;
+    const key = Object.keys(select).find(k => k.startsWith("__reactProps$"))!;
+    await act(async () => (select as unknown as Record<string, { onChange(event: unknown): void }>)[key]!.onChange({ target: select, currentTarget: select }));
+  };
+  await act(async () => { arrive({ instructions: "", automation: { autoStartDrafts: "on" } }); await late; });
+  expect(byId("automation-autoStartDrafts")!.textContent).toContain("Use default · On");
+  expect(byId("automation-ready-drafts")).toBeUndefined();
+  expect(list).not.toHaveBeenCalled();
+  // Off and back to the install's "on" is the person turning it on.
+  await pick("off");
+  expect(byId("automation-ready-drafts")).toBeUndefined();
+  await pick("");
+  expect(byId("automation-ready-drafts")!.textContent).toContain("Drafts that are already ready stay for you to start.");
+  expect(list.mock.calls).toEqual([["orchard"]]);
 });

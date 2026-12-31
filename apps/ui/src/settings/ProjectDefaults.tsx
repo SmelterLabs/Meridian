@@ -10,6 +10,7 @@ import { getReviewSettings } from "../transport/review";
 import { AUTOMATION_DEFAULTS, readGlobalAutomation } from "../../../../shared/automation-settings.js";
 import type { AutomationSettings } from "../../../../shared/contracts/automation";
 import { AutomationCautions, AutomationControls } from "../automation/AutomationControls";
+import { countReadyDrafts } from "../automation/readyDrafts";
 import { effortLabel, supportsChatEffortPicker } from "./effortOptions";
 import { harnessDisplayName } from "./harnessDisplayName";
 import { setSettingsLeaveGuard, type SettingsLeaveGuard } from "./settingsStore";
@@ -112,11 +113,13 @@ type Props = {
   projectKey: string;
   hasStoredOverrides?: boolean;
   leaveGuard: MutableRefObject<SettingsLeaveGuard | null>;
+  /** The category shown first; Review when nothing asked for one. */
+  initialSection?: Section | undefined;
   onSaved: () => void;
 };
 
-export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, onSaved }: Props) {
-  const [section, setSection] = useState<Section>("Review");
+export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, initialSection = "Review", onSaved }: Props) {
+  const [section, setSection] = useState<Section>(initialSection);
   const [saved, setSaved] = useState<ProjectSettings>();
   const [draft, setDraft] = useState<ProjectSettings>({});
   const [globalText, setGlobalText] = useState<string>();
@@ -225,13 +228,14 @@ export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, on
       </>}
       {section === "Automation" && <>
         <p className="settings-note">
-          What Meridian may do unasked to finish this project’s tasks. <strong>Use default</strong> follows Settings → Automation;
-          a task can still say otherwise in its Details.
+          What Meridian may do unasked to finish this project’s tasks and start the drafts that waited for them. <strong>Use default</strong> follows
+          Settings → Automation; a task can still say otherwise in its Details, and a draft in its editor.
         </p>
         <AutomationControls
           values={{ ...(globalAutomation ?? AUTOMATION_DEFAULTS), ...draft.automation } as AutomationSettings}
           overrides={draft.automation ?? {}}
           defaults={globalAutomation}
+          countReady={() => countReadyDrafts(projectKey)}
           onChange={(key, value) => {
             const next: Record<string, string> = { ...draft.automation };
             if (value) next[key] = value; else delete next[key];

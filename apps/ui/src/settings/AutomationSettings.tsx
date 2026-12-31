@@ -4,6 +4,7 @@ import type { AutomationSettings } from "../../../../shared/contracts/automation
 import type { ReviewSettings } from "../../../../shared/contracts/review";
 import { AutomationCautions, AutomationControls } from "../automation/AutomationControls";
 import { AUTOMATION_SETTING_NAMES, automationValueLabel } from "../automation/automationText";
+import { countReadyDrafts } from "../automation/readyDrafts";
 import { browserEndpoints, requestBridge } from "../transport/http";
 import { getReviewSettings, putReviewSettings } from "../transport/review";
 
@@ -110,12 +111,12 @@ export function AutomationSection() {
   return (
     <div className="settings-automation" data-testid="settings-automation">
       <p className="settings-note">
-        You start every task. These settings let Meridian finish one for you, a step at a time, in the order below.
+        You decide every piece of work and its order. These settings let Meridian finish a task for you, a step at a time, in the order below, and then start the draft that waited for it.
         Everything is off until you turn it on. It only ever presses the button a task’s <strong>Recommended</strong> line
         names, says so in the task’s conversation, and stops and asks whenever you would be asked to decide. A project
         can use different values (Settings → Projects), and so can a single task (its Details).
       </p>
-      <AutomationControls values={values} onChange={change} />
+      <AutomationControls values={values} onChange={change} countReady={() => countReadyDrafts()} />
       <AutomationCautions />
       <p className={status?.tone === "error" ? "settings-project-error" : "settings-note settings-permissions-status"}
         role={status?.tone === "error" ? "alert" : "status"} data-testid="settings-automation-status">

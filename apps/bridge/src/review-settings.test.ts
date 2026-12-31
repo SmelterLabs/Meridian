@@ -301,7 +301,7 @@ describe("ReviewSettingsStore & validation", () => {
 
 describe("install-wide automation settings", () => {
   const base = { rankedModels: [], excludeAuthorProvider: true, verifyUiByDefault: false, instructions: "" };
-  const allOff = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" };
+  const allOff = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" };
   const write = (dir: string, automation: unknown) =>
     writeFileSync(join(dir, "review-settings.json"), JSON.stringify({ ...base, automation }), "utf8");
 

@@ -4,6 +4,7 @@ import {
 } from "react";
 import type { ProjectChatAttachment, ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
+import { draftsAfter } from "../../../../shared/draft-start.js";
 import { taskPreview } from "../../../../shared/task-preview.js";
 import { startTaskPreview } from "../transport/preview";
 import { notifyTaskPreviewChanged, previewFailureMessage } from "./TaskPreview";
@@ -23,7 +24,7 @@ import { NEW_TASK_DRAFT_KEY, readNewTaskProject, writeNewTaskProject } from "./d
 import { sentReviewHeader } from "../../../../shared/review-recommendation.js";
 import {
   ChatSession, MAIN_SESSION, closeChatSession, createChatSession, isProjectChatSession,
-  isTaskDone, isTaskMerged, keepUnchangedRows, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone,
+  isTaskDone, isTaskMerged, keepUnchangedRows, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone, updateDraftSession,
   startDraftSession, taskStatus, waitingForTestsText,
   type ChatSessionSummary,
 } from "./chatClient";
@@ -74,7 +75,7 @@ import {
   SESSION_KEY_PREFIX, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
   canMoveProjectBy, closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
   readAttachments, registeredProject, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
-  subscribeSelection,
+  subscribeSelection, withAnsweredRow,
   type RegisteredProject,
 } from "./chatShared";
 import "./projectChat.css";
@@ -939,7 +940,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setSessionsByProject((prev) => {
       const rows = prev[proj.key];
       if (!rows) return prev;
-      return { ...prev, [proj.key]: rows.map((row) => row.id === updated.id ? updated : row) };
+      return { ...prev, [proj.key]: withAnsweredRow(rows, updated) };
     });
   }
 
@@ -960,7 +961,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       const rows = prev[proj.key];
       if (!rows) return prev;
       if (rows.some((row) => row.id === started.id)) {
-        return { ...prev, [proj.key]: rows.map((row) => row.id === started.id ? started : row) };
+        return { ...prev, [proj.key]: withAnsweredRow(rows, started) };
       }
       const insertAt = rows.reduce((idx, r, i) => isProjectChatSession(r) ? i + 1 : idx, 1);
       return { ...prev, [proj.key]: [...rows.slice(0, insertAt), started, ...rows.slice(insertAt)] };
@@ -1038,6 +1039,16 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       handleDraftStarted(proj, result.started, result.sentPrompt, { select: false });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn’t start the task.");
+    }
+  }
+
+  /** The row menu's "Wait for me" and "Start by itself". The row shows what the Bridge saved. */
+  async function holdDraft(proj: RegisteredProject, row: ChatSessionSummary, hold: boolean) {
+    setError(null);
+    try {
+      handleDraftUpdated(proj, await updateDraftSession(proj.key, row.id, { hold }));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t save the draft.");
     }
   }
 
@@ -1425,6 +1436,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         onMarkTasksDone={(items) => void markTasksDone(items)}
         onCloseTask={(proj, row) => void closeTask(proj, row)}
         onStartDraft={(proj, row) => void startDraftFromSidebar(proj, row)}
+        onHoldDraft={(proj, row, hold) => void holdDraft(proj, row, hold)}
         onToggleProjectPin={(proj) => void toggleProjectPin(proj)}
         onMoveProjectBy={(proj, delta) => void moveProjectBy(proj, delta)}
         onReorderPinnedProject={(sourceKey, targetKey, placement) => void reorderPinnedProject(sourceKey, targetKey, placement)}
@@ -1540,6 +1552,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           sessionId={activeSessionId}
           task={isViewingProjectChat || currentTask?.draft ? undefined : currentTask}
           models={models}
+          follows={currentTask && activeSessions ? draftsAfter(currentTask.id, activeSessions) : undefined}
           subagents={liveSubagents.key === activeConversationKey ? liveSubagents.items : []}
           otherProjectTaskMerging={Boolean(activeSessions?.some((row) => row.id !== activeSessionId && row.merging))}
           taskActionBusy={busy !== null}
@@ -1872,10 +1885,10 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
           models={models}
           onClose={onClose}
           onUpdated={(updated) => {
-            setSessions((rows) => rows ? rows.map((row) => row.id === updated.id ? updated : row) : rows);
+            setSessions((rows) => rows ? withAnsweredRow(rows, updated) : rows);
           }}
           onStarted={(started) => {
-            setSessions((rows) => rows ? rows.map((row) => row.id === started.id ? started : row) : rows);
+            setSessions((rows) => rows ? withAnsweredRow(rows, started) : rows);
             void refresh();
           }}
           onDeleted={() => {

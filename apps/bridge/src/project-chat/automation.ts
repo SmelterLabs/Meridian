@@ -471,7 +471,8 @@ function checksFailedCause(pr: number, head: string, failed: readonly string[] |
 }
 
 /** Which setting, at which level, acts: for the transcript line. */
-function settingSource(resolved: { values: AutomationSettings; sources: Record<string, unknown> }, setting: keyof typeof AUTOMATION_SETTING_NAMES): string {
+/** “Merge automatically” is on for this project: how a transcript names the setting that acted. */
+export function settingSource(resolved: { values: AutomationSettings; sources: Record<string, unknown> }, setting: keyof typeof AUTOMATION_SETTING_NAMES): string {
   const from = resolved.sources[setting];
   const value = setting === "autoSendFindings" ? `: ${resolved.values.autoSendFindings === "blockers" ? "blockers" : "blockers and warnings"}` : "";
   return `“${AUTOMATION_SETTING_NAMES[setting]}${value}” is on${from === "task" ? " for this task" : from === "project" ? " for this project" : ""}`;

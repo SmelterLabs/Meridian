@@ -41,6 +41,7 @@ function makeHandlers(): MockHandlers {
     onToggleProjectPin: vi.fn(), onMoveProjectBy: vi.fn(), onCopyProjectPath: vi.fn(), onOpenProjectSettings: vi.fn(),
     onRemoveProject: vi.fn(), onRenameTask: vi.fn(), onPreviewTask: vi.fn(), onCopyTaskBranch: vi.fn(),
     onToggleTaskDone: vi.fn(), onCloseTask: vi.fn(), onStartDraft: vi.fn(),
+    onHoldDraft: vi.fn(), onOpenProjectAutomation: vi.fn(),
   };
 }
 

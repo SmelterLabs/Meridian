@@ -1,4 +1,4 @@
-/** Settings that let Meridian finish a task a person started. Rules: `shared/automation-settings.js`. */
+/** Settings that let Meridian finish a task a person started, and start a draft that waited for others. Rules: `shared/automation-settings.js`. */
 
 export type AutomationToggle = "off" | "on";
 
@@ -13,6 +13,8 @@ export interface AutomationSettings {
   autoResolveConflicts: AutomationToggle;
   /** Merge a task when merging is the recommended next step. */
   autoMerge: AutomationToggle;
+  /** Start a draft once every task it was filed to wait for has merged. Rules: `shared/draft-start.js`. */
+  autoStartDrafts: AutomationToggle;
   /** With `autoMerge` on: leave a task that changed UI files for a person to merge. */
   holdUiChanges: AutomationToggle;
   /** With `autoMerge` on: leave a task on the Deep review lane for a person to merge. */

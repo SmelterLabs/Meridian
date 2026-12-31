@@ -1,3 +1,4 @@
+import { ASK_TIMEOUT_MS, askOriginBranch, COMMIT_ID, haveOriginCommit, type OriginBranch } from "../sessions/origin-branch.js";
 import { originRepo, runGit, type GitRunner } from "../sessions/worktree.js";
 import type { TaskReviewInfo } from "./review.js";
 
@@ -19,20 +20,10 @@ export interface ReviewBase {
 
 /** How long an answer from `origin` is used before it is asked again, when nothing asks for a fresh one. */
 export const BASE_MAX_AGE_MS = 60_000;
-const ASK_TIMEOUT_MS = 15_000;
-const FETCH_TIMEOUT_MS = 120_000;
-const COMMIT_ID = /^[0-9a-f]{40,64}$/;
-
-type Answer =
-  /** `origin` has the branch, at this commit. */
-  | { kind: "found"; branch: string; sha: string; address: string }
-  /** There is no `origin`, or it has no such branch: the branch exists only on this computer. */
-  | { kind: "local" }
-  | { kind: "unreachable" };
 
 export class ReviewBaseReader {
-  private readonly answers = new Map<string, { at: number; answer: Answer }>();
-  private readonly asking = new Map<string, Promise<Answer>>();
+  private readonly answers = new Map<string, { at: number; answer: OriginBranch }>();
+  private readonly asking = new Map<string, Promise<OriginBranch>>();
   /** The last commit `origin` gave for a branch, kept for when it cannot be reached. */
   private readonly lastKnown = new Map<string, { branch: string; sha: string }>();
   /** Task heads whose merges were already looked up on a fresh answer. */
@@ -100,14 +91,14 @@ export class ReviewBaseReader {
     return start ? { ref: start, name: start.slice(0, 7), confirmed: false } : null;
   }
 
-  private async ask(task: TaskReviewInfo, wanted: string, key: string, fresh: boolean): Promise<Answer> {
+  private async ask(task: TaskReviewInfo, wanted: string, key: string, fresh: boolean): Promise<OriginBranch> {
     const saved = this.answers.get(key);
     if (!fresh && saved && this.now() - saved.at < BASE_MAX_AGE_MS) return saved.answer;
     // A fresh read never joins a question that was asked before it: the branch may have moved since.
     const pending = fresh ? undefined : this.asking.get(key);
     if (pending) return pending;
     const at = this.now();
-    const asked = this.askOrigin(task.root, wanted).then((answer) => {
+    const asked = askOriginBranch(task.root, wanted, this.git()).then((answer) => {
       const newer = this.answers.get(key);
       if (!newer || newer.at <= at) this.answers.set(key, { at, answer });
       return answer;
@@ -116,35 +107,14 @@ export class ReviewBaseReader {
     return asked;
   }
 
-  private async askOrigin(root: string, wanted: string): Promise<Answer> {
-    const git = this.git();
-    const remote = await git(["remote", "get-url", "origin"], root, ASK_TIMEOUT_MS).catch(() => null);
-    if (!remote) return { kind: "unreachable" };
-    const address = remote.stdout.split(/\r?\n/)[0]!.trim();
-    if (remote.code !== 0 || !address) return { kind: "local" };
-    const listed = await git(["ls-remote", "--symref", "origin", wanted ? `refs/heads/${wanted}` : "HEAD"], root, ASK_TIMEOUT_MS).catch(() => null);
-    if (!listed || listed.code !== 0) return { kind: "unreachable" };
-    const lines = listed.stdout.split(/\r?\n/);
-    // With no branch named, the one a pull request goes into is the one `origin` calls its own default.
-    const branch = wanted || lines.map((line) => /^ref: refs\/heads\/(\S+)\tHEAD$/.exec(line)?.[1]).find(Boolean) || "";
-    const name = wanted ? `refs/heads/${wanted}` : "HEAD";
-    const sha = lines.map((line) => line.split("\t")).find(([id, ref]) => ref === name && COMMIT_ID.test(id ?? ""))?.[0];
-    if (!sha || !branch) return { kind: "local" };
-    return { kind: "found", branch, sha, address };
-  }
-
   /** Whether the commit is here to compare with; fetched when it is not. No local name is moved. */
   private async haveCommit(task: TaskReviewInfo, answer: { branch: string; sha: string }, git: GitRunner): Promise<boolean> {
-    const here = async () => (await git(["cat-file", "-e", `${answer.sha}^{commit}`], task.folder, ASK_TIMEOUT_MS).catch(() => null))?.code === 0;
     // Seen here for this very answer, which is asked for again within `BASE_MAX_AGE_MS`.
     const seen = this.seenIn.get(answer) ?? new Set<string>();
     if (seen.has(task.folder)) return true;
-    if (await here()) {
-      this.seenIn.set(answer, seen.add(task.folder));
-      return true;
-    }
-    await git(["fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", `refs/heads/${answer.branch}`], task.root, FETCH_TIMEOUT_MS).catch(() => null);
-    return here();
+    const here = await haveOriginCommit(task.root, answer, git, task.folder);
+    if (here) this.seenIn.set(answer, seen.add(task.folder));
+    return here;
   }
 }
 

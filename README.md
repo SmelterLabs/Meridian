@@ -21,7 +21,7 @@ On top of them, Meridian is three things:
 | **[Tasks](USER-GUIDE.md#start-or-save-a-task)** | One task per piece of work. Each gets a Git worktree, a `task/...` branch, a conversation and a review of its own, so ten tasks never trip over each other or over your checkout. Review, open the pull request and merge from the task's screen. |
 | **[Terminals](USER-GUIDE.md#work-in-a-terminal)** | Terminal tiles that run a coding tool or a plain shell, in any project or right inside a task's copy, for when you want to run something yourself. |
 
-You start every task. Meridian is not a job queue or a scheduler: it is the place where you direct the work, see exactly where each piece stands, and decide what merges.
+You decide every piece of work and its order. Meridian is not a job queue or a scheduler: it is the place where you direct the work, see exactly where each piece stands, and decide what merges.
 
 ## What Meridian can do
 
@@ -48,7 +48,7 @@ Turn on each step when you trust it, [one setting at a time](USER-GUIDE.md#let-m
 - **Resolve merge conflicts**, then check the resolution.
 - **Merge** once the exact commit is approved and its checks have passed.
 
-Automation only presses the button the task's screen already recommends, through the same code, and it never starts work by itself or overrides a refusal. When a decision really is yours, [one plain card](USER-GUIDE.md#when-a-task-needs-you) says what happened, the one thing to press, and what happens after you press it. The **Needs you** list holds only tasks that need you.
+Automation only presses the button the task's screen already recommends, through the same code. It never creates work, never publishes a release and never overrides a refusal. When a decision really is yours, [one plain card](USER-GUIDE.md#when-a-task-needs-you) says what happened, the one thing to press, and what happens after you press it. The **Needs you** list holds only tasks that need you.
 
 ### Keep working when an account runs out
 

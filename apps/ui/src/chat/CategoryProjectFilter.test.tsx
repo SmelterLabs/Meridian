@@ -110,6 +110,7 @@ function mount(opts?: {
       onMarkTasksDone={onMarkTasksDone}
       onCloseTask={vi.fn()}
       onStartDraft={vi.fn()}
+      onHoldDraft={vi.fn()}
       onToggleProjectPin={vi.fn()}
       onMoveProjectBy={vi.fn()}
       onRemoveProject={vi.fn()}

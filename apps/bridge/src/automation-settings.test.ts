@@ -3,6 +3,7 @@ import {
   AUTO_SEND_FINDINGS_FIRST_CHOICE,
   AUTOMATION_DEFAULTS,
   AUTOMATION_KEYS,
+  anyAutomationOn,
   automationInputError,
   isAutomationValue,
   readAutomationPause,
@@ -17,11 +18,20 @@ const allGlobal = Object.fromEntries(AUTOMATION_KEYS.map((key) => [key, "global"
 describe("automation settings: defaults", () => {
   it("automates nothing and holds both kinds of merge when nothing is saved", () => {
     expect(AUTOMATION_DEFAULTS).toEqual({
-      autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off",
+      autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off",
       holdUiChanges: "on", holdDeepLane: "on",
     });
     expect(resolveAutomation({})).toEqual({ values: AUTOMATION_DEFAULTS, sources: allGlobal });
     expect(resolveAutomation({ global: undefined, project: null, task: {} }).values).toEqual(AUTOMATION_DEFAULTS);
+  });
+
+  it("starts no waiting draft unless that is saved as on, and keeps it apart from what acts on a task", () => {
+    expect(resolveAutomation({ global: { autoStartDrafts: "yes" } }).values.autoStartDrafts).toBe("off");
+    expect(resolveAutomation({ global: { autoStartDrafts: "on" }, project: { autoStartDrafts: 1 } }))
+      .toMatchObject({ values: { autoStartDrafts: "off" }, sources: { autoStartDrafts: "project" } });
+    const on = resolveAutomation({ project: { autoStartDrafts: "on" } }).values;
+    expect(on.autoStartDrafts).toBe("on");
+    expect(anyAutomationOn(on)).toBe(false);
   });
 
   it("offers blockers and warnings first, without making it the default", () => {
@@ -52,11 +62,11 @@ describe("automation settings: task, then project, then install", () => {
       task: { autoMerge: "on", autoReview: "off", holdUiChanges: "on" },
     });
     expect(resolved.values).toEqual({
-      autoReview: "off", autoSendFindings: "blockers", autoResolveConflicts: "off", autoMerge: "on",
+      autoReview: "off", autoSendFindings: "blockers", autoResolveConflicts: "off", autoMerge: "on", autoStartDrafts: "off",
       holdUiChanges: "on", holdDeepLane: "on",
     });
     expect(resolved.sources).toEqual({
-      autoReview: "task", autoSendFindings: "project", autoResolveConflicts: "global", autoMerge: "task",
+      autoReview: "task", autoSendFindings: "project", autoResolveConflicts: "global", autoMerge: "task", autoStartDrafts: "global",
       holdUiChanges: "task", holdDeepLane: "global",
     });
   });

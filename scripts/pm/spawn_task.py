@@ -5,6 +5,8 @@
 
 When --model is omitted, uses the project task default, falling back to the main Project Chat model.
 When --draft is passed, saves a lightweight draft task in the sidebar without creating a worktree or starting a CLI.
+A draft with --after starts by itself once those tasks have merged, where the project has "Start waiting drafts
+automatically" on. Pass --hold for a release, a deploy, or anything that publishes or cannot be undone.
 """
 import argparse
 import json
@@ -124,9 +126,9 @@ def read_steps_file(path):
     return steps
 
 
-def spawn_task(project_key, title, prompt="", model=None, draft=False, call_fn=call, *, after=None, condition=None, plan_steps=None):
-    if (after or condition) and not draft:
-        raise SystemExit("--after and --condition require --draft.")
+def spawn_task(project_key, title, prompt="", model=None, draft=False, call_fn=call, *, after=None, condition=None, plan_steps=None, hold=False):
+    if (after or condition or hold) and not draft:
+        raise SystemExit("--after, --condition and --hold require --draft.")
     choice = {"model": model} if model else default_project_choice(project_key, call_fn)
     body = {"project": project_key, "title": title}
     body.update(choice)
@@ -140,6 +142,8 @@ def spawn_task(project_key, title, prompt="", model=None, draft=False, call_fn=c
             body["after"] = after
         if condition:
             body["condition"] = condition
+        if hold:
+            body["hold"] = True
     elif plan_steps:
         body["start"] = True
     created = call_fn("POST", "/project-chat/session/create", body, timeout=120)
@@ -176,6 +180,8 @@ def main(argv=None):
     parser.add_argument("--draft", action="store_true", help="Save as a lightweight draft task without creating a worktree or starting it")
     parser.add_argument("--after", action="append", help="Wait for this project task session ID to merge (repeat for all prerequisites)")
     parser.add_argument("--condition", action="append", help="ONLY for an extra manual check that is not a task merge; it blocks automatic Ready status, so use --after alone for merge order")
+    parser.add_argument("--hold", action="store_true", help="With --draft: the draft waits for the user even once everything it waits for has merged. "
+                        "Use it for a release, a deploy, or anything that publishes or cannot be undone")
     args = parser.parse_args(argv)
     use_utf8_output()
 
@@ -187,7 +193,7 @@ def main(argv=None):
     project_key = resolve_project_key(args.project.strip())
     session = spawn_task(project_key, title, prompt, model=args.model.strip() or None, draft=args.draft,
                          after=args.after, condition=" and ".join(args.condition or []) or None,
-                         plan_steps=plan_steps)
+                         plan_steps=plan_steps, hold=args.hold)
     if plan_steps and args.draft:
         print(
             f'Created draft grouped plan "{session.get("title", title)}" '

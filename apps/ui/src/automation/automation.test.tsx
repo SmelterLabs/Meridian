@@ -10,6 +10,7 @@ import { sidebarState } from "../chat/needsYou";
 import { TaskAutomation } from "../chat/TaskAutomation";
 import { TestDocument, TestNode, findAll, findOne, findOptional, installTestDom } from "../chat/testDom";
 import { AutomationSection } from "../settings/AutomationSettings";
+import * as http from "../transport/http";
 import * as reviewTransport from "../transport/review";
 import { AutomationControls } from "./AutomationControls";
 import { automationActive, automationChoices, automationLine, automationRecoveryText, readResolvedAutomation } from "./automationText";
@@ -25,7 +26,7 @@ function resolved(values: Partial<AutomationSettings> = {}, sources: Partial<Res
   return {
     values: on(values),
     sources: {
-      autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global",
+      autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", autoStartDrafts: "global",
       holdUiChanges: "global", holdDeepLane: "global", ...sources,
     },
   };
@@ -260,20 +261,20 @@ describe("the sidebar row", () => {
 });
 
 describe("the controls", () => {
-  it("lists the four settings in the order they happen, with the holds only while Merge is on", async () => {
+  it("lists the settings in the order they happen, with the holds only while Merge is on", async () => {
     const changes: [string, string | null][] = [];
     const render = (values: AutomationSettings) => act(async () => {
       root!.render(<AutomationControls values={values} onChange={(key, value) => changes.push([key, value])} />);
     });
     await render(on({}));
-    expect(names()).toEqual(["Review automatically", "Send findings automatically", "Resolve conflicts automatically", "Merge automatically"]);
+    expect(names()).toEqual(["Review automatically", "Send findings automatically", "Resolve conflicts automatically", "Merge automatically", "Start waiting drafts automatically"]);
     expect(options("automation-autoSendFindings")).toEqual(["Off", "Blockers and warnings", "Blockers only"]);
     expect(options("automation-autoReview")).toEqual(["Off", "On"]);
     expect(maybe("automation-holdUiChanges")).toBeUndefined();
     expect(maybe("automation-merge-needs-review")).toBeUndefined();
 
     await render(on({ autoMerge: "on" }));
-    expect(names().slice(4)).toEqual(["Hold UI changes", "Hold Deep-lane tasks"]);
+    expect(names().slice(4)).toEqual(["Hold UI changes", "Hold Deep-lane tasks", "Start waiting drafts automatically"]);
     expect(options("automation-holdUiChanges")).toEqual(["On", "Off"]);
     // Merge with no review: it says nothing will merge, and offers the review.
     expect(byTestId("automation-merge-needs-review").textContent).toContain("Nothing merges without a review that approved the commit");
@@ -323,6 +324,35 @@ describe("Settings → Automation", () => {
     expect(byTestId("settings-automation-status").textContent).toBe("Saved. Send findings automatically: blockers and warnings.");
   });
 
+  it("says that drafts which are ready stay, and how many in every project, when starting drafts is turned on", async () => {
+    vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(saved);
+    const put = vi.spyOn(reviewTransport, "putReviewSettings").mockImplementation(async (next) => ({ ...saved, automation: { ...saved.automation!, ...next.automation } }));
+    const draft = (state: "waiting" | "ready") => ({
+      id: state, title: state, kind: "task", draft: true, draftDependency: state === "ready" ? "Ready to start" : "Waiting for 1/2 to merge",
+      draftStart: { able: true, hold: false, holdBy: "title", state },
+    });
+    vi.spyOn(http, "requestBridge").mockImplementation(async () => Response.json([{ key: "alpha" }, { key: "beta" }]));
+    const list = vi.spyOn(chatClient, "listChatSessions").mockImplementation(async (project) =>
+      (project === "alpha" ? [draft("ready"), draft("waiting"), { id: "plain", title: "Plain", kind: "task", draft: true }] : [draft("ready")]) as never);
+    await act(async () => { root!.render(<AutomationSection />); });
+    await flush();
+    // What it does, what it leaves alone, and what it costs are said before it is turned on.
+    const row = byTestId("settings-automation").textContent;
+    for (const words of ["starts once they have merged", "other drafts and releases wait for you", "while you are away", "your accounts’ limits"]) expect(row).toContain(words);
+    expect(maybe("automation-ready-drafts")).toBeUndefined();
+
+    await choose("automation-autoStartDrafts", "on");
+    expect(put).toHaveBeenLastCalledWith({ ...saved, automation: { autoStartDrafts: "on" } });
+    expect(byTestId("automation-ready-drafts").textContent).toBe("Drafts that are already ready stay for you to start. There are 2 now.");
+    await choose("automation-autoStartDrafts", "off");
+    expect(maybe("automation-ready-drafts")).toBeUndefined();
+
+    // Not being able to count them does not hide that they stay.
+    list.mockRejectedValue(new Error("offline"));
+    await choose("automation-autoStartDrafts", "on");
+    expect(byTestId("automation-ready-drafts").textContent).toBe("Drafts that are already ready stay for you to start.");
+  });
+
   it("puts a control back and says so when the save is refused", async () => {
     vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(saved);
     vi.spyOn(reviewTransport, "putReviewSettings").mockRejectedValue(new Error("autoMerge must be one of: off, on."));
@@ -358,6 +388,8 @@ describe("a task's automation strip in Details", () => {
     await press("task-automation-menu");
     expect(byTestId("task-automation-menu").getAttribute("aria-expanded")).toBe("true");
     expect(options("automation-autoReview")).toEqual(["Use default · Off", "Off", "On"]);
+    // The task has started: whether a draft starts by itself is chosen on the draft.
+    expect(maybe("automation-autoStartDrafts")).toBeUndefined();
     await choose("automation-autoReview", "on");
     expect(set).toHaveBeenCalledWith("alpha", "task-1", { autoReview: "on" });
     expect(line()).toBe("Automatic: review");

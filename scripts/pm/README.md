@@ -13,7 +13,11 @@ Run these from the repository root. Their tests are not part of `pnpm gate`: run
 
 Create tasks with the helper, not a script of your own that calls the Bridge: a model written into a script is reused for work it was never chosen for. After creating a task, tell the user which model it got; the helper prints it. The helper has no effort option. If the user asked for a specific effort, save the task with `--draft` and tell them to choose the effort on the draft before starting it.
 
-By default it creates a task and submits its first turn. `--draft` saves the prompt without a working copy or CLI process. Repeated `--after` values identify prerequisite task sessions in that project; `--condition` records an extra check for a person and is only for checks that are not a task merge: a draft with one never turns Ready on its own, so merge order uses `--after` alone. Check the returned task in the sidebar. Creation and first delivery are separate operations: inspect the list before repeating a failed request. See [Project Chat and tasks](../../docs/chat.md).
+By default it creates a task and submits its first turn. `--draft` saves the prompt without a working copy or CLI process. Repeated `--after` values identify prerequisite task sessions in that project; `--condition` records an extra check for a person and is only for checks that are not a task merge: a draft with one never turns Ready on its own, so merge order uses `--after` alone.
+
+**A draft with `--after` may start by itself.** Where the project has **Start waiting drafts automatically** on, Meridian starts it once every task it names has merged. The user filed the work and its order, so nothing is left to ask. Add `--hold` (with `--draft`) when the user must start it whatever has merged: a release, a deploy, or anything that publishes or cannot be undone. As a safety net a draft whose title says release or deploy is held without the flag, but do not rely on the title. The setting is off by default; with it off, and for a draft without `--after` or with `--condition`, the user starts it. Tell the user which it will be.
+
+Check the returned task in the sidebar. Creation and first delivery are separate operations: inspect the list before repeating a failed request. See [Project Chat and tasks](../../docs/chat.md).
 
 ## Service checks
 
