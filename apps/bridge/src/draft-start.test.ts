@@ -193,7 +193,7 @@ describe("the change from waiting to ready", () => {
 
       const path = join(dir, "project-chat.json");
       const saved = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, unknown>>;
-      Object.assign(saved[key("next")]!, { draftHold: "no", draftStart: 7 });
+      saved[key("next")] = { ...saved[key("next")], draftHold: "no", draftStart: 7 };
       writeFileSync(path, JSON.stringify(saved));
       expect(new ProjectChatStore(dir).load().get(key("next"))).toMatchObject({ draftHold: true, draftStart: { state: "ready" } });
     });
