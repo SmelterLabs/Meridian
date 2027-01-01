@@ -486,7 +486,7 @@ describe("one push message", () => {
     const ikm = Buffer.from(hkdfSync("sha256", shared, phone.auth, info, 32));
     const key = Buffer.from(hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0"), 16));
     const nonce = Buffer.from(hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0"), 12));
-    const open = createDecipheriv("aes-128-gcm", key, nonce);
+    const open = createDecipheriv("aes-128-gcm", key, nonce, { authTagLength: 16 });
     open.setAuthTag(sealed.subarray(-16));
     const clear = Buffer.concat([open.update(sealed.subarray(0, -16)), open.final()]);
     expect(JSON.parse(clear.subarray(0, clear.lastIndexOf(2)).toString("utf8"))).toEqual(message);
