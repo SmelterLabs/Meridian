@@ -17,7 +17,22 @@ By default it creates a task and submits its first turn. `--draft` saves the pro
 
 **A draft with `--after` may start by itself.** Where the project has **Start waiting drafts automatically** on, Meridian starts it once every task it names has merged. The user filed the work and its order, so nothing is left to ask. Add `--hold` (with `--draft`) when the user must start it whatever has merged: a release, a deploy, or anything that publishes or cannot be undone. As a safety net a draft whose title says release or deploy is held without the flag, but do not rely on the title. The setting is off by default; with it off, and for a draft without `--after` or with `--condition`, the user starts it. Tell the user which it will be.
 
-Check the returned task in the sidebar. Creation and first delivery are separate operations: inspect the list before repeating a failed request. See [Project Chat and tasks](../../docs/chat.md).
+Check the returned task in the sidebar. A task is made and started in one request: one that the Bridge refuses leaves no task behind. When the answer was lost (a timeout, a restart), look at the list before repeating it. See [Project Chat and tasks](../../docs/chat.md).
+
+### Grouped plan runs
+
+For several steps on one branch and in one pull request, use `--steps-file` in place of `--prompt` or `--prompt-file`: a UTF-8 JSON file, or `-` for standard input, with 2–24 steps.
+
+```json
+[
+  {"title": "Document installation", "prompt": "Explain the supported installation steps."},
+  {"title": "Check the instructions", "prompt": "Check the new instructions against the build scripts."}
+]
+```
+
+`python scripts/pm/spawn_task.py --title "Installation guide" --steps-file steps.json --draft` saves the plan. Without `--draft` it is made and started.
+
+Steps run in list order when no step has a `dependsOn`. To run independent steps side by side, give steps an `id` and list what each waits for, such as `"dependsOn": ["build", "examples"]`. Once any step has the field, a step without it waits for nothing. A skipped step counts as done. Work that needs the plan's merged result is not a step: make it a separate `--draft --after <the plan's session id>`. See [how a plan runs](../../TECHNICAL-GUIDE.md#grouped-plan-runs) and [its controls](../../USER-GUIDE.md#grouped-plan-runs).
 
 ## Service checks
 

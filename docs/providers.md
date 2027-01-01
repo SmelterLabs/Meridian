@@ -90,11 +90,12 @@ folder fails closed. Discovery reruns on each identity refresh, so a home create
 a restart.
 
 **Identity.** `GET /accounts` first refreshes identities: for each bound account not verified in the last
-five minutes it runs `claude auth status` or `codex login status` with that home (20-second timeout) and
+five minutes, or found signed out or unreachable more than a minute ago, and not held out by a limit or a refused
+payment, it runs `claude auth status` or `codex login status` with that home (20-second timeout) and
 records `ready`, `login_required` or `temporary_failure`. On Windows a timed-out command shim gets up to
 two additional seconds for process-tree cleanup. The CLI is `MERIDIAN_CLAUDE_CLI` /
 `MERIDIAN_CODEX_CLI`, else the npm shim in `%APPDATA%\npm`, else `~\.local\bin\<cli>.exe`, else `PATH`.
-The refresh is skipped silently while a CLI update runs. The response is audited for secrets and paths
+The refresh is skipped silently while an update that needs its CLI free holds starts (`holdsStarts`). The response is audited for secrets and paths
 before it is sent (`auditSecretFree`).
 
 **Policy.** `PUT /accounts/policy` takes `{expectedRevision, policy}`. Each provider has one `primary`,
@@ -160,8 +161,8 @@ and for Codex, a fresh session gets a Handoff Brief.
   the start; no account requested means the CLI's own default home.
 - *Project chat and task sessions* resolve the same default from account health and policy
   (`resolveAccountEnv` in [`project-chat.ts`](../apps/bridge/src/project-chat.ts)). A saved policy change
-  stamps older rows and open sessions that lacked an `accountId` so a reopened conversation is never
-  resumed under the other account.
+  gives older rows and open sessions that lacked an `accountId` the previous primary, so that a conversation
+  reopened after the change is carried over (above) and not resumed blindly in the other account's home.
 - Open tiles keep their account until restarted. The settings window
   fires `meridian:accounts-changed` so the rail's cached policy updates at once.
 
@@ -201,7 +202,7 @@ the ChatGPT usage endpoint. Each call has a 10-second timeout; Claude calls are 
   the account store and from a provider's own refusal of a turn, never from these figures, so an old reading
   cannot move work to another account or hold one back.
 - A failed fetch keeps the last good reading as `stale` with a note; with no earlier reading the status is
-  `unknown` or `needs_login`. A window the provider did not report is listed in `unknownWindows`: absent is
+  `unknown`, `needs_login` or `error`. A window the provider did not report is listed in `unknownWindows`: absent is
   never 0%.
 - A Claude home that holds `oauth-token.txt` cannot read usage; its meter is `unknown` with the note
   "year token cannot read usage".
@@ -352,13 +353,13 @@ in the data folder would end up in backups and support bundles. A request that c
   or a literal private one (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `fc00::/7`; `mayCarryKey` in
   [`address.ts`](../apps/bridge/src/local-models/address.ts)). A host name other than `localhost` needs `https://`
   too: it can lead elsewhere later, and OpenCode resolves it again by itself.
-- *A row saved before these rules* stays listed and is used without a key, and the Bridge logs that it is. An
+- *A saved row whose key breaks these rules* stays listed and is used without a key, and the Bridge logs that it is. An
   old reference in a folder's private OpenCode home is removed at the next OpenCode start there
   (`cleanGeneratedModels`), because OpenCode merges its configuration sources and would go on sending it.
 
 **Cache and CLI updates.** An answer is reused for five seconds; `?refresh=1` asks again, and a save always
-does. Concurrent reads share one probe. While a CLI update run is active both routes answer 503
-`cli_update_in_progress`, the same rule as `/models/catalog`.
+does. Concurrent reads share one probe. While an update that needs its CLI free holds starts, both routes answer 503
+`cli_update_in_progress`, the same rule as `/models/catalog`; a download, or a CLI that is swapped while in use, does not.
 
 **Loading, swapping and unloading.** One engine changes what a server has in memory
 ([`lifecycle.ts`](../apps/bridge/src/local-models/lifecycle.ts), shapes in
@@ -940,8 +941,8 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 - **Usage Refresh has no minimum interval.** Repeated refreshes can call the providers again; Claude requests run two seconds
   apart.
 - **The first inventory refresh supersedes nothing**; it only records what exists.
-- **One uncertain start blocks updates until restart.** A `/pty/start` that errored at the proxy leaves
-  `pty_start_uncertain` set until the Bridge restarts.
+- **One uncertain start blocks updates that need their CLI free.** A `/pty/start` that errored at the proxy leaves
+  `pty_start_uncertain` set until the Bridge restarts. A CLI that is swapped while in use can still be updated.
 - **`PUT /profiles` takes up to 1 MiB**, the route's own limit. The general body limit
   (`MERIDIAN_BRIDGE_MAX_BODY_BYTES`, 64 KiB by default) does not apply to it; the account routes keep it.
 - **Windows assumptions.** CLI update detection, Grok and Antigravity model reads, and the process scan are
