@@ -34,11 +34,12 @@ import type { ToolSettingsStore } from "./tool-settings.js";
 import { recordTokenUsage } from "./usage/tokens.js";
 import { KnownContextWindows, type ContextReading } from "./usage/context-usage.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
-import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader, unreliableChecksLine } from "../../../shared/review-recommendation.js";
+import { unreliableChecksLine } from "../../../shared/review-recommendation.js";
 import {
   countedChecksSent, failedChecksMessage, judgeFailedChecksSend, MAX_AUTOMATIC_BASE_UPDATES, MAX_AUTOMATIC_RERUNS, MAX_RERUNS_PER_COMMIT,
   plainCheckText, rerunnableRuns, sentCheckNames, trustedRunLink,
 } from "./project-chat/failed-checks.js";
+import { MAX_FIRST_REQUEST_CHARS, type KeptRequests } from "./project-chat/requests.js";
 import { UnreliableChecks } from "./project-chat/unreliable-checks.js";
 import { MERGE_HEAD_READS, mergeChecksHold } from "./project-chat/merge-gate.js";
 import { explainMergeRefusal, MERGE_ATTEMPTS, mergeHeldForChecks, mergeRefusalPasses, mergeWaitsForChecks } from "../../../shared/merge-refusal.js";
@@ -91,7 +92,7 @@ import {
   type ChatDriver, type ChatDriverCallbacks, type ChatProvider, type ChatSpawnFn, type PreparedAttachment, type TurnOutcome,
 } from "./project-chat/cli-drivers.js";
 import {
-  appendRestartNoticeIfMissing, compactLandedMessages, MAX_EARLIER_SESSIONS, MAX_MESSAGE, MAX_PERSISTED_MESSAGES, ProjectChatStore,
+  appendRestartNoticeIfMissing, compactLandedMessages, MAX_EARLIER_SESSIONS, MAX_HISTORY, MAX_MESSAGE, MAX_PERSISTED_MESSAGES, ProjectChatStore,
   settleToolDuration,
   summarizeMessages, type PersistedMessage, type PersistedSessionMeta, type RestartResume,
 } from "./project-chat/store.js";
@@ -600,7 +601,6 @@ export interface ProjectChatDeps {
 const MAX_PROJECTS = 48;
 const MAX_STREAMS = 8;
 const MAX_TOOL_TEXT = 16 * 1024;
-const MAX_HISTORY = 2 * 1024 * 1024;
 // Leave room for transcript text and JSON in the stream's backpressure budget.
 const MAX_HISTORY_IMAGE_CHARS = 8 * 1024 * 1024;
 const MAX_MESSAGES = 800;
@@ -700,6 +700,8 @@ export interface TaskHandoffContext {
   pr?: TaskPullRequest | null | undefined;
   git?: TaskHandoffGitContext | undefined;
   review?: TaskHandoffReviewContext | null | undefined;
+  /** What the person asked for, from the task's record: the messages handed over may not reach back that far. */
+  requests?: KeptRequests | undefined;
 }
 
 /** Structured, bounded handoff prepended once when the CLI session being prompted has not seen the
@@ -720,10 +722,13 @@ export function conversationHandoff(
     if (context.branch) headerBits.push(`branch \`${context.branch}\`${context.base ? ` (base \`${context.base}\`)` : ""}`);
     if (headerBits.length) briefParts.push(`- Task: ${headerBits.join(" · ")}`);
 
-    const firstUser = usable.find((m) => m.role === "user" && !m.text.trim().startsWith(REVIEW_SEND_BACK_PREFIX))
-      ?? usable.find((m) => m.role === "user");
-    if (firstUser) {
-      briefParts.push(`- Goal: ${compactExcerpt(firstUser.text, 500)}`);
+    const asked = context.requests;
+    if (asked?.opening) {
+      briefParts.push(`- Goal: ${compactExcerpt(asked.opening.text, MAX_FIRST_REQUEST_CHARS)}`);
+    } else if (asked?.openingLost) {
+      const earliest = asked.later[0];
+      briefParts.push(`- Goal: the task's original request is no longer available.${earliest
+        ? ` The earliest message from the person that is still held, which is not that request: ${compactExcerpt(earliest.text, 500)}` : ""}`);
     }
 
     if (context.pr) {
@@ -2393,6 +2398,8 @@ export class ProjectChat {
     projectKey: string,
     sessionId: string,
     task: PersistedProject & TaskPlace,
+    /** The message about to be sent, which the brief does not repeat. */
+    sending: string,
   ): Promise<TaskHandoffContext> {
     const git = this.deps.git ?? runGit;
     const commits: Array<{ sha: string; subject: string }> = [];
@@ -2432,7 +2439,9 @@ export class ProjectChat {
     } catch {
       review = null;
     }
+    const requests = this.chatStore.requests(storeKey(projectKey, sessionId));
     return {
+      ...(requests.opening?.id === sending ? {} : { requests }),
       title: task.title,
       branch: task.branch,
       base: baseRef,
@@ -2521,6 +2530,8 @@ export class ProjectChat {
     lastTurnAt?: string | null | undefined;
     reviewLane?: TaskReviewLane | undefined;
     requests: string[];
+    originalRequestLost: boolean;
+    laterRequestsDropped: number;
     latestAssistantReply?: string | undefined;
     reviewMessages: readonly ProjectChatMessage[];
     lastTurn?: TaskLastTurn | undefined;
@@ -2535,18 +2546,14 @@ export class ProjectChat {
         ? [...live.conversation.savedCarry, ...live.conversation.messages]
         : live.conversation.messages)
       : this.chatStore.getMessages(key);
-    const requests: string[] = [];
-    let latestAssistantReply: string | undefined;
-    for (const msg of messages) {
-      if (msg.role === "user" && !sentReviewHeader(msg.text) && !msg.text.startsWith(REVIEW_SEND_BACK_PREFIX)) {
-        requests.push(msg.text);
-      } else if (msg.role === "assistant" && msg.text.trim()) {
-        latestAssistantReply = msg.text.trim();
-      }
-    }
+    const latestAssistantReply = [...messages].reverse().find((msg) => msg.role === "assistant" && msg.text.trim())?.text.trim();
+    // Not read from the messages: those are only the newest part of a long conversation.
+    const { opening, openingLost, later, dropped } = this.chatStore.requests(key);
     return {
       reviewMessages: messages,
-      requests,
+      requests: [...(opening ? [opening] : []), ...later].map(({ text }) => text),
+      originalRequestLost: Boolean(openingLost),
+      laterRequestsDropped: dropped ?? 0,
       ...(latestAssistantReply ? { latestAssistantReply } : {}),
       root: row.root,
       folder: row.folder,
@@ -4369,6 +4376,7 @@ export class ProjectChat {
         id: turn.id,
         ...(handoff ? { reviewId: handoff.reviewId, status: "pending" } : {}),
         role: opts.notice ? "notice" : "user",
+        ...(opts.delivery || opts.pr ? { automatic: true as const } : {}),
         text,
         ...(images.length ? { images } : {}),
         ...(files.length ? { files } : {}),
@@ -4406,7 +4414,7 @@ export class ProjectChat {
         this.passOwnTurn(live);
         const brief = live.briefed !== mark(live.id);
         const handoffContext = live.needsHandoff && before && project.session
-          ? await this.gatherTaskHandoffContext(project.key, project.session, before.task)
+          ? await this.gatherTaskHandoffContext(project.key, project.session, before.task, message.id)
           : undefined;
         const handoff = live.needsHandoff
           ? conversationHandoff([...(live.savedCarry ?? []), ...live.messages].filter(({ id }) => id !== message.id), handoffContext)

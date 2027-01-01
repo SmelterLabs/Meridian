@@ -1050,6 +1050,8 @@ Verify with the [rule tests](apps/bridge/src/draft-start.test.ts), the [flow tes
 
 ### Review verdicts and findings
 
+**The original request is the one the task began with.** A saved conversation keeps its newest 200 messages, so in a long task the opening request dropped out, and after a restart the reviewer was given whichever message was then first as the original. A task's requests are now [kept apart from its messages](apps/bridge/src/project-chat/requests.ts), and the reviewer and the handoff brief read them there. Where the beginning is already gone the reviewer is told so, and is told not to guess it or to call a change unasked for on that account: a wrong "original request" gives confident wrong findings, a missing one only a weaker review. Later requests are kept within a size limit, and the reviewer is told how many were left out. Nothing Meridian wrote counts as a request. Details: [chat storage](docs/chat.md#31-chat-index-and-transcripts) ([tests](apps/bridge/src/project-chat-kept-requests.test.ts)).
+
 **Review colour is severity.** Wherever a finished review's state is drawn (the decision card, the Review section's badge, the review pill beside the pull request, the round's status line and the task's sidebar row), the colour is the worst finding the latest round left open: red for a blocker, amber for a warning, green or neutral for none. [reviewSeverity](apps/ui/src/chat/reviewStatus.ts) answers it from the round's counts, and every surface reads that one answer. Rules, each with its reason:
 
 - *Amber never means "a decision is needed".* That is said by the wording (**Decide in chat**, **· decide**) and by the buttons. A colour that stood for both hid a blocker behind the same amber as a resolved warning.

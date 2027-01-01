@@ -24,6 +24,7 @@ export declare const REVIEW_NEXT_ACTIONS: readonly ReviewNextAction[];
 export declare const MAX_RECOMMENDATION_REASON_LENGTH: number;
 export declare const DEFAULT_MAX_REVIEW_ROUNDS: number;
 export declare const REVIEW_SEND_BACK_PREFIX: string;
+export declare const RESUME_INTERRUPTED_PROMPT: string;
 export declare const REVIEW_REPEAT_NOTE: string;
 export declare const REVIEW_REPEAT_TAG: string;
 export declare const MAX_SEND_BACK_CAUSE_LENGTH: number;

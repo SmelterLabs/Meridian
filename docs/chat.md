@@ -73,6 +73,20 @@ with 409 when `<task home>/<project>` would lie inside any registered project's 
 * `project-chat-messages/<transcriptFileName(key)>.json`: last `MAX_PERSISTED_MESSAGES` (200)
   messages of one session. Ceiling `MAX_SESSION_TRANSCRIPT_BYTES` (16 MiB); images evicted oldest-first
   (by `imageOrder`) past `MAX_SESSION_IMAGE_BYTES` (8 MiB).
+* **A task's requests outlive its messages** ([`requests.ts`](../apps/bridge/src/project-chat/requests.ts)). A
+  reviewer judges the work against the request the task began with, and that message leaves a long
+  conversation with the other old ones. `ProjectChatStore` therefore notes every request at each save and
+  `requests(key)` answers from that record, never from the messages still held. It keeps the opening request
+  whole and the later ones at ≤2 000 chars each and 12 000 together; past that the oldest later ones go and
+  are counted (`dropped`). When the saved messages no longer say all of it, the transcript file begins with
+  one entry of the role `requests`, which every reader of messages skips, older versions included.
+  * *A lost beginning is said, not filled in.* A file without that entry vouches for its first message only
+    while it is short of both ceilings. At either ceiling, or when the file is missing or cannot be read, the
+    record is `openingLost`, and no later message ever becomes the opening one.
+  * *What Meridian wrote is not a request:* findings (`reviewId`), failed checks, a refused commit and the
+    pull request turn (`automatic`), and the Resume button's line. Messages from before the marks are known
+    by their fixed words. A plan step counts without the rules Meridian puts around it.
+  * Tasks only. Nothing reads a Project Chat's requests, and Clear chat must leave nothing behind.
 * All writes are temp-file-plus-rename. An empty transcript deletes its file.
 * `loadedCleanly` is true only when an existing index parsed with zero dropped rows; it is set once at
   first load and never upgraded by later saves. The sweeper relies on that.
@@ -353,7 +367,8 @@ reports through the stream.
      reviewer notices) while `needsHandoff` is set (provider switch, an account switch whose session
      could not be carried across, refused resume). A turn moved to another account mid-way adds a
      note that the earlier session stopped partway and to check the state on disk first. For
-     task sessions it prepends a structured `## Handoff Brief` with the task goal, branch/PR state,
+     task sessions it prepends a structured `## Handoff Brief` with the task goal (the
+     opening request from the task's record, §3.1, ≤4 000 chars, or that it is lost), branch/PR state,
      commits, changed files, uncommitted edits, open review blockers (or latest completed review
      summary), and recent key decisions ahead of the bounded transcript excerpt.
    * auto-title instruction only on the first user turn of a task whose title is still the
@@ -908,8 +923,9 @@ the existing row. Standard task creation and conversation handoff use their exis
 ### 9.2 Prompt
 
 `buildReviewPrompt`: preloaded diff (≤120 000 chars, lockfiles and minified assets excluded by pathspec
-but listed), the task's requests in the person's words (first ≤4 000 chars, the six latest later ones
-≤800 each; findings send-backs excluded), the coder's latest reply (≤2 500 chars head+tail), severity
+but listed), the task's requests in the person's words (first ≤4 000 chars, then every later one
+the task's record holds, §3.1, with how many were left out; when the original request is lost the prompt says so and
+heads the first one "Earliest message still held"), the coder's latest reply (≤2 500 chars head+tail), severity
 definitions and the verdict rule, at most `MAX_REVIEW_NITS` (3) nits, the deterministic tamper
 warnings, deep-mode directive when `effort: "deep"`, the global instructions, the repository's rules, and the live UI
 check only when enabled and UI files changed (`review:ui` package script if present, else at most three

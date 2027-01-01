@@ -373,7 +373,7 @@ describe("buildReviewPrompt", () => {
       baseRef: "origin/main",
       branch: "task/api-fix",
       title: "Fix bridge route",
-      requests: ["Keep the token on a retry.\nDo not change the timeout.", "  ", "Also log\nthe retry count. " + "x".repeat(900)],
+      requests: ["Keep the token on a retry.\nDo not change the timeout.", "  ", "Also log\nthe retry count. " + "x".repeat(2_100)],
       verifyUi: false,
       instructions: "",
     });

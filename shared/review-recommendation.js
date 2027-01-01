@@ -36,6 +36,9 @@ export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
 
 export const REVIEW_SEND_BACK_PREFIX = "Please address the findings from the automated PR review";
 
+/** What the Resume button of an interrupted reply sends. */
+export const RESUME_INTERRUPTED_PROMPT = "Continue from where you were interrupted.";
+
 export function verdictLabel(verdict) {
   switch (verdict) {
     case "approve": return "Approved";

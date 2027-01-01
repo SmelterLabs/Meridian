@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { replaceFileAtomicSync } from "../atomic-file.js";
 import type {
   ProjectChatAttachment,
@@ -23,6 +24,7 @@ import { failUncommittedPlanStep, persistedPlanWasRunning, readPersistedPlanRun 
 import { fields, limitedString } from "./acp.js";
 import { clipCommitOutput, isCommitHold, waitingPlanStepIndex } from "../../../../shared/commit-failure.js";
 import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
+import { addRequests, readRequestsEntry, requestsEntry, type KeptRequests } from "./requests.js";
 import { parseContextUsage } from "../usage/context-usage.js";
 
 export type PersistedMessage = ProjectChatMessage & { imageOrder?: number };
@@ -211,6 +213,8 @@ export const MAX_AUTOMATION_ACTED = 60;
 
 export const MAX_MESSAGE = 64 * 1024;
 export const MAX_PERSISTED_MESSAGES = 200;
+/** Characters of text a conversation holds, in memory and saved, before its oldest messages are dropped. */
+export const MAX_HISTORY = 2 * 1024 * 1024;
 /** Per-session image budget before oldest persisted images in that session are evicted. */
 export const MAX_SESSION_IMAGE_BYTES = 8 * 1024 * 1024;
 /** Generous per-session transcript cap (replaces the old 32 MiB monolithic global cap). */
@@ -305,6 +309,7 @@ export function parsePersistedMessages(raw: unknown): PersistedMessage[] {
       msg.durationMs = Math.round(obj.durationMs);
     }
     if (msg.role === "user" && limitedString(obj.reviewId, 128)) msg.reviewId = obj.reviewId;
+    if (msg.role === "user" && obj.automatic === true) msg.automatic = true;
     if (limitedString(obj.model, 512)) msg.model = obj.model;
     if (msg.role === "user" && Array.isArray(obj.images)) {
       const images: ProjectChatAttachment[] = [];
@@ -335,6 +340,19 @@ export function parsePersistedMessages(raw: unknown): PersistedMessage[] {
     out.push(msg);
   }
   return out;
+}
+
+/** What a saved transcript says by itself about its task's requests. Its first message is the one the task
+ *  began with only while it is short of both ceilings; at either, older messages may have been dropped. */
+function requestsOf(messages: readonly PersistedMessage[]): KeptRequests {
+  const chars = messages.reduce((total, message) => total + message.text.length, 0);
+  const whole = messages.length < MAX_PERSISTED_MESSAGES && chars < MAX_HISTORY - MAX_MESSAGE;
+  return addRequests(whole ? { later: [] } : { openingLost: true, later: [] }, messages);
+}
+
+/** Whether a row is a task's. Only a task's requests are kept: nothing reads a Project Chat's. */
+function isTaskRow(key: string, row: Pick<PersistedSessionMeta, "kind"> | undefined): boolean {
+  return key.includes("\u0000") && row?.kind !== "project-chat";
 }
 
 export function summarizeMessages(messages: readonly PersistedMessage[]): {
@@ -385,7 +403,7 @@ function atomicWriteFile(targetPath: string, content: string): void {
 
 function serializeTranscript(
   messages: readonly PersistedMessage[],
-  opts: { maxImageBytes?: number; maxBytes?: number } = {},
+  opts: { maxImageBytes?: number; maxBytes?: number; requests?: KeptRequests | undefined } = {},
 ): { json: string; persisted: PersistedMessage[] } | null {
   const maxImageBytes = opts.maxImageBytes ?? MAX_SESSION_IMAGE_BYTES;
   const maxBytes = opts.maxBytes ?? MAX_SESSION_TRANSCRIPT_BYTES;
@@ -405,6 +423,11 @@ function serializeTranscript(
     json = JSON.stringify(persisted);
     bytes = Buffer.byteLength(json);
   }
+  // Written only when the messages do not say it themselves, so most transcripts are their messages alone.
+  if (opts.requests && !isDeepStrictEqual(requestsOf(persisted), opts.requests)) {
+    json = JSON.stringify([requestsEntry(opts.requests), ...persisted]);
+    bytes = Buffer.byteLength(json);
+  }
   if (bytes > maxBytes) return null;
   return { json, persisted };
 }
@@ -418,6 +441,8 @@ export type StoreLoadState = "unloaded" | "loaded" | "missing" | "error";
 export class ProjectChatStore {
   private index: Map<string, PersistedSessionMeta> | undefined;
   private readonly transcriptCache = new Map<string, PersistedMessage[]>();
+  /** Each task's requests (`requests`), from its transcript file and every save since. */
+  private readonly requestsCache = new Map<string, KeptRequests>();
   private maxImageOrder = 0;
   private _loadState: StoreLoadState = "unloaded";
   /** Sticky flag: true ONLY when an existing `project-chat.json` loaded cleanly at startup with zero
@@ -542,6 +567,9 @@ export class ProjectChatStore {
               if (Array.isArray(obj.messages)) {
                 hasInlineMessages = true;
                 const migrated = parsePersistedMessages(obj.messages);
+                if (isTaskRow(key, { kind: obj.kind === "project-chat" ? "project-chat" : "task" })) {
+                  this.requestsCache.set(key, requestsOf(migrated));
+                }
                 recoverOrphanedRunningTools(migrated);
                 this.trackImageOrders(migrated);
                 const stats = summarizeMessages(migrated);
@@ -852,9 +880,11 @@ export class ProjectChatStore {
 
   /** Read migration evidence without populating the live cache or rewriting a transcript. */
   readHistory(key: string): PersistedMessage[] {
-    const cached = this.transcriptCache.get(key);
-    if (cached) return cached.map(cloneMessage);
-    let loaded: PersistedMessage[] = [];
+    return this.transcriptCache.get(key)?.map(cloneMessage) ?? this.readTranscript(key).messages;
+  }
+
+  /** A transcript file's messages, and the requests it stands for. `missing`: there is no file. */
+  private readTranscript(key: string): { messages: PersistedMessage[]; requests: KeptRequests; missing?: true } {
     const filePath = this.transcriptPath(key);
     try {
       const maxRead = Math.max(
@@ -862,12 +892,23 @@ export class ProjectChatStore {
         MAX_SESSION_TRANSCRIPT_BYTES,
       );
       if (statSync(filePath).size <= maxRead) {
-        loaded = parsePersistedMessages(JSON.parse(readFileSync(filePath, "utf8")));
+        const raw: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+        const messages = parsePersistedMessages(raw);
+        const kept = readRequestsEntry(raw);
+        return { messages, requests: kept ? addRequests(kept, messages) : requestsOf(messages) };
       }
-    } catch {
-      loaded = [];
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { messages: [], requests: { later: [] }, missing: true };
     }
-    return loaded;
+    // There was a conversation and it cannot be read, so what comes next is not how the task began.
+    return { messages: [], requests: { openingLost: true, later: [] } };
+  }
+
+  /** What the person asked a task for: its opening request and the later ones, however long its conversation
+   *  has become since. */
+  requests(key: string): KeptRequests {
+    if (!this.requestsCache.has(key)) this.getMessages(key);
+    return this.requestsCache.get(key) ?? { later: [] };
   }
 
   /** Lazily reads and caches a session's transcript messages. Missing or corrupt files fall back to `[]`. */
@@ -876,7 +917,12 @@ export class ProjectChatStore {
     const cached = this.transcriptCache.get(key);
     if (cached) return cached.map(cloneMessage);
 
-    const loaded = this.readHistory(key);
+    const { messages: loaded, requests, missing } = this.readTranscript(key);
+    const row = this.index?.get(key);
+    if (isTaskRow(key, row) && !this.requestsCache.has(key)) {
+      // A row that counts messages had a transcript: without its file the beginning is gone too.
+      this.requestsCache.set(key, missing && row?.messageCount ? { openingLost: true, later: [] } : requests);
+    }
     const recovered = recoverOrphanedRunningTools(loaded);
     this.trackImageOrders(loaded);
     this.transcriptCache.set(key, loaded);
@@ -893,8 +939,13 @@ export class ProjectChatStore {
   /** Writes one session's transcript file atomically and updates its index summary fields in memory.
    *  Returns `false` if the transcript exceeds the per-session ceiling or cannot be written. */
   saveMessages(key: string, messages: readonly PersistedMessage[]): boolean {
-    this.load();
+    const row = this.load().get(key);
+    // Noted before anything can be refused or cut: what the person asked is held whether or not this save goes through.
+    const requests = isTaskRow(key, row)
+      ? addRequests(this.requestsCache.get(key) ?? this.readTranscript(key).requests, messages) : undefined;
+    if (requests) this.requestsCache.set(key, requests);
     const serialized = serializeTranscript(messages, {
+      requests,
       ...(this.opts.maxSessionImageBytes !== undefined ? { maxImageBytes: this.opts.maxSessionImageBytes } : {}),
       ...(this.opts.maxSessionTranscriptBytes !== undefined ? { maxBytes: this.opts.maxSessionTranscriptBytes } : {}),
     });
@@ -902,7 +953,7 @@ export class ProjectChatStore {
 
     const { json, persisted } = serialized;
     const filePath = this.transcriptPath(key);
-    if (persisted.length === 0) {
+    if (json === "[]") {
       rmSync(filePath, { force: true });
     } else {
       atomicWriteFile(filePath, json);
@@ -910,7 +961,6 @@ export class ProjectChatStore {
 
     this.trackImageOrders(persisted);
     this.transcriptCache.set(key, persisted);
-    const row = this.index?.get(key);
     if (row) {
       const stats = summarizeMessages(persisted);
       row.messageCount = stats.messageCount;
@@ -1022,6 +1072,7 @@ export class ProjectChatStore {
    *  sessions (ignoring ENOENT). */
   deleteTranscriptFile(key: string): void {
     this.transcriptCache.delete(key);
+    this.requestsCache.delete(key);
     this.deleteDraftFiles(key);
     try {
       rmSync(this.earlierDir(key), { recursive: true, force: true });

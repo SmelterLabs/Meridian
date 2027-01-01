@@ -164,16 +164,24 @@ function instruction({ step, fault }) {
   return "Fix the cause; do not bypass the project's checks (no --no-verify).";
 }
 
+const COMMIT_SAID = "What the commit said:";
+const COMMITS_AGAIN = "Meridian commits again when your reply ends.";
+
+/** Whether a message is one `commitFailureMessage` wrote. */
+export function isCommitFailureMessage(text) {
+  return text.includes(`\n\n${COMMIT_SAID}\n`) && text.trimEnd().endsWith(COMMITS_AGAIN);
+}
+
 /** The message for the task's own session: the refusal, its output, and what to do about it. */
 export function commitFailureMessage(failure) {
   const output = clipCommitOutput(commitFailureOutput(failure), COMMIT_OUTPUT_MESSAGE_MAX);
   return [
     commitFailureSentence(failure),
     "",
-    "What the commit said:",
+    COMMIT_SAID,
     ...output.split("\n").map((line) => `    ${line}`),
     "",
-    `${instruction(failure)} Meridian commits again when your reply ends.`,
+    `${instruction(failure)} ${COMMITS_AGAIN}`,
   ].join("\n");
 }
 

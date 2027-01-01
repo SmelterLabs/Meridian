@@ -69,6 +69,9 @@ export interface ProjectChatMessage {
   title?: string;
   /** On a findings prompt, identifies the reviewed round. Its status tracks turn completion. */
   reviewId?: string;
+  /** A `user` message Meridian wrote and sent in the person's place (failed checks, a refused commit, the
+   *  request for a pull request). It is never read as something the person asked for. */
+  automatic?: true;
   /** Reviewer notices use reviewer-question, reviewer-pending, reviewer-answer or reviewer-error.
    * They belong to this transcript but are never coding requests or author replies. */
   status?: string;
