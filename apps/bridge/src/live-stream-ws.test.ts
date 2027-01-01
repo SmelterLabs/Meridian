@@ -519,6 +519,32 @@ describe("live streams over a WebSocket", () => {
     await Promise.all([until(other, finished), until(daemon, finished)]);
   });
 
+  it("closes a browser's sockets with 4401 when it is signed out by itself or from another", async () => {
+    const browsers = await Promise.all([0, 1, 2, 3].map(async () => {
+      const { session, cookieValue } = await bridge.browserSessions.create("Chrome on Windows (this computer)");
+      const headers = { Cookie: `meridian_session=${cookieValue}` };
+      const socket = await ws(CHAT, { ticket: await ticketFor(headers) });
+      expect(await socket.answer()).toEqual({ status: 200 });
+      expect((await socket.event()).type).toBe("snapshot");
+      return { id: session.id, headers, socket };
+    }));
+    const [pc, phone, tablet, laptop] = browsers as [typeof browsers[0], typeof browsers[0], typeof browsers[0], typeof browsers[0]];
+    const ask = (path: string, headers: Record<string, string>, body = "") => fetch(base + path, { method: "POST", headers, body });
+    const isOut = async ({ headers, socket }: typeof pc) => {
+      expect(await socket.frame()).toEqual({ opcode: 8, data: Buffer.from([4401 >> 8, 4401 & 0xff]) });
+      await socket.ended();
+      expect((await fetch(`${base}/sessions`, { headers })).status).toBe(401);
+    };
+    expect((await ask("/sessions/revoke", pc.headers, JSON.stringify({ id: phone.id }))).status).toBe(200);
+    await isOut(phone);
+    expect([pc, tablet, laptop].map(({ socket }) => socket.isClosed())).toEqual([false, false, false]);
+    expect((await ask("/sessions/revoke", pc.headers, '{"allOther":true}')).status).toBe(200);
+    await Promise.all([isOut(tablet), isOut(laptop)]);
+    expect(pc.socket.isClosed()).toBe(false);
+    expect((await ask("/sign-out", pc.headers)).status).toBe(200);
+    await isOut(pc);
+  });
+
   it("ends every stream socket when the Bridge closes", async () => {
     const socket = await ws(CHAT);
     await socket.answer();

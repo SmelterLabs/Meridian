@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  BROWSER_SESSIONS_FILE, BrowserSessionStore, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, sessionCookie, sessionLabel,
+  BROWSER_SESSIONS_FILE, BrowserSessionStore, clearedSessionCookie, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, sessionCookie, sessionLabel,
   type BrowserSessionStoreOptions,
 } from "./browser-sessions.js";
 
@@ -82,6 +82,32 @@ describe("browser sessions", () => {
       expect(at.find(cookie(lost.cookieValue))).toBeNull();
       expect(at.find(cookie(kept.cookieValue))).toBe(kept.session.id);
     }
+  });
+
+  it("ends every session but one, or all", async () => {
+    const ended: string[] = [];
+    const store = open({ onEnded: (id) => ended.push(id) });
+    const [a, b, c] = [await store.create(LABEL), await store.create(LABEL), await store.create(LABEL)];
+    expect(await store.revokeOthers(b.session.id)).toBe(2);
+    expect(ended).toEqual([a.session.id, c.session.id]);
+    expect(open().list().map(({ id }) => id)).toEqual([b.session.id]);
+    expect(await store.revokeOthers(null)).toBe(1);
+    expect(open().list()).toEqual([]);
+  });
+
+  it("keeps a session ended that could not be written, and writes it when asked again", async () => {
+    const store = open();
+    const { session, cookieValue } = await store.create(LABEL);
+    const before = readFileSync(file, "utf8");
+    // A folder in the file's place: no write can replace it.
+    rmSync(file);
+    mkdirSync(file);
+    await expect(store.revoke(session.id)).rejects.toThrow();
+    expect(store.find(cookie(cookieValue))).toBeNull();
+    rmSync(file, { recursive: true });
+    writeFileSync(file, before);
+    expect(await store.revoke(session.id)).toBe(false);
+    expect(onDisk().sessions).toEqual([]);
   });
 
   it("replaces the session of a browser that signs in again", async () => {
@@ -164,6 +190,8 @@ describe("session cookie", () => {
     const plain = `meridian_session=v; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}; HttpOnly; SameSite=Strict`;
     expect(sessionCookie("v", false)).toBe(plain);
     expect(sessionCookie("v", true)).toBe(`${plain}; Secure`);
+    expect(clearedSessionCookie(false)).toBe("meridian_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
+    expect(clearedSessionCookie(true)).toBe("meridian_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure");
   });
 });
 

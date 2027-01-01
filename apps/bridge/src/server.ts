@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { Readable } from "node:stream";
-import { authorizeApiOrigin, authorizeRequest, authorizeTokenBootstrap, fromThisComputer, isHttpsRequest, type RequestAuthInput } from "./auth.js";
+import { authorizeApiOrigin, authorizeRequest, authorizeTokenBootstrap, fromThisComputer, isHttpsRequest, type RequestAdmission, type RequestAuthInput } from "./auth.js";
 import { BrowserSessionStore, hasSessionCookie, sessionCookie, sessionLabel } from "./browser-sessions.js";
 import { readBodyBuffer, sendJson } from "./http-util.js";
 import { MAX_PROFILES_BODY_BYTES } from "./profiles-routes.js";
@@ -32,6 +32,7 @@ import { createDiagnostics } from "./features/diagnostics.js";
 import { DiagnosticErrors } from "./diagnostic-errors.js";
 export { probeTcpPort } from "./features/diagnostics.js";
 import { createAccounts } from "./features/accounts.js";
+import { createBrowserSessionsFeature } from "./features/browser-sessions.js";
 import { createProfiles } from "./features/profiles.js";
 import { createLocalModelsFeature } from "./features/local-models.js";
 import { createProjects } from "./features/projects.js";
@@ -300,7 +301,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
    * Every route that is not open to all: a browser session or the daemon token first (401), then the same
    * origin admission (403) — the direct loopback cockpit or the configured served origin.
    */
-  function admit(req: IncomingMessage, res: ServerResponse) {
+  function admit(req: IncomingMessage, res: ServerResponse): RequestAdmission {
     const answer = admission(req);
     if (!answer.ok) sendJson(res, answer.status, { error: answer.status === 401 ? "Unauthorized" : "Forbidden" });
     return answer;
@@ -308,6 +309,9 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   function requireAuth(req: IncomingMessage, res: ServerResponse): boolean {
     return admit(req, res).ok;
   }
+
+  const isHttps = (req: IncomingMessage) => isHttpsRequest(requestInput(req));
+  const sessionRoutes = createBrowserSessionsFeature(context, browserSessions, admit, isHttps);
 
   /** The settings dialog may be served from a different loopback origin (vite dev). */
   function applyCors(req: IncomingMessage, res: ServerResponse): boolean {
@@ -321,6 +325,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   }
 
   const features: ReadonlyArray<readonly [FeatureName, FeatureHandler]> = [
+    ["browserSessions", sessionRoutes.handle],
     ["accounts", accounts.handle],
     ["profiles", profiles.handle],
     ["localModels", localModels.handle],
@@ -410,7 +415,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       if (answer === "ok") {
         const label = sessionLabel(req.headers["user-agent"], fromThisComputer(req));
         const { session, cookieValue } = await browserSessions.create(label, browserSessions.find(req.headers.cookie));
-        res.setHeader("Set-Cookie", sessionCookie(cookieValue, isHttpsRequest(requestInput(req))));
+        res.setHeader("Set-Cookie", sessionCookie(cookieValue, isHttps(req)));
         sendJson(res, 200, { ok: true, session: { id: session.id, label: session.label, createdAt: session.createdAt } });
       } else if (answer === "wait") sendJson(res, 429, { error: "Too many wrong codes. Wait a minute and try again." });
       else sendJson(res, 403, { error: "That code is not right. Each code works once, so look it up again." });

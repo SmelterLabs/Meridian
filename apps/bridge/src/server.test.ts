@@ -400,6 +400,98 @@ describe("Bridge server", () => {
     expect(preflight.headers.get("access-control-allow-methods")).toBe("POST");
   });
 
+  describe("signed-in browsers", () => {
+    const CLEARED = "meridian_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict";
+    type Listed = { sessions: { id: string; label: string; current: boolean }[] };
+    async function browser(userAgent: string) {
+      const { cookie, text } = await signInBrowser({ "user-agent": userAgent });
+      return { cookie, id: (JSON.parse(text) as { session: { id: string } }).session.id };
+    }
+    const list = (headers: Record<string, string>) => fetch(`${base}/sessions`, { headers });
+    const revoke = (headers: Record<string, string>, body: unknown) => fetch(`${base}/sessions/revoke`, {
+      method: "POST", headers: { "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    const rows = async (res: Response) => Object.fromEntries(((await res.json()) as Listed).sessions.map(({ id, current }) => [id, current]));
+    const opens = async (cookie: string) => (await fetch(`${base}/profiles`, { headers: { cookie } })).status;
+
+    it("lists them, marks the one that asks, and shows no secret or hash", async () => {
+      const pc = await browser("Mozilla/5.0 (Windows NT 10.0) Chrome/143.0 Safari/537.36");
+      const phone = await browser("Mozilla/5.0 (iPhone) Version/18.5 Safari/604.1");
+      const res = await list({ cookie: pc.cookie });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const { sessions } = JSON.parse(text) as Listed;
+      expect(sessions).toHaveLength(2);
+      const time = expect.stringMatching(/^\d{4}-.*Z$/);
+      expect(sessions).toContainEqual({ id: pc.id, label: "Chrome on Windows (this computer)", createdAt: time, lastSeenAt: time, current: true });
+      expect(sessions).toContainEqual({ id: phone.id, label: "Safari on iPhone (this computer)", createdAt: time, lastSeenAt: time, current: false });
+      const stored = JSON.parse(await readFile(join(root, "app", "browser-sessions.json"), "utf8")) as { sessions: { secretHash: string }[] };
+      for (const secret of [...stored.sessions.map(({ secretHash }) => secretHash), pc.cookie.split(".")[1]!]) expect(text).not.toContain(secret);
+
+      // A script with the daemon token is no browser. A page that sends the token beside its cookie is still itself.
+      expect(await rows(await list(auth))).toEqual({ [pc.id]: false, [phone.id]: false });
+      expect(await rows(await list({ ...auth, cookie: phone.cookie }))).toEqual({ [pc.id]: false, [phone.id]: true });
+    });
+
+    it("signs one browser out at once from another", async () => {
+      const [pc, phone] = [await browser("Chrome/1"), await browser("Firefox/1")];
+      const res = await revoke({ cookie: pc.cookie }, { id: phone.id });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("set-cookie")).toBeNull();
+      expect(await rows(res)).toEqual({ [pc.id]: true });
+      expect(await opens(phone.cookie)).toBe(401);
+      expect(await opens(pc.cookie)).toBe(200);
+      // One that is already gone is no error.
+      expect(await rows(await revoke({ cookie: pc.cookie }, { id: phone.id }))).toEqual({ [pc.id]: true });
+      // Its own, by id: signed out like any other, and its cookie goes.
+      const own = await revoke({ cookie: pc.cookie }, { id: pc.id });
+      expect(own.headers.get("set-cookie")).toBe(CLEARED);
+      expect(await rows(own)).toEqual({});
+      expect(await opens(pc.cookie)).toBe(401);
+    });
+
+    it("signs out every browser but the one that asks", async () => {
+      const [pc, phone, tablet] = [await browser("Chrome/1"), await browser("Firefox/1"), await browser("Safari/1")];
+      // With the daemon token beside the cookie too: the page's own browser stays.
+      expect(await rows(await revoke({ ...auth, cookie: pc.cookie }, { allOther: true }))).toEqual({ [pc.id]: true });
+      expect([await opens(pc.cookie), await opens(phone.cookie), await opens(tablet.cookie)]).toEqual([200, 401, 401]);
+      // For a script, which has no browser of its own, every browser is another one.
+      expect(await rows(await revoke(auth, { allOther: true }))).toEqual({});
+      expect(await opens(pc.cookie)).toBe(401);
+    });
+
+    it("signs this browser out and takes its cookie away", async () => {
+      const [pc, phone] = [await browser("Chrome/1"), await browser("Firefox/1")];
+      const signOut = (headers: Record<string, string>) => fetch(`${base}/sign-out`, { method: "POST", headers });
+      const res = await signOut({ cookie: pc.cookie });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+      expect(res.headers.get("set-cookie")).toBe(CLEARED);
+      expect(await opens(pc.cookie)).toBe(401);
+      expect((await signOut({ cookie: pc.cookie })).status).toBe(401);
+      // The daemon token alone signs nobody out.
+      expect((await signOut(auth)).status).toBe(200);
+      expect(await rows(await list({ cookie: phone.cookie }))).toEqual({ [phone.id]: true });
+    });
+
+    it("refuses strangers, other origins and unclear requests, and ends nothing for them", async () => {
+      const { cookie, id } = await browser("Chrome/1");
+      const evil = { cookie, origin: "https://evil.example" };
+      for (const [path, method] of [["/sessions", "GET"], ["/sessions/revoke", "POST"], ["/sign-out", "POST"]] as const) {
+        expect((await fetch(base + path, { method })).status, path).toBe(401);
+        const foreign = await fetch(base + path, { method, headers: evil });
+        expect(foreign.status, path).toBe(403);
+        expect(foreign.headers.get("set-cookie")).toBeNull();
+        expect((await fetch(base + path, { method: method === "GET" ? "POST" : "GET", headers: { cookie } })).status, path).toBe(404);
+      }
+      for (const body of ["", "not json", "null", "[]", {}, { id: "" }, { id: 7 }, { allOther: false }, { allOther: "true" }, { id, allOther: true }]) {
+        expect((await revoke({ cookie }, body)).status, JSON.stringify(body)).toBe(400);
+      }
+      expect((await revoke({ cookie }, { id, padding: "x".repeat(2000) })).status).toBe(413);
+      expect(await rows(await list({ cookie }))).toEqual({ [id]: true });
+    });
+  });
+
   it("lists a browser once when it signs in again", async () => {
     const first = await signInBrowser();
     const second = await signInBrowser({ cookie: first.cookie });

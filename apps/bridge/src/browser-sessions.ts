@@ -167,13 +167,22 @@ export class BrowserSessionStore {
 
   /**
    * Ends a session at once. False when there is none with that id. A failed write is thrown, because the session
-   * would be back after a restart; it stays ended meanwhile, and the next write carries it.
+   * would be back after a restart; it stays ended meanwhile, and the next write carries it. Asking again is one.
    */
   async revoke(id: string): Promise<boolean> {
-    if (!this.sessions.delete(id)) return false;
-    this.onEnded(id);
-    await this.save();
-    return true;
+    return (await this.end([id])) > 0;
+  }
+
+  /** Ends every session but one, or all of them with null, as `revoke` does. Returns how many there were. */
+  revokeOthers(keep: string | null): Promise<number> {
+    return this.end([...this.sessions.keys()].filter((id) => id !== keep));
+  }
+
+  private async end(ids: readonly string[]): Promise<number> {
+    const ended = ids.filter((id) => this.sessions.delete(id));
+    for (const id of ended) this.onEnded(id);
+    if (ended.length > 0 || this.unsaved) await this.save();
+    return ended.length;
   }
 
   /** Writes what is still waiting. */
@@ -200,9 +209,12 @@ function sessionCookies(header: string | undefined): string[] {
 export const hasSessionCookie = (header: string | undefined): boolean => sessionCookies(header).length > 0;
 
 /** The `Set-Cookie` value. `secure` only over HTTPS: on plain `http://127.0.0.1` some browsers drop such a cookie. */
-export function sessionCookie(cookieValue: string, secure: boolean): string {
-  return `${SESSION_COOKIE}=${cookieValue}; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`;
+export function sessionCookie(cookieValue: string, secure: boolean, maxAgeSeconds = SESSION_MAX_AGE_SECONDS): string {
+  return `${SESSION_COOKIE}=${cookieValue}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`;
 }
+
+/** The `Set-Cookie` value that removes the cookie, which no script on the page can do. */
+export const clearedSessionCookie = (secure: boolean): string => sessionCookie("", secure, 0);
 
 /** In this order: most browsers also name the ones they are built on. */
 const BROWSERS: ReadonlyArray<readonly [RegExp, string]> = [

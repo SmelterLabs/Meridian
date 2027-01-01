@@ -230,6 +230,9 @@ describe("tailnet served-origin bootstrap and API admission", () => {
       expect((await send(port, `${mount}/pty/list_sessions`, { ...sameOriginFetch, cookie })).status).toBe(200);
       expect((await send(port, `${mount}/accounts`, { ...served, cookie, origin: "https://evil.example" })).status).toBe(403);
     }
+    const signedOut = await send(port, "/chat/sign-out", { ...served, cookie: (await signIn(port, { ...served, origin: SERVED_ORIGIN })).setCookie.split(";")[0]!, origin: SERVED_ORIGIN }, "POST");
+    expect(signedOut.status).toBe(200);
+    expect(signedOut.headers["set-cookie"]).toEqual(["meridian_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure"]);
     // Public internet traffic is refused even with a session.
     const funnelPort = await serve(bridgePort, { funnel: true });
     expect((await send(funnelPort, "/chat/accounts", { ...sameOriginFetch, cookie })).status).toBe(403);

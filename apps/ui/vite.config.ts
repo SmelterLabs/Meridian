@@ -37,6 +37,8 @@ const BRIDGE_HTTP_PREFIXES = [
   "/opencode",
   "/token-bootstrap",
   "/ws-ticket",
+  "/sessions",
+  "/sign-out",
   "/health",
   "/gpus",
   "/cli-updates",
