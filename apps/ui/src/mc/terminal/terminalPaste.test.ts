@@ -29,7 +29,7 @@ function setup(opts: { bracketed?: boolean; readOnly?: () => boolean; answer?: (
   bindTerminalInput({
     id: "t1", term, cleanups: [], confirmPaste,
     host: { addEventListener: (type: string, handler: Handler, capture = false) => listeners.set(type, { handler, capture }), removeEventListener: () => {} },
-    reportColorScheme: () => {}, reportColorSchemeRef: ref(null), sendHeldRepliesRef: ref(null), heldRepliesRef: ref({ hold: () => {}, take: () => [], clear: () => {} }),
+    reportColorScheme: () => {}, reportColorSchemeRef: ref(null), sendHeldRepliesRef: ref(null), dropWaitingKeysRef: ref(null), heldRepliesRef: ref({ hold: () => {}, take: () => [], clear: () => {} }),
     ownershipRef: ref({ role: "owner" }), demoteOnConflict: () => false, isReadOnly: opts.readOnly ?? (() => false), isObservingOnly: () => false,
     setSearchOpen: () => {}, markBackendDead: () => {},
   } as unknown as Parameters<typeof bindTerminalInput>[0]);

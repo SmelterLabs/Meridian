@@ -575,8 +575,9 @@ searched by Quick Task's project knowledge, cannot be resumed, and go when the c
 * A commit that leaves changes loose also returns `blocked`: the step that refused (`pre-commit` or
   `commit-msg`, told apart by whether git wrote `COMMIT_EDITMSG` during the commit; `left-changed`;
   `other`), the commit's standard output and error together, and the number of entries still in the
-  status. The turn saves it as the row's `lastCommitFailure`; a commit that goes through, or a list or
-  status read that finds the copy clean, deletes it. Unresolved conflicts and a folder that is not the
+  status and of nested repositories with unsaved work (read after staging, so one made during the turn
+  counts). The turn saves it as the row's `lastCommitFailure`; a commit that goes through, or a list or
+  status read that finds the copy and every repository in it clean, deletes it. Unresolved conflicts and a folder that is not the
   task's own worktree do not set it: they have their own states.
 * While `lastCommitFailure` is on the row, `send` puts `commitFailureNote` before the prompt of a turn
   that is not a pull request turn, a conflict turn, a `notice` turn or the refusal itself.
@@ -948,7 +949,10 @@ the existing row. Standard task creation and conversation handoff use their exis
   removed (binary sections kept as is).
 * Model: the requested one (must be offered), else `pickReviewerModel` over `rankedModels` filtered to
   offered models; with `excludeAuthorProvider` it prefers another provider than the author
-  (`lastCommitModel ?? model`), then another exact id, then the top candidate.
+  (`lastCommitModel ?? model`), then another model, then the top candidate. A model and its `@fast` id are one
+  model here, so neither reviews the other's work. With no ranking, or none of it on offer, the offered models
+  are used in order without their `@fast` ids: Fast uses an allowance faster, so only a person's ranking or
+  pick chooses it. The fallback after a failed review (`pickNextFallbackReviewerModel`) follows the same rules.
 * Incremental round: when the newest completed review covers another commit and used the same model,
   `gatherReviewDiffContext` sends its findings and `git diff <reviewed> HEAD` if the reviewed commit is an
   ancestor with no merges in between; otherwise the whole task diff.

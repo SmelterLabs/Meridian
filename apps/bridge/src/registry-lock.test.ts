@@ -48,6 +48,12 @@ const childScript = `
     await withRegistryLock(file, async () => { console.log(JSON.stringify({ held: true, startMs: performance.timeOrigin })); setInterval(() => {}, 1000); await new Promise(() => {}); });
   } else if (mode === "idle") {
     console.log(JSON.stringify({ startMs: performance.timeOrigin })); setInterval(() => {}, 1000);
+  } else if (mode === "die-taking-over") {
+    // Stopped as it is about to remove the first thing it has the right to remove.
+    const fs = (await import("node:fs")).default;
+    fs.promises.unlink = async () => process.exit(9);
+    (await import("node:module")).syncBuiltinESMExports();
+    await withRegistryLock(file, async () => {});
   } else {
     for (let turn = 0; turn < Number(turns); turn++) {
       await withRegistryLock(file, async () => {
@@ -58,7 +64,7 @@ const childScript = `
     }
   }`;
 
-function startChild(file: string, mode: "hold" | "idle" | "count", turns = 0): ChildProcess {
+function startChild(file: string, mode: "hold" | "idle" | "count" | "die-taking-over", turns = 0): ChildProcess {
   return spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", childScript,
     lockSource, file, mode, String(turns)], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
 }
@@ -181,16 +187,64 @@ describe("a lock whose writer is gone", () => {
     const { file, lock } = await scratch();
     const record = ownerRecord({ pid: await deadPid() });
     await writeFile(lock, record);
-    await writeFile(`${lock}.reclaim`, ownerRecord({ pid: process.pid }));
+    const other = startChild(file, "idle");
+    children.push(other);
+    await firstLine(other);
+    await writeFile(`${lock}.reclaim`, ownerRecord({ pid: other.pid }));
     await expect(withRegistryLock(file, async () => "taken", { waitMs: 150 })).rejects.toThrow(BUSY);
     expect(await readFile(lock, "utf8")).toBe(record);
     await rm(`${lock}.reclaim`);
     expect(await withRegistryLock(file, async () => "taken")).toBe("taken");
   });
 
+  it("is taken over after a process was killed in the middle of taking it over, however often that happens", async () => {
+    const { file, lock } = await scratch();
+    const abandoned = ownerRecord({ pid: await deadPid() });
+    await writeFile(lock, abandoned);
+    // Each is stopped holding what it needs to remove the record the one before it left.
+    for (let turn = 1; turn <= 3; turn++) {
+      const killed = startChild(file, "die-taking-over");
+      children.push(killed);
+      expect(await exited(killed)).toBe(9);
+      expect(await readFile(lock, "utf8")).toBe(abandoned);
+      expect((await readdir(dirname(file))).filter((name) => name.includes(".reclaim"))).toHaveLength(turn);
+    }
+    expect(await withRegistryLock(file, async () => "taken", { waitMs: 0 })).toBe("taken");
+    expect((await readdir(dirname(file))).sort()).toEqual(["projects.json"]);
+  }, 30_000);
+
+  it.each(["from another computer", "that is not JSON"])("is left alone while being taken over by a record %s", async (name) => {
+    const { file, lock } = await scratch();
+    const record = ownerRecord({ pid: await deadPid() });
+    const taker = name === "that is not JSON" ? "someone is taking this over" : ownerRecord({ pid: await deadPid(), host: `${hostname()}-elsewhere` });
+    await writeFile(lock, record);
+    await writeFile(`${lock}.reclaim`, taker);
+    await expect(withRegistryLock(file, async () => "taken", { waitMs: 150 })).rejects.toThrow(BUSY);
+    expect(await readFile(lock, "utf8")).toBe(record);
+    expect(await readFile(`${lock}.reclaim`, "utf8")).toBe(taker);
+  });
+
+  it("goes to one writer at a time when many find both it and a takeover abandoned", async () => {
+    const pid = await deadPid();
+    for (let round = 0; round < 15; round++) {
+      const { root, file, lock } = await scratch();
+      await writeFile(lock, ownerRecord({ pid }));
+      await writeFile(`${lock}.reclaim`, ownerRecord({ pid }));
+      let inside = 0, most = 0;
+      await Promise.all(Array.from({ length: 12 }, () => withRegistryLock(file, async () => {
+        most = Math.max(most, ++inside);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        inside--;
+      }, { waitMs: 20_000 })));
+      expect(most).toBe(1);
+      expect(await readdir(root)).toEqual(["projects.json"]);
+    }
+  }, 60_000);
+
   it("goes to one writer at a time when several processes take it over at once", async () => {
     const { file, lock } = await scratch();
     await writeFile(lock, ownerRecord({ pid: await deadPid() }));
+    await writeFile(`${lock}.reclaim`, ownerRecord({ pid: await deadPid() }));
     const writers = Array.from({ length: 6 }, () => startChild(file, "count", 15));
     children.push(...writers);
     const errors = writers.map((child) => { let text = ""; child.stderr!.on("data", (chunk) => { text += chunk; }); return () => text; });

@@ -30,6 +30,8 @@ export interface PtyWriteOrder {
 
 export interface PtyWriteQueue {
   write(data: string): void;
+  /** Forgets the text that has not been sent: this tile no longer controls the terminal. */
+  dropWaiting(): void;
   /** Nothing waiting is sent after this. */
   dispose(): void;
 }
@@ -98,6 +100,9 @@ export function createPtyWriteQueue(options: {
       const last = waiting.length - 1;
       if (last >= 0 && waiting[last]!.length + data.length <= MAX_JOINED_LENGTH) waiting[last] += data;
       else waiting.push(data);
+    },
+    dropWaiting() {
+      waiting = [];
     },
     dispose() {
       disposed = true;

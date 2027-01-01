@@ -135,7 +135,7 @@ function fakeGitHub(world: World) {
   const origin = world.origin!;
   const scratch = join(world.scripts, "merge-clone");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
-  const prs: { number: number; url: string; branch: string; state: "OPEN" | "MERGED"; mergeCommit?: string; mergedAt?: string }[] = [];
+  const prs: { number: number; url: string; branch: string; state: "OPEN" | "MERGED" | "CLOSED"; mergeCommit?: string; mergedAt?: string }[] = [];
   const seen = { merges: [] as string[], duringMerge: [] as unknown[], reruns: [] as string[] };
   /** What the checks of a pull request say: one that passed, until a test replaces it. `base`: the base branch's latest commits,
    *  newest first, each with its checks, or null when that cannot be read. `onRerun`: whether GitHub takes a

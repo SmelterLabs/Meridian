@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { runGit, runGitWith, type GitRunner } from "./git-runner.js";
@@ -122,6 +122,16 @@ const PLAIN_CONFIG = `[core]
 	ignorecase = ${process.platform === "win32" || process.platform === "darwin"}
 `;
 
+/** Whether a folder has anything in it. One that cannot be read counts as having something; one that is not
+ *  there, or is a file now, is a change git reports itself. */
+function holdsAnything(folder: string): boolean {
+  try {
+    return readdirSync(folder).length > 0;
+  } catch (error) {
+    return !["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
 async function holdsLooseWork(folder: string, depth: number): Promise<boolean> {
   const dotGit = join(folder, ".git");
   let gitDir: string | null = dotGit;
@@ -131,8 +141,8 @@ async function holdsLooseWork(folder: string, depth: number): Promise<boolean> {
       gitDir = pointer ? namedFolder(folder, pointer) : null;
     }
   } catch {
-    // Not checked out: there is nothing in it.
-    return false;
+    // An empty folder is a submodule that was never checked out. Files without a repository are in no commit.
+    return holdsAnything(folder);
   }
   if (!gitDir || depth <= 0) return true;
   const shared = text(join(gitDir, "commondir"))?.trim();

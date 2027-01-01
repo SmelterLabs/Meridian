@@ -5,6 +5,51 @@ import { acquireCapacity, readTestComputer, runSuite } from '../shared/test-capa
 const PASSED_ON = new Set(['--shard', '--reporter', '--bail', '--retry', '--silent', '--no-color']);
 const DROPPED = new Set(['--maxWorkers', '--minWorkers']);
 const FLAGS = new Set(['--silent', '--no-color']);
+/** Options that take no value, so that what follows one is a file or folder of its own. */
+const BARE = new Set(['--silent', '--no-color', '--run', '-u', '--update', '--coverage', '--passWithNoTests', '--globals']);
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+
+/** Whether `args`, Vitest's own arguments, name one test file and nothing else to run. */
+export function namesOneFile(args: readonly string[]): boolean {
+  const named = args.filter((arg, i) => {
+    const before = args[i - 1] ?? '';
+    const isValue = before.startsWith('-') && !before.includes('=') && !BARE.has(before);
+    return !arg.startsWith('-') && !isValue && !(i === 0 && arg === 'run');
+  });
+  return named.length === 1 && TEST_FILE.test(named[0]!);
+}
+
+interface TestFile { project: { name: string } }
+
+/**
+ * The `sequence` setting for a divided run (`--shard`) that stays here: it is divided as one that is sent away
+ * is. The files that run on any system go by Vitest's own rule, and the Windows files all with the first part.
+ * Parts of one run can then be made in different places, as the test computer comes and goes, and every file
+ * still runs once. Nothing is set for any other run. `Base` is Vitest's `BaseSequencer`, which only the
+ * packages can import.
+ */
+export function dividedLikeElsewhere<Ctx, File extends TestFile, Rest extends object>(
+  Base: new (ctx: Ctx) => Rest & { shard(files: File[]): Promise<File[]> }, args: readonly string[] = process.argv,
+) {
+  const shard = args.findIndex(arg => arg.split('=')[0] === '--shard');
+  if (shard < 0 || args.some(arg => arg.startsWith('--sequence'))) return {};
+  const first = (args[shard]!.split('=')[1] ?? args[shard + 1] ?? '').startsWith('1/');
+  return {
+    sequencer: class {
+      constructor(ctx: Ctx) {
+        const base = new Base(ctx);
+        const byRule = base.shard.bind(base);
+        base.shard = async files => {
+          const windows = files.filter(file => file.project.name === 'windows');
+          const others = files.filter(file => file.project.name !== 'windows');
+          if (!windows.length || !others.length) return byRule(files);
+          return [...await byRule(others), ...(first ? windows : [])];
+        };
+        return base;
+      }
+    } as unknown as typeof Base,
+  };
+}
 
 /**
  * How a `vitest run` of a whole suite is split between the test computer and this one, or null when it
@@ -64,8 +109,7 @@ export function testCapacity(maxWorkers: number, portable: readonly string[]) {
       if (!process.env.VITEST || process.env.VITEST_POOL_ID || !process.argv.some(arg => arg === 'run' || arg === '--run')) return;
       if (process.env.MERIDIAN_IN_REMOTE_CONTAINER === '1') return;
       await runElsewhere(portable);
-      const files = process.argv.slice(2).filter(arg => /\.(test|spec)\.[cm]?[jt]sx?$/.test(arg));
-      if (files.length !== 1) {
+      if (!namesOneFile(process.argv.slice(2))) {
         const release = await acquireCapacity();
         process.once('exit', release);
       }

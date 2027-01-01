@@ -1104,6 +1104,8 @@ describe("account rollover in the middle of work", () => {
     const store = JSON.parse(readFileSync(join(dirname(h.accountStore.policyFilePath), "..", "project-chat.json"), "utf8")) as Record<string, { lastTurn?: { outcome: string; usageLimit?: string } }>;
     const row = Object.values(store).find((r) => r.lastTurn);
     expect(row?.lastTurn).toMatchObject({ outcome: "failed" });
+    expect(await (await h.api("/project-chat/sessions?project=demo")).json())
+      .toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining({ id: task.id, lastReplyEnded: "failed" })]) });
     expect(row?.lastTurn?.usageLimit).toContain(NO_ACCOUNT_LEFT);
   }, 30_000);
 

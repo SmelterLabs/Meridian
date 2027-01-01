@@ -17,6 +17,8 @@ export type GitRunner = (args: string[], cwd: string, timeoutMs?: number) => Pro
   code: number; stdout: string; stderr: string;
   /** The command was stopped because it had not finished in the time it was given. */
   timedOut?: true;
+  /** The command is not on this computer. */
+  notFound?: true;
 }>;
 
 /** Makes git show the history as it was committed. A repository can hold stand-ins for its commits
@@ -97,7 +99,10 @@ const execute = (command: string): Exec => (args, cwd, timeoutMs = 60_000, env) 
       : failure?.killed || controller?.signal.aborted ? `${command} did not answer in time.` : "");
     // Only a command stopped for its time has no code of its own; one that wrote too much has one.
     const timedOut = Boolean(controller?.signal.aborted || (failure?.killed && !failure.code));
-    resolve({ code, stdout: String(stdout), stderr: said, ...(timedOut ? { timedOut: true as const } : {}) });
+    resolve({
+      code, stdout: String(stdout), stderr: said,
+      ...(timedOut ? { timedOut: true as const } : {}), ...(failure?.code === "ENOENT" ? { notFound: true as const } : {}),
+    });
   });
 });
 

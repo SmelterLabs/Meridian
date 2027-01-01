@@ -53,9 +53,9 @@ it("never starts a program that the project's own folder holds", async () => {
 
   expect((await runGit(["--version"], project)).stdout).toMatch(/^git version /);
   expect(await commandRunner("meridian-planted")([], project))
-    .toEqual({ code: 1, stdout: "", stderr: "meridian-planted was not found on this computer." });
+    .toEqual({ code: 1, stdout: "", stderr: "meridian-planted was not found on this computer.", notFound: true });
   expect(await defaultGitHubRunner("meridian-planted", [], { cwd: project }))
-    .toEqual({ stdout: "", stderr: "", exitCode: 1, enoent: true });
+    .toEqual({ stdout: "", stderr: "meridian-planted was not found on this computer.", exitCode: 1, enoent: true });
   const failure = await new Promise<NodeJS.ErrnoException>((done) => {
     spawnAcpProcess("meridian-planted", [], project, { ...process.env }).once("error", done);
   });

@@ -31,7 +31,7 @@ function setup(opts: { readOnly?: () => boolean; demoteOnConflict?: () => boolea
   bindTerminalInput({
     id: "t1", term, cleanups, confirmPaste: async () => true,
     host: { addEventListener: () => {}, removeEventListener: () => {} },
-    reportColorScheme: () => {}, reportColorSchemeRef: ref(null), sendHeldRepliesRef: ref(null), heldRepliesRef: ref({ hold: () => {}, take: () => [], clear: () => {} }),
+    reportColorScheme: () => {}, reportColorSchemeRef: ref(null), sendHeldRepliesRef: ref(null), dropWaitingKeysRef: ref(null), heldRepliesRef: ref({ hold: () => {}, take: () => [], clear: () => {} }),
     ownershipRef: ref({ role: "owner" }), demoteOnConflict: opts.demoteOnConflict ?? (() => false), isReadOnly: opts.readOnly ?? (() => false), isObservingOnly: () => false,
     setSearchOpen: () => {}, markBackendDead,
   } as unknown as Parameters<typeof bindTerminalInput>[0]);

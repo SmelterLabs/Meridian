@@ -202,6 +202,28 @@ describe("the order writes are forwarded in", () => {
     expect(t.reached).toEqual(["a", "a again"]);
   });
 
+  it("forwards the waiting copies of a failed write one at a time, and none after one was taken", async () => {
+    const t = setup();
+    t.arrive("a", "s", 0, 0, false);
+    t.arrive("copy 1", "s", 0, 0, false);
+    t.arrive("copy 2", "s", 0);
+    t.arrive("copy 3", "s", 0);
+    await t.answerAll();
+    expect(t.reached).toEqual(["a", "copy 1", "copy 2"]);
+    expect(t.settled).toEqual(["a", "copy 1", "copy 2", "copy 3 (repeat)"]);
+  });
+
+  it("does the same when the forward itself fails", async () => {
+    const order = createPtyWriteOrder();
+    const reached: string[] = [];
+    const send = (name: string, forward: () => Promise<boolean>) =>
+      order.run({ stream: "s", seq: 0, base: 0 }, () => { reached.push(name); return forward(); });
+    const lost = async () => { throw new Error("upstream"); };
+    const answers = await Promise.allSettled([send("a", lost), send("copy 1", lost), send("copy 2", async () => true), send("copy 3", async () => true)]);
+    expect(reached).toEqual(["a", "copy 1", "copy 2"]);
+    expect(answers.map((answer) => answer.status === "fulfilled" ? answer.value : "failed")).toEqual(["failed", "failed", "forwarded", "repeat"]);
+  });
+
   it("remembers only the latest numbers of a stream", async () => {
     const order = createPtyWriteOrder();
     let forwards = 0;

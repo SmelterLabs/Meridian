@@ -756,6 +756,10 @@ function normalizeSessionSummary(row: ChatSessionSummary): ChatSessionSummary {
     const { commitFailure: _dropped, ...rest } = next;
     next = rest;
   }
+  if (next.lastReplyEnded !== undefined && next.lastReplyEnded !== "stopped" && next.lastReplyEnded !== "failed") {
+    const { lastReplyEnded: _dropped, ...rest } = next;
+    next = rest;
+  }
   if (next.offBranch !== undefined && !isOffBranch(next.offBranch)) {
     const { offBranch: _dropped, ...rest } = next;
     next = rest;

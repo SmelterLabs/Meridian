@@ -54,12 +54,18 @@ interface Held {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
+/** A write that arrived, shared by every copy of it. */
+interface Arrival {
+  /** Whether the Runtime took it, for the latest time it was forwarded. */
+  taken: Promise<boolean>;
+}
+
 interface Stream {
   /** The lowest number not yet forwarded or given up on. */
   next: number;
   readonly held: Map<number, Held>;
-  /** The latest writes that arrived, by number: whether the Runtime took each. Oldest first. */
-  readonly seen: Map<number, Promise<boolean>>;
+  /** The latest writes that arrived, by number. Oldest first. */
+  readonly seen: Map<number, Arrival>;
   /** Forwards run one after another. */
   tail: Promise<unknown>;
   lastUsed: number;
@@ -102,9 +108,10 @@ export function createPtyWriteOrder(options: { holdMs?: number; now?: () => numb
     }
   };
 
-  const remember = (stream: Stream, seq: number, taken: Promise<boolean>): void => {
+  const remember = (stream: Stream, seq: number, arrival: Arrival, taken: Promise<boolean>): void => {
+    arrival.taken = taken.catch(() => false);
     stream.seen.delete(seq);
-    stream.seen.set(seq, taken.then((value) => value, () => false));
+    stream.seen.set(seq, arrival);
     if (stream.seen.size > WRITE_ORDER_REMEMBERED) stream.seen.delete(stream.seen.keys().next().value!);
   };
 
@@ -132,9 +139,14 @@ export function createPtyWriteOrder(options: { holdMs?: number; now?: () => numb
       // before the answer. Forwarding both would type the keys twice.
       const earlier = current.seen.get(stamp.seq);
       if (earlier) {
-        if (await earlier) return "repeat";
+        // After a failure one waiting copy is forwarded, and the others wait for what becomes of that one.
+        let attempt: Promise<boolean>;
+        do {
+          attempt = earlier.taken;
+          if (await attempt) return "repeat";
+        } while (earlier.taken !== attempt);
         const again = inTurn();
-        remember(current, stamp.seq, again);
+        remember(current, stamp.seq, earlier, again);
         await again;
         return "forwarded";
       }
@@ -154,7 +166,7 @@ export function createPtyWriteOrder(options: { holdMs?: number; now?: () => numb
         const timer = setTimeout(() => release(current, stamp.seq + 1), holdMs);
         current.held.set(stamp.seq, { go, timer });
       });
-      remember(current, stamp.seq, taken);
+      remember(current, stamp.seq, { taken }, taken);
       await taken;
       return "forwarded";
     },

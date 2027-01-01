@@ -985,6 +985,25 @@ describe("TerminalTile viewer ownership", () => {
     expect(calls("pty_write")).toHaveLength(1);
   });
 
+  it("keys still waiting when control is lost are not sent after it is regained", async () => {
+    const answers: Array<() => void> = [];
+    transportHarness.writeImpl = () => new Promise<void>((resolve) => { answers.push(resolve); });
+    await renderTile();
+    for (const key of "abcdefgh") term().dataHandler?.(key);
+    expect(calls("pty_write")).toHaveLength(6);
+
+    // Every write is still unanswered while the terminal goes to another viewer and comes back.
+    await emitOwner({ id: "own-1", owner: "viewer-desktop", epoch: 2, version: 1 });
+    transportHarness.claimImpl = (args) => ({ ok: true, owner: args.viewer, epoch: 3, version: 1 });
+    await fire(byClass(container, "mc-observer-takeover")[0], "click");
+    await settle();
+    expect(byClass(container, "mc-observer-banner")).toHaveLength(0);
+    term().dataHandler?.("x");
+    for (const answer of answers.splice(0)) answer();
+    await settle(20);
+    expect(calls("pty_write").map(({ data }) => data)).toEqual(["a", "b", "c", "d", "e", "f", "x"]);
+  });
+
   it("an ownership broadcast demotes the tile without a write round-trip", async () => {
     // Mount claim confirms epoch 1; the re-claim after the self-naming
     // broadcast confirms the live epoch 3 (a stale epoch would be dropped).

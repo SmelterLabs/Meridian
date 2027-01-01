@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { replaceFileAtomicSync } from "./atomic-file.js";
 import { isLocalCanonicalModel } from "./local-models/provider.js";
-import { offeredModel } from "./offered-model.js";
+import { fastModelOf, offeredModel } from "./offered-model.js";
 import { AUTOMATION_DEFAULTS, automationInputError, readGlobalAutomation } from "../../../shared/automation-settings.js";
 import type { AutomationSettings } from "../../../shared/contracts/automation.js";
 import type { ReviewSettings, TaskReviewBrowserMode } from "../../../shared/contracts/review.js";
@@ -163,49 +163,40 @@ function rankedAvailable(rankedModels: readonly string[], available: readonly st
   return [...new Set(current)];
 }
 
+/** The offered models a review may run on, without repeats. A model on a local server is left out: a review would
+ *  swap what the person's server has loaded. It stays selectable by hand. */
+function reviewableModels(availableModels: readonly string[]): string[] {
+  return [...new Set(availableModels.map((raw) => raw.trim()).filter((id) => id && !isLocalCanonicalModel(id)))];
+}
+
+/** What may be chosen when no ranking says so: never a Fast version, which uses its allowance faster. */
+function unranked(models: readonly string[]): string[] {
+  return models.filter((id) => fastModelOf(id) === null);
+}
+
 /**
- * Picks the highest-ranked available reviewer model for a task.
- * - Filters `rankedModels` to models currently available in the fleet (falling back to `availableModels`
- *   in order when `rankedModels` is empty or none of its entries are currently available).
- * - When `excludeAuthorProvider` is true and `authorModel` is known, picks the first candidate whose
- *   provider differs from `authorModel`'s provider; if none exists, falls back to the first candidate
- *   whose exact `provider:model` id differs from `authorModel`.
- * - When `excludeAuthorProvider` is false, skips only the exact `authorModel`.
- * - If all candidates are eliminated, returns the top available candidate (or `null` when none exist).
+ * The first candidate that is not the author, or the first one when all of them are. With
+ * `excludeAuthorProvider`, one from another provider goes before another model of the author's own.
+ * A model and its Fast version are one model at two speeds, so neither reviews the other's work.
+ */
+function avoidingAuthor(candidates: readonly string[], input: PickReviewerModelInput): string | null {
+  const author = input.authorModel?.trim();
+  const provider = providerOf(author);
+  const model = (id: string) => fastModelOf(id) ?? id;
+  return (input.excludeAuthorProvider && provider ? candidates.find((id) => providerOf(id) !== provider) : undefined)
+    ?? (author ? candidates.find((id) => model(id) !== model(author)) : undefined)
+    ?? candidates[0] ?? null;
+}
+
+/**
+ * Picks the highest-ranked available reviewer model for a task, avoiding its author (`avoidingAuthor`).
+ * When `rankedModels` is empty or none of its entries is available, the choice is among the available models
+ * in order, without Fast versions. `null` when there is nothing to choose from.
  */
 export function pickReviewerModel(input: PickReviewerModelInput): string | null {
-  const availableList: string[] = [];
-  const availableSet = new Set<string>();
-  for (const raw of input.availableModels) {
-    const id = raw.trim();
-    // A model on a local server is never chosen for the user: a review would swap what their server has
-    // loaded. It stays selectable by hand.
-    if (!id || availableSet.has(id) || isLocalCanonicalModel(id)) continue;
-    availableSet.add(id);
-    availableList.push(id);
-  }
-  if (availableList.length === 0) return null;
-
-  const filteredRanked = rankedAvailable(input.rankedModels, availableList);
-  const candidates = filteredRanked.length > 0 ? filteredRanked : availableList;
-  const author = input.authorModel?.trim() || null;
-  const authorProvider = providerOf(author);
-
-  if (input.excludeAuthorProvider && author && authorProvider) {
-    const diffProvider = candidates.find((id) => providerOf(id) !== authorProvider);
-    if (diffProvider) return diffProvider;
-    const diffModel = candidates.find((id) => id !== author);
-    if (diffModel) return diffModel;
-    return candidates[0] ?? availableList[0] ?? null;
-  }
-
-  if (author) {
-    const diffModel = candidates.find((id) => id !== author);
-    if (diffModel) return diffModel;
-    return candidates[0] ?? availableList[0] ?? null;
-  }
-
-  return candidates[0] ?? availableList[0] ?? null;
+  const available = reviewableModels(input.availableModels);
+  const ranked = rankedAvailable(input.rankedModels, available);
+  return avoidingAuthor(ranked.length > 0 ? ranked : unranked(available), input);
 }
 
 export interface PickNextFallbackReviewerInput extends PickReviewerModelInput {
@@ -214,58 +205,16 @@ export interface PickNextFallbackReviewerInput extends PickReviewerModelInput {
 }
 
 /**
- * Picks the next eligible fallback reviewer model after a review failure (e.g., quota, rate limit,
- * or CLI startup refusal).
- * - Uses `rankedModels` (filtered to currently available models) when configured, or falls back to
- *   `availableModels` when `rankedModels` is empty.
- * - Always skips models in `triedModels`.
- * - Respects `excludeAuthorProvider`: prefers a different provider than `authorModel`, then a
- *   different exact model id, then the next untried candidate.
- * - Returns `null` when no untried eligible candidate remains.
+ * Picks the next reviewer model after a review failure (e.g., quota, rate limit, or CLI startup refusal),
+ * avoiding the author as the first pick does. It never repeats a tried model, and a ranking is the whole
+ * list: only without one are the available models used, without Fast versions. `null` when none is left.
  */
 export function pickNextFallbackReviewerModel(input: PickNextFallbackReviewerInput): string | null {
-  const triedSet = new Set<string>();
-  for (const raw of input.triedModels) {
-    const id = raw.trim();
-    if (id) triedSet.add(id);
-  }
-
-  const availableUntried: string[] = [];
-  const availableSet = new Set<string>();
-  for (const raw of input.availableModels) {
-    const id = raw.trim();
-    // As in `pickReviewerModel`: a local model is never a fallback nobody chose.
-    if (!id || availableSet.has(id) || isLocalCanonicalModel(id)) continue;
-    availableSet.add(id);
-    if (!triedSet.has(id)) availableUntried.push(id);
-  }
-  if (availableUntried.length === 0) return null;
-
-  const hasConfiguredLadder = input.rankedModels.some((raw) => raw.trim().length > 0);
-  const candidates = hasConfiguredLadder
-    ? rankedAvailable(input.rankedModels, [...availableSet]).filter((id) => !triedSet.has(id))
-    : availableUntried;
-
-  if (candidates.length === 0) return null;
-
-  const author = input.authorModel?.trim() || null;
-  const authorProvider = providerOf(author);
-
-  if (input.excludeAuthorProvider && author && authorProvider) {
-    const diffProvider = candidates.find((id) => providerOf(id) !== authorProvider);
-    if (diffProvider) return diffProvider;
-    const diffModel = candidates.find((id) => id !== author);
-    if (diffModel) return diffModel;
-    return candidates[0] ?? null;
-  }
-
-  if (author) {
-    const diffModel = candidates.find((id) => id !== author);
-    if (diffModel) return diffModel;
-    return candidates[0] ?? null;
-  }
-
-  return candidates[0] ?? null;
+  const tried = new Set(input.triedModels.map((raw) => raw.trim()));
+  const available = reviewableModels(input.availableModels);
+  const hasRanking = input.rankedModels.some((raw) => raw.trim().length > 0);
+  const candidates = hasRanking ? rankedAvailable(input.rankedModels, available) : unranked(available);
+  return avoidingAuthor(candidates.filter((id) => !tried.has(id)), input);
 }
 
 export class ReviewSettingsStore {

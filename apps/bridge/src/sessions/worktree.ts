@@ -339,7 +339,7 @@ export async function commitTaskWork(
     return { failed: "its copy has unresolved merge conflicts, so nothing was staged. They are there for the next message." };
   }
   let own = false;
-  const inside = await nestedLooseWork(folder, git);
+  let inside = await nestedLooseWork(folder, git);
   if (inside === null) return { failed: "the files of its copy could not be listed, so nothing was staged." };
   const open = now.entries.length ? await notIgnored(folder, local, git) : [];
   if (open.length) {
@@ -355,6 +355,9 @@ export async function commitTaskWork(
   if (now.entries.length || inside.length) {
     const staged = await stageAll(folder, git);
     if (staged.code !== 0) return failed(staged);
+    // Asked again: a repository the turn made is recorded only now, and from here git calls it clean.
+    inside = await nestedLooseWork(folder, git);
+    if (inside === null) return { failed: "the files of its copy could not be listed, so nothing was committed." };
     // Exit 1 is "there is something staged"; 0 is nothing; anything else is git failing. A submodule's new
     // commit counts, whatever the repository's own diff settings say.
     const pending = await git(["diff", "--cached", "--quiet", "--ignore-submodules=dirty"], folder);

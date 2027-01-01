@@ -247,7 +247,10 @@ describe("putting a build in place", () => {
         expect(snapshot(join(dir, "dist"))).toEqual(before);
         expect(restoreInterruptedSwap(dir)).toBe(false);
       } else if (next === "good build") {
-        expect(await stagedBuild({ packageDir: dir, build: writeNew, out: () => {} })).toBe(0);
+        // Back before the first step runs: a build takes a while, and may be stopped as well.
+        let during: unknown;
+        expect(await stagedBuild({ packageDir: dir, out: () => {}, build: (staging) => { during = existsSync(join(dir, "dist")) && snapshot(join(dir, "dist")); return writeNew(staging); } })).toBe(0);
+        expect(during).toEqual(before);
         expect(snapshot(join(dir, "dist"))).toEqual(NEW);
         expect(leftovers(dir)).toEqual([]);
       } else {
@@ -271,6 +274,77 @@ describe("putting a build in place", () => {
     expect(lockSeenByBuild).toBe(true);
     expect(Date.now() - started).toBeGreaterThanOrEqual(900);
     expect(code).toBe(0);
+    expect(snapshot(join(dir, "dist"))).toEqual(NEW);
+    expect(leftovers(dir)).toEqual([]);
+  }, 30_000);
+
+  /** A lock whose process is gone, as a killed build leaves it. */
+  async function abandonedLock(dir: string): Promise<void> {
+    const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
+    await exited(gone);
+    writeFileSync(join(dir, "dist.lock"), String(gone.pid));
+  }
+
+  it("only one of two builds started together takes over an abandoned lock", async () => {
+    const dir = builtPackage();
+    await abandonedLock(dir);
+    // Between its renames a build stays a while, and says so when another one is there too.
+    writeFileSync(join(dir, "between.mjs"), `
+      import { existsSync, rmdirSync, mkdirSync, writeFileSync } from "node:fs";
+      export const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      export const between = () => {
+        try { mkdirSync("inside"); } catch { writeFileSync("overlap", ""); return; }
+        writeFileSync("entered-" + process.argv[2], "");
+        pause(1000);
+        rmdirSync("inside");
+      };`);
+    writeFileSync(join(dir, "contender.mjs"), `
+      import fs, { existsSync, mkdirSync, writeFileSync } from "node:fs";
+      import { spawn } from "node:child_process";
+      import { join, basename } from "node:path";
+      import { syncBuiltinESMExports } from "node:module";
+      import { between, pause } from "./between.mjs";
+      import { stagedBuild } from ${JSON.stringify(stagedBuildUrl)};
+      const build = (staging) => { ${WRITE_NEW} return 0; };
+      let second;
+      if (process.argv[2] === "first") {
+        // Found the lock abandoned and is about to remove it, when the second build comes by.
+        const unlink = fs.unlinkSync;
+        fs.unlinkSync = (path) => {
+          if (basename(String(path)) === "dist.lock" && !second) {
+            const child = spawn(process.execPath, ["contender.mjs", "second"], { stdio: "ignore", windowsHide: true });
+            second = new Promise((done) => child.on("close", done));
+            for (let i = 0; i < 60 && !existsSync("entered-second"); i++) pause(50);
+          }
+          return unlink(path);
+        };
+        syncBuiltinESMExports();
+      }
+      const code = await stagedBuild({ packageDir: process.cwd(), build, betweenSteps: between });
+      process.exit(code || await second || 0);`);
+    const first = spawn(process.execPath, ["contender.mjs", "first"], { cwd: dir, stdio: "ignore", windowsHide: true });
+    expect(await exited(first)).toBe(0);
+    expect(existsSync(join(dir, "entered-first")) && existsSync(join(dir, "entered-second"))).toBe(true);
+    expect(existsSync(join(dir, "overlap"))).toBe(false);
+    expect(snapshot(join(dir, "dist"))).toEqual(NEW);
+    expect(leftovers(dir)).toEqual([]);
+  }, 30_000);
+
+  it("a build killed while it took over an abandoned lock does not stop the next one", async () => {
+    const { stagedBuild } = await load();
+    const dir = builtPackage();
+    await abandonedLock(dir);
+    for (let turn = 0; turn < 2; turn++) {
+      const killed = driver(dir, `${WRITE_NEW} return 0;`, `...(await (async () => {
+        const fs = (await import("node:fs")).default;
+        fs.unlinkSync = () => process.exit(9);
+        (await import("node:module")).syncBuiltinESMExports();
+      })())`);
+      expect(await exited(killed)).toBe(9);
+    }
+    const started = Date.now();
+    expect(await stagedBuild({ packageDir: dir, build: writeNew, out: () => {} })).toBe(0);
+    expect(Date.now() - started).toBeLessThan(5_000);
     expect(snapshot(join(dir, "dist"))).toEqual(NEW);
     expect(leftovers(dir)).toEqual([]);
   }, 30_000);

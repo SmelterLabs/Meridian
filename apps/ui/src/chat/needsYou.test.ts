@@ -401,6 +401,18 @@ describe("a task that waits for its base branch", () => {
   });
 });
 
+describe("a 0-commit task whose last reply did not finish", () => {
+  it.each([["stopped", "was stopped"], ["failed", "failed"]] as const)("says it %s, in the card of a task at rest", (lastReplyEnded, said) => {
+    const row = task("release", { commits: 0, messageCount: 2, lastAssistantMessageId: "a-2", lastReplyEnded });
+    expect(sidebarState(row, false)).toBe("Idle");
+    expect(phoneNextStep({ row })).toBeNull();
+    expect(taskAnswer(row)).toMatchObject({
+      needsYou: false, label: null, needed: "Nothing needed from you.",
+      happened: `The last reply ${said} before it committed anything.`, alternatives: [],
+    });
+  });
+});
+
 describe("a 0-commit task that finished replying", () => {
   it("stays in Idle without Needs you count, ding, or phone bar, while Details offers calm Mark done and Close task actions", () => {
     const replied = task("release", { commits: 0, messageCount: 2, lastAssistantMessageId: "a-2" });

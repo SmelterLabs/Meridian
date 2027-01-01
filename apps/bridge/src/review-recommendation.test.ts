@@ -809,6 +809,26 @@ describe("answerNextStep for 0-commit tasks", () => {
     });
   });
 
+  it.each(["stopped", "failed"] as const)("says that the last reply %s, and does not call the task finished", (lastReplyEnded) => {
+    const happened = lastReplyEnded === "stopped"
+      ? "The last reply was stopped before it committed anything." : "The last reply failed before it committed anything.";
+    for (const replied of [true, false]) {
+      expect(answerFor({ replied, lastReplyEnded })).toMatchObject({
+        needsYou: false, step: null, label: null, where: "none", needed: NOTHING_NEEDED, happened,
+        after: "Tell it what to do in the conversation whenever you like.", alternatives: [],
+      });
+    }
+    // Marked done by the person all the same: closing it is still the next thing there is.
+    expect(answerFor({ replied: true, lastReplyEnded, done: true })).toMatchObject({
+      needsYou: false, happened,
+      after: "This task is marked done. Close it to remove its copy and branch, or reply to continue.",
+      alternatives: [{ step: "close_task", label: CLOSE_TASK_LABEL }],
+    });
+    // Anything else there is to say comes first, as for a reply that finished.
+    expect(answerFor({ replied: true, lastReplyEnded, taskRunning: true }).happened).toBe("The task is working.");
+    expect(answerFor({ replied: true, lastReplyEnded, commits: 2 })).toMatchObject({ needsYou: true, step: "run_review" });
+  });
+
   it("leaves running, uncommitted, open-PR, merged, and committed tasks unchanged", () => {
     expect(answerFor({ replied: true, taskRunning: true })).toMatchObject({
       needsYou: false,

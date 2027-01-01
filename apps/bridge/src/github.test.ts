@@ -8,6 +8,7 @@ import { createGitHubFeature } from "./features/github.js";
 import type { FeatureContext } from "./features/context.js";
 import {
   cloneGitHubRepo,
+  defaultGitHubRunner,
   getGitHubStatus,
   GitHubError,
   inspectProjectRemote,
@@ -419,6 +420,27 @@ describe("cloneGitHubRepo and GitHub feature routes", () => {
     expect(await inspectProjectRemote(repoDir, runner)).toEqual({ hasOrigin: false });
     refused = false;
     await expect(link()).resolves.toMatchObject({ ok: true, nameWithOwner: "example/local-app" });
+  });
+
+  it("pushes the project and not its submodules, whatever the person's Git settings say", async () => {
+    const root = await makeTempDir("meridian-gh-submodule-");
+    const [repoDir, library, appRemote, libraryRemote] = ["app", "library", "app.git", "library.git"].map((name) => join(root, name)) as [string, string, string, string];
+    await initGitDir(repoDir);
+    await initGitDir(library);
+    await realGit(["init", "--bare", "-b", "main", appRemote], root);
+    await realGit(["clone", "--bare", library, libraryRemote], root);
+    await realGit(["-c", "protocol.file.allow=always", "submodule", "add", libraryRemote, "lib"], repoDir);
+    const inside = join(repoDir, "lib");
+    const pushed = (await realGit(["rev-parse", "HEAD"], inside)).stdout.trim();
+    await realGit(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "not pushed"], inside);
+    await realGit(["add", "-A"], repoDir);
+    await realGit(["commit", "-m", "with a submodule"], repoDir);
+    await realGit(["config", "push.recurseSubmodules", "on-demand"], repoDir);
+    await realGit(["config", `url.${appRemote.replaceAll("\\", "/")}.insteadOf`, "https://github.com/example/app.git"], repoDir);
+
+    await linkProjectRemote({ folder: repoDir, mode: "link", remoteUrl: "example/app", push: true, runner: defaultGitHubRunner });
+    expect((await realGit(["rev-parse", "main"], appRemote)).stdout).toBe((await realGit(["rev-parse", "HEAD"], repoDir)).stdout);
+    expect((await realGit(["rev-parse", "main"], libraryRemote)).stdout.trim()).toBe(pushed);
   });
 
   it("passes --public to gh repo create when scaffoldProject sets githubVisibility: 'public'", async () => {

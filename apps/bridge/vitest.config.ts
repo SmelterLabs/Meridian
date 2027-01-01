@@ -1,5 +1,6 @@
 import { configDefaults, defineConfig } from "vitest/config";
-import { testCapacity } from "../../scripts/vitest-capacity";
+import { BaseSequencer } from "vitest/node";
+import { dividedLikeElsewhere, testCapacity } from "../../scripts/vitest-capacity";
 
 const slowTests = [
   "src/{gate,merge,review,line}/**/*.test.ts",
@@ -19,6 +20,7 @@ export default defineConfig({
   test: {
     maxWorkers: inRemoteContainer ? 8 : 1,
     minWorkers: 1,
+    sequence: dividedLikeElsewhere(BaseSequencer),
     projects: [
       {
         test: {

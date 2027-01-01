@@ -718,6 +718,7 @@ export function recommendationStateForTask(input) {
     hasUncommitted: Boolean(input.hasUncommitted),
     repliedAfterSendBack: Boolean(input.repliedAfterSendBack),
     ...(input.replied ? { replied: true } : {}),
+    ...(input.lastReplyEnded ? { lastReplyEnded: input.lastReplyEnded } : {}),
     ...(input.done ? { done: true } : {}),
     review: review
       ? {
@@ -1065,6 +1066,8 @@ function recommendedAnswer(input) {
   }
 }
 
+const GO_ON = "Tell it what to do in the conversation whenever you like.";
+
 /**
  * The words for a task the rule recommends nothing for: something is running, or the next move is not
  * the person's.
@@ -1088,8 +1091,9 @@ function restingAnswer(input) {
   }
   if (state.review?.sentBack) return nothing("The review's findings were sent to the task.", "The next move is the task's: its fix is reviewed when it commits one.");
   if (state.commits <= 0) {
+    const ended = state.lastReplyEnded;
     if (
-      state.replied &&
+      (state.replied || ended) &&
       !state.merged &&
       state.pr?.state !== "open" &&
       !state.hasUncommitted &&
@@ -1097,15 +1101,20 @@ function restingAnswer(input) {
       !state.offBranch &&
       !state.workUnknown
     ) {
+      const happened = ended
+        ? `The last reply ${ended === "stopped" ? "was stopped" : "failed"} before it committed anything.`
+        : "Finished without committing code changes.";
       if (state.done) {
         return nothing(
-          "Finished without committing code changes.",
+          happened,
           "This task is marked done. Close it to remove its copy and branch, or reply to continue.",
           [alt("close_task", CLOSE_TASK_LABEL, "deletes its copy and branch")],
         );
       }
+      // Work that was cut off is not complete, so finishing the task is not offered as what comes next.
+      if (ended) return nothing(happened, GO_ON);
       return nothing(
-        "Finished without committing code changes.",
+        happened,
         "Mark it done or close it if the task is complete, or reply to continue.",
         [
           alt("mark_done", MARK_DONE_LABEL, "moves the task to Done"),
@@ -1113,9 +1122,9 @@ function restingAnswer(input) {
         ],
       );
     }
-    return nothing("This task has not committed any work yet.", "Tell it what to do in the conversation whenever you like.");
+    return nothing("This task has not committed any work yet.", GO_ON);
   }
-  return nothing("This task is at rest.", "Tell it what to do in the conversation whenever you like.");
+  return nothing("This task is at rest.", GO_ON);
 }
 
 /**
