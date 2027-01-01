@@ -1,5 +1,5 @@
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -3834,6 +3834,104 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(runner.latestSummary("proj", "sess-corrupt", "ccc111122223333")).toBeNull();
 
     await runner.dispose();
+  });
+
+  it("keeps earlier rounds when the review file cannot be read for a while", async () => {
+    const dataDir = makeTempDir("meridian-review-io-data-");
+    const taskDir = makeTempDir("meridian-review-io-task-");
+    const release = join(dataDir, "release");
+    const scriptPath = join(dataDir, "fake-held-review.mjs");
+    writeFileSync(scriptPath, [
+      "import { existsSync } from 'node:fs';",
+      "import { createInterface } from 'node:readline';",
+      "createInterface({ input: process.stdin }).on('line', (line) => {",
+      "  if (JSON.parse(line).type !== 'user') return;",
+      "  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'held-1' }));",
+      "  const timer = setInterval(() => {",
+      `    if (!existsSync(${JSON.stringify(release)})) return;`,
+      "    clearInterval(timer);",
+      "    const block = '```meridian-review\\n{\"verdict\":\"approve\",\"summary\":\"Fine.\",\"findings\":[]}\\n```';",
+      "    console.log(JSON.stringify({ type: 'assistant', message: { id: 'm-1', content: [{ type: 'text', text: block }] } }));",
+      "    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
+      "  }, 20);",
+      "});",
+    ].join("\n"));
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({ rankedModels: ["claude:claude-opus-4-6"], excludeAuthorProvider: false, verifyUiByDefault: false, instructions: "" });
+    const earlier = [2, 1].map((round) => ({
+      id: `earlier-${round}`, round, commitSha: `aaa${round}`, model: "claude:claude-opus-4-6", authorModel: null,
+      status: "completed", verdict: "changes_requested", summary: `Round ${round}`, screenshots: [], messages: [],
+      findings: [{ severity: "blocker", title: `Issue ${round}`, detail: "Fix it." }],
+      startedAt: `2026-12-08T1${round}:00:00Z`, finishedAt: `2026-12-08T1${round}:01:00Z`,
+    }));
+    const filePath = join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000locked"));
+    mkdirSync(join(dataDir, REVIEWS_DIR_NAME), { recursive: true });
+    writeFileSync(filePath, JSON.stringify(earlier));
+    // A folder where the file belongs fails to read with an I/O error, as a locked file does.
+    const block = () => { renameSync(filePath, `${filePath}.held`); mkdirSync(filePath); };
+    const unblock = () => { rmSync(filePath, { recursive: true }); renameSync(`${filePath}.held`, filePath); };
+    const onDisk = () => (JSON.parse(readFileSync(filePath, "utf8")) as Array<{ id: string; status: string }>).map(({ id, status }) => `${id} ${status}`);
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: () => ({
+        root: taskDir, folder: taskDir, branch: "task/locked", base: "main", title: "Locked", model: "codex:gpt-5.4", landed: false, running: false,
+      }),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude" }],
+      resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+      spawnCli: () => spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
+      git: async (args) => ({
+        code: 0, stderr: "",
+        stdout: args[0] === "rev-parse" ? "ccc3\n" : args[0] === "rev-list" ? "1\n" : args[0] === "diff" ? "src/index.ts\n" : "",
+      }),
+      log: () => {},
+    });
+
+    try {
+      // A review ends while the file cannot be read: it shows, and the file is left alone.
+      block();
+      writeFileSync(release, "");
+      const first = await runner.start("proj", "locked");
+      await vi.waitFor(async () => expect(await runner.snapshot("proj", "locked")).toMatchObject({
+        historyUnavailable: true, history: [{ id: first.reviewId, status: "completed" }],
+      }), { timeout: 10_000 });
+      expect(runner.latestSummary("proj", "locked", "ccc3")?.id).toBe(first.reviewId);
+
+      // The file is back by the time the next review ends, and nothing looked at the history in between.
+      rmSync(release);
+      const second = await runner.start("proj", "locked");
+      unblock();
+      writeFileSync(release, "");
+      await vi.waitFor(() => expect(onDisk()).toEqual([
+        `${second.reviewId} completed`, `${first.reviewId} completed`, "earlier-2 completed", "earlier-1 completed",
+      ]), { timeout: 10_000 });
+      const back = await runner.snapshot("proj", "locked");
+      expect(back.historyUnavailable).toBeUndefined();
+      // Both started without the earlier rounds in view; they still come after them.
+      expect(back.history.map((run) => run.round)).toEqual([4, 3, 2, 1]);
+
+      // The same when opening the task is what finds the file back, once during a review and once after it.
+      rmSync(release);
+      block();
+      runner.deleteTaskReviews("proj", "locked");
+      const during = await runner.start("proj", "locked");
+      unblock();
+      expect((await runner.snapshot("proj", "locked")).history).toHaveLength(5);
+      writeFileSync(release, "");
+      await vi.waitFor(() => expect(onDisk()[0]).toBe(`${during.reviewId} completed`), { timeout: 10_000 });
+      expect((await runner.snapshot("proj", "locked")).latest?.round).toBe(5);
+
+      runner.deleteTaskReviews("proj", "locked");
+      writeFileSync(filePath, JSON.stringify(earlier));
+      block();
+      const third = await runner.start("proj", "locked");
+      await vi.waitFor(() => expect(runner.latestSummary("proj", "locked", "ccc3")?.status).toBe("completed"), { timeout: 10_000 });
+      unblock();
+      const ids = [third.reviewId, "earlier-2", "earlier-1"];
+      await vi.waitFor(async () => expect((await runner.snapshot("proj", "locked")).history.map((run) => run.id)).toEqual(ids), { timeout: 10_000 });
+      expect(onDisk()).toEqual(ids.map((id) => `${id} completed`));
+    } finally {
+      await runner.dispose();
+    }
   });
 
   it("propagates readOnly based on live UI verification and denies mutating permissions in read-only reviews", async () => {

@@ -2,9 +2,15 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { replaceFileAtomicSync } from "../atomic-file.js";
 import { ReviewSettingsStore } from "../review-settings.js";
 import { normalizeDiffForFingerprint, reviewFileName, REVIEWS_DIR_NAME, SUMMARY_SIDECAR_FILE, TaskReviewRunner, type TaskReviewInfo } from "./review.js";
+
+vi.mock("../atomic-file.js", async (original) => {
+  const real = await original<typeof import("../atomic-file.js")>();
+  return { ...real, replaceFileAtomicSync: vi.fn(real.replaceFileAtomicSync) };
+});
 
 // The task list asks about every task, in the same order, on every poll. What it is answered from must
 // outlast one pass over an account with many hundreds of tasks, or every poll starts from nothing.
@@ -54,6 +60,23 @@ describe("what the task list remembers per task, with more tasks than the old ce
     for (const name of readdirSync(join(dataDir, REVIEWS_DIR_NAME))) rmSync(join(dataDir, REVIEWS_DIR_NAME, name));
     expect(sessions.map((session) => runner.latestSummary("proj", session, "head-1"))).toEqual(first);
   }, 60_000);
+
+  it("writes a change again after the file could not be written, without waiting for another change", async () => {
+    saveReview("busy", { verdict: "changes_requested", findings: [{ severity: "blocker", title: "Bug", detail: "Fix it." }] });
+    const saved = () => JSON.parse(readFileSync(join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000busy")), "utf8"))[0];
+    vi.mocked(replaceFileAtomicSync).mockImplementationOnce(() => { throw new Error("The file is in use by another program."); });
+    const now = vi.spyOn(Date, "now");
+    try {
+      const sent = await runner.markSentBack("proj", "busy", "review-busy");
+      expect(saved().sentBackAt).toBeUndefined();
+      expect(runner.latestSummary("proj", "busy", "head-1")?.revision).toBe(sent.revision);
+      now.mockReturnValue(Date.now() + 6_000);
+      runner.latestSummary("proj", "busy", "head-1");
+      expect(saved()).toMatchObject({ id: "review-busy", sentBackAt: sent.sentBackAt });
+    } finally {
+      now.mockRestore();
+    }
+  });
 
   it("still forgets a task whose reviews are removed", () => {
     for (const session of sessions) saveReview(session);
