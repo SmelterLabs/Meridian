@@ -4,6 +4,8 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Added
 
 - **Hear from a task when you are away.** Meridian can send a notification to your phone or computer when a task needs you, even with Meridian closed and the phone locked. It says which task, in which project and what is needed, and pressing it opens the task. Turn it on for each device under **Settings → Appearance → Notifications**, where **Send a test** tries it and the list shows every device, with **Remove**. Tasks that arrive together make one notification, and a device you are looking at Meridian on stays quiet. There is no Meridian service behind it: the text is encrypted on your computer for the one device and carried by the browser maker's own push service. An iPhone needs Meridian added to its Home Screen; the [guide](USER-GUIDE.md#get-notified-on-your-phone-or-computer) has the steps for Windows, Android and iPhone.
