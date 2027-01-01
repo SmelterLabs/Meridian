@@ -1360,6 +1360,12 @@ state come from `automationLine` in
 [`automationText.ts`](../apps/ui/src/automation/automationText.ts)
 ([rules](../TECHNICAL-GUIDE.md#automation)).
 
+The facts beside the merge button ([`mergeFacts.tsx`](../apps/ui/src/chat/mergeFacts.tsx)) are made in the UI from
+the latest review, the pull request's `checks` and the screenshots the screen has already read; no route serves
+them. `checks.state` is `none` only when GitHub was asked about that commit and reported none, so a missing
+`checks` reads "Not known yet" and never "No checks ran"
+([rules](../TECHNICAL-GUIDE.md#what-was-really-checked)).
+
 ### 9.10 Drafts that start by themselves
 
 What `autoStartDrafts` acts on. The rule and its reasons are in the

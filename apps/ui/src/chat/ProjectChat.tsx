@@ -1394,6 +1394,10 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // The plan track's Allow and commit, or Send to task: the same press as in Details, beside what it is about.
   // With Details closed it opens Details there instead, so nothing is settled that is not on the screen.
   const settleCommitFromTrack = (step: "allow_commit" | "commit_refused") => { if (!runRecommendedRef.current?.(step)) showDetails(true); };
+  // What already has its button on this screen: on the card while Details is beside the conversation, and on the
+  // bar above the message box on a phone.
+  const carriedStep = detailsMounted && detailsStep?.sessionKey === activeConversationKey && (!phone || nextStep?.kind === "action")
+    ? detailsStep.card : null;
   /** A task picked from the list opens where its next step is. */
   const openTaskPane = (projectKey: string, sessionId: string) => {
     const destination = phone
@@ -1507,6 +1511,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onTitle={onTitle}
           onPlanUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
           onSettleCommit={phone ? undefined : settleCommitFromTrack}
+          carriedStep={carriedStep}
           onListChanged={handleListChanged}
           onListStreamConnected={handleListStreamConnected}
           composerInsert={composerInsert?.key === activeConversationKey ? composerInsert : undefined}
@@ -1560,7 +1565,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           sidebarWidth={sidebarWidth}
           phone={phone}
           arrival={phone ? detailsArrival : null}
-          onNextStep={phone ? setDetailsStep : undefined}
+          onNextStep={setDetailsStep}
           runRecommendedRef={runRecommendedRef}
           onPlanUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
           onInsertComposerText={handleInsertComposerText}
@@ -1991,7 +1996,7 @@ function isScrollbarPointerDown(area: HTMLDivElement, event: PointerEvent<HTMLDi
   return event.clientX >= rect.left + area.clientWidth || event.clientX < rect.left;
 }
 
-function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, onSettleCommit, onListChanged, onListStreamConnected, composerInsert, onComposerInsertConsumed, sendMessageRef, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
+function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, onSettleCommit, carriedStep, onListChanged, onListStreamConnected, composerInsert, onComposerInsertConsumed, sendMessageRef, onSessionContextMenu, composerNotice, headerTabs, headerActions }: {
   project: { key: string; name: string };
   session?: string;
   taskTitle?: string | undefined;
@@ -2015,6 +2020,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   onPlanUpdated?: (session: ChatSessionSummary) => void;
   /** The plan track's button for a step that waits for the person's OK to commit. */
   onSettleCommit?: ((step: "allow_commit" | "commit_refused") => void) | undefined;
+  /** The step that has its button elsewhere on this screen: the plan does not draw it again. */
+  carriedStep?: DetailsStepFacts["card"];
   onListChanged?: ((projectKey?: string) => void) | undefined;
   onListStreamConnected?: ((connected: boolean) => void) | undefined;
   composerInsert?: { text: string; seq: number; reviewId?: string } | undefined;
@@ -2645,6 +2652,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           next={liveTask ? meridianStep(liveTask)?.label : undefined}
           onPlanUpdated={onPlanUpdated}
           onSettleCommit={onSettleCommit}
+          carried={carriedStep}
           selectedStepIndex={selectedStep}
           onSelectStep={(index) => index === null ? clearPlanStepSelection() : selectPlanStep(project.key, sessionId, index)}
         />
@@ -2660,6 +2668,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           runningTurn={turnId !== null}
           readOnly={readOnly}
           fixing={fixingCommit}
+          carried={carriedStep === "plan"}
           onBack={clearPlanStepSelection}
           onPlanUpdated={onPlanUpdated}
         />

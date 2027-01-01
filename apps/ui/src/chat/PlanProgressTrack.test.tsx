@@ -274,18 +274,29 @@ describe("PlanProgressTrack", () => {
   });
   const stepRows = () => findAll(host, (n) => (n.getAttribute("class") ?? "").split(" ").includes("plan-track-step-open"));
 
-  it("offers the inline Retry on a failed step only, never on a finished one", async () => {
+  it("offers a row's own Retry only on a failed step the bar's buttons do not act on", async () => {
     const plan = mixedPlan();
+    plan.steps.push({ id: "step-4", title: "Wire API", prompt: "Call it", status: "failed", error: "It failed too." });
     const retrySpy = vi.spyOn(chatClient, "retryPlanStep").mockResolvedValue(fakeSummary({ ...plan, state: "running" }));
     act(() => {
       root.render(<PlanProgressTrack projectKey="meridian" sessionId="plan-1" plan={plan} runningTurn={false} onSelectStep={() => {}} />);
     });
     const rows = findAll(host, (n) => n.tagName === "LI");
     const retryIn = (row: TestNode) => findAll(row, (n) => n.tagName === "BUTTON" && n.textContent === "Retry");
-    expect(rows.map((row) => row.getAttribute("data-status"))).toEqual(["done", "failed", "pending"]);
-    expect(rows.map((row) => retryIn(row).length)).toEqual([0, 1, 0]);
-    await act(async () => { clickNode(retryIn(rows[1]!)[0]!); });
-    expect(retrySpy).toHaveBeenCalledWith("meridian", "plan-1", 1);
+    expect(rows.map((row) => row.getAttribute("data-status"))).toEqual(["done", "failed", "pending", "failed"]);
+    expect(rows.map((row) => retryIn(row).length)).toEqual([0, 0, 0, 1]);
+    await act(async () => { clickNode(retryIn(rows[3]!)[0]!); });
+    expect(retrySpy).toHaveBeenCalledWith("meridian", "plan-1", 3);
+  });
+
+  it("does not draw a step's button that Details' card or the phone's bar already has", () => {
+    const plan = mixedPlan();
+    const shown = (carried: "plan" | null) => {
+      act(() => { root.render(<PlanProgressTrack projectKey="meridian" sessionId="plan-1" plan={plan} runningTurn={false} carried={carried} />); });
+      return findAll(host, (n) => n.tagName === "BUTTON" && /^(Retry|Mark|Skip)/.test(n.textContent) && n.getAttribute("hidden") === null).map((n) => n.textContent);
+    };
+    expect(shown(null)).toEqual(["Retry step", "Mark done", "Skip step"]);
+    expect(shown("plan")).toEqual(["Mark done", "Skip step"]);
   });
 
   it("offers Mark done on a failed plan, and the completed plan it returns clears the sidebar's failure", async () => {
@@ -303,16 +314,11 @@ describe("PlanProgressTrack", () => {
     render(plan);
     expect(chatClient.taskStatus(fakeSummary(plan))).toEqual({ kind: "failed", label: "Plan step failed" });
 
-    // The bar's button settles the first failed step; a failed row's own button names its step.
+    // The bar's buttons settle the first failed step, so its row does not repeat them.
     const named = (label: string) => findAll(host, (n) => n.tagName === "BUTTON" && n.textContent === label);
     expect(named("Retry step")).toHaveLength(1);
     expect(named("Skip step")).toHaveLength(1);
-    expect(named("Mark done")).toHaveLength(2);
-    const rows = findAll(host, (n) => n.tagName === "LI");
-    const markIn = (row: TestNode) => findAll(row, (n) => n.tagName === "BUTTON" && n.textContent === "Mark done");
-    expect(rows.map((row) => markIn(row).length)).toEqual([0, 1, 0]);
-    await act(async () => { clickNode(markIn(rows[1]!)[0]!); });
-    expect(doneSpy).toHaveBeenLastCalledWith("meridian", "plan-1", 1);
+    expect(named("Mark done")).toHaveLength(1);
     await act(async () => { clickNode(named("Mark done")[0]!); });
     expect(doneSpy).toHaveBeenLastCalledWith("meridian", "plan-1");
 
@@ -392,7 +398,8 @@ describe("PlanProgressTrack", () => {
       delete plan.steps[1]!.commitWaiting;
       draw({ plan, onSettleCommit: () => {} });
       expect(findAll(host, hasClass("plan-track-state")).map((n) => [n.textContent, n.getAttribute("data-state")])).toEqual([["Stopped", "failed"]]);
-      expect(labels()).toEqual(["Retry step", "Mark done", "Skip step", "Retry", "Mark done"]);
+      // The step the plan stopped at has its buttons once, in the bar.
+      expect(labels()).toEqual(["Retry step", "Mark done", "Skip step"]);
     });
   });
 

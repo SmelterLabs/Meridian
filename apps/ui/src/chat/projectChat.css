@@ -1578,7 +1578,7 @@ a.project-chat-pill-btn { text-decoration: none; }
    step names carries `data-recommended` as a hook for the card and the phone's bar, and no look of its own. */
 .task-answer {
   flex: 0 1 auto;
-  max-height: 60%;
+  max-height: 72%;
   overflow-y: auto;
   margin: 0 10px 8px 0;
   padding: 4px 6px;
@@ -1615,6 +1615,21 @@ a.project-chat-pill-btn { text-decoration: none; }
 .task-answer-then > span { flex: none; }
 .task-answer-then > .task-answer-then-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .task-answer .task-review-deadlock { margin-top: 10px; }
+/* A button the card (or the phone's bar) already has stays in the page for the card to press, and is not drawn. A
+   row left with nothing in it takes no room. */
+:is(.project-chat-details, .plan-track) [hidden] { display: none !important; }
+.project-chat-details :is(.project-chat-pr-actions, .plan-recovery-actions, .task-review-action-row):not(:has(> :not([hidden]))) { display: none; }
+/* What was really checked: three facts, each on its own line, with a mark that also differs by shape. Green is
+   for a pass and nothing else. */
+.merge-facts { display: grid; gap: 4px; margin: 10px 0 0; font-size: 12.5px; line-height: 1.4; }
+.merge-fact { display: grid; grid-template-columns: 7.6em minmax(0, 1fr); gap: 8px; }
+.merge-facts :is(dt, dd) { margin: 0; }
+.merge-fact dt { color: color-mix(in srgb, var(--text) 72%, var(--text-dim)); }
+.merge-fact dd { display: grid; grid-template-columns: 1em minmax(0, 1fr); gap: 5px; color: var(--text); overflow-wrap: anywhere; }
+.merge-fact-mark { font-weight: 700; text-align: center; }
+.merge-fact[data-tone="good"] .merge-fact-mark { color: var(--ok-text); }
+.merge-fact[data-tone="bad"] .merge-fact-mark { color: var(--err-text); }
+.merge-fact[data-tone="open"] .merge-fact-mark { color: var(--warn-text); }
 .task-answer-actions { display: grid; justify-items: start; gap: 10px; margin-top: 13px; }
 /* The one highlighted button is filled, in every theme (the glass themes restyle every pill button). */
 :root .project-chat-details .project-chat-pill-btn.task-answer-primary {
@@ -1676,6 +1691,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 .task-answer .task-answer-detail p { margin-top: 3px; }
 @media (pointer: coarse), (max-width: 600px) {
   .task-answer { font-size: 14px; }
+  .merge-facts { font-size: 13.5px; }
   .task-answer :is(.task-answer-consequence, .task-answer-detail) { font-size: 13px; }
   :root .project-chat-details .project-chat-pill-btn.task-answer-primary { min-height: 46px; font-size: 15px; }
   /* A finger's height, with the words at the foot of it so they stay next to what the choice comes to. */

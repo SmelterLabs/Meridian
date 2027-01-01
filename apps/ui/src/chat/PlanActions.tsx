@@ -75,15 +75,22 @@ export function usePlanActions(
 
 export type PlanActions = ReturnType<typeof usePlanActions>;
 
+/** The step the plan's own buttons act on when it failed: the first one that did, as the Bridge takes it. */
+export function failedStepIndex(plan: TaskPlanRun): number {
+  return plan.steps.findIndex((step) => step.status === "failed");
+}
+
 /** `plain`: in Details, where the answer card holds the one highlighted button, the first button is marked
- *  as the step (`recommend`) and drawn like the others. */
-export function PlanButtons({ actions, recommend = false, plain = false }: { actions: PlanActions; recommend?: boolean; plain?: boolean }) {
+ *  as the step (`recommend`) and drawn like the others. `carried`: another place on the screen has the first
+ *  button, so it is not drawn here again. */
+export function PlanButtons({ actions, recommend = false, plain = false, carried = false }: { actions: PlanActions; recommend?: boolean; plain?: boolean; carried?: boolean }) {
   return actions.buttons.map((kind, i) => (
     <button
       key={kind}
       type="button"
       className={i === 0 && !plain ? "plan-track-btn is-primary" : "plan-track-btn"}
       data-recommended={recommend && i === 0 ? "true" : undefined}
+      hidden={carried && i === 0}
       disabled={actions.disabled}
       title={kind === "done" ? "The step’s work was finished by hand: count it as done without running it again" : undefined}
       onClick={() => void actions.run(kind)}

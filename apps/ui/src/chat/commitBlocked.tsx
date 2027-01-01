@@ -4,6 +4,7 @@ import {
   ALLOW_COMMIT_LABEL, COMMIT_HOLD_HEADING, COMMIT_HOLD_LABEL, NOTHING_COMMITTED, commitChecksUndoMessage, commitFailureOutput, commitFailureSentence,
   isCommitHold, nothingCommitted, planCommitRefusedSentence, planCommitWaitSentence, type PlanCommitWait,
 } from "../../../../shared/commit-failure.js";
+import { onCard, type CardSteps } from "./cardSteps";
 import { SEND_TO_TASK_LABEL } from "../../../../shared/review-recommendation.js";
 import { COMMIT_FIXING_LABEL } from "./commitRefusal";
 
@@ -65,7 +66,7 @@ function HeldFile({ file, line, onShowDiff }: { file: string; line: string; onSh
  * what changed in it, and Allow and commit as the main button. Allowing is the person's alone; the other button
  * drafts a request to the task to undo the changes.
  */
-export function CommitBlockedCallout({ failure, onUndo, onSend, sending = null, fixing = false, onAllow, onShowDiff, allowing = false, disabled = false, step = true, plan = null }: {
+export function CommitBlockedCallout({ failure, onUndo, onSend, sending = null, fixing = false, onAllow, onShowDiff, allowing = false, disabled = false, step = true, plan = null, card }: {
   failure: TaskCommitFailure;
   /** Puts a message in the task's composer that asks it to undo a change the person did not ask for. */
   onUndo?: ((text: string) => void) | undefined;
@@ -83,6 +84,8 @@ export function CommitBlockedCallout({ failure, onUndo, onSend, sending = null, 
   step?: boolean;
   /** The plan step the question or the refusal is about, when it is what the task's plan waits for. */
   plan?: PlanCommitWait | null | undefined;
+  /** What the answer card has a button for: not drawn here again. */
+  card?: CardSteps | undefined;
 }) {
   if (isCommitHold(failure)) {
     // The task list's own entry says a commit waits before the files are read: the question is shown at once,
@@ -122,6 +125,7 @@ export function CommitBlockedCallout({ failure, onUndo, onSend, sending = null, 
                 className="project-chat-pill-btn"
                 data-recommended={step ? "true" : undefined}
                 data-testid="pr-commit-hold-allow"
+                hidden={onCard(card, "allow_commit")}
                 disabled={disabled || allowing}
                 title="Allows these files as they are now and commits. If the task changes them again, Meridian asks again."
                 onClick={() => onAllow(checks.stamp)}
@@ -134,6 +138,7 @@ export function CommitBlockedCallout({ failure, onUndo, onSend, sending = null, 
                 type="button"
                 className="project-chat-pill-btn"
                 data-testid="pr-commit-hold-undo"
+                hidden={onCard(card, "undo_commit_change")}
                 title="For changes you did not ask for. Puts a message in the task's composer that asks it to put these files back. Nothing is sent until you send it."
                 onClick={() => onUndo(commitChecksUndoMessage(failure))}
               >
@@ -165,6 +170,7 @@ export function CommitBlockedCallout({ failure, onUndo, onSend, sending = null, 
             type="button"
             className="project-chat-pill-btn"
             data-testid="pr-commit-blocked-send"
+            hidden={onCard(card, "commit_refused")}
             data-recommended={step ? "true" : undefined}
             disabled={disabled || sending !== null}
             title="Sends what the check said to the task, so it can fix the cause. A message you are writing stays as it is."

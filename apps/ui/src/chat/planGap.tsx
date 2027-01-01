@@ -1,6 +1,7 @@
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
 import { planCommitRefused, planCommitRefusedSentence, planCommitWait, planCommitWaitSentence } from "../../../../shared/commit-failure.js";
 import { PlanButtons, type PlanActions } from "./PlanActions";
+import { onCard, type CardSteps } from "./cardSteps";
 import type { ConfirmOptions } from "../components/ConfirmDialog";
 
 /** What a Grouped Plan Run still owes its branch: every step that is not done or skipped. */
@@ -141,8 +142,8 @@ export function planGapConfirm(gap: PlanGap, action: PlanGapAction): ConfirmOpti
 }
 
 /** The incomplete-plan warning in the Pull Request card. */
-export function PlanGapCallout({ gap, plan, actions, recommend }: {
-  gap: PlanGap; plan: TaskPlanRun; actions: PlanActions; recommend: boolean;
+export function PlanGapCallout({ gap, plan, actions, recommend, card }: {
+  gap: PlanGap; plan: TaskPlanRun; actions: PlanActions; recommend: boolean; card?: CardSteps | undefined;
 }) {
   const index = plan.currentStepIndex;
   const step = plan.steps[index];
@@ -171,17 +172,10 @@ export function PlanGapCallout({ gap, plan, actions, recommend }: {
           {reason && <div title={reason}>{reason.length > 180 ? reason.slice(0, 179) + "…" : reason}</div>}
         </div>
       )}
-      <PlanRecovery actions={actions} recommend={recommend} />
+      {actions.primary && (
+        <div className="plan-recovery-actions"><PlanButtons actions={actions} recommend={recommend} plain carried={onCard(card, "plan")} /></div>
+      )}
+      {actions.primary && actions.error && <div role="alert">{actions.error}</div>}
     </div>
-  );
-}
-
-export function PlanRecovery({ actions, recommend }: { actions: PlanActions; recommend?: boolean }) {
-  if (!actions.primary) return null;
-  return (
-    <>
-      <div className="plan-recovery-actions"><PlanButtons actions={actions} recommend={!!recommend} plain /></div>
-      {actions.error && <div role="alert">{actions.error}</div>}
-    </>
   );
 }

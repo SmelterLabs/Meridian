@@ -5,7 +5,7 @@ import {
   type ChatSessionSummary, type RowTone, type TaskStatus,
 } from "./chatClient";
 import { recommendationSection, recommendForTask } from "./reviewRecommendation";
-import { taskAnswer } from "./taskAnswer";
+import { taskAnswer, type TaskAnswer } from "./taskAnswer";
 import { mergeAwaitsChecks } from "../../../../shared/task-turn.js";
 
 /** The Details section a button lives in. */
@@ -30,6 +30,10 @@ export interface DetailsStepFacts {
   readonly busy: string | null;
   /** The step is a message the card sends in one press: its button, and why the last press sent nothing. */
   readonly ask?: { readonly label: string; readonly error?: string | undefined } | undefined;
+  /** The step the answer card has its highlighted button for, or `null`. */
+  readonly card?: TaskAnswer["step"] | undefined;
+  /** What was really checked, on one line, when the step is the merge. */
+  readonly checked?: string | undefined;
   /** A conflict fix is running in the task's chat. */
   readonly resolving: boolean;
 }
@@ -138,7 +142,7 @@ export function phoneNextStep({ row, details = null }: {
     const section = details.section;
     // A failed review comes with a choice (run it again, or with another reviewer): that is made in Details.
     const oneTap = ONE_TAP.has(action) && !blocked && details.button.present && row.latestReview?.status !== "failed";
-    if (oneTap) return { kind: "action", ...said, label, disabled: details.button.disabled, reason: details.button.reason, section };
+    if (oneTap) return { kind: "action", ...said, label, disabled: details.button.disabled, reason: details.button.reason, section, ...(action === "ship_merge" && details.checked ? { detail: details.checked } : {}) };
     // Checks that are overdue have no button of their own: Details shows them and what they are of.
     return { kind: "details", ...said, label: action === "decide" ? "Decide" : action === "wait_for_checks" || (ONE_TAP.has(action) && !blocked) ? "Open Details" : label, section };
   }

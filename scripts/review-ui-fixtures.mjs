@@ -989,7 +989,7 @@ function listedSessions() {
         // No check ever ran on this approved pull request, so automation stopped short of the merge.
         : listed.id === TASK_STEP_CHECKS_RUNNING && stepScene.noChecks
           ? {
-            ...listed, pr: { ...listed.pr, checks: undefined }, automation: resolvedAutomation(listed.id, AUTOMATION_ALL),
+            ...listed, pr: { ...listed.pr, checks: { state: "none", headSha: REVIEW_RUN.commitSha, failed: [] } }, automation: resolvedAutomation(listed.id, AUTOMATION_ALL),
             automationPaused: {
               reason: `No checks ran on pull request #${listed.pr.number}, so Meridian did not merge it.`, at: ago(2), by: "automation",
               cause: { kind: "no_checks", pr: listed.pr.number, head: REVIEW_RUN.commitSha },
@@ -1066,11 +1066,11 @@ const PROOF_SHOTS = [
 ];
 
 function visualProof(id) {
-  if (id !== TASK_UI) return { ok: true, capture: null };
+  if (id !== TASK_UI && !(id === TASK_STEP_CHECKS_RUNNING && stepScene.noChecks)) return { ok: true, capture: null };
   return {
     ok: true,
     capture: {
-      commitSha: UI_HEAD, capturedAt: ago(5), stale: false,
+      commitSha: id === TASK_UI ? UI_HEAD : REVIEW_RUN.commitSha, capturedAt: ago(5), stale: false,
       shots: PROOF_SHOTS.map(({ name, caption }) => ({ name, caption, bytes: 24_000 })),
     },
   };
@@ -2141,12 +2141,14 @@ async function expectNotWorkedOn(page) {
   if (seen.primaryMerge) throw new Error("A merge button is styled as the next step over an open blocker.");
 }
 
-/** Arrived in Details: it is the pane on screen, and this button can be pressed without scrolling or opening anything. */
-async function expectArrival(page, buttonSelector, section) {
-  await page.waitFor(buttonSelector);
+/** Arrived in Details: it is the pane on screen, and the card's button can be pressed without scrolling or opening
+ *  anything. The section the step belongs to is open and first, and does not draw its own button for it again. */
+async function expectArrival(page, sectionButton, section, { folded = false } = {}) {
+  await page.waitFor("[data-testid='task-answer-primary']");
   await onePhonePane(page, ".project-chat-details");
   const fault = await page.evaluate(`(() => {
-    const button = document.querySelector(${JSON.stringify(buttonSelector)});
+    if (document.querySelector(${JSON.stringify(sectionButton)})?.getClientRects().length) return "the section draws the card's button a second time";
+    const button = document.querySelector("[data-testid='task-answer-primary']");
     const box = button.getBoundingClientRect();
     const bar = (document.querySelector(".phone-pane-bar").getClientRects().length ? document.querySelector(".phone-pane-bar").getBoundingClientRect() : { top: innerHeight, bottom: innerHeight, height: 0 });
     if (box.height < 1 || box.top < 0 || box.bottom > bar.top) return "the button is not on screen (top " + Math.round(box.top) + ", bottom " + Math.round(box.bottom) + ", bar at " + Math.round(bar.top) + ")";
@@ -2154,11 +2156,17 @@ async function expectArrival(page, buttonSelector, section) {
     const sections = [...document.querySelectorAll(".right-rail-section")];
     const at = sections.find((el) => el.dataset.recommendedSection === "true");
     if (!at || at.dataset.sectionId !== ${JSON.stringify(section)}) return "the open section is " + (at?.dataset.sectionId ?? "none");
-    if (at.dataset.collapsed === "true") return "the section is folded";
+    if ((at.dataset.collapsed === "true") !== ${folded}) return "the section is " + (at.dataset.collapsed === "true" ? "" : "not ") + "folded";
     if (sections[0] !== at) return "the section is not first";
     return "";
   })()`);
   if (fault) throw new Error(`Arriving in Details: ${fault}.`);
+}
+
+/** One failed plan step has one Retry on the screen, wherever that screen keeps its next step. */
+async function expectOneRetry(page) {
+  const shown = await page.evaluate(`[...document.querySelectorAll("button")].filter((el) => el.getClientRects().length && /^Retry/.test(el.textContent.trim())).length`);
+  if (shown !== 1) throw new Error(`Retry is on the screen ${shown} times.`);
 }
 
 /** The writes the page asked for that match, since the page was opened. */
@@ -3266,13 +3274,13 @@ export const SHOTS = [
       await expectArrival(page, "[data-testid='pr-ship-btn']", "pr");
       const saved = await page.evaluate(`localStorage.getItem("meridian.rightPanelSections")`);
       if (!JSON.parse(saved).collapsed.pr) throw new Error("Opening the section for the recommendation changed the saved fold.");
-      // Folded again by hand, it stays folded, and the bar still leads back to it in one tap.
+      // Folded again by hand, it stays folded: the button is on the card, and the bar still leads to it in one tap.
       await page.tap("[data-testid='right-rail-toggle-pr']");
       await page.settle();
       if (await page.evaluate(`document.querySelector("[data-testid='right-rail-section-pr']").dataset.collapsed`) !== "true") throw new Error("The section did not fold by hand.");
       await tapPhoneTab(page, "Chat");
       await tapPhoneTab(page, "Details");
-      await expectArrival(page, "[data-testid='pr-ship-btn']", "pr");
+      await expectArrival(page, "[data-testid='pr-ship-btn']", "pr", { folded: true });
     },
   },
   {
@@ -3337,7 +3345,7 @@ export const SHOTS = [
     async prepare(page) {
       resetStepScene();
       await openTask(page, "Free shipping bar");
-      await page.waitFor("[data-testid='pr-send-checks-btn']");
+      await page.waitFor("[data-testid='task-answer'][data-action='send_failed_checks'] [data-testid='task-answer-primary']:enabled");
       const step = await page.evaluate(`(() => {
         const marked = [...document.querySelectorAll("[data-recommended='true']")].map((el) => el.textContent.trim() + " -> " + (el.getAttribute("href") ?? "button"));
         const link = document.querySelector("[data-testid='pr-checks-link']");
@@ -3353,7 +3361,7 @@ export const SHOTS = [
       if (step.marked !== "Send failed checks to task -> button") throw new Error(`The highlighted control is "${step.marked}".`);
       if (step.link !== "View failed checks -> https://example.com/orchard/pull/241/checks") throw new Error(`The checks link is "${step.link}".`);
       if (step.merge !== "project-chat-pill-btn") throw new Error(`The merge button is "${step.merge}".`);
-      await page.click("[data-testid='pr-send-checks-btn']");
+      await page.click("[data-testid='task-answer-primary']");
       await page.settle();
       if (postedTo("/project-chat/pr/checks/send", TASK_STEP_CHECKS) !== 1) throw new Error("Send failed checks to task did not send them once.");
     },
@@ -3381,7 +3389,7 @@ export const SHOTS = [
       if (seen.first !== "pr-checks-pill" || seen.pill !== "Check failed") throw new Error(`The badge row starts with "${seen.first}" reading "${seen.pill}".`);
       if (seen.outranked !== "true") throw new Error("The approval badge still reads as ready beside a failed check.");
       if (seen.merge !== "project-chat-pill-btn") throw new Error(`The merge button is "${seen.merge}".`);
-      await page.click("[data-testid='pr-merge-btn']");
+      await page.click("[data-testid='task-answer-alt'][data-step='merge_anyway']");
       await page.waitFor("[role='alertdialog']");
       const asked = await page.evaluate(`document.querySelector("[role='alertdialog']")?.textContent ?? ""`);
       if (!asked.includes("A check failed") || !asked.includes("static analysis") || !asked.includes(short)) throw new Error(`The question reads "${asked}".`);
@@ -3421,7 +3429,7 @@ export const SHOTS = [
       await openTask(page, "Store pickup");
       await page.waitFor("[data-testid='pr-checks-line']");
       await expectWaitingRow(page, "Store pickup", "PR #242 · checks running");
-      await page.click("[data-testid='pr-merge-btn']");
+      await page.click("[data-testid='task-answer-alt'][data-step='merge_now']");
       await page.waitFor("[role='alertdialog']");
       await page.evaluate(`[...document.querySelectorAll("[role='alertdialog'] button")].find((el) => el.textContent.trim() === "Merge when checks pass").click()`);
       await page.waitFor("[data-testid='pr-merge-waiting']");
@@ -3457,7 +3465,7 @@ export const SHOTS = [
       resetStepScene();
       await openTask(page, "Store pickup");
       await page.waitFor("[data-testid='pr-checks-line']");
-      await page.click("[data-testid='pr-merge-btn']");
+      await page.click("[data-testid='task-answer-alt'][data-step='merge_now']");
       await page.waitFor("[role='alertdialog']");
       const asked = await page.evaluate(`(() => {
         const dialog = document.querySelector("[role='alertdialog']");
@@ -3478,7 +3486,7 @@ export const SHOTS = [
       resetStepScene();
       await openTask(page, "Store pickup");
       await page.waitFor("[data-testid='pr-checks-line']");
-      await page.click("[data-testid='pr-merge-btn']");
+      await page.click("[data-testid='task-answer-alt'][data-step='merge_now']");
       await page.waitFor("[role='alertdialog']");
       await page.evaluate(`[...document.querySelectorAll("[role='alertdialog'] button")].find((el) => el.textContent.trim() === "Merge when checks pass").click()`);
       await page.waitFor("[data-testid='pr-merge-waiting']");
@@ -3809,7 +3817,7 @@ export const SHOTS = [
       await new Promise((done) => setTimeout(done, 1200));
       stepScene.conflicted = true;
       await page.waitFor(".project-chat-workspace[data-phone-pane='details']");
-      await page.waitFor("[data-testid='pr-resolve-btn']");
+      await page.waitFor("[data-testid='task-answer-primary']");
       await onePhonePane(page, ".project-chat-details");
     },
   },
@@ -3845,10 +3853,10 @@ export const SHOTS = [
     storage: { "meridian.rightPanelSections": JSON.stringify({ collapsed: { pr: true, review: true }, weights: {} }) },
     async prepare(page) {
       await openTask(page, "Order tracking link");
-      await page.waitFor("[data-testid='pr-ship-btn']");
+      await page.waitFor("[data-testid='task-answer-primary']");
       await page.settle();
       const seen = await page.evaluate(`(() => {
-        const box = document.querySelector("[data-testid='pr-ship-btn']").getBoundingClientRect();
+        const box = document.querySelector("[data-testid='task-answer-primary']").getBoundingClientRect();
         return {
           shown: box.height > 0 && box.top >= 0 && box.bottom <= innerHeight,
           pr: document.querySelector("[data-testid='right-rail-section-pr']").dataset.collapsed,
@@ -3933,10 +3941,12 @@ export const SHOTS = [
       await page.waitFor(".project-chat-transcript");
       await tapTask(page, "Coupons at checkout");
       await expectStepBar(page, { kind: "action", label: "Retry step", details: true });
+      await expectOneRetry(page);
     },
   },
   {
-    // A plan with a step that failed: the track offers Retry, Mark done and Skip, and Details says the branch is short a step.
+    // A plan with a step that failed: the card has the one Retry, the track and Pull Request keep the other two
+    // answers, and Details says the branch is short a step.
     file: "10-plan-incomplete.png",
     async prepare(page) {
       await openTask(page, "Coupons at checkout");
@@ -3944,11 +3954,12 @@ export const SHOTS = [
       await page.waitFor("[data-testid='review-plan-incomplete']");
       const words = await page.evaluate(`document.querySelector("[data-testid='pr-plan-incomplete']").textContent`);
       if (!words.includes("Plan incomplete (3/4): 1 step failed")) throw new Error(`The pull request warning reads "${words}".`);
-      const actions = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions button")].map((el) => el.textContent.trim()).join(", ")`);
-      if (actions !== "Retry step, Mark done, Skip step") throw new Error(`The failed plan offers "${actions}".`);
+      const actions = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions button")].filter((el) => el.getClientRects().length).map((el) => el.textContent.trim()).join(", ")`);
+      if (actions !== "Mark done, Skip step") throw new Error(`The failed plan offers "${actions}".`);
       const recovery = await page.evaluate(`[...document.querySelectorAll(".plan-recovery-actions")].map(group =>
-        [...group.querySelectorAll("button")].map(button => button.textContent.trim()).join(", "))`);
-      if (recovery.length !== 2 || recovery.some(labels => labels !== actions)) throw new Error("Plan controls differ between cards.");
+        [...group.querySelectorAll("button")].filter((el) => el.getClientRects().length).map(button => button.textContent.trim()).join(", "))`);
+      if (recovery.length !== 1 || recovery[0] !== actions) throw new Error(`Details offers ${JSON.stringify(recovery)} under the card.`);
+      await expectOneRetry(page);
       if (await page.evaluate(`Boolean(document.querySelector("[data-testid='pr-ship-btn'].project-chat-pr-primary"))`)) throw new Error("Ship is highlighted.");
       const wraps = await page.evaluate(`[...document.querySelectorAll(".plan-track-step-retry, .plan-track-btn")].some(button => {
         const range = document.createRange();
@@ -3974,11 +3985,11 @@ export const SHOTS = [
           return url.includes("/project-chat/plan/retry") ? new Promise(() => {}) : real(input, init);
         };
       })()`);
-      await page.click(".plan-track-actions .is-primary");
-      await page.waitFor("[data-testid='pr-plan-incomplete'] button:disabled");
+      await page.click("[data-testid='task-answer-primary']:enabled");
+      await page.waitFor("[data-testid='pr-plan-incomplete'] button:disabled:not([hidden])");
       const locked = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions, .plan-recovery-actions")]
-        .filter(group => group.querySelector("button")?.textContent === "Retrying…" && !group.querySelector("button:enabled")).length`);
-      if (locked !== 3) throw new Error("Retry did not lock the track and both Details cards.");
+        .filter(group => !group.querySelector("button:enabled")).length`);
+      if (locked !== 2) throw new Error("Retry did not lock the track and the Pull Request section.");
     },
   },
   {
@@ -4079,8 +4090,8 @@ export const SHOTS = [
       if (!step.includes("Blocked: A release needs this plan's branch merged first.")) throw new Error(`The blocked step reads "${step}".`);
       const words = await page.evaluate(`document.querySelector("[data-testid='pr-plan-incomplete']").textContent`);
       if (!words.includes("Plan incomplete (2/3): 1 step is blocked")) throw new Error(`The pull request warning reads "${words}".`);
-      const actions = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions button")].map((el) => el.textContent.trim()).join(", ")`);
-      if (actions !== "Retry step, Mark done, Skip step") throw new Error(`The blocked plan offers "${actions}".`);
+      const actions = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions button")].filter((el) => el.getClientRects().length).map((el) => el.textContent.trim()).join(", ")`);
+      if (actions !== "Mark done, Skip step") throw new Error(`The blocked plan offers "${actions}".`);
       const row = await page.evaluate(`(() => {
         const row = [...document.querySelectorAll(".project-chat-session")]
           .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Newsletter signup");
@@ -4125,7 +4136,7 @@ export const SHOTS = [
       if (!stopped) return;
       // Stopped for failed checks: Details recommends looking at them on the pull request, never the merge,
       // and nothing speaks of a conflict.
-      await page.waitFor("[data-testid='pr-checks-link']");
+      await page.waitFor("[data-testid='task-answer'][data-action='inspect_checks'] [data-testid='task-answer-primary']");
       const step = await page.evaluate(`(() => {
         const marked = [...document.querySelectorAll("[data-recommended='true']")].map((el) => el.textContent.trim() + " -> " + (el.getAttribute("href") ?? "button"));
         return {
@@ -4534,10 +4545,10 @@ export const SHOTS = [
     async prepare(page) {
       resetStepScene();
       await openTask(page, "Loyalty points at checkout");
-      await page.waitFor("[data-testid='pr-commit-blocked-send']:enabled");
+      await page.waitFor("[data-testid='task-answer-primary']:enabled");
       await typeMessage(page, "Keep the points wording as it is.");
       await page.evaluate(`(() => {
-        const button = document.querySelector("[data-testid='pr-commit-blocked-send']");
+        const button = document.querySelector("[data-testid='task-answer-primary']");
         button.click();
         button.click();
       })()`);
@@ -4558,7 +4569,7 @@ export const SHOTS = [
     height: 1100,
     async prepare(page) {
       await openTask(page, "Faster gate before a push");
-      await page.waitFor("[data-testid='pr-commit-hold-allow']");
+      await page.waitFor("[data-testid='task-answer-primary']");
       await page.waitFor("[data-testid='review-disabled-reason']");
       const read = (code) => page.evaluate(code);
       const card = await read(`document.querySelector("[data-testid='pr-commit-hold']").textContent`);
@@ -4614,7 +4625,7 @@ export const SHOTS = [
   {
     // A plan step that is finished and waits only for the OK to commit. The plan's track, the task's row, the
     // card, Pull Request and Review all say so in amber, with one thing to press, and the card says how many
-    // steps are left. The track's button gives the same OK as the card's.
+    // steps are left. With Details open only the card has the button.
     file: "26-plan-step-needs-ok.png",
     // On a phone the bar above the message box has the button, and the track none (`71-phone-needs-you`).
     wideOnly: true,
@@ -4625,7 +4636,7 @@ export const SHOTS = [
       resetAutomation();
       const title = "Faster checks before a push";
       await openTask(page, title);
-      await page.waitFor("[data-testid='pr-commit-hold-allow']");
+      await page.waitFor("[data-testid='task-answer-primary']");
       await page.waitFor("[data-testid='review-plan-incomplete']");
       await page.waitFor("[data-testid='task-answer-primary']:enabled");
       const seen = JSON.parse(await page.evaluate(`(() => {
@@ -4643,19 +4654,19 @@ export const SHOTS = [
         });
       })()`));
       if (seen.state !== "Needs your OK" || seen.row !== "Needs your OK") throw new Error(`The track reads "${seen.state}" and the row "${seen.row}".`);
-      if (seen.buttons !== "Allow and commit" || seen.primary !== "Allow and commit") throw new Error(`The track offers "${seen.buttons}" and the card "${seen.primary}".`);
+      if (seen.buttons !== "" || seen.primary !== "Allow and commit") throw new Error(`The track offers "${seen.buttons}" and the card "${seen.primary}".`);
       if (!seen.card.includes("2 steps are left, and nothing merges until they are finished.")) throw new Error(`The card says "${seen.card}".`);
       if (!seen.pr.startsWith("Step 2/4") || seen.pr !== seen.review) throw new Error(`Pull Request says "${seen.pr}" and Review "${seen.review}".`);
       if (seen.notAmber.length) throw new Error(`Not drawn in amber: ${seen.notAmber.join(", ")}.`);
       await page.snap("26-plan-step-needs-ok");
-      await page.click("[data-testid='plan-allow-commit']");
+      await page.click("[data-testid='task-answer-primary']");
       for (let attempt = 0; !postedTo("/project-chat/checks/allow"); attempt++) {
-        if (attempt === 40) throw new Error("The track's button did not give the OK.");
+        if (attempt === 40) throw new Error("The card's button did not give the OK.");
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     },
   },
-  // A plan step that is finished but for a refused commit. While it is the person's, every place names Send to
+  // A plan step that is finished but for a refused commit. While it is the person's, the card has Send to
   // task and nothing else can be pressed on the plan; while automation has it, the task is in Working, nothing is
   // red or says Stopped, and there is nothing to press.
   ...[false, true].map((fixing) => ({
@@ -4691,7 +4702,7 @@ export const SHOTS = [
       })()`));
       const want = fixing
         ? { state: "Fixing the commit", group: "Working", plan: "", primary: "", send: "", callout: "Fixing the commit", box: "quiet", others: "", stopped: false }
-        : { state: "Commit blocked", row: "Commit blocked", group: "Needs you", plan: "Send to task", primary: "Send to task", send: "Send to task", callout: "Commits blocked", box: "red", others: "", stopped: false };
+        : { state: "Commit blocked", row: "Commit blocked", group: "Needs you", plan: "", primary: "Send to task", send: "Send to task", callout: "Commits blocked", box: "red", others: "", stopped: false };
       for (const [name, value] of Object.entries(want)) {
         if (seen[name] !== value) throw new Error(`With ${fixing ? "automation on it" : "the person needed"}, ${name} is "${seen[name]}" and not "${value}".`);
       }
@@ -4704,9 +4715,9 @@ export const SHOTS = [
     height: 1100,
     async prepare(page) {
       await openTask(page, "Faster gate before a push");
-      await page.waitFor("[data-testid='pr-commit-hold-undo']");
+      await page.waitFor("[data-testid='task-answer-alt'][data-step='undo_commit_change']");
       await page.waitFor("textarea[aria-label='Message']");
-      await page.click("[data-testid='pr-commit-hold-undo']");
+      await page.click("[data-testid='task-answer-alt'][data-step='undo_commit_change']");
       const draft = await page.evaluate(`document.querySelector("textarea[aria-label='Message']").value`);
       if (!draft.startsWith("Undo your changes to the scripts that run when this project commits.") || !draft.includes("pre-push -> pnpm gate -> scripts/gate.mjs")) {
         throw new Error(`The composer holds "${draft.slice(0, 160)}".`);
@@ -5663,6 +5674,47 @@ export const SHOTS = [
       await page.waitFor("[data-testid='task-answer-then']");
     },
   },
+  // What was really checked, where the merge is decided: the review, GitHub's checks and the screenshots, each in
+  // its own words. No checks ran is said, and is not green. In every theme, and on a phone.
+  ...["celestial", "night-circuit", "dusk"].flatMap((theme) => [false, true].map((onPhone) => ({
+    file: `77-${onPhone ? "phone-" : ""}merge-facts-${theme}.png`,
+    ...(onPhone ? PHONE : { wideOnly: true }),
+    storage: { ...(onPhone ? STEP_STORAGE : {}), "meridian.theme": theme },
+    async prepare(page) {
+      resetStepScene();
+      stepScene.noChecks = true;
+      await page.waitFor(".project-chat-transcript");
+      if (onPhone) await tapTask(page, "Store pickup");
+      else await openTask(page, "Store pickup");
+      if (onPhone) {
+        await tapPhoneTab(page, "Chat");
+        const short = REVIEW_RUN.commitSha.slice(0, 7);
+        const line = await page.evaluate(`document.querySelector(".phone-next-step-detail")?.textContent ?? ""`);
+        if (line !== `Approved ${short} · No checks ran · 2 screenshots`) throw new Error(`The bar says "${line}".`);
+        await page.snap(`77-phone-merge-facts-${theme}-bar`);
+        await tapPhoneTab(page, "Details");
+      }
+      await page.waitFor("[data-testid='merge-facts']");
+      await page.settle();
+      const seen = await page.evaluate(`(() => {
+        const facts = [...document.querySelectorAll("[data-testid='merge-facts'] > div")];
+        const green = (el) => { const probe = document.createElement("i"); probe.style.color = "var(--ok-text)"; document.body.append(probe); const ok = getComputedStyle(probe).color; probe.remove(); return getComputedStyle(el.querySelector(".merge-fact-mark")).color === ok; };
+        return {
+          lists: document.querySelectorAll("[data-testid='merge-facts']").length,
+          said: facts.map((el) => el.querySelector("dt").textContent + ": " + el.querySelector("dd > span:last-child").textContent),
+          green: facts.filter(green).map((el) => el.querySelector("dt").textContent).join(", "),
+          merges: [...document.querySelectorAll(".project-chat-details button")].filter((el) => el.getClientRects().length && /merge/i.test(el.textContent)).length,
+          wide: document.documentElement.scrollWidth > innerWidth + 1,
+        };
+      })()`);
+      const short = REVIEW_RUN.commitSha.slice(0, 7);
+      const want = [`Review: Approved commit ${short}`, `GitHub checks: No checks ran on commit ${short}`, `Screenshots: 2 of commit ${short}: Order summary wide, Order summary narrow`];
+      if (JSON.stringify(seen.said) !== JSON.stringify(want)) throw new Error(`The facts read ${JSON.stringify(seen.said)}.`);
+      if (seen.lists !== 1 || seen.green !== "Review") throw new Error(`The facts are shown ${seen.lists} times, with green for "${seen.green}".`);
+      if (seen.merges !== 1) throw new Error(`Details has ${seen.merges} buttons that merge.`);
+      if (seen.wide) throw new Error("The facts make the page scroll sideways.");
+    },
+  }))),
   // What waits in a folded group shows on the group's own line, in every theme and on every screen. Dusk
   // has the sidebar at its narrowest.
   ...["celestial", "night-circuit", "dusk"].map((theme) => ({

@@ -325,7 +325,7 @@ describe("mounted cards", () => {
     expect(byTestIdOptional("pr-off-branch")).toBeUndefined();
   });
 
-  it("locks only this task across the track and both cards until each plan request settles", async () => {
+  it("locks only this task across the track, the step and Details until each plan request settles", async () => {
     const plan = blockedPlan();
     let finish!: (row: ChatSessionSummary) => void;
     let fail!: (error: Error) => void;
@@ -346,9 +346,8 @@ describe("mounted cards", () => {
       </div>
     </>);
     const control = (id: string, text: string) => findOne(byTestId(id), n => n.tagName === "BUTTON" && n.textContent === text);
-    const track = control("plan-progress-track", "Retry");
+    const track = control("plan-progress-track", "Retry step");
     const pr = control("pr-plan-incomplete", "Retry step");
-    const review = control("review-plan-incomplete", "Retry step");
     const inspector = control("plan-step-inspector", "Retry step");
     // Dispatch both before React flushes the disabled state. The handler itself must guard the request.
     act(() => {
@@ -356,13 +355,13 @@ describe("mounted cards", () => {
     });
     expect(inspector.disabled).toBe(true);
     expect(pr.disabled).toBe(true);
-    expect(review.textContent).toBe("Retrying…");
-    expect(control("other-project", "Retry").disabled).toBe(false);
-    expect(control("other-session", "Retry").disabled).toBe(false);
-    expect(retry).toHaveBeenCalledExactlyOnceWith("demo", "sess-1", 2);
+    expect(byTestId("task-answer").textContent).toContain("Retrying…");
+    expect(control("other-project", "Retry step").disabled).toBe(false);
+    expect(control("other-session", "Retry step").disabled).toBe(false);
+    expect(retry).toHaveBeenCalledExactlyOnceWith("demo", "sess-1");
     await act(async () => fail(new Error("Try again")));
-    expect(review.disabled).toBe(false);
-    click(review);
+    expect(pr.disabled).toBe(false);
+    click(byTestId("task-answer-primary"));
     expect(track.disabled).toBe(true);
     expect(control("plan-progress-track", "Skip step").disabled).toBe(true);
     click(track);
