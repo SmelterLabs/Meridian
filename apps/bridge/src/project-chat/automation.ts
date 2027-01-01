@@ -113,7 +113,8 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
   // The work is not done and another turn would end the same way, so automation stops here, and only here:
   // a turn that carried on with another account is a turn like any other.
   if (lastTurn?.usageLimit) return { kind: "stop", reason: lastTurn.usageLimit };
-  if (!recommendation || recommendation.blocked) return null;
+  // A merge with nowhere to go is still judged below: what comes before it (a review, warnings) can be done.
+  if (!recommendation || (recommendation.blocked && recommendation.action !== "ship_merge")) return null;
   const review = state.review ?? null;
   const latest = snapshot.latest;
   // Guard: the rule recommends a review for any commits that have none. A person can see that the task is
@@ -203,6 +204,9 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
         return settings.autoReview === "on"
           ? { kind: "ready", key: `ready:${head}:off`, text: "Ready to merge. Automatic merge is off." }
           : settings.autoSendFindings !== "off" ? { kind: "approved" } : null;
+      }
+      if (recommendation.blocked) {
+        return { kind: "ready", key: `ready:${head}:remote`, held: "the project is not on GitHub yet", text: "Ready to merge. Not merged automatically: this project is not on GitHub yet. Details can connect it." };
       }
       if (settings.holdUiChanges === "on" && snapshot.uiFilesTouched) {
         return { kind: "ready", key: `ready:${head}:ui`, held: "UI files changed", text: "Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)." };
@@ -333,6 +337,7 @@ export function automationRecommendationInput(
     workUnknown: status.headSha === null || status.headSha === undefined || Boolean(task.latestReview && !snapshot.latest) ||
       Boolean(snapshot.historyUnavailable),
     offBranch: Boolean(status.offBranch),
+    noRemote: Boolean(status.noRemote),
     evidence: reviewDecisionEvidence(snapshot).evidence,
     resolvingConflicts: Boolean(status.resolvingConflicts),
     baseBranch: status.pr?.base ?? null,

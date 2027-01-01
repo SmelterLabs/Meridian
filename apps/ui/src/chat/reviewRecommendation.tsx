@@ -3,6 +3,7 @@ import type { TaskReviewKind, TaskReviewLane } from "../../../../shared/contract
 import {
   ASK_TO_FINISH,
   ASK_TO_FIX_CONFLICTS,
+  CONNECT_GITHUB_LABEL,
   recommendNextAction,
   recommendationStateForTask,
   SEND_FAILED_CHECKS_LABEL,
@@ -109,6 +110,7 @@ export function recommendedButtonLabel(
   if (blocked) {
     if (action === "run_review" || action === "re_review") return "Add a reviewer model";
     if (action === "resolve_conflicts") return ASK_TO_FIX_CONFLICTS.label;
+    if (action === "ship_merge") return CONNECT_GITHUB_LABEL;
   }
   switch (action) {
     case "decide":

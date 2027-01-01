@@ -690,9 +690,9 @@ const WALK = [
   { slug: "approval", base: TASK_UI, title: "Order summary panel", row: { title: "Order summary panel", running: true, needsAttention: true }, permission: true, words: "Needs approval", press: "Answer" },
   { slug: "paused-by-you", title: "Search filters", row: { commits: 2, autoBase: AUTOMATION_ALL, autoPaused: { reason: "Paused by you.", at: ago(12) } }, words: "Paused by you", press: "Run Review" },
   { slug: "no-account-left", title: "Order confirmation page", row: { commits: 2, autoBase: AUTOMATION_ALL, autoPaused: walkStop(WALK_NO_ACCOUNT) },
-    words: "No account left", press: "Run Review" },
+    words: "No account left", press: "Open Accounts" },
   { slug: "no-account-left-before-any-work", title: "Wishlist reminders", row: { commits: 0, autoBase: AUTOMATION_ALL, autoPaused: walkStop(WALK_NO_ACCOUNT) }, status: { commits: [], changedFiles: [] },
-    words: "No account left", press: "Resume automation" },
+    words: "No account left", press: "Open Accounts" },
   { slug: "answered-without-a-commit", title: "Coupon stacking",
     review: walkFindings("walk-review-stacking", { sentBackAt: ago(30), sentBackMessageId: "walk-handoff-2" }), sendBack: { state: "answered", at: ago(30) }, replied: true,
     summary: { sentBackAt: ago(30), sentBackCommit: WALK_HEAD, sendBack: { state: "answered", at: ago(30) }, repliedAfterSendBack: true },
@@ -711,6 +711,8 @@ const WALK = [
       autoPaused: walkStop("Checks failed on pull request #311: unit tests.", { kind: "checks_failed", pr: 311, head: WALK_OLD, failed: ["unit tests"] }),
     },
     words: "Resume automation", press: "Resume automation" },
+  { slug: "project-not-on-github", title: "Store locator", review: walkApproved("walk-review-locator"), row: { commits: 2 }, status: { noRemote: true },
+    words: "Approved · ready to merge", press: "Connect to GitHub" },
 ].map((entry) => ({ ...entry, id: entry.base ?? `walk-${entry.slug}` }));
 /*
  * A list with every turn in it (`walkScene.turns`): the agent at work, Meridian with the next step, and the
@@ -5761,6 +5763,76 @@ export const SHOTS = [
       await onePhonePane(page, ".project-chat-sessions");
     },
   },
+  // The form that gives a project its GitHub repository, opened from the card: it stays in the card, its one filled
+  // button is the card's, and nothing of it is cut off.
+  ...["celestial", "night-circuit", "dusk", "phone"].map((look) => ({
+    file: `79-connect-github-${look}.png`,
+    ...(look === "phone" ? PHONE : {}),
+    storage: { ...(look === "phone" ? STEP_STORAGE : { "meridian.theme": look }), "meridian.taskSidebarGroupBy": "status" },
+    scene: walkStart(WALK.find((entry) => entry.slug === "project-not-on-github")),
+    async prepare(page) {
+      resetAutomation();
+      if (look === "phone") {
+        await page.waitFor(".project-chat-transcript");
+        await tapTask(page, "Store locator");
+        await tapPhoneTab(page, "Details");
+      } else await openTask(page, "Store locator");
+      await page.waitFor("[data-testid='task-answer'][data-blocked='true'] [data-testid='task-answer-primary']");
+      await page.evaluate(`document.querySelector("[data-testid='task-answer-primary']").click()`);
+      await page.waitFor("[data-testid='task-answer'] [data-testid='connect-github']");
+      await page.settle();
+      const fault = await page.evaluate(`(() => {
+        const card = document.querySelector("[data-testid='task-answer']");
+        const form = card.querySelector("[data-testid='connect-github']");
+        if (card.querySelectorAll(".task-answer-primary").length !== 1) return "the card does not have exactly one filled button";
+        const edge = card.getBoundingClientRect();
+        for (const el of form.querySelectorAll("label, input, button, p")) {
+          const box = el.getBoundingClientRect();
+          if (box.right > edge.right + 1 || box.left < edge.left - 1 || el.scrollWidth > el.clientWidth + 1 && el.tagName !== "INPUT") return "'" + el.textContent.trim() + "' is cut off";
+        }
+        if (form.querySelector("input:not([type='radio'])").value !== "orchard") return "the name offered is '" + form.querySelector("input:not([type='radio'])").value + "'";
+        if (!form.querySelector("input[type='radio']").checked) return "a private repository is not the first choice";
+        return null;
+      })()`);
+      if (fault) throw new Error(`Connecting a project to GitHub: ${fault}.`);
+    },
+  })),
+  // The project's and the model's name on every row, at the sidebar's usual width, however long the words beside
+  // them are: whole, or cut off after enough to know them by. A row is taller only when one line cannot hold both.
+  ...["celestial", "night-circuit", "dusk"].flatMap((theme) => ["status", "project"].map((groupBy) => ({
+    file: `78-sidebar-names-${groupBy}-${theme}.png`,
+    width: 1440, height: 1200,
+    storage: { "meridian.theme": theme, "meridian.taskSidebarGroupBy": groupBy },
+    scene() { walkScene.on = true; },
+    async prepare(page) {
+      resetAutomation();
+      await page.waitFor(".project-chat-task-stand");
+      await page.settle();
+      const faults = await page.evaluate(`(() => {
+        const faults = [];
+        const rows = [...document.querySelectorAll(".project-chat-task:not(.project-chat-task-main) > .project-chat-session-row > .project-chat-session")];
+        if (rows.length < 20) faults.push("only " + rows.length + " rows are listed");
+        for (const row of rows) {
+          const title = row.querySelector(".project-chat-session-title").textContent.trim();
+          const line = row.querySelector(".project-chat-row-line2");
+          const names = [line.querySelector(".project-chat-project-badge"), line.querySelector(".project-chat-session-meta > span")].filter(Boolean);
+          for (const el of names) {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const whole = range.getBoundingClientRect().width;
+            const shown = el.getBoundingClientRect().width;
+            if (shown < Math.min(whole, 50)) faults.push("'" + title + "' shows " + Math.round(shown) + " of " + Math.round(whole) + "px of '" + el.textContent + "'");
+          }
+          const words = line.querySelector(".project-chat-task-stand");
+          if (words && words.scrollHeight > words.clientHeight + 1) faults.push("'" + title + "' cuts its words short: " + words.textContent);
+          const lines = Math.round(line.getBoundingClientRect().height / 14.3);
+          if (lines > 2) faults.push("'" + title + "' takes " + lines + " lines under its title");
+        }
+        return faults;
+      })()`);
+      if (faults.length) throw new Error(faults.slice(0, 6).join("; ") + ` (${faults.length} in all)`);
+    },
+  }))),
   // The sidebar at its narrowest, in every theme, grouped by status so each group a row can sit in is on
   // screen. The run fails when two things on a row share a spot: see `checkSidebarRows`.
   ...["celestial", "night-circuit", "dusk"].map((theme) => ({

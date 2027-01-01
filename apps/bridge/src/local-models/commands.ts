@@ -20,6 +20,9 @@ const MAX_ARGS = 128;
 const MAX_ARG_LENGTH = 8192;
 const MAX_PATH_LENGTH = 1024;
 
+/** The file is there and could not be read. The message is shown to the user. */
+export class LocalModelCommandsUnreadableError extends Error {}
+
 /** A command that cannot be saved. The message is shown to the user. */
 export class LocalModelCommandInputError extends Error {
   constructor(message: string) {
@@ -127,14 +130,27 @@ export class LocalModelCommandStore {
     this.platform = options.platform ?? process.platform;
   }
 
-  /** Every saved entry. A missing file is none; an entry that no longer passes the checks is skipped. */
+  /** Every saved entry, for running them: a file that cannot be read runs nothing. */
   async list(): Promise<LocalModelCommand[]> {
+    return this.saved().catch((error: unknown) => {
+      if (!(error instanceof LocalModelCommandsUnreadableError)) throw error;
+      this.log("[bridge] the local model commands could not be read");
+      return [];
+    });
+  }
+
+  /**
+   * Every saved entry, for showing and changing them. A missing file is none; an entry that no longer passes
+   * the checks is skipped. A file that is there and cannot be read is an error, never an empty list: an empty
+   * list would be shown as no commands, and the next save would write that over the ones in the file.
+   */
+  async saved(): Promise<LocalModelCommand[]> {
     let text: string;
     try {
       text = await readFile(this.path, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.log("[bridge] the local model commands could not be read");
-      return [];
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw new LocalModelCommandsUnreadableError("Meridian could not read the file they are kept in. Try again in a moment.");
     }
     let parsed: unknown;
     try {
@@ -168,7 +184,7 @@ export class LocalModelCommandStore {
   /** Saves one model's commands, or removes them with `fields: null`. Answers with the whole list. */
   set(endpointId: string, model: string, fields: CommandFields | null): Promise<LocalModelCommand[]> {
     const run = this.queue.then(async () => {
-      const others = (await this.list()).filter((entry) => key(entry.endpointId, entry.model) !== key(endpointId, model));
+      const others = (await this.saved()).filter((entry) => key(entry.endpointId, entry.model) !== key(endpointId, model));
       const next = fields ? [...others, { endpointId, model, ...fields }] : others;
       if (next.length > MAX_LOCAL_MODEL_COMMANDS) {
         throw new LocalModelCommandInputError(`At most ${MAX_LOCAL_MODEL_COMMANDS} models can have commands.`);

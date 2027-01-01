@@ -589,6 +589,9 @@ export interface ProjectChatStatus {
     pr: ProjectChatPullRequest | null;
     /** HEAD at status read, null if the copy or its state could not be checked. */
     headSha?: string | null;
+    /** The project has no remote named origin, so a pull request cannot be opened for the task. Absent when it
+     *  has one, when it is not known, and while the task has a pull request. */
+    noRemote?: true;
     commits: Array<{ sha: string; subject: string }>;
     changedFiles: Array<{ status: string; path: string }>;
     uncommitted: string[];

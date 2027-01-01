@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatStatus, TaskPlanRun, TaskPlanStep } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewRun, TaskReviewSnapshot, TaskReviewSummary } from "../../../../shared/contracts/review";
 import { ASK_TO_FINISH, ASK_TO_FIX_CONFLICTS } from "../../../../shared/review-recommendation.js";
+import * as github from "../transport/github";
 import * as httpTransport from "../transport/http";
+import * as settings from "../settings/settingsStore";
 import * as modelFleetTransport from "../transport/modelFleet";
 import * as previewTransport from "../transport/preview";
 import * as reviewTransport from "../transport/review";
@@ -18,6 +20,7 @@ import { sidebarState } from "./needsYou";
 import { phoneNextStep, type DetailsStepFacts } from "./phoneNextStep";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
 import { compareRoundFindings, summaryFromSnapshot } from "./TaskReviewPanel";
+import { taskAnswer } from "./taskAnswer";
 import { findAll, findOne, installTestDom, type TestNode } from "./testDom";
 
 function byTestId(root: TestNode, id: string): TestNode {
@@ -2540,11 +2543,11 @@ describe("every way a task needs you, as a first-time user meets it", () => {
     { name: "an agent's question", task: task({ waitingFor: "Which carrier's rates should the estimate use?" }), row: "Waiting for your answer", press: "Reply" },
     { name: "an agent's question before any work", task: task({ commits: 0, waitingFor: "Which carrier's rates should the estimate use?" }), status: makeStatus({ commits: [] }), row: "Waiting for your answer", press: "Reply" },
     { name: "an agent waiting for approval", task: task({ needsAttention: true, running: true }), row: "Needs approval", press: "Answer" },
-    { name: "no account left before any work", task: task({ commits: 0, automation: ON, automationPaused: stop("No account is left for this request. Every account that can run this model has reached its limit.") }), status: makeStatus({ commits: [] }), row: "No account left", press: "Resume automation" },
+    { name: "no account left before any work", task: task({ commits: 0, automation: ON, automationPaused: stop("No account is left for this request. Every account that can run this model has reached its limit.") }), status: makeStatus({ commits: [] }), row: "No account left", press: "Open Accounts" },
     { name: "paused by the person", task: task({ automation: ON, automationPaused: { reason: "Paused by you.", at } }), row: "Paused by you", press: "Run Review" },
     { name: "no account left",
       task: task({ latestReview: approved, automation: ON, automationPaused: stop("No account is left for this request. Every account that can run this model has reached its limit.") }),
-      snapshot: approvedSnapshot(), row: "No account left", press: "Ship & Merge" },
+      snapshot: approvedSnapshot(), row: "No account left", press: "Open Accounts" },
     { name: "the review could not run", task: task({ automation: ON, automationPaused: stop("The review could not run: no account is left for this request.") }), row: "Review could not run", press: "Run Review" },
     { name: "the task answered the findings without a new commit",
       task: task({ latestReview: { ...findings, sentBackAt: at, sentBackCommit: HEAD, repliedAfterSendBack: true, sendBack: { state: "answered", at } }, automation: ON, automationPaused: stop("The task answered the findings without a new commit.") }),
@@ -2593,9 +2596,102 @@ describe("every way a task needs you, as a first-time user meets it", () => {
     }
     // Every kind of step a person can be asked for is in the table above.
     expect([...steps].sort()).toEqual([
-      "allow_commit", "answer", "check_work", "commit_refused", "decide", "inspect_checks", "merge_refused", "plan", "re_review", "reply",
+      "allow_commit", "answer", "check_work", "commit_refused", "decide", "inspect_checks", "merge_refused", "open_accounts", "plan", "re_review", "reply",
       "resolve_conflicts", "resume_automation", "run_review", "send_failed_checks", "send_findings", "ship_merge", "view_checks",
     ]);
+  });
+});
+
+describe("a project with no GitHub repository", () => {
+  const press = (node: TestNode) => act(async () => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });
+  const approved = () => ({ task: makeTask({ latestReview: summaryFromSnapshot(approvedSnapshot()) }), snapshot: approvedSnapshot(), status: makeStatus({ headSha: HEAD, noRemote: true }) });
+  const approvedSnapshot = () => makeSnapshot(makeRun(), { headSha: HEAD } as never);
+  const maybe = (id: string) => findAll(container, (n) => n.getAttribute("data-testid") === id)[0];
+
+  it("says so before the press, and links one from the card", async () => {
+    const link = vi.spyOn(github, "linkProjectRemote").mockResolvedValue({ ok: true });
+    await mountRail(approved());
+    expect(cardText("happened")).toBe("This work is ready to ship, but the project is not on GitHub yet, so there is nowhere to open a pull request.");
+    expect(cardPrimary()!.textContent).toBe("Connect to GitHub");
+    // The buttons that would fail cannot be pressed, and say why.
+    for (const id of ["pr-ship-btn", "pr-open-btn"]) {
+      expect(byTestId(container, id).disabled).toBe(true);
+      expect(byTestId(container, id).getAttribute("title")).toContain("not on GitHub yet");
+    }
+    await press(cardPrimary()!);
+    const form = maybe("connect-github")!;
+    expect(form.textContent).toContain("Create a private repository");
+    // The card no longer says to press the button the form took the place of.
+    expect(maybe("task-answer-needed")).toBeUndefined();
+    await press(findOne(form, (n) => n.tagName === "BUTTON" && n.textContent === "Create repository"));
+    expect(link).toHaveBeenCalledWith(expect.objectContaining({ mode: "create", visibility: "private" }));
+    expect(maybe("connect-github")).toBeUndefined();
+  });
+
+  it("keeps the form and says why when it could not be linked", async () => {
+    vi.spyOn(github, "linkProjectRemote").mockRejectedValue(new Error("GitHub CLI (gh) was not found on this computer."));
+    await mountRail(approved());
+    await press(cardPrimary()!);
+    await press(findOne(maybe("connect-github")!, (n) => n.tagName === "BUTTON" && n.textContent === "Create repository"));
+    expect(maybe("connect-github")!.textContent).toContain("GitHub CLI (gh) was not found on this computer.");
+  });
+
+  it("still asks for the review first, and offers the link beside the pull request buttons", async () => {
+    await mountRail({ task: makeTask(), status: makeStatus({ headSha: HEAD, noRemote: true }) });
+    expect(cardPrimary()!.textContent).toBe("Run Review");
+    expect(byTestId(container, "pr-no-remote").textContent).toContain("not on GitHub yet");
+    await press(byTestId(container, "pr-connect-btn"));
+    expect(maybe("connect-github")).toBeDefined();
+  });
+
+  it("leads to Details from the phone's bar", () => {
+    const shown = recommendForTask({ commits: 2, pr: null, noRemote: true, lane: "fast" });
+    expect(shown).toMatchObject({ action: "ship_merge", blocked: true, label: "Connect to GitHub" });
+    expect(phoneNextStep({ row: makeTask(), details: {
+      sessionKey: "k", recommendation: { action: "ship_merge", label: shown!.label, blocked: true }, section: "pr", button: { present: false, disabled: false }, busy: null, resolving: false,
+    } })).toMatchObject({ kind: "details", label: "Connect to GitHub" });
+  });
+});
+
+describe("a task no account could serve", () => {
+  const press = (node: TestNode) => act(async () => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });
+  const REASON = "No account is left for this request. Claude (work) reached its usage limit. Fix one in Settings → Accounts, or change the model.";
+  const stopped = (over: Partial<chatClient.ChatSessionSummary> = {}) => makeTask({
+    automation: { values: { autoReview: "on", autoMerge: "on" }, sources: {} }, automationPaused: { reason: REASON, at: "2026-12-08T10:01:00Z", by: "automation" }, ...over,
+  } as never);
+
+  it("leads to Settings → Accounts, and trying again asks the task to go on and ends the stop", async () => {
+    settings.closeSettings();
+    const sent: string[] = [];
+    const resumed = vi.spyOn(chatClient, "setTaskAutomationPaused").mockResolvedValue(undefined as never);
+    await mountRail({ task: stopped(), status: makeStatus({ headSha: HEAD }), onSendMessage: async (text: string) => { sent.push(text); return null; } });
+    expect(cardText("happened")).toBe("No account is left for this request. Claude (work) reached its usage limit.");
+    expect(cardPrimary()!.textContent).toBe("Open Accounts");
+    await press(cardPrimary()!);
+    expect(settings.getSettingsState()).toMatchObject({ open: true, section: "accounts" });
+    expect(sent).toEqual([]);
+    // The way on is on the card, in plain sight, and only there.
+    const again = cardChoice("try_again")!;
+    expect(again.textContent).toBe("Try again");
+    expect(findAll(container, (n) => n.tagName === "BUTTON" && n.textContent === "Resume automation")).toEqual([]);
+    await press(again);
+    expect(sent).toEqual(["Continue from where you were interrupted."]);
+    expect(resumed).toHaveBeenCalledWith(expect.anything(), expect.anything(), false);
+    settings.closeSettings();
+  });
+
+  it("keeps the stop, and says why, when trying again sent nothing", async () => {
+    const resumed = vi.spyOn(chatClient, "setTaskAutomationPaused").mockResolvedValue(undefined as never);
+    await mountRail({ task: stopped(), status: makeStatus({ headSha: HEAD }), onSendMessage: async () => "The conversation is not connected." });
+    await press(cardChoice("try_again")!);
+    expect(resumed).not.toHaveBeenCalled();
+    expect(findAll(card()!, (n) => n.getAttribute("role") === "alert")[0]?.textContent).toBe("The conversation is not connected.");
+    expect(cardPrimary()!.textContent).toBe("Open Accounts");
+  });
+
+  it("is named the same on the phone's bar, and is over once the task has worked since", () => {
+    expect(phoneNextStep({ row: stopped() })).toMatchObject({ kind: "details", label: "Open Accounts", section: null });
+    expect(taskAnswer(stopped({ lastTurnAt: "2026-12-08T10:30:00Z" })).step).toBe("run_review");
   });
 });
 

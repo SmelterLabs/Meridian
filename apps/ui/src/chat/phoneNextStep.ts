@@ -1,4 +1,4 @@
-import { RESUME_AUTOMATION_LABEL, type ReviewNextAction } from "../../../../shared/review-recommendation.js";
+import type { ReviewNextAction } from "../../../../shared/review-recommendation.js";
 import { ALLOW_COMMIT_LABEL, COMMIT_HOLD_LABEL } from "../../../../shared/commit-failure.js";
 import {
   isProjectChatSession, isTaskDone, taskStatus, taskStatusText, taskStatusTone, WAITING_FOR_ANSWER,
@@ -125,10 +125,11 @@ export function phoneNextStep({ row, details = null }: {
   if (row.plan && row.plan.state !== "completed" && /^(Plan |Start plan)/.test(status.label)) {
     return { kind: "chat", ...said, label: "Show plan", target: "plan" };
   }
-  // Automation is paused and resuming it is the step the card in Details names: the bar names it too, and
-  // opens Details at the card, where it is pressed.
-  if (row.automationPaused && taskAnswer(row).step === "resume_automation") {
-    return { kind: "details", ...said, label: RESUME_AUTOMATION_LABEL, section: null };
+  // Automation is paused and the card in Details names a step that is the pause's own (resuming it, or the
+  // accounts it stopped for): the bar names it too, and opens Details at the card, where it is pressed.
+  const paused = row.automationPaused ? taskAnswer(row) : null;
+  if (paused?.label && (paused.step === "resume_automation" || paused.step === "open_accounts")) {
+    return { kind: "details", ...said, label: paused.label, section: null };
   }
   // Waiting only for the pull request's checks: nothing to press, here or in Details. The words stay amber.
   if (status.waitsOn === "checks") return { kind: "quiet", ...said };

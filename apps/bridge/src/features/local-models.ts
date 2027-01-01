@@ -17,7 +17,7 @@ import { LocalModelSettingsInputError, LocalModelSettingsStore } from "../local-
 import { isThisComputerRequest } from "../auth.js";
 import { isLoopbackUrl } from "../local-models/address.js";
 import { LocalModelCatalog } from "../local-models/catalog.js";
-import { LocalModelCommandInputError, parseCommandFields } from "../local-models/commands.js";
+import { LocalModelCommandInputError, LocalModelCommandsUnreadableError, parseCommandFields } from "../local-models/commands.js";
 import type { LocalModelCommands } from "../../../../shared/contracts/local-models.js";
 import type { LocalTurnGate } from "../local-models/turn-gate.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
@@ -43,7 +43,7 @@ export function createLocalModelsFeature(
   });
 
   async function commandsView(req: IncomingMessage): Promise<LocalModelCommands> {
-    return { editable: fromThisComputer(req), commands: await service.commands.list() };
+    return { editable: fromThisComputer(req), commands: await service.commands.saved() };
   }
 
   /** Saves or removes one model's commands, after checking the server it is for. */
@@ -107,6 +107,8 @@ export function createLocalModelsFeature(
         sendJson(res, 400, { error: error.message, code: "bad_request" });
       } else if (error instanceof FileInUseError) {
         sendJson(res, 503, { error: error.message, code: "file_in_use" });
+      } else if (error instanceof LocalModelCommandsUnreadableError) {
+        sendJson(res, 503, { error: error.message, code: "commands_unreadable" });
       } else {
         log(`[bridge] local model request failed: ${error instanceof Error ? error.message : String(error)}`);
         sendJson(res, 500, { error: "The model server could not be changed.", code: "local_models_error" });

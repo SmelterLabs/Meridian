@@ -18,7 +18,7 @@ type Ask =
   | { readonly state: "failed"; readonly label: string; readonly error: string };
 
 /** "Ask the task to finish" while it is being done: "Asking the task to finish…". */
-const askingWords = (label: string) => `${label.replace(/^Ask\b/, "Asking").replace(/^Send\b/, "Sending")}…`;
+const askingWords = (label: string) => `${label.replace(/^Ask\b/, "Asking").replace(/^Send\b/, "Sending").replace(/^Try\b/, "Trying")}…`;
 
 /**
  * The one press that sends a task its step's message. `busy` is set by the press itself, so the card changes at

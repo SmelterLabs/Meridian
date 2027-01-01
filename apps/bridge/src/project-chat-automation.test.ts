@@ -426,6 +426,22 @@ describe("a stop automation made for a cause that can be seen to be over", () =>
     }
   });
 
+  it("lets a stop for want of an account be made again after it was ended, so a second lost reply is not silent", async () => {
+    const { chat, create } = setup();
+    try {
+      const task = await create("No account");
+      const reason = "No account is left for this request. Work reached its usage limit. Fix one in Settings → Accounts, or change the model.";
+      const key = automationStopKey(HEAD, reason);
+      expect(chat.claimAutomationAction("alpha", task.id, key)).toBe(true);
+      await chat.setTaskAutomationPaused("alpha", task.id, { reason, by: "automation" });
+      await chat.setTaskAutomationPaused("alpha", task.id, null);
+      expect(chat.automationTask("alpha", task.id)!.acted).not.toContain(key);
+      expect(chat.claimAutomationAction("alpha", task.id, key)).toBe(true);
+    } finally {
+      await chat.dispose();
+    }
+  });
+
   it("wakes unpaused automated or check-waiting tasks on pullRequestReadAgain without waking idle or human-paused ones", async () => {
     const { chat, levels, create } = setup();
     try {

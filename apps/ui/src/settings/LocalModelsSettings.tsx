@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type {
   LocalEndpoint,
   LocalEndpointInput,
@@ -82,21 +82,35 @@ export function LocalModelsSection() {
   // What a server holds changes outside this page: read it again each time the section is opened.
   useEffect(() => { void loadLocalModels({ refresh: true }); }, []);
 
-  /** The saved start/stop commands, and whether this browser may change them. */
-  const [commands, setCommands] = useState<LocalModelCommands | null>(null);
   /** The command editor that is open: a server and a model, or a new model on that server. */
   const [editing, setEditing] = useState<{ serverId: string; model: string | null } | null>(null);
-  useEffect(() => {
-    let live = true;
-    void fetchLocalModelCommands().then((next) => { if (live) setCommands(next); }, () => undefined);
-    return () => { live = false; };
-  }, []);
+  /** The saved start/stop commands, and whether this browser may change them: read each time the editor is
+   *  opened, and null until they are here. The form is shown only then, so it never stands blank over
+   *  commands that exist, where Save would put the blank in their place. */
+  const [commands, setCommands] = useState<LocalModelCommands | null>(null);
+  const [commandsError, setCommandsError] = useState<string | null>(null);
+  const commandsRead = useRef(0);
+  async function openCommands(target: { serverId: string; model: string | null }) {
+    const read = ++commandsRead.current;
+    setEditing(target);
+    setCommands(null);
+    setCommandsError(null);
+    try {
+      const next = await fetchLocalModelCommands();
+      if (read === commandsRead.current) setCommands(next);
+    } catch (error) {
+      if (read === commandsRead.current) setCommandsError(error instanceof Error && error.message ? error.message : "no reason was given.");
+    }
+  }
   const savedCommand = (serverId: string, model: string): LocalModelCommand | null =>
     commands?.commands.find((entry) => entry.endpointId === serverId && entry.model === model) ?? null;
 
   async function writeCommand(serverId: string, model: string, command: Omit<LocalModelCommand, "endpointId" | "model"> | null): Promise<string | null> {
+    if (editing?.model === null && savedCommand(serverId, model)) {
+      return `${model} already has commands on this server. Open them with its Commands button to change them.`;
+    }
     try {
-      setCommands(await saveLocalModelCommand({ endpointId: serverId, model, command }));
+      await saveLocalModelCommand({ endpointId: serverId, model, command });
       setEditing(null);
       void loadLocalModels({ refresh: true });
       return null;
@@ -309,7 +323,7 @@ export function LocalModelsSection() {
                         {takesCommands(server) && (
                           <button type="button" className="settings-project-button" aria-label={`Start/stop commands for ${model.name}`}
                             data-testid={`local-commands-${server.id}-${model.id}`}
-                            onClick={() => setEditing({ serverId: server.id, model: model.id })}>
+                            onClick={() => void openCommands({ serverId: server.id, model: model.id })}>
                             {model.managed ? "Commands" : "Add commands"}
                           </button>
                         )}
@@ -326,18 +340,32 @@ export function LocalModelsSection() {
               )}
               {takesCommands(server) && editing?.serverId !== server.id && (
                 <button type="button" className="settings-project-button settings-local-add-command"
-                  data-testid={`local-add-command-${server.id}`} onClick={() => setEditing({ serverId: server.id, model: null })}>
+                  data-testid={`local-add-command-${server.id}`} onClick={() => void openCommands({ serverId: server.id, model: null })}>
                   Add a model with start/stop commands
                 </button>
               )}
-              {editing?.serverId === server.id && (
+              {editing?.serverId === server.id && !commands && (
+                <div className="settings-local-form settings-local-commands" data-testid="local-command-loading">
+                  <h3>Start/stop commands · {editing.model ?? server.name}</h3>
+                  {commandsError
+                    ? <p className="settings-local-error" role="alert">The saved commands could not be read: {commandsError}</p>
+                    : <p className="settings-local-form-note" role="status">Reading the saved commands…</p>}
+                  <div className="settings-local-form-actions">
+                    {commandsError && (
+                      <button type="button" className="settings-project-button" onClick={() => void openCommands(editing)}>Try again</button>
+                    )}
+                    <button type="button" className="settings-project-button" onClick={() => setEditing(null)}>Close</button>
+                  </div>
+                </div>
+              )}
+              {editing?.serverId === server.id && commands && (
                 <LocalModelCommandEditor
                   key={editing.model ?? "new"}
                   serverName={server.name}
                   initial={draftFor(editing.model ?? "", editing.model ? savedCommand(server.id, editing.model) : null)}
                   isNew={editing.model === null}
                   saved={editing.model !== null && savedCommand(server.id, editing.model) !== null}
-                  editable={commands?.editable === true}
+                  editable={commands.editable}
                   onSave={(model, command) => writeCommand(server.id, model, command)}
                   onRemove={(model) => writeCommand(server.id, model, null)}
                   onCancel={() => setEditing(null)}

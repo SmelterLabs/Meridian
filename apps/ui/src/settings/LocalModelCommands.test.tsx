@@ -171,6 +171,7 @@ describe("the command editor in Settings", () => {
     const save = vi.spyOn(transport, "saveLocalModelCommand").mockResolvedValue({ editable: true, commands: [SAVED] });
     await mount();
     click(byTestId("local-commands-ep-pipit-pipit-2b"));
+    await flush();
     expect(inputs().map((input) => input.value)).toEqual([
       RUNNER, '-m "C:\\Models\\pipit 2b.gguf" --port 8082', RUNNER, "--stop 8082", "gpu-0", "7777",
     ]);
@@ -184,10 +185,68 @@ describe("the command editor in Settings", () => {
     expect(maybe("local-command-form")).toBeUndefined();
   });
 
+  /** The saved commands answer only when told to: the editor can be opened before they have. */
+  async function mountWaiting() {
+    await mount();
+    const answers: { resolve: (next: { editable: boolean; commands: LocalModelCommand[] }) => void; reject: (error: Error) => void }[] = [];
+    vi.spyOn(transport, "fetchLocalModelCommands").mockImplementation(() => new Promise((resolve, reject) => { answers.push({ resolve, reject }); }));
+    act(() => root!.unmount());
+    root = createRoot(container as unknown as Element);
+    act(() => root!.render(<LocalModelsSection />));
+    await flush();
+    return answers;
+  }
+
+  it("opened before the saved commands have been read, waits for them and never shows a blank to save", async () => {
+    const save = vi.spyOn(transport, "saveLocalModelCommand");
+    const answers = await mountWaiting();
+    click(byTestId("local-commands-ep-pipit-pipit-2b"));
+    await flush();
+    expect(maybe("local-command-form")).toBeUndefined();
+    expect(byTestId("local-command-loading").textContent).toContain("Reading the saved commands");
+    await act(async () => { for (const answer of answers) answer.resolve({ editable: true, commands: [SAVED] }); await Promise.resolve(); });
+    await flush();
+    expect(inputs().map((input) => input.value)).toEqual([
+      RUNNER, '-m "C:\\Models\\pipit 2b.gguf" --port 8082', RUNNER, "--stop 8082", "gpu-0", "7777",
+    ]);
+    expect(maybe("local-command-readonly")).toBeUndefined();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("says the saved commands could not be read, offers no Save, and reads them again when asked", async () => {
+    const answers = await mountWaiting();
+    click(byTestId("local-commands-ep-pipit-pipit-2b"));
+    await act(async () => { for (const answer of answers) answer.reject(new LocalModelsError("The Bridge did not answer.", 502, "unavailable")); await Promise.resolve(); });
+    await flush();
+    expect(maybe("local-command-form")).toBeUndefined();
+    const failed = byTestId("local-command-loading");
+    expect(failed.textContent).toContain("The Bridge did not answer.");
+    expect(findOptional(failed, (node) => node.tagName === "BUTTON" && node.textContent === "Save")).toBeUndefined();
+    click(button("Try again", failed));
+    await act(async () => { answers.at(-1)!.resolve({ editable: true, commands: [SAVED] }); await Promise.resolve(); });
+    await flush();
+    expect(inputs()[0]!.value).toBe(RUNNER);
+  });
+
+  it("does not save a new model over one that already has commands on that server", async () => {
+    const save = vi.spyOn(transport, "saveLocalModelCommand");
+    await mount();
+    click(byTestId("local-add-command-ep-pipit"));
+    await flush();
+    const [model, startProgram, , , , group] = inputs();
+    type(model!, " pipit-2b ");
+    type(startProgram!, RUNNER);
+    type(group!, "gpu-0");
+    await submit();
+    expect(save).not.toHaveBeenCalled();
+    expect(form().textContent).toContain("pipit-2b already has commands on this server. Open them with its Commands button to change them.");
+  });
+
   it("adds commands for a model the server does not list yet", async () => {
     const save = vi.spyOn(transport, "saveLocalModelCommand").mockResolvedValue({ editable: true, commands: [SAVED] });
     await mount();
     click(byTestId("local-add-command-ep-osprey"));
+    await flush();
     const [model, startProgram, startArgs, , , group] = inputs();
     type(model!, "osprey-13b");
     type(startProgram!, RUNNER);
@@ -205,6 +264,7 @@ describe("the command editor in Settings", () => {
       .mockRejectedValue(new LocalModelsError("The start command needs the full path of a program (an .exe) and its arguments, one by one.", 400, "bad_request"));
     await mount();
     click(byTestId("local-commands-ep-pipit-pipit-2b"));
+    await flush();
     type(inputs()[1]!, '-m "unclosed');
     await submit();
     expect(form().textContent).toContain("Start arguments: An argument has an opening quote and no closing one.");
@@ -219,6 +279,7 @@ describe("the command editor in Settings", () => {
     const save = vi.spyOn(transport, "saveLocalModelCommand").mockResolvedValue({ editable: true, commands: [] });
     await mount();
     click(byTestId("local-commands-ep-pipit-pipit-2b"));
+    await flush();
     click(button("Remove commands", form()));
     await flush();
     expect(save).toHaveBeenCalledWith({ endpointId: "ep-pipit", model: "pipit-2b", command: null });
@@ -228,6 +289,7 @@ describe("the command editor in Settings", () => {
     const save = vi.spyOn(transport, "saveLocalModelCommand");
     await mount(false);
     click(byTestId("local-commands-ep-pipit-pipit-2b"));
+    await flush();
     expect(byTestId("local-command-readonly").textContent).toBe(
       "Commands can be changed only from a browser on the computer Meridian runs on. From here you can still pick the " +
       "model, and Meridian runs the commands saved for it.",

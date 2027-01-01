@@ -561,6 +561,15 @@ export async function inspectProjectRemote(
   };
 }
 
+/** Why a first push was refused, in a sentence. Git's first line only names the address. */
+function pushRefusal(result: GitHubCommandResult): string {
+  const said = `${result.stderr}\n${result.stdout}`;
+  if (result.timedOut) return "Pushing the project to that repository timed out, so it was not linked.";
+  if (/\[rejected\]/.test(said)) return "That repository already has commits this project does not have, so it was not linked. Use an empty repository, or clone that one instead.";
+  const line = said.split(/\r?\n/).map((text) => text.trim()).find((text) => /^(?:fatal|error|remote): /i.test(text)) ?? firstLine(said);
+  return `The project could not be pushed to that repository, so it was not linked${line ? `: ${line}` : "."}`;
+}
+
 export interface LinkProjectRemoteOptions {
   readonly folder: string;
   readonly mode: "create" | "link";
@@ -637,8 +646,10 @@ export async function linkProjectRemote(options: LinkProjectRemoteOptions): Prom
       timeoutMs: CLONE_TIMEOUT_MS,
     });
     if (pushResult.exitCode !== 0) {
-      const detail = firstLine(pushResult.stderr) || firstLine(pushResult.stdout) || "Remote added, but git push failed.";
-      throw new GitHubError(detail, 400, "git_push_failed");
+      // The link is taken back: a project with a remote that holds none of it cannot open a pull request,
+      // and would be refused here as one that already has an origin.
+      await runner("git", ["remote", "remove", "origin"], { cwd: options.folder, timeoutMs: STATUS_TIMEOUT_MS });
+      throw new GitHubError(pushRefusal(pushResult), 400, "git_push_failed");
     }
   }
 

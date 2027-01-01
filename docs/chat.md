@@ -732,6 +732,10 @@ skips an unchanged tip for `OUTSIDE_PR_RECHECK_MS` and shares a lookup in flight
 `fresh` always asks and never waits behind another. The row is read again after every await: a task that
 started a turn, began merging or got its pull request meanwhile is left alone.
 
+The lookup reads `origin` first. When there is none, the status answers `noRemote: true` for the project's
+tasks, which blocks the recommended merge and offers **Connect to GitHub**
+([rule](../TECHNICAL-GUIDE.md#no-github-repository)). The field is absent until that has been read.
+
 ### 7.6 A copy that is not on its task branch
 
 `copyBranch` reads what the copy has checked out: a branch name, `null` for a detached HEAD, or
@@ -771,11 +775,13 @@ A draft (`draft: true`) does none of steps 1 and 3 to 6: it saves a row with the
 
 The creation marker makes an interrupted allocation observable on the next read. A CLI must not start in a folder whose row is still `creating`. Rowless copies need separate reconciliation (§10).
 
-An untitled Quick Task draft saves its preview immediately. Background planning may replace
-only an automatic title. The in-memory cache holds up to 32 completed draft plans keyed by draft
+Saving a Quick Task draft calls no model. With no title it gets a preview of its prompt
+(`taskPreview`, marked `quickTitle`), which follows an edited prompt until the person types a title.
+Planning runs at Start and may replace only an automatic title. The in-memory cache holds up to 32 completed draft plans keyed by draft
 and a digest of project, account, model, effort, prompt, evidence and retained attachments.
-A failed preview leaves an editable draft. Start retries planning if necessary and refuses a
-stale result when the draft changes during analysis. Closing a draft cancels pending planning.
+A failed start leaves an editable draft, and the next one reuses a plan that was completed for the same
+inputs. Start refuses a stale result when the draft changes during analysis. Closing or renaming a draft
+cancels pending planning.
 
 ### 8.2 Draft start (`startDraft`)
 
@@ -1234,7 +1240,8 @@ left, lifts that stop and says so.
 
 **The merge.** `chooseAutomaticAction` answers `merge` or, when the merge is left to a person (a hold,
 warnings still open under `blockers_and_warnings`, or `autoMerge` off with `autoReview` on), `ready`
-with one line that is added to the transcript once (`ready:<head>:<why>`). For `merge`, the executor:
+with one line that is added to the transcript once (`ready:<head>:<why>`). A project with no `origin` is
+such a hold (`ready:<head>:remote`); its tasks are read again once it has one. For `merge`, the executor:
 
 1. With no open pull request, claims `open-pr:<head>` and calls `openPr({ merge: false })`. The turn's end
    brings it back. When the branch already had a pull request made outside Meridian, `openPr` only

@@ -36,6 +36,7 @@ import type { LiveSubagent } from "./subagents";
 import { TaskPreviewControl } from "./TaskPreview";
 import { hasCurrentVisualProof, useTaskVisualProof } from "./VisualProof";
 import { DecisionEvidence, pullRequestChecksUrl, recommendationSection, recommendForTask, VIEW_CHECKS_LABEL, type DecisionCardActions, type TaskRecommendationInput } from "./reviewRecommendation";
+import { ConnectGitHub, NO_REMOTE_DISABLED } from "./ConnectGitHub";
 import { TaskAnswerCard, type AnswerPress } from "./TaskAnswerCard";
 import { answerBlock, meridianStep, rowStopStanding, taskAnswer, type TaskAnswer } from "./taskAnswer";
 import { mergeAwaitsChecks } from "../../../../shared/task-turn.js";
@@ -46,7 +47,8 @@ type TaskAnswerAlternativeStep = TaskAnswer["alternatives"][number]["step"];
 import { reviewFindingCounts } from "./reviewStatus";
 import { TaskAutomation } from "./TaskAutomation";
 import { automationRecoveryText } from "../automation/automationText";
-import { baseWaitFor, failedChecksOnBase, failedChecksSentFor, SEND_FAILED_CHECKS_LABEL } from "../../../../shared/review-recommendation.js";
+import { baseWaitFor, CONNECT_GITHUB_LABEL, failedChecksOnBase, failedChecksSentFor, RESUME_INTERRUPTED_PROMPT, SEND_FAILED_CHECKS_LABEL, TRY_AGAIN_LABEL } from "../../../../shared/review-recommendation.js";
+import { openSettings } from "../settings/settingsStore";
 import { explainMergeRefusal, mergeOverChecksQuestion, pullRequestChecksSaid, WAITING_FOR_CHECKS_LABEL } from "../../../../shared/merge-refusal.js";
 import type { TaskPullRequest } from "./chatClient";
 import {
@@ -266,6 +268,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
   const [actionErrorBySession, setActionErrorBySession] = useState<Record<string, string>>({});
   /** What the pull request looked like at the first read after each such error: see `prStateKey`. */
   const actionErrorSeen = useRef<Record<string, { message: string; state: string }>>({});
+  /** The task whose form for a GitHub repository is open. */
+  const [connecting, setConnecting] = useState<string | null>(null);
   const [revertingBySession, setRevertingBySession] = useState<Record<string, boolean>>({});
   const [revertNoticeBySession, setRevertNoticeBySession] = useState<Record<string, string>>({});
   const [switchingModelSession, setSwitchingModelSession] = useState<string | null>(null);
@@ -489,6 +493,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
   const planIncomplete = task && !isMerged ? planGap(task.plan, task.draft) : null;
   const planStalled = stalledPlanGap(planIncomplete);
   const mergeRefused = Boolean(pr?.state === "open" && pr.mergeError && !pr.conflicted);
+  // Nowhere to open a pull request: the buttons that would fail say so, and the project can be connected here.
+  const noRemote = Boolean(taskStatusData?.noRemote) && !isMerged && pr?.state !== "open";
   const planActions = usePlanActions(project.key, sessionId, planStalled ? task?.plan : undefined, !canAct || !!offBranch, onPlanUpdated);
   const planOffered = !!planActions.primary && !commitFailure && !mergeRefused && !offBranch;
   const ruleInput: TaskRecommendationInput | null = task && !planInProgress && !planIncomplete && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
@@ -508,6 +514,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
       queued: anotherMerging,
       workUnknown: taskStatusData.headSha === null || Boolean(task.latestReview && !currentLive.summary),
       offBranch: Boolean(offBranch),
+      noRemote,
       evidence: currentLive.evidence,
       resolvingConflicts: Boolean(resolving),
       baseBranch: prBase,
@@ -574,7 +581,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
         }
         : undefined,
       switchModelLabel: alternateModel?.label,
-      onShipAnyway: canAct && progress && (progress.action === "ship" || progress.action === "merge")
+      onShipAnyway: canAct && !noRemote && progress && (progress.action === "ship" || progress.action === "merge")
         // The decision card is where the person chose to ship over the findings: they are not asked again.
         ? () => void act(progress.action === "merge" ? "merge" : "ship", "", true)
         : undefined,
@@ -615,8 +622,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
   // The plan's own button is the step only when the plan is what stands in the way.
   const recommendPlan = planOffered && block?.kind === "plan";
   // The pull request buttons act on the branch through the copy, so they wait until the copy is back on it.
-  const canShip = canAct && !offBranch;
-  const shipTitle = offBranch ? OFF_BRANCH_DISABLED : undefined;
+  const canShip = canAct && !offBranch && !noRemote;
+  const shipTitle = offBranch ? OFF_BRANCH_DISABLED : noRemote ? NO_REMOTE_DISABLED : undefined;
   const mergeBlocked = planIncomplete || planInProgress || commitFailure || offBranch || mergeRefused;
   // What GitHub's checks say of the commit the task is on, whenever that is known: shown in the section
   // whatever else is, and asked about before a merge that would go over them.
@@ -739,16 +746,26 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
   // A step that is one message to the task (`where: "send"`), sent by the press itself.
   // A refused commit is written up by the Bridge, from the refusal this screen shows.
   const refusedAt = answer?.step === "commit_refused" ? commitFailure?.at : undefined;
-  const askStep: AskStep | null = answer?.where !== "send" || !answer.label ? null
+  // A task no account could serve is asked to go on, which also ends the stop: once it has been asked, so that
+  // a message that was not sent leaves the stop, and what it says, where it is.
+  const tryAgain: AskStep | null = task && onSendMessage && answer?.alternatives.some((choice) => choice.step === "try_again") ? {
+    label: TRY_AGAIN_LABEL, message: RESUME_INTERRUPTED_PROMPT,
+    send: async () => {
+      const refused = await onSendMessage(RESUME_INTERRUPTED_PROMPT);
+      if (refused !== null) throw new Error(refused);
+      await setTaskAutomationPaused(project.key, task.id, false).then(() => onAutomationChanged?.(), () => undefined);
+    },
+  } : null;
+  const askStep: AskStep | null = tryAgain ?? (answer?.where !== "send" || !answer.label ? null
     : refusedAt ? { label: answer.label, message: "", send: () => sendChatRefusedCommit(project.key, sessionId, refusedAt) }
-    : answer.message ? { label: answer.label, message: answer.message } : null;
+    : answer.message ? { label: answer.label, message: answer.message } : null);
   const asking = useAskTask({ sessionKey, task, step: askStep, send: onSendMessage, onSettled: () => setTick((n) => n + 1) });
   /** Presses the task's step for the phone's bar: what the card's own button does. */
   const pressStepRef = useRef<() => boolean>(() => false);
   const answerStepRef = useRef<TaskAnswer["step"]>(null);
   answerStepRef.current = answer?.step ?? null;
   pressStepRef.current = () => {
-    if (!asking.press) return pressRecommended();
+    if (!asking.press || tryAgain) return pressRecommended();
     asking.press();
     return true;
   };
@@ -771,7 +788,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
     busy: actingLabel ?? planActions.busyLabel,
     planAction: recommendPlan ? planActions.primary : undefined,
     planError: planActions.error,
-    ask: askStep && asking.press ? { label: askStep.label, error: asking.error ?? undefined } : undefined,
+    ask: askStep && !tryAgain && asking.press ? { label: askStep.label, error: asking.error ?? undefined } : undefined,
     // Only a button that takes the step itself: one that leads to the plan's own controls leaves them their buttons.
     card: answer?.needsYou && answer.label && (answer.where === "send" || (answer.where === "button" && recommendedButton.present)) ? answer.step : null,
     checked: facts && marks?.action === "ship_merge" ? mergeFactsLine(facts) : undefined,
@@ -1013,6 +1030,12 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
       case "resume":
         answerPrimary = { onPress: resumeAutomation, disabled: resuming };
         break;
+      case "connect":
+        answerPrimary = { onPress: () => setConnecting(sessionKey) };
+        break;
+      case "accounts":
+        answerPrimary = { onPress: () => openSettings("accounts") };
+        break;
       case "merge":
         // The step is the merge although the rule's own button is the look at the failed checks.
         answerPrimary = canMergeHere ? { onPress: () => void act("merge") } : { disabled: true, title: "The merge is not available right now." };
@@ -1022,10 +1045,11 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
     }
   }
   const decisionOff = Boolean(decisionActions?.disabled || decisionActions?.busyAction);
-  // Resume automation is offered once: on the card when it is the step, otherwise on the strip under it,
-  // beside the words that say automation is paused, where Pause was pressed.
+  // Resume automation is offered once: on the card when it is the step or a part of trying again, otherwise on
+  // the strip under it, beside the words that say automation is paused, where Pause was pressed.
   const answerAlternatives: Partial<Record<TaskAnswerAlternativeStep, AnswerPress>> = {
     ...(canMergeHere ? { merge_anyway: { onPress: () => void act("merge") }, merge_now: { onPress: () => void act("merge") } } : {}),
+    ...(tryAgain && asking.press ? { try_again: { onPress: asking.press } } : {}),
     ...(mergeWaiting && canAct ? { cancel_merge: { onPress: () => void act("cancelMerge") } } : {}),
     ...(openPrUrl ? { view_checks: { href: pullRequestChecksUrl(openPrUrl) } } : {}),
     ...(decisionActions?.onSwitchModelAndFix ? { switch_model: { onPress: decisionActions.onSwitchModelAndFix, disabled: decisionOff, title: decisionActions.switchModelLabel ? `Switch task model to ${decisionActions.switchModelLabel} and draft fix` : undefined } } : {}),
@@ -1038,7 +1062,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
   // What the card has a button for, so no section draws it again. A review's button counts while it cannot be
   // pressed too: the section says why. Any other step counts only once its own button is there to be pressed.
   const cardSteps = new Set<Step>();
-  if (answer?.needsYou && answer.label && answer.step && (answerPrimary || asking.busy)
+  if (answer?.needsYou && answer.label && answer.step && answer.where !== "connect" && (answerPrimary || asking.busy)
     && (answer.where !== "button" || recommendedButton.present || REVIEW_STEPS.includes(answer.step))) cardSteps.add(answer.step);
   for (const { step } of answer?.alternatives ?? []) if (answerAlternatives[step]?.onPress || answerAlternatives[step]?.href) cardSteps.add(step);
   // While one of them runs the card says so in place of its buttons, and the section's stays away.
@@ -1047,6 +1071,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
   const mergeOnCard = onCard(cardSteps, MERGE_STEPS);
   const prOnCard = answer?.where === "link" && answer.link === "pr" && onCard(cardSteps, answer.step ?? []);
   const checksLinkOnCard = onCard(cardSteps, ["inspect_checks", "view_checks"]);
+  const connectOnCard = Boolean(answer?.needsYou && answer.where === "connect");
+  const connectForm = noRemote && connecting === sessionKey ? (
+    <ConnectGitHub folder={project.folder} onClose={() => setConnecting(null)} onConnected={() => { setConnecting(null); setTick((n) => n + 1); }} />
+  ) : null;
   const mergeInSection = progress?.action === "ship" || progress?.action === "merge";
 
   const sections: RightRailSectionConfig[] = [];
@@ -1452,6 +1480,12 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
                   )}
                 </div>
               )}
+              {noRemote && !connectOnCard && progress?.action === "ship" && (connectForm ?? (
+                <p className="project-chat-details-muted" data-testid="pr-no-remote">
+                  This project is not on GitHub yet, so there is nowhere to open a pull request.{" "}
+                  <button type="button" className="project-chat-pill-btn" data-testid="pr-connect-btn" onClick={() => setConnecting(sessionKey)}>{CONNECT_GITHUB_LABEL}</button>
+                </p>
+              ))}
               {/* Why the buttons above are off, in view and not only as a tooltip. It goes when the turn ends. */}
               {task?.running && !resolving && progress?.action && progress.action !== "view" && (
                 <p className="project-chat-details-muted" data-testid="pr-working-reason" role="status">
@@ -1841,6 +1875,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
             detail={answerDetail}
             evidence={answer.where === "decision" && recommendation
               ? <DecisionEvidence evidence={currentLive?.evidence} severity={recommendation.severity} /> : undefined}
+            form={connectOnCard ? connectForm : undefined}
             facts={facts && mergeOnCard ? <MergeFacts facts={facts} /> : undefined}
             error={answerError ?? decisionActions?.error}
             arrived={cardArrived}
@@ -1853,7 +1888,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
             session={task.id}
             automation={task.automation}
             automationPaused={task.automationPaused}
-            resumeAbove={answer?.step === "resume_automation"}
+            resumeAbove={answer?.step === "resume_automation" || Boolean(answerAlternatives.try_again)}
             onChanged={onAutomationChanged}
           />
         )}

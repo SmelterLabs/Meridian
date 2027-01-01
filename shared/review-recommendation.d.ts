@@ -175,6 +175,8 @@ export interface RecommendationState {
   } | null;
   /** The task copy has local unresolved merge conflicts (e.g. `status.task.conflictingFiles.length > 0`). */
   hasLocalConflicts?: boolean;
+  /** The project has no remote, so there is nowhere to open a pull request: a merge is then `blocked`. */
+  noRemote?: boolean;
   /** Whether a reviewer model is currently available to start a review. Defaults to `true`. */
   reviewerAvailable?: boolean;
   /** The branch this task merges into, for wording. Defaults to `main`. */
@@ -227,6 +229,8 @@ export interface TaskRecommendationInput {
   readonly workUnknown?: boolean;
   /** The task's copy is not on the task's branch. */
   readonly offBranch?: boolean | undefined;
+  /** The project has no remote, so there is nowhere to open a pull request. */
+  readonly noRemote?: boolean | undefined;
   readonly queued?: boolean;
   readonly commits: number;
   readonly taskRunning?: boolean | undefined;
@@ -263,6 +267,11 @@ export declare function reviewFindingCounts(
 export declare function recommendationStateForTask(input: TaskRecommendationInput): RecommendationState;
 
 export declare const RESUME_AUTOMATION_LABEL: string;
+export declare const OPEN_ACCOUNTS_LABEL: string;
+export declare const TRY_AGAIN_LABEL: string;
+export declare const CONNECT_GITHUB_LABEL: string;
+export declare const NO_ACCOUNT_LEFT: string;
+export declare function isNoAccountStop(reason: unknown): boolean;
 export declare const MERGE_ANYWAY_LABEL: string;
 export declare const NOTHING_NEEDED: string;
 /** What the card asks the task for in one press: the button's name, and the message it sends. */
@@ -305,12 +314,12 @@ export declare function stopStanding(
 ): StopStanding | null;
 
 /** A step a task's answer can name. The rule's own actions, and the few that are not the rule's. */
-export type TaskAnswerStep = ReviewNextAction | "resume_automation" | "view_checks" | "answer" | "reply"
+export type TaskAnswerStep = ReviewNextAction | "resume_automation" | "open_accounts" | "view_checks" | "answer" | "reply"
   | "allow_commit" | "commit_refused" | "merge_refused" | "plan";
 
 /** A real second choice, with what it comes to in a few words. */
 export interface TaskAnswerAlternative {
-  step: "merge_anyway" | "merge_now" | "cancel_merge" | "resume_automation" | "view_checks" | "switch_model" | "ship_anyway" | "stop_rethink" | "undo_commit_change" | "mark_done" | "close_task";
+  step: "merge_anyway" | "merge_now" | "cancel_merge" | "resume_automation" | "try_again" | "view_checks" | "switch_model" | "ship_anyway" | "stop_rethink" | "undo_commit_change" | "mark_done" | "close_task";
   label: string;
   consequence: string;
 }
@@ -323,8 +332,9 @@ export interface TaskAnswer {
   /** The one highlighted button, or `null` when there is nothing to press. */
   label: string | null;
   /** Where the step is taken: a task's own button, the conversation, a link, the card itself. `send` puts
-   *  `message` in the conversation at the press; `chat` takes the person there to write or answer. */
-  where: "button" | "send" | "chat" | "link" | "refresh" | "section" | "resume" | "decision" | "merge" | "none";
+   *  `message` in the conversation at the press; `chat` takes the person there to write or answer;
+   *  `accounts` opens Settings → Accounts; `connect` opens the form that gives the project a repository. */
+  where: "button" | "send" | "chat" | "link" | "refresh" | "section" | "resume" | "accounts" | "connect" | "decision" | "merge" | "none";
   chat?: "composer" | "approval" | "plan";
   /** With `where: "send"`: what the press sends to the task. Absent for `commit_refused`, whose message the
    *  Bridge writes from the refusal it holds. */

@@ -3453,6 +3453,32 @@ it("opens a task's pull request with what its model wrote, and keeps the pull re
   }
 }, 90_000);
 
+it("says before the press that a project has no remote, and stops saying it once it has one", async () => {
+  await gitRepo(alpha);
+  await runGit(["config", "user.name", "t"], alpha);
+  await runGit(["config", "user.email", "t@t"], alpha);
+  const chat = new ProjectChat(join(root, "data"), { taskHome: join(root, "task-home"), gh: async () => ({ code: 1, stdout: "", stderr: "" }) });
+  const settled: string[] = [];
+  chat.addTaskSettledListener((_project, session) => settled.push(session));
+  try {
+    const task = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Ready", model: "grok:grok-4.7" });
+    const said = async () => (await chat.projectStatus({ key: "alpha", folder: alpha }, task.id, { github: "background" })).task?.noRemote;
+    // Nothing to ship yet, so nothing is asked or said.
+    expect(await said()).toBeUndefined();
+    await writeFile(join(task.folder!, "a.txt"), "1");
+    await runGit(["add", "-A"], task.folder!);
+    await runGit(["commit", "-m", "work"], task.folder!);
+    expect(await said()).toBe(true);
+    settled.length = 0;
+    await runGit(["remote", "add", "origin", join(root, "nowhere.git")], alpha);
+    expect(await said()).toBeUndefined();
+    // Work that was ready is looked at again: until now it had nowhere to go.
+    expect(settled).toContain(task.id);
+  } finally {
+    await chat.dispose();
+  }
+}, 90_000);
+
 it("ships and merges a task in one click or from chat, cleans up its copy and branches, and updates the project folder", async () => {
   await gitRepo(alpha);
   await runGit(["config", "user.name", "t"], alpha);

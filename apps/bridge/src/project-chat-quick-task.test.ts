@@ -25,6 +25,7 @@ import {
 } from "./project-chat/context-brief.js";
 import { PROJECT_CHAT_PATHS, allowedMethodsFor } from "./routes-table.js";
 import { createBridgeServer, type BridgeServer } from "./server.js";
+import { runGit } from "./sessions/git-runner.js";
 import type { GitRunner } from "./sessions/worktree.js";
 import { UsageRosterService } from "./usage/roster.js";
 
@@ -356,7 +357,7 @@ describe("quick task create", () => {
   const prompt = "While reviewing the current design, I noticed a few things about reporting.\nAdd CSV export to reports.";
   const quick = { title: "", context: true, draft: true, prompt };
 
-  it("names the whole draft without a task turn, then reloads and starts with that title", async () => {
+  it("saves a draft without asking a model, titled with the person's words, and takes the model's title on start", async () => {
     const data = tempDir("quick-title-");
     const project = { key: "shop", folder: tempDir("quick-project-") };
     initGitRepo(project.folder);
@@ -369,31 +370,52 @@ describe("quick task create", () => {
     try {
       const saved = await chat.createSession(project, { ...quick, attachments: [file] });
       const read = async () => (await chat.listSessions(project.key)).find(row => row.id === saved.id);
-      const expected = { title: "Add CSV export to reports", draft: true, draftPrompt: prompt, model: saved.model,
+      expect(saved.title).toMatch(/^While reviewing the current design/);
+      const expected = { title: saved.title, draft: true, draftPrompt: prompt, model: saved.model,
         draftFiles: saved.draftFiles, folder: null, branch: null, running: false, messageCount: 0 };
-      await vi.waitFor(async () => expect(await read()).toMatchObject(expected));
+      // Whatever saving set off in the background has had its turn by now.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(await read()).toMatchObject(expected);
+      expect(runner).not.toHaveBeenCalled();
       expect(received).toEqual([]);
       expect(readdirSync(deps.taskHome)).toEqual([]);
+      await chat.dispose();
+      chat = new ProjectChat(data, deps);
+      expect(await read()).toMatchObject(expected);
+      expect((await chat.startDraft(project, saved.id)).title).toBe(exportPlan.title);
+      expect(runner).toHaveBeenCalledTimes(1);
       const [, args, options] = runner.mock.calls[0]!;
       expect(args).toEqual(expect.arrayContaining(["--tools", "", "--strict-mcp-config"]));
       expect(options?.cwd).not.toBe(project.folder);
       expect(options?.stdin).toContain(JSON.stringify(prompt));
       expect(options?.stdin).not.toContain(file.base64);
-      await chat.dispose();
-      chat = new ProjectChat(data, deps);
-      expect(await read()).toMatchObject(expected);
-      expect((await chat.startDraft(project, saved.id)).title).toBe(expected.title);
       await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
       expect(received).toHaveLength(1);
       expect(received[0]).toContain(prompt);
       expect(delivered).toEqual([file.base64]);
-      expect((await read())?.title).toBe(expected.title);
+      expect((await read())?.title).toBe(exportPlan.title);
     } finally {
       await chat.dispose();
     }
   }, 15000);
 
-  it.each(["failure", "invalid", "edit", "rename", "delete", "prompt"])("keeps the saved draft authoritative on %s", async (action) => {
+  it("keeps the preview in step with an edited request, until a title is typed", async () => {
+    const project = { key: "shop", folder: tempDir("quick-project-") };
+    const runner = vi.fn<ProcessRunner>(async () => named);
+    const chat = new ProjectChat(tempDir("quick-title-"), { git: refuseGit(), spawnCli: refuseSpawn(), quickPlanRunner: runner });
+    try {
+      const saved = await chat.createSession(project, { ...quick, prompt: "Export invoices" });
+      expect(saved.title).toBe("Export invoices");
+      expect((await chat.updateDraft(project, saved.id, { prompt: "Export receipts" })).title).toBe("Export receipts");
+      await chat.updateDraft(project, saved.id, { title: "Mine" });
+      expect((await chat.updateDraft(project, saved.id, { prompt: "Export orders" })).title).toBe("Mine");
+      expect(runner).not.toHaveBeenCalled();
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it.each(["failure", "invalid", "edit", "rename", "delete", "prompt"])("keeps the saved draft authoritative on %s while its start is planned", async (action) => {
     const project = { key: "shop", folder: tempDir("quick-project-") };
     let finish!: () => void;
     const delayed = new Promise<void>(resolve => { finish = resolve; });
@@ -408,19 +430,21 @@ describe("quick task create", () => {
     try {
       await chat.createSession(project, { ...quick, title: "Explicit" });
       const saved = await chat.createSession(project, quick);
+      const start = chat.startDraft(project, saved.id).then(() => "started", () => "refused");
       await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(1));
       if (action === "edit") await chat.updateDraft(project, saved.id, { title: "Manual" });
       if (action === "rename") chat.renameSession(project, saved.id, "Manual");
       if (action === "delete") await chat.closeSession(project, saved.id);
       if (action === "prompt") await chat.updateDraft(project, saved.id, { prompt: "New request" });
       finish();
+      expect(await start).toBe("refused");
       await vi.waitFor(() => expect(existsSync(runner.mock.calls[0]![2]!.cwd!)).toBe(false));
       const rows = await chat.listSessions(project.key);
       expect(rows.some(row => row.title === "Explicit")).toBe(true);
       const row = rows.find(item => item.id === saved.id);
       if (action === "delete") expect(row).toBeUndefined();
       else {
-        expect(row?.title).toBe(["edit", "rename"].includes(action) ? "Manual" : saved.title);
+        expect(row?.title).toBe(["edit", "rename"].includes(action) ? "Manual" : action === "prompt" ? "New request" : saved.title);
         expect((await chat.updateDraft(project, saved.id, { title: "Still usable" })).title).toBe("Still usable");
       }
       expect(git).not.toHaveBeenCalled();
@@ -574,23 +598,30 @@ describe("quick task create", () => {
     } finally { await chat.dispose(); }
   });
 
-  it("reuses finished draft planning until an input changes", async () => {
+  it("reuses the plan of a start that failed after planning, until an input changes", async () => {
     const project = { key: "draft", folder: tempDir("cached-repo-") };
     initGitRepo(project.folder);
     const received: string[] = [];
     const planner = vi.fn<ProcessRunner>(quickPlanRunner);
-    const chat = new ProjectChat(tempDir("cached-data-"), { taskHome: tempDir("cached-home-"), quickPlanRunner: planner,
+    let fails = true;
+    const git: GitRunner = async (args, cwd, timeoutMs) => {
+      if (fails && args.includes("worktree") && args.includes("add")) throw new Error("no room for the copy");
+      return runGit(args, cwd, timeoutMs);
+    };
+    const chat = new ProjectChat(tempDir("cached-data-"), { taskHome: tempDir("cached-home-"), quickPlanRunner: planner, git,
       spawnCli: recordingSpawn(received), prepare: async () => ({ copied: [], linked: [] }) });
     try {
-      const save = async () => {
+      const failedOnce = async () => {
+        fails = true;
         const draft = await chat.createSession(project, quick);
-        await vi.waitFor(async () => expect((await chat.listSessions(project.key)).find(r => r.id === draft.id)?.title).toBe(exportPlan.title));
+        await expect(chat.startDraft(project, draft.id)).rejects.toThrow();
+        fails = false;
         return draft.id;
       };
-      await chat.startDraft(project, await save());
+      await chat.startDraft(project, await failedOnce());
       await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
       expect(planner).toHaveBeenCalledTimes(1);
-      const id = await save();
+      const id = await failedOnce();
       await chat.startDraft(project, id, { prompt: "Export the tax summary" });
       await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
       expect(planner).toHaveBeenCalledTimes(3);
@@ -609,24 +640,26 @@ describe("quick task create", () => {
       order.push("planner started");
       return createFakeAcpPlanner()(...args);
     });
-    let admitted: { endpointId: string; model: string; label: string } | null = null;
+    const admitted: { endpointId: string; model: string; label: string }[] = [];
     const localTurnGate: LocalTurnGate = {
       resolve: async (modelId) => modelId === "zai/glm-5.3" ? { endpointId: "default:1", model: "glm-5.3" } : null,
       lifecycle: {
         admitTurn: async (admission) => {
-          admitted = { endpointId: admission.endpointId, model: admission.model, label: admission.label };
+          admitted.push({ endpointId: admission.endpointId, model: admission.model, label: admission.label });
           order.push("model ready");
           return () => { order.push("turn released"); };
         },
       },
     };
     const chat = new ProjectChat(data, { taskHome: tempDir("local-plan-home-"), quickPlanRunner, quickPlanAcpSpawn: acpPlanner,
-      spawnCli: refuseSpawn(), localTurnGate, prepare: async () => ({ copied: [], linked: [] }) });
+      spawnCli: recordingSpawn([]), localTurnGate, prepare: async () => ({ copied: [], linked: [] }) });
     try {
       const draft = await chat.createSession(project, { ...quick, model: "opencode:zai/glm-5.3" });
-      await vi.waitFor(async () => expect((await chat.listSessions(project.key)).find(r => r.id === draft.id)?.title).toBe(exportPlan.title));
-      expect(admitted).toEqual({ endpointId: "default:1", model: "glm-5.3", label: "Quick Task in local" });
-      expect(order).toEqual(["model ready", "planner started", "turn released"]);
+      // Saving loads no model and asks none.
+      expect(order).toEqual([]);
+      expect((await chat.startDraft(project, draft.id)).title).toBe(exportPlan.title);
+      expect(admitted[0]).toEqual({ endpointId: "default:1", model: "glm-5.3", label: "Quick Task in local" });
+      expect(order.slice(0, 3)).toEqual(["model ready", "planner started", "turn released"]);
     } finally { await chat.dispose(); vi.unstubAllEnvs(); }
   });
 
@@ -674,9 +707,6 @@ describe("quick task create", () => {
           expect((await chat.createSession(project, request)).id).toBe(saved.id);
           if (request.draft) {
             expect(worker).not.toHaveBeenCalled();
-            if (mode === "draft") {
-              await vi.waitFor(async () => expect((await chat.listSessions(project.key)).find(r => r.id === saved.id)?.title).toBe(exportPlan.title));
-            }
             await chat.dispose();
             if (mode === "legacy") {
               const path = join(data, "project-chat.json");
@@ -695,7 +725,7 @@ describe("quick task create", () => {
             expect(saved.title).toBe(exportPlan.title);
           }
           await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
-          expect(acpPlanner).toHaveBeenCalledTimes(mode === "draft" ? 2 : 1);
+          expect(acpPlanner).toHaveBeenCalledTimes(1);
           const lastCall = calls.at(-1)!;
           expect(lastCall.promptBlocks.some(b => b.type === "image" && b.data === image.base64)).toBe(true);
           expect(existsSync(lastCall.cwd)).toBe(false);
@@ -1193,8 +1223,7 @@ describe("quick planner account rollover", () => {
     const { chat, project, manager, asked, homes } = await planner(["claude_work"]);
     try {
       const saved = await chat.createSession(project, quick);
-      await vi.waitFor(async () => expect((await chat.listSessions(project.key)).find((row) => row.id === saved.id)?.title)
-        .toBe("Add CSV export to reports"), { timeout: 8000 });
+      expect((await chat.startDraft(project, saved.id)).title).toBe("Add CSV export to reports");
       // Each account was asked once.
       expect(asked).toEqual([homes.claude_personal, homes.claude_work]);
       const accounts = await manager.getAccounts();
@@ -1209,8 +1238,7 @@ describe("quick planner account rollover", () => {
     const { chat, project, asked, homes } = await planner([]);
     try {
       const saved = await chat.createSession(project, quick);
-      await vi.waitFor(() => expect(asked).toEqual([homes.claude_personal]), { timeout: 8000 });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await expect(chat.startDraft(project, saved.id)).rejects.toThrow();
       expect(asked).toEqual([homes.claude_personal]);
       expect((await chat.listSessions(project.key)).find((row) => row.id === saved.id)?.draft).toBe(true);
     } finally {

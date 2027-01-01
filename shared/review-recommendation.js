@@ -316,6 +316,10 @@ function rec(action, reason, source = "rule", blocked = false) {
  */
 export function recommendNextAction(state) {
   const found = nextAction(state);
+  // The work is ready and there is nowhere to open its pull request: said here, before it is pressed.
+  if (found?.action === "ship_merge" && state.noRemote && state.pr?.state !== "open") {
+    return rec("ship_merge", "This work is ready to ship, but the project is not on GitHub yet, so there is nowhere to open a pull request.", "rule", true);
+  }
   // The person already asked for the merge and Meridian is waiting for the checks to make it: that is the
   // state of the task, whatever the rule would otherwise advise next (a review, findings to send). What
   // stands in the way of that merge keeps its own answer: a conflict, or work that cannot be judged.
@@ -671,6 +675,7 @@ export function recommendationStateForTask(input) {
     ...(typeof input.maxRounds === "number" ? { maxRounds: input.maxRounds } : {}),
     workUnknown: Boolean(input.workUnknown || input.evidence?.needsVerification),
     offBranch: Boolean(input.offBranch),
+    ...(input.noRemote ? { noRemote: true } : {}),
     sendAvailable: input.sendAvailable !== false,
     merged: Boolean(input.merged),
     taskRunning: Boolean(input.taskRunning),
@@ -748,6 +753,11 @@ export function recommendationStateForTask(input) {
  * ---------------------------------------------------------------------------------------------------- */
 
 export const RESUME_AUTOMATION_LABEL = "Resume automation";
+/** The step of a task no account could serve: it opens Settings → Accounts. */
+export const OPEN_ACCOUNTS_LABEL = "Open Accounts";
+export const TRY_AGAIN_LABEL = "Try again";
+/** The step of finished work in a project with no remote: it opens the form that gives it one. */
+export const CONNECT_GITHUB_LABEL = "Connect to GitHub";
 export const MERGE_ANYWAY_LABEL = "Merge anyway";
 export const NOTHING_NEEDED = "Nothing needed from you.";
 /** Sends a refused commit to the task: the button, and what automation presses. */
@@ -776,6 +786,14 @@ const LOCAL_CONFLICTS = Object.freeze({
   needed: `Press ${ASK_TO_FIX_CONFLICTS.label}.`,
   after: "The task gets a message asking it to finish resolving them and commit the result. The work can then be reviewed and merged.",
 });
+
+/** The start of the one message said when no account is left: the Bridge writes it, and a stop is known by it. */
+export const NO_ACCOUNT_LEFT = "No account is left for this request.";
+
+/** Whether a stop's reason is that no account could serve the task's last reply. @param {unknown} reason */
+export function isNoAccountStop(reason) {
+  return typeof reason === "string" && /^No account is left\b/i.test(reason.trim());
+}
 
 /** @param {unknown} text */
 function oneSentence(text) {
@@ -887,6 +905,14 @@ function recommendedAnswer(input) {
         after: "The findings are put in the task's message box for you to send. The task then works on a fix, which is reviewed before anything merges.",
       });
     case "ship_merge":
+      if (recommendation.blocked) {
+        return answer({
+          where: "connect", label: CONNECT_GITHUB_LABEL,
+          happened: reason,
+          needed: `Press ${CONNECT_GITHUB_LABEL} to create a repository for it or link one you have.`,
+          after: "The project is pushed to GitHub, and this task can then be shipped. Until then its work stays on its own branch on this computer.",
+        });
+      }
       return answer({
         happened: reason,
         after: prOpen
@@ -1221,6 +1247,8 @@ function pressable(answer) {
  *   make it, so it is the person's.
  *   When there is nothing to press, the checks that failed are either running again (nothing needed, if
  *   automation can see them pass) or the step is Resume automation.
+ * - A stop because no account could serve the task is the exception: the step is Settings → Accounts, with
+ *   trying again beside it, whatever the recommendation is.
  * - A pause the person made keeps the recommendation too, with Resume automation as the alternative. When
  *   nothing else can be pressed it asks for nothing: the pause is their choice, and resuming is offered.
  * @param {import("./review-recommendation.js").NextStepInput} input
@@ -1283,6 +1311,17 @@ export function answerNextStep(input) {
     return { ...answer, detail, ...(input.block.fault ? {} : { happened: stop.reason }), after: `${answer.after}${carries ? " Automation carries on from there." : ""}` };
   }
   if (input.block) return { ...answer, detail };
+  if (stop.kind === null && isNoAccountStop(stop.reason) && !busy) {
+    // The task's reply was lost, and every other step would need an account as well: that is put right first.
+    // Lifting the pause alone brings nothing back, so trying again is a message that asks the task to go on.
+    return {
+      needsYou: true, step: "open_accounts", label: OPEN_ACCOUNTS_LABEL, where: "accounts", detail,
+      happened: stop.reason.replace(/\s*Fix one in Settings\b.*$/i, ""),
+      needed: `Press ${OPEN_ACCOUNTS_LABEL} and fix one, or change this task's model below the conversation. Then press ${TRY_AGAIN_LABEL}.`,
+      after: `The task goes on from where it stopped.${carries ? " Automation carries on from there." : ""}`,
+      alternatives: [alt("try_again", TRY_AGAIN_LABEL, "asks the task to go on")],
+    };
+  }
   if (pressable(answer)) {
     const happened = stop.kind === "conflict" ? `Meridian asked the task to settle the clash with newer work and it still clashes. ${answer.happened}`
       : stop.kind === "checks_failed" ? checksStopHappened(stop.reason, answer.happened)

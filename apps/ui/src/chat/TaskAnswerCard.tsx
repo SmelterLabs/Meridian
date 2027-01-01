@@ -28,6 +28,8 @@ export interface TaskAnswerCardProps {
   readonly evidence?: ReactNode;
   /** What was really checked, when one of the card's buttons merges. */
   readonly facts?: ReactNode;
+  /** What the step opened on the card, with buttons of its own: it stands in place of the card's, and of the line that says to press them. */
+  readonly form?: ReactNode;
   readonly error?: string | null | undefined;
   /** An arrival from elsewhere has just landed on the card. */
   readonly arrived?: boolean | undefined;
@@ -66,7 +68,7 @@ function PressButton({ press, className, testId, step, children }: {
  * happens after they press. It holds the only highlighted button in Details. Real second choices follow it,
  * plain, each with what it comes to. The words are the shared rule's (`answerNextStep`); this only draws them.
  */
-export function TaskAnswerCard({ answer, primary, alternatives = {}, busy, rule, detail = [], evidence, facts, error, arrived, follows = [] }: TaskAnswerCardProps) {
+export function TaskAnswerCard({ answer, primary, alternatives = {}, busy, rule, detail = [], evidence, facts, form, error, arrived, follows = [] }: TaskAnswerCardProps) {
   const same = (line: string) => line.replace(/\s+/g, " ").trim().replace(/[.!?…]$/, "");
   const ruleReason = rule?.reason.trim() ?? "";
   const lines = [...answer.detail, ...detail]
@@ -92,13 +94,14 @@ export function TaskAnswerCard({ answer, primary, alternatives = {}, busy, rule,
         {/* A task that needs nothing says so first; one that needs the person says what happened first. */}
         {!answer.needsYou && <p className="task-answer-needed" data-testid="task-answer-needed">{answer.needed}</p>}
         <p className="task-answer-happened" data-testid="task-answer-happened">{answer.happened}</p>
-        {answer.needsYou && answer.needed && <p className="task-answer-needed" data-testid="task-answer-needed">{answer.needed}</p>}
+        {answer.needsYou && answer.needed && !form && <p className="task-answer-needed" data-testid="task-answer-needed">{answer.needed}</p>}
         {answer.after && <p className="task-answer-after" data-testid="task-answer-after">{answer.after}</p>}
       </div>
       <Follows drafts={follows} />
       {evidence}
       {facts}
-      {((answer.needsYou && answer.label && primary) || offered.length > 0) && (
+      {form}
+      {!form && ((answer.needsYou && answer.label && primary) || offered.length > 0) && (
         <div className="task-answer-actions">
           {answer.needsYou && answer.label && primary && (
             <PressButton press={primary} className="project-chat-pill-btn project-chat-pr-primary task-answer-primary" testId="task-answer-primary" step={answer.step ?? undefined}>

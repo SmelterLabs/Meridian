@@ -885,6 +885,24 @@ describe("chooseAutomaticAction: automatic merge", () => {
       .toMatchObject({ kind: "ready", key: `ready:${HEAD}:deep` });
   });
 
+  it("leaves the merge of a project that is not on GitHub to the person, and still reviews and sends before it", () => {
+    const nowhere = (settings: AutomationSettings, over: Partial<Parameters<typeof chooseAutomaticAction>[0]> = {}) => {
+      const state = { commits: 1, noRemote: true, review: { status: "completed" as const, verdict: "approve" as const, blockerCount: 0, warningCount: 0, nitCount: 0, stale: false, sentBack: false } };
+      return chooseAutomaticAction({
+        settings, state, recommendation: recommendNextAction(state), head: HEAD, hasPlan: false, resolves: 0,
+        lastTurn: { outcome: "finished", at: "2026-12-01T10:00:00.000Z" },
+        snapshot: { latest: { id: "r1", status: "completed", verdict: "approve", commitSha: HEAD, findings: [] }, stale: false, comparisonConfirmed: false } as never,
+        ...over,
+      });
+    };
+    expect(nowhere(on({ autoMerge: "on" }))).toMatchObject({ kind: "ready", key: `ready:${HEAD}:remote`, held: "the project is not on GitHub yet" });
+    // A Fast-lane task nobody reviewed still gets the review that was asked for.
+    const fast = { commits: 1, lane: "fast" as const, noRemote: true, review: null };
+    expect(nowhere(on({ autoReview: "on", autoMerge: "on" }), {
+      state: fast, recommendation: recommendNextAction(fast), snapshot: { latest: null, stale: false, comparisonConfirmed: false } as never,
+    })).toMatchObject({ kind: "review" });
+  });
+
   it("says what it would have done when the review is automatic and the merge is not", () => {
     expect(choose({ settings: on({ autoReview: "on" }), history: [run()] }).choice)
       .toEqual({ kind: "ready", key: `ready:${HEAD}:off`, text: "Ready to merge. Automatic merge is off." });

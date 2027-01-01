@@ -34,7 +34,7 @@ import type { ToolSettingsStore } from "./tool-settings.js";
 import { recordTokenUsage } from "./usage/tokens.js";
 import { KnownContextWindows, type ContextReading } from "./usage/context-usage.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
-import { unreliableChecksLine } from "../../../shared/review-recommendation.js";
+import { isNoAccountStop, unreliableChecksLine } from "../../../shared/review-recommendation.js";
 import {
   countedChecksSent, failedChecksMessage, judgeFailedChecksSend, MAX_AUTOMATIC_BASE_UPDATES, MAX_AUTOMATIC_RERUNS, MAX_RERUNS_PER_COMMIT,
   plainCheckText, rerunnableRuns, sentCheckNames, trustedRunLink,
@@ -1528,6 +1528,8 @@ export class ProjectChat {
    *  tip within `OUTSIDE_PR_RECHECK_MS`; a click (review, open, ship) and the sweep always ask. */
   private readonly outsidePrChecks = new Map<string, { tip: string; at: number }>();
   /** Passive reads share both stages. Details waits only for local eligibility before scheduling quick polls. */
+  /** Projects last seen with no remote named origin (`noteRemote`): said in Details before a pull request is asked for. */
+  private readonly projectsWithoutRemote = new Set<string>();
   private readonly outsidePrLookups = new Map<string, { canAsk: Promise<boolean>; lookup: Promise<OutsidePullRequest> }>();
   /** The branch tip each task's saved commit count was last taken at, keyed by storeKey: a tip that moved
    *  outside a turn (a commit made by hand, a branch reset) makes the saved count stale. */
@@ -1823,7 +1825,8 @@ export class ProjectChat {
           if (second < 0) return true;
           const keyHead = item.slice(5, second);
           if (head && keyHead !== head) return true;
-          return !isWaitTimeoutReason(item.slice(second + 1));
+          // So is a stop for want of an account: a reply that is lost the same way after this stops it again.
+          return !isWaitTimeoutReason(item.slice(second + 1)) && !isNoAccountStop(item.slice(second + 1));
         });
         if (filtered.length !== row.automationActed.length) {
           if (filtered.length) row.automationActed = filtered;
@@ -6670,6 +6673,7 @@ export class ProjectChat {
           pr: seenOutside?.found === "merged" ? now.pr?.state === "merged" ? now.pr : observedPr
             : now.pr?.state === "open" && observedPr?.number === now.pr.number ? observedPr : now.pr ?? null,
           headSha,
+          ...(this.projectsWithoutRemote.has(project.key) && !row.landed && (!now.pr || now.pr.state === "closed") ? { noRemote: true as const } : {}),
           commits,
           changedFiles,
           uncommitted: taskUncommitted,
@@ -7313,7 +7317,9 @@ export class ProjectChat {
       const last = this.outsidePrChecks.get(key);
       if (!opts.fresh && last?.tip === tip && Date.now() - last.at < OUTSIDE_PR_RECHECK_MS) return { found: "unknown" };
       if (!(glance?.derived.count ?? await this.taskCommitCount(task))) return { found: "none" };
-      if ((await git(["remote", "get-url", "origin"], task.root)).code !== 0) return { found: "none" };
+      const origin = await git(["remote", "get-url", "origin"], task.root);
+      this.noteRemote(projectKey, origin);
+      if (origin.code !== 0) return { found: "none" };
       return { task, tip };
     })();
     const lookup = local.then(async (ready): Promise<OutsidePullRequest> => {
@@ -7407,6 +7413,21 @@ export class ProjectChat {
     }).finally(() => { this.operations.delete(operation); });
     this.operations.add(operation);
     return seen;
+  }
+
+  /** Keeps what a read of `origin` said of the project. Any other failure of git says nothing about it. A project
+   *  that has one since has its tasks looked at again: one that was ready had nowhere to go until now. */
+  private noteRemote(projectKey: string, origin: { code: number; stderr: string }): void {
+    if (origin.code !== 0) {
+      if (origin.code === 2 || /no such remote/i.test(origin.stderr)) this.projectsWithoutRemote.add(projectKey);
+      return;
+    }
+    if (!this.projectsWithoutRemote.delete(projectKey)) return;
+    for (const task of this.automationTasks()) {
+      if (task.project !== projectKey) continue;
+      this.oweAutomationLook(task.project, task.session, "held");
+      this.emitTaskSettled(task.project, task.session);
+    }
   }
 
   /** Called before a review starts: a task whose pull request already merged outside Meridian has nothing
@@ -8034,14 +8055,7 @@ export class ProjectChat {
         if (attachments.length) this.chatStore.deleteDraftFiles(key);
         throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
       }
-      if (quick && supportsQuickPlanning(parsed.provider) && (draftPrompt.trim() || attachments.length)) {
-        void this.prepareQuickPlan(project, parsed, effort, draftPrompt, attachments, key).then(({ plan }) => {
-          if (this.loadStore().get(key) !== row || !row.quickTitle || row.creating || !row.draft || this.closing.has(key)) return;
-          this.renameSession(project, id, plan.title, true);
-        }).catch(() => {
-          // The saved preview is already usable if naming is unavailable.
-        });
-      }
+      // Saving asks no model: the plan, and the title that comes with it, are made when the draft is started.
       return this.summary(key, row, id, model);
     }
 
@@ -8301,7 +8315,11 @@ export class ProjectChat {
         delete row.draftDigest;
       }
     }
-    if (opts.prompt !== undefined) row.draftPrompt = opts.prompt.slice(0, 32_768);
+    if (opts.prompt !== undefined) {
+      row.draftPrompt = opts.prompt.slice(0, 32_768);
+      // A title nobody typed is a preview of the request, so it follows the request.
+      if (row.quickTitle) row.title = taskPreview(row.draftPrompt, row.draftFiles?.[0]?.name ?? "Draft task");
+    }
     row.model = nextModel;
     row.effort = nextEffort;
     row.provider = nextProvider;
@@ -8644,12 +8662,12 @@ export class ProjectChat {
     });
   }
 
-  renameSession(project: { key: string }, session: string, title: string, generated = false): void {
+  renameSession(project: { key: string }, session: string, title: string): void {
     const key = storeKey(project.key, session);
     const row = this.projectChatRow(project.key, session) ?? this.draftRow(project.key, session) ?? this.taskRow(project.key, session);
     if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
     const before = { title: row.title, updatedAt: row.updatedAt, autoTitled: row.autoTitled, titleProtected: row.titleProtected, quickTitle: row.quickTitle };
-    if (!generated) delete row.quickTitle;
+    delete row.quickTitle;
     row.titleProtected = true;
     row.title = title.trim().slice(0, 120) || row.title || "Task";
     row.autoTitled = true;
@@ -8664,6 +8682,8 @@ export class ProjectChat {
       if (before.autoTitled === undefined) delete row.autoTitled; else row.autoTitled = before.autoTitled;
       throw error;
     }
+    // A draft renamed while its start is planned is a changed draft, like one whose title was edited in it.
+    if (row.draft) this.cancelPlanning(key);
   }
 
   setSessionDone(project: { key: string }, session: string, done: boolean): void {

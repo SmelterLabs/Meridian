@@ -2,7 +2,7 @@ import { AUTOMATION_DEFAULTS, AUTOMATION_KEYS, AUTOMATION_SETTING_NAMES, anyAuto
 import type {
   AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationStatus,
 } from "../../../../shared/contracts/automation";
-import type { ReviewNextAction } from "../../../../shared/review-recommendation.js";
+import { isNoAccountStop, type ReviewNextAction } from "../../../../shared/review-recommendation.js";
 
 /* What a task's automation is, in words. One place, read by the task's Details line, the sidebar row and
  * their tests, so the two can never say different things about the same task. No React here. */
@@ -188,7 +188,7 @@ const ROW_WORDS_MAX = 34;
  */
 export function automationStopRowLabel(reason: string): string {
   const said = reason.trim().replace(/\.$/, "");
-  if (/^No account is left\b/i.test(said)) return "No account left";
+  if (isNoAccountStop(said)) return "No account left";
   if (/^The review could not run\b/i.test(said)) return "Review could not run";
   if (/^The review was cancell?ed\b/i.test(said)) return "Review cancelled";
   if (/^The checks of pull request #\d+ had not finished\b/i.test(said)) return "Checks did not finish";
