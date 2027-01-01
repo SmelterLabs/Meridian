@@ -37,7 +37,7 @@ You decide every piece of work and its order. Meridian is not a job queue or a s
 - **[Read-only code review](USER-GUIDE.md#review-a-change).** A different model reviews the task's actual diff. The reviewer can only look: it has no shell and cannot change a file, unless you ask it to run the app for a live UI check.
 - **Review as deep as the change deserves.** `Fast`, `Standard` and `Deep` lanes match the scrutiny to the risk, set for a project or changed for one task in a click.
 - **Your rules, your definition of done.** The reviewer reads your repository's `REVIEW.md` and `.meridian/review-rules.md`, keeps your original request even on long tasks, checks the change against each "done when" line, and treats a test that was removed, skipped or weakened to get a pass as a blocker. Beside the merge button, the reviewer verdict, pull request checks and screenshots each stand apart.
-- **No wasted rounds.** After a resolved merge conflict, the same reviewer's next look is a conflict check of how the two sides were put together, not the whole change again.
+- **No wasted rounds.** When an approved task only had a merge conflict to resolve, the same reviewer's next look is a conflict check of how the two sides were put together, not the whole change again.
 - **Visual Proof.** A task that changes the UI saves focused screenshots of what it changed, shown beside the review. An optional live UI check has the reviewer run the app and look.
 
 ### Let it finish what you started (optional, off by default)
@@ -152,7 +152,7 @@ An installation updated from an earlier version keeps what that version did, as 
 
 1. In **Tasks**, select **Project** on the empty screen or **Add project** below the project list. Adding an existing folder leaves its files alone unless you tick **Add starter documents**.
 2. Choose **New task**, check the project and model, and describe one change. **Start task** creates the working copy; **Save as draft** saves text for later without starting a process.
-3. Read the reply and inspect **Details → Pull Request**. Once there is a commit, choose **Run Review** on the card at the top of **Details**. You don't need to open a pull request to request a review.
+3. Read the reply and inspect **Details → Pull Request**. Once there is a commit, choose **Run Review** on the card at the top of **Details**, or in **Review** when the card suggests shipping a small change without one. You don't need to open a pull request to request a review.
 4. Review the evidence and run the project's checks. **Open PR** publishes the branch for discussion. **Ship & Merge** also attempts to merge it. Neither a successful reply nor a review is proof that the changes are live.
 
 ## Find your way around

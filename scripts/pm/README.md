@@ -17,7 +17,7 @@ By default it creates a task and submits its first turn. `--draft` saves the pro
 
 **A draft with `--after` may start by itself.** Where the project has **Start waiting drafts automatically** on, Meridian starts it once every task it names has merged. The user filed the work and its order, so nothing is left to ask. Add `--hold` (with `--draft`) when the user must start it whatever has merged: a release, a deploy, or anything that publishes or cannot be undone. As a safety net a draft whose title says release or deploy is held without the flag, but do not rely on the title. The setting is off by default; with it off, and for a draft without `--after` or with `--condition`, the user starts it. Tell the user which it will be.
 
-Check the returned task in the sidebar. A task is made and started in one request: one that the Bridge refuses leaves no task behind. When the answer was lost (a timeout, a restart), look at the list before repeating it. See [Project Chat and tasks](../../docs/chat.md).
+Check the returned task in the sidebar. A task is made and started in one request. One that is refused before its copy is made leaves no task behind; if its opening message could not be sent, the task is there without it. After any error or lost answer, look at the list before repeating the request. See [Project Chat and tasks](../../docs/chat.md).
 
 ### Grouped plan runs
 

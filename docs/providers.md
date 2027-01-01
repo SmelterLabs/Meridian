@@ -90,8 +90,8 @@ folder fails closed. Discovery reruns on each identity refresh, so a home create
 a restart.
 
 **Identity.** `GET /accounts` first refreshes identities: for each bound account not verified in the last
-five minutes, or found signed out or unreachable more than a minute ago, and not held out by a limit or a refused
-payment, it runs `claude auth status` or `codex login status` with that home (20-second timeout) and
+five minutes, or found signed out or unreachable at least a minute ago, and not held out by a limit or a refused
+payment (a home found just now is always checked), it runs `claude auth status` or `codex login status` with that home (20-second timeout) and
 records `ready`, `login_required` or `temporary_failure`. On Windows a timed-out command shim gets up to
 two additional seconds for process-tree cleanup. The CLI is `MERIDIAN_CLAUDE_CLI` /
 `MERIDIAN_CODEX_CLI`, else the npm shim in `%APPDATA%\npm`, else `~\.local\bin\<cli>.exe`, else `PATH`.

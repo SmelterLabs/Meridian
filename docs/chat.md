@@ -1443,7 +1443,7 @@ What `autoStartDrafts` acts on. The rule and its reasons are in the
    Anything that keeps it writes `ready` with `stayed`.
 3. `startDraft` (§8.2) with the draft's own model. It checks that an account is left, asks `origin` for the base branch
    and checks that it contains every `links[].commit`, reads the row and the settings once more, and makes the copy
-   from that commit. A draft whose contents changed before the copy is begun starts again, up to three times.
+   from that commit. A draft whose contents changed before the copy is begun starts again, for three attempts in all.
 4. The transcript gets one line before the opening turn. A failure writes `ready` with `failed` and is not repeated.
 
 Routes, besides `POST /project-chat/automation` for the setting on one draft:
