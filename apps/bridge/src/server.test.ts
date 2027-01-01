@@ -325,7 +325,68 @@ describe("Bridge server", () => {
     }
   });
 
-  it("gives the token only for the code, once, to a page of its own", async () => {
+  /** Signs a browser in as its page would, and returns the answer with the cookie the browser would send back. */
+  async function signInBrowser(headers: Record<string, string> = {}) {
+    const code = (await readFile(join(root, "app", "sign-in-code.txt"), "utf8")).split("\n")[0]!;
+    const res = await fetch(`${base}/sign-in`, {
+      method: "POST", body: JSON.stringify({ code }),
+      headers: { origin: "http://127.0.0.1:8740", "content-type": "application/json", ...headers },
+    });
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    return { res, setCookie, cookie: setCookie.split(";")[0]!, text: await res.text() };
+  }
+
+  it("signs a browser in with a cookie, and never gives it the daemon token", async () => {
+    const { res, setCookie, cookie, text } = await signInBrowser({ "user-agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/143.0 Safari/537.36" });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(text)).toEqual({ ok: true, session: {
+      id: expect.stringMatching(/^[0-9a-f-]{36}$/), label: "Chrome on Windows (this computer)", createdAt: expect.any(String),
+    } });
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain(cookie.split(".")[1]!);
+    expect(setCookie).toMatch(/^meridian_session=[^;]+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Strict$/);
+
+    // The cookie alone opens the Bridge's own routes, the build details in /health and the Runtime behind it.
+    for (const path of ["/profiles", "/sign-in/code", "/pty/list_sessions"]) {
+      expect((await fetch(base + path, { headers: { cookie } })).status, path).toBe(200);
+    }
+    expect(await (await fetch(`${base}/health`, { headers: { cookie } })).json()).toHaveProperty("buildSha");
+    const upstream = runtime.captured.at(-1)!;
+    expect(upstream.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(upstream.headers.cookie).toBeUndefined();
+    // So do the routes whose body is read before they are reached, and a write that the Bridge passes on.
+    expect((await fetch(`${base}/accounts/policy`, { method: "PUT", headers: { cookie, "content-type": "application/json" }, body: "{}" })).status).toBe(400);
+    expect((await fetch(`${base}/pty/write`, { method: "POST", headers: { cookie }, body: '{"id":"t1","data":"a"}' })).status).toBe(200);
+
+    // The same origin rules hold as for the token.
+    expect((await fetch(`${base}/profiles`, { headers: { cookie, origin: "https://evil.example" } })).status).toBe(403);
+    expect((await fetch(`${base}/profiles`, { headers: { cookie, "sec-fetch-site": "same-site" } })).status).toBe(403);
+  });
+
+  it("refuses an ended, unknown or altered cookie, and keeps taking the daemon token", async () => {
+    const { cookie, text } = await signInBrowser();
+    const other = (await signInBrowser()).cookie;
+    expect(await bridge.browserSessions.revoke(JSON.parse(text).session.id)).toBe(true);
+    for (const bad of [cookie, `${other.slice(0, -4)}AAAA`, "meridian_session=x", `meridian_session=${TOKEN}`]) {
+      for (const path of ["/profiles", "/pty/list_sessions", "/health"]) {
+        expect((await fetch(base + path, { headers: { cookie: bad } })).status, `${path} ${bad}`).toBe(401);
+      }
+      expect((await fetch(`${base}/profiles`, { headers: { cookie: bad, ...auth } })).status).toBe(200);
+    }
+    expect((await fetch(`${base}/profiles`, { headers: { cookie: other } })).status).toBe(200);
+    // The cockpit's files and the question whether the Bridge is up stay open to all.
+    expect((await fetch(`${base}/`, { headers: { cookie } })).status).toBe(200);
+  });
+
+  it("lists a browser once when it signs in again", async () => {
+    const first = await signInBrowser();
+    const second = await signInBrowser({ cookie: first.cookie });
+    expect(bridge.browserSessions.list().map(({ id }) => id)).toEqual([JSON.parse(second.text).session.id]);
+    expect((await fetch(`${base}/profiles`, { headers: { cookie: first.cookie } })).status).toBe(401);
+    expect((await fetch(`${base}/profiles`, { headers: { cookie: second.cookie } })).status).toBe(200);
+  });
+
+  it("signs a browser in only for the code, once, from a page of its own", async () => {
     const page = { origin: "http://127.0.0.1:8740", "content-type": "application/json" };
     // What a browser would send is no proof: any program can send it.
     const asked = await fetch(`${base}/token-bootstrap`, { headers: page });
@@ -340,7 +401,7 @@ describe("Bridge server", () => {
     expect((await fetch(`${base}/sign-in`, { method: "POST", headers: page, body: "not json" })).status).toBe(403);
     const done = await signIn(code.toLowerCase());
     expect(done.status).toBe(200);
-    expect(await done.json()).toEqual({ token: TOKEN });
+    expect(await done.json()).toMatchObject({ ok: true });
     expect((await signIn(code)).status).toBe(403);
 
     // A browser that is signed in can show the next one.
@@ -743,7 +804,7 @@ describe("Bridge server", () => {
     expect(signedIn.status).toBe(200);
     expect(signedIn.headers.get("etag")).toBeNull();
     expect(signedIn.headers.get("content-encoding")).toBeNull();
-    expect(await signedIn.json()).toEqual({ token: "test-daemon-token-0123456789" });
+    expect(await signedIn.json()).toMatchObject({ ok: true });
 
     for (const plainPath of ["/health", "/project-chat/status?project=alpha"]) {
       const plain = await fetch(`${base}${plainPath}`, {

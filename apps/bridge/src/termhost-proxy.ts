@@ -51,6 +51,8 @@ export interface TermhostProxyOptions {
   readonly origin: string;
   /** The runtime token the Bridge already loaded (Bearer-injected upstream). */
   readonly token: string;
+  /** Who may use the proxy. Default: whoever presents `token`. The Bridge passes the rule its own routes use. */
+  readonly authorize?: (req: IncomingMessage) => boolean;
   readonly timeoutMs?: number;
   readonly maxBodyBytes?: number;
 }
@@ -82,8 +84,8 @@ export function isStrippedProxyHeader(name: string): boolean {
 /**
  * Server-side reverse proxy for the termhost-owned prefixes.
  *
- * - Requires the Bridge's own Bearer auth (same authorizeBearer the other
- *   routes use), so an unauthenticated browser cannot reach the runtime.
+ * - Requires the Bridge's own request auth (a browser session or the daemon
+ *   token), so an unauthenticated browser cannot reach the runtime.
  * - Injects `Authorization: Bearer <daemon token>`, `Origin: <configured termhost origin>`,
  *   and `X-Meridian-Client: cockpit`; strips the browser's Cookie.
  * - Forwards method, query, body, and Content-Type; returns the upstream
@@ -97,6 +99,7 @@ export function createTermhostProxy(
 ): TermhostProxyHandler {
   const timeoutMs = options.timeoutMs ?? TERMHOST_PROXY_TIMEOUT_MS;
   const maxBodyBytes = options.maxBodyBytes ?? TERMHOST_PROXY_MAX_BODY_BYTES;
+  const authorize = options.authorize ?? ((req: IncomingMessage) => authorizeBearer(req.headers.authorization, options.token));
   const target = new URL(options.origin);
   const targetPort = target.port
     ? Number(target.port)
@@ -110,7 +113,7 @@ export function createTermhostProxy(
     pathWithSearch: string,
     bodyOverride?: Buffer,
   ): Promise<void> {
-    if (!authorizeBearer(req.headers.authorization, options.token)) {
+    if (!authorize(req)) {
       sendJson(res, 401, { error: "Unauthorized" });
       return;
     }

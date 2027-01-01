@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { Readable } from "node:stream";
-import { authorizeApiOrigin, authorizeBearer, authorizeTokenBootstrap, type RequestOriginInput } from "./auth.js";
+import { authorizeApiOrigin, authorizeRequest, authorizeTokenBootstrap, fromThisComputer, isHttpsRequest, type RequestAuthInput } from "./auth.js";
+import { BrowserSessionStore, hasSessionCookie, sessionCookie, sessionLabel } from "./browser-sessions.js";
 import { readBodyBuffer, sendJson } from "./http-util.js";
 import { MAX_PROFILES_BODY_BYTES } from "./profiles-routes.js";
 import { allowedMethodsFor, isTermhostProxyPath } from "./routes-table.js";
@@ -142,6 +143,8 @@ export interface BridgeServer {
   readonly server: Server;
   readonly uiDir: string;
   readonly cliUpdatesManager: CliUpdatesManager;
+  /** The browsers that are signed in. */
+  readonly browserSessions: BrowserSessionStore;
   close(): Promise<void>;
 }
 
@@ -164,7 +167,9 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const uiDir = options.uiDir ?? resolveUiDir();
   const staticUi = createStaticUiHandler(uiDir);
   const termhostOrigin = options.termhostOrigin ?? resolveTermhostOrigin();
-  const termhostProxy = createTermhostProxy({ origin: termhostOrigin, token });
+  const browserSessions = new BrowserSessionStore(config.appDataDir, { log });
+  const admission = (req: IncomingMessage) => authorizeRequest(requestInput(req), token, browserSessions);
+  const termhostProxy = createTermhostProxy({ origin: termhostOrigin, token, authorize: (req) => admission(req) === "ok" });
   const errors = new DiagnosticErrors();
   // Every check that a task's copy is not in use reads the process list the same way: from the Runtime, which
   // lists natively, and from the system's own slower query when the Runtime's answer cannot be used.
@@ -272,8 +277,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     log,
   });
 
-  function originInput(req: IncomingMessage): RequestOriginInput {
+  function requestInput(req: IncomingMessage): RequestAuthInput {
+    const secFetchSite = req.headers["sec-fetch-site"];
     return {
+      authorization: req.headers.authorization,
+      cookie: req.headers.cookie,
+      secFetchSite: Array.isArray(secFetchSite) ? secFetchSite[0] : secFetchSite,
       peerAddress: req.socket.remoteAddress,
       host: req.headers.host,
       origin: req.headers.origin,
@@ -283,22 +292,17 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     };
   }
 
-  /**
-   * Every bearer route: the token first (401), then the same origin admission
-   * (403) — the direct loopback cockpit or the configured served origin.
-   */
   const signIn = new SignInCode(config.appDataDir);
 
+  /**
+   * Every route that is not open to all: a browser session or the daemon token first (401), then the same
+   * origin admission (403) — the direct loopback cockpit or the configured served origin.
+   */
   function requireAuth(req: IncomingMessage, res: ServerResponse): boolean {
-    if (!authorizeBearer(req.headers.authorization, token)) {
-      sendJson(res, 401, { error: "Unauthorized" });
-      return false;
-    }
-    if (!authorizeApiOrigin(originInput(req))) {
-      sendJson(res, 403, { error: "Forbidden" });
-      return false;
-    }
-    return true;
+    const answer = admission(req);
+    if (answer === "unauthorized") sendJson(res, 401, { error: "Unauthorized" });
+    if (answer === "forbidden") sendJson(res, 403, { error: "Forbidden" });
+    return answer === "ok";
   }
 
   /** The settings dialog may be served from a different loopback origin (vite dev). */
@@ -355,9 +359,10 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     if (method === "GET" && path === "/health") {
       // Anybody who can reach the port may ask whether the Bridge is up. Where it is installed, which build it
       // is and what it is doing are for the cockpit, which signs in to ask.
-      const known = req.headers.authorization !== undefined;
+      // A page whose session has ended still sends its cookie, and learns from the 401 that it has to sign in.
+      const known = req.headers.authorization !== undefined || hasSessionCookie(req.headers.cookie);
       if (known && !requireAuth(req, res)) return;
-      if (!authorizeApiOrigin(originInput(req))) { sendJson(res, 403, { error: "Forbidden" }); return; }
+      if (!authorizeApiOrigin(requestInput(req))) { sendJson(res, 403, { error: "Forbidden" }); return; }
       const about = { service: SERVICE_NAME, version: SERVICE_VERSION, ready: true };
       if (!known) { sendJson(res, 200, about); return; }
       sendJson(res, 200, {
@@ -383,12 +388,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     }
 
     if ((method === "GET" && path === "/token-bootstrap") || (method === "POST" && path === "/sign-in")) {
-      const secFetchSiteRaw = req.headers["sec-fetch-site"];
-      const allowed = authorizeTokenBootstrap({
-        ...originInput(req),
-        secFetchSite: Array.isArray(secFetchSiteRaw) ? secFetchSiteRaw[0] : secFetchSiteRaw,
-      });
-      if (!allowed) {
+      if (!authorizeTokenBootstrap(requestInput(req))) {
         sendJson(res, 403, { error: "Forbidden" });
         return;
       }
@@ -403,8 +403,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       let code = "";
       try { code = String((JSON.parse(body.toString("utf8")) as { code?: unknown } | null)?.code ?? ""); } catch { /* wrong, below */ }
       const answer = signIn.use(code, bucket);
-      if (answer === "ok") sendJson(res, 200, { token });
-      else if (answer === "wait") sendJson(res, 429, { error: "Too many wrong codes. Wait a minute and try again." });
+      if (answer === "ok") {
+        const label = sessionLabel(req.headers["user-agent"], fromThisComputer(req));
+        const { session, cookieValue } = await browserSessions.create(label, browserSessions.find(req.headers.cookie));
+        res.setHeader("Set-Cookie", sessionCookie(cookieValue, isHttpsRequest(requestInput(req))));
+        sendJson(res, 200, { ok: true, session: { id: session.id, label: session.label, createdAt: session.createdAt } });
+      } else if (answer === "wait") sendJson(res, 429, { error: "Too many wrong codes. Wait a minute and try again." });
       else sendJson(res, 403, { error: "That code is not right. Each code works once, so look it up again." });
       return;
     }
@@ -499,13 +503,13 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     const stopTaskSweeper = taskSweeper.dispose();
     localModels.stop();
     notifications.service.stop();
-    return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
+    return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop(), browserSessions.close()]).then(() => new Promise((resolve, reject) => {
       server.closeAllConnections();
       server.close((error) => (error ? reject(error) : resolve()));
     }));
   }
 
-  return { server, uiDir, cliUpdatesManager, close: closeBridge };
+  return { server, uiDir, cliUpdatesManager, browserSessions, close: closeBridge };
 }
 
 export {

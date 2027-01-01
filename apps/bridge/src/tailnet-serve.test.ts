@@ -28,6 +28,7 @@ const MOUNTS = ["/chat", "/"] as const;
 
 interface Reply {
   status: number;
+  headers: IncomingHttpHeaders;
   body: string;
 }
 
@@ -44,7 +45,7 @@ function send(
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
         res.on("error", reject);
       },
     );
@@ -202,6 +203,36 @@ describe("tailnet served-origin bootstrap and API admission", () => {
     }
     // Explicit default port names the same served host.
     expect((await send(port, "/chat/token-bootstrap", { ...sameOriginFetch, host: `${SERVED_HOST}:443` })).status).toBe(401);
+  });
+
+  it("marks the cookie Secure on the served origin only, and takes it on either mount", async () => {
+    const bridgePort = await startBridge(SERVED_ORIGIN);
+    const port = await serve(bridgePort);
+    const signIn = async (to: number, headers: Record<string, string>) => {
+      const code = (await readFile(join(root, "app-0", "sign-in-code.txt"), "utf8")).split("\n")[0]!;
+      const reply = await send(to, "/sign-in", headers, "POST", JSON.stringify({ code }));
+      expect(reply.status).toBe(200);
+      expect(reply.body).not.toContain(TOKEN);
+      return { setCookie: reply.headers["set-cookie"]![0]!, label: JSON.parse(reply.body).session.label as string };
+    };
+    const remote = await signIn(port, { ...served, origin: SERVED_ORIGIN });
+    expect(remote.setCookie).toMatch(/; HttpOnly; SameSite=Strict; Secure$/);
+    expect(remote.label).toBe("Browser (remote)");
+    for (const host of ["127.0.0.1", "localhost"]) {
+      // A header that claims HTTPS does not make the direct listener HTTPS.
+      const local = await signIn(bridgePort, { host: `${host}:${bridgePort}`, origin: `http://${host}:8740`, "x-forwarded-proto": "https" });
+      expect(local.setCookie, host).toMatch(/; HttpOnly; SameSite=Strict$/);
+    }
+
+    const cookie = remote.setCookie.split(";")[0]!;
+    for (const mount of ["/chat", ""]) {
+      expect((await send(port, `${mount}/accounts`, { ...sameOriginFetch, cookie })).status).toBe(200);
+      expect((await send(port, `${mount}/pty/list_sessions`, { ...sameOriginFetch, cookie })).status).toBe(200);
+      expect((await send(port, `${mount}/accounts`, { ...served, cookie, origin: "https://evil.example" })).status).toBe(403);
+    }
+    // Public internet traffic is refused even with a session.
+    const funnelPort = await serve(bridgePort, { funnel: true });
+    expect((await send(funnelPort, "/chat/accounts", { ...sameOriginFetch, cookie })).status).toBe(403);
   });
 
   it("counts wrong sign-in codes apart for this computer and for each person on other devices", async () => {
