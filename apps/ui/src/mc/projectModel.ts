@@ -67,10 +67,7 @@ export function isProtectedProject(project?: Partial<Project> | null): boolean {
   return project?.permanent === true;
 }
 
-/** A row is left out of the terminal and settings lists only when the registry says so. */
-export function isListedProject(project: Partial<Project>): boolean {
-  return project.hidden !== true && project.retired !== true;
-}
+export { isListedProject } from "../../../../shared/listed-project.js";
 
 const WORKTREE_SUFFIXES = ["codex", "grok", "antigravity", "claude"] as const;
 

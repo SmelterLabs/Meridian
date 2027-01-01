@@ -16,6 +16,7 @@ import {
 } from "./settingsStore";
 import { getTheme, setTheme, subscribeTheme, THEMES, THEME_LABELS } from "../theme/theme";
 import { AppearanceControls } from "./AppearanceControls";
+import { NotificationsSetting } from "./NotificationsSetting";
 import { ClockZonesField } from "./ClockZonesField";
 import { getDingEnabled, playDing, setDingEnabled, subscribeDingEnabled } from "../sound/ding";
 import { overflowMenuLayer } from "../mc/overflowMenu";
@@ -52,6 +53,7 @@ export function AppearanceSection() {
       <AppearanceControls theme={theme} />
       <ClockZonesField />
       <NeedsYouSoundSetting />
+      <NotificationsSetting />
     </>
   );
 }

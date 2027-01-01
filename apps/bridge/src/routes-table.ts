@@ -77,6 +77,11 @@ export const VISUAL_PROOF_PATHS = [
   "/project-chat/visual-proof", "/project-chat/visual-proof/image",
 ] as const;
 
+/** Notifications for tasks that need the person: the devices, and what each tells the Bridge. */
+export const NOTIFICATION_PATHS = [
+  "/notifications", "/notifications/devices", "/notifications/devices/remove", "/notifications/test", "/notifications/presence",
+] as const;
+
 /** Model servers on the user's own computer: what is running, and the servers the user added. */
 export const LOCAL_MODELS_PATHS = [
   "/models/local", "/models/local/endpoints", "/models/local/plan", "/models/local/apply", "/models/local/cancel",
@@ -147,6 +152,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/project-chat/review/lane", methods: ["POST"] },
   ...PREVIEW_PATHS.map((path) => ({ path, methods: [path === "/project-chat/preview/status" ? "GET" : "POST"] })),
   ...VISUAL_PROOF_PATHS.map((path) => ({ path, methods: ["GET"] })),
+  ...NOTIFICATION_PATHS.map((path) => ({ path, methods: [path === "/notifications" ? "GET" : "POST"] })),
 ] as const;
 
 /**

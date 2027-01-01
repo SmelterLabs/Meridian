@@ -45,6 +45,13 @@ export function rowWorkedSince(row) {
   return !row.running && Number.isFinite(paused) && Number.isFinite(turned) && turned > paused;
 }
 
+/** Whether the task has answered at all: what an unread reply needs before it can be one. An older row has no
+ *  count, and then a saved change stands for it.
+ *  @param {Pick<import("./task-turn.js").TurnRow, "lastAssistantMessageId" | "messageCount" | "updatedAt">} row */
+export function rowHasReply(row) {
+  return Boolean(row.lastAssistantMessageId) || (row.messageCount ?? 0) > 0 || (row.messageCount === undefined && Boolean(row.updatedAt));
+}
+
 /** The recommendation's input as a task's row alone gives it.
  *  @param {import("./task-turn.js").TurnRow} row */
 export function rowRecommendationInput(row) {

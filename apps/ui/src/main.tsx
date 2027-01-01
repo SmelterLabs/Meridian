@@ -20,6 +20,8 @@ import { primeCodexModels } from "./models/codexModelsClient";
 import { primeFleetInventory } from "./models/fleetInventoryClient";
 import { registerServiceWorker } from "./serviceWorker";
 import { installDingUnlock } from "./sound/ding";
+import { startDeviceNotifications } from "./notifications/deviceNotifications";
+import { listenForOpenRequests, takeOpenRequestFromAddress } from "./notifications/openTask";
 
 initializeTheme();
 initTabTitle("Meridian");
@@ -27,6 +29,8 @@ installExternalLinkGuard({ document, origin: window.location.origin });
 installZoomChrome(detectEnvironment());
 registerServiceWorker();
 installDingUnlock();
+listenForOpenRequests();
+takeOpenRequestFromAddress();
 
 await bootstrapDaemonToken();
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
@@ -49,3 +53,5 @@ root.render(
     </ErrorBoundary>
   </React.StrictMode>,
 );
+// After the page is drawn: nothing on it waits for this.
+startDeviceNotifications();

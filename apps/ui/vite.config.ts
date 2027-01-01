@@ -39,6 +39,7 @@ const BRIDGE_HTTP_PREFIXES = [
   "/health",
   "/gpus",
   "/cli-updates",
+  "/notifications",
   // Fleet window. `/models` already proxies this prefix; these name the contract paths.
   "/models/inventory",
   "/models/defaults",

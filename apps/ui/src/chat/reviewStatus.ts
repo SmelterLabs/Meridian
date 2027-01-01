@@ -1,5 +1,6 @@
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { reviewComparedElsewhere, reviewFindingCounts } from "../../../../shared/review-recommendation.js";
+import { reviewSeverity, type ReviewSeverity } from "../../../../shared/task-answer.js";
 
 /* Where a task's latest review stands, worked out from the compact summary every task row carries. One
  * decision, read by the Details pane's review chip and by the sidebar row's status (`taskStatus` in
@@ -35,22 +36,12 @@ export interface ReviewStatusBadge {
   readonly severity?: ReviewSeverity;
 }
 
-/** The worst finding the latest review round left open. Colour follows this, and nothing else: that a
- *  person has to decide something is said by the wording and the buttons. */
-export type ReviewSeverity = "blocker" | "warning" | "none";
-
 /** `1 blocker`, `2 warnings`. */
 export function countNoun(count: number, noun: "blocker" | "warning"): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-export { reviewComparedElsewhere, reviewFindingCounts };
-
-export function reviewSeverity(summary: TaskReviewSummary | null | undefined): ReviewSeverity {
-  if (!summary || summary.status !== "completed") return "none";
-  const { blockerCount, warningCount } = reviewFindingCounts(summary);
-  return blockerCount > 0 ? "blocker" : warningCount > 0 ? "warning" : "none";
-}
+export { reviewComparedElsewhere, reviewFindingCounts, reviewSeverity, type ReviewSeverity };
 
 /** A review of commits the task has since moved past is reported as `stale` or `fixes_ready` before its
  *  verdict is looked at, so a stale approval never reads as approved. */

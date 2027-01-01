@@ -16,6 +16,7 @@ export interface TaskTurn {
 }
 
 export declare function rowHeadSha(row: TurnRow): string | null;
+export declare function rowHasReply(row: Pick<TurnRow, "lastAssistantMessageId" | "messageCount" | "updatedAt">): boolean;
 export declare function rowWorkedSince(row: TurnRow): boolean;
 export declare function rowStopStanding(row: TurnRow, headSha?: string | null): StopStanding | null;
 /** Whether a merge the person asked for still waits for checks: not once it stopped because none ran. */

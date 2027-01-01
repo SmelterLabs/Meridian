@@ -6319,7 +6319,15 @@ export class ProjectChat {
         ? { type: "list-changed", project: [...pending][0]! }
         : { type: "list-changed" };
       for (const state of this.projects.values()) publish(state, event, this.listStreams);
+      try {
+        for (const project of pending === "all" ? [undefined] : pending) this.listWatcher?.(project);
+      } catch { /* Whoever listens never gets in the way of a task. */ }
     });
+  }
+  private listWatcher: ((project?: string) => void) | undefined;
+  /** Hears what the open pages hear: the list of one project, or of all of them, may read differently now. */
+  setListWatcher(listener: (project?: string) => void): void {
+    this.listWatcher = listener;
   }
   readonly pollGit = new PollGit();
   private readonly listReads = new Map<string, { epoch: number; poll: PollGit | undefined; rows: Promise<ChatSessionSummary[]> }>();

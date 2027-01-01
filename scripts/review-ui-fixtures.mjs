@@ -1484,6 +1484,7 @@ export function answerRequest(method, url, postData) {
       passApiKeys: false,
     } };
     case "/clock/settings": return { body: { zones: ["UTC"] } };
+    case "/notifications": return { body: { publicKey: "", devices: [] } };
     case "/projects/starter-docs": return { body: { existingFolders: false, files: ["AGENTS.md", ".gitignore"], custom: false } };
     case "/projects/folder": return { body: { folder: "D:\\Users\\dev\\Projects", defaultFolder: "D:\\Users\\dev\\Projects", saved: false } };
     case "/projects/settings": return { body: known

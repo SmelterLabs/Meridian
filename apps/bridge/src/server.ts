@@ -45,6 +45,7 @@ import { createDeployFeature } from "./features/deploy.js";
 import { restartBlockerTotal, type RestartBlockers } from "./post-merge-deploy.js";
 import { createAppUpdateFeature } from "./features/app-update.js";
 import { createGitHubFeature } from "./features/github.js";
+import { createNotificationsFeature } from "./features/notifications.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "./project-registry.js";
 import { TaskWorktreeSweeper } from "./sessions/sweep.js";
 import { findProcessesInFolder, runtimeFirstProcessSnapshot, snapshotRunningProcesses, type ProcessSnapshot } from "./sessions/worktree.js";
@@ -111,6 +112,11 @@ export interface BridgeServerOptions {
   readonly taskSweepOnStart?: boolean;
   /** Run the startup resume of tasks cut off by the last Bridge stop in tests when explicitly enabled. */
   readonly restartResumeOnStart?: boolean;
+  /** Sends one push message; tests inject one instead of calling a browser maker's push service. */
+  readonly sendPush?: import("./notifications/push.js").SendPush;
+  readonly notificationTiming?: Partial<import("./notifications/service.js").NotificationTiming> | undefined;
+  /** Watch for tasks that need the person in tests when explicitly enabled. */
+  readonly notificationsOnStart?: boolean;
   /** What the service launcher told this process when it started it (`takeLauncherStart`). */
   readonly launcherStart?: LauncherStart;
   /** Ends the process for a restart through the launcher. Without it every restart uses the script. */
@@ -241,6 +247,8 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     review.automation.notifyAll(projectKey, true);
   });
   const preview = createPreviewFeature(context, projectChat.chat);
+  const notifications = createNotificationsFeature(context, projectChat.listedSessions);
+  projectChat.chat.setListWatcher((project) => notifications.service.changed(project));
   const visualProof = createVisualProofFeature(context, projectChat.chat, review);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();
   const taskSweeper = new TaskWorktreeSweeper({
@@ -313,6 +321,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     ["deploy", deploy.handle],
     ["appUpdate", appUpdate.handle],
     ["github", github.handle],
+    ["notifications", notifications.handle],
     ["diagnostics", diagnostics.handle],
     ["cliUpdates", cliUpdates.handle],
   ];
@@ -460,6 +469,10 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     server.once("listening", () => projectChat.chat.scheduleRestartResume());
   }
 
+  if (options.notificationsOnStart === true || !process.env.VITEST) {
+    server.once("listening", () => notifications.service.start());
+  }
+
   if (launcherStart && launcherStart.restartAttempt > 0) {
     // Started by the launcher after this Bridge's predecessor asked for a restart: say so in the restart log.
     server.once("listening", () => reportRestartOutcome(launcherStart, { pid: process.pid, version: SERVICE_VERSION }, {
@@ -475,6 +488,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     const stopUpdater = cliUpdates.stop();
     const stopTaskSweeper = taskSweeper.dispose();
     localModels.stop();
+    notifications.service.stop();
     return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
       server.closeAllConnections();
       server.close((error) => (error ? reject(error) : resolve()));

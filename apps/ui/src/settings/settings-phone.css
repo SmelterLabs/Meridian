@@ -140,6 +140,9 @@
 .settings-window-phone .settings-section summary { display: flex; align-items: center; cursor: pointer; }
 .settings-window-phone .settings-note { font-size: 14px; }
 .settings-window-phone .settings-switch-label { font-size: 15px; }
+/* A device over what is said of it, with its button beside both. */
+.settings-window-phone .settings-notification-devices li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 4px 0; }
+.settings-window-phone .settings-notification-devices .settings-project-button { grid-area: 1 / 2 / span 2; }
 /* A finger does not hover: a pressed row would otherwise keep the hover colour after the press. */
 .settings-window-phone .settings-nav-item:hover { background: transparent; }
 .settings-window-phone .settings-nav-item:active { background: var(--control-hover); }

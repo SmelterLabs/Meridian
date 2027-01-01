@@ -1,12 +1,13 @@
 import { isProjectChatSession, isTaskDone, taskStatus, type ChatSessionSummary } from "./chatClient";
+import { needsYouArrivals } from "../../../../shared/needs-you.js";
 import { taskTurn } from "../../../../shared/task-turn.js";
 import { isTaskUnread, type TaskReadMap } from "./projectChatAttention";
 
 export type SidebarState = "Working" | "Needs you" | "Draft" | "Idle" | "Merged" | "Done";
 
 /** The group a task's row belongs to in the sidebar, and the state its filter pill counts. This is the one
- *  definition of "Needs you": the sidebar's sections and pills, the phone's badge and the arrival ding all
- *  read it. It is whose turn the task is (`taskTurn`): a row is in "Needs you" only when nothing will happen
+ *  definition of "Needs you" on a page: the sidebar's sections and pills, the phone's badge and the arrival ding
+ *  all read it. It is whose turn the task is (`taskTurn`): a row is in "Needs you" only when nothing will happen
  *  until the person acts, and in "Working" while the agent works or Meridian has the next step. */
 export function sidebarState(row: ChatSessionSummary, unread = false): SidebarState {
   if (isTaskDone(row)) return "Done";
@@ -98,15 +99,8 @@ export function createNeedsYouDingTracker({ play, now = Date.now, shareMs = NEED
   let lastDingAt = Number.NEGATIVE_INFINITY;
   return {
     update(states, enabled) {
-      let arrived = false;
-      for (const [key, needsYou] of states) {
-        if (needsYou && seen.get(key) === false) arrived = true;
-        seen.set(key, needsYou);
-      }
-      for (const key of seen.keys()) {
-        if (!states.has(key)) seen.delete(key);
-      }
-      if (!arrived || !enabled) return;
+      const arrived = needsYouArrivals(seen, states);
+      if (!arrived.length || !enabled) return;
       const at = now();
       if (at - lastDingAt < shareMs) return;
       lastDingAt = at;

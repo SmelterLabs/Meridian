@@ -152,7 +152,7 @@ Read the icon, status line and chips together. **Green** means ready to finish. 
 
 **Approved · 2 warnings** is amber. In Review, read the warnings and choose **Ship & Merge** (or **Merge PR**) or **Send warnings to task**. Sending puts the warnings in your message draft. They stay open until you send the message. New commits can require another review. A green PR number means the current work is approved and the PR was confirmed mergeable.
 
-When a task moves into **Needs you**, Meridian plays one short, quiet ding, whichever project it is in and even when the Meridian tab is in the background. Several tasks arriving together share one ding. There is no ding for tasks already waiting when you open or reload the page, and none while the **Terminals** screen is showing. Browsers allow sound only after you have clicked or typed on the page, so after opening or reloading Meridian, click anywhere once; until then it stays silent. Each open Meridian tab plays its own ding. Turn it off under **Settings → Appearance → Sound**; **Play** there lets you hear it.
+When a task moves into **Needs you**, Meridian plays one short, quiet ding, whichever project it is in and even when the Meridian tab is in the background. Several tasks arriving together share one ding. There is no ding for tasks already waiting when you open or reload the page, and none while the **Terminals** screen is showing. Browsers allow sound only after you have clicked or typed on the page, so after opening or reloading Meridian, click anywhere once; until then it stays silent. Each open Meridian tab plays its own ding. Turn it off under **Settings → Appearance → Sound**; **Play** there lets you hear it. To hear of a task when Meridian is closed or you are away from the computer, turn on [notifications](#get-notified-on-your-phone-or-computer).
 
 Under **View options**, group by **Project**, **Status**, **Date** or **None** and order by **Recent**, **Status**, **Project**, **Title** or **Created**. **Reset to defaults** restores the starting view. Recent follows turn starts and finishes, not every line of output. Done and Merged show the latest finishes first. Expand a folded project to see individual rows.
 
@@ -555,7 +555,7 @@ To stop a program that is running in the background, end its scheduled task in T
 - **A page looks stale or terminals won't connect.** Open **Settings → Diagnostics** and select **Refresh**. **System Health** flags service failures and version differences. **Active Processes & Ports** lists open terminals and running previews. Match the task and port to the preview you expect. **Recent Errors** shows up to ten failures since the Bridge started, newest first.
 - **Token usage.** In **Settings → Diagnostics**, choose **Today**, **7d**, **30d** or **All time** to compare reported token counts by model and project. The Bridge uses its local calendar and includes today. Select **Refresh** for newly finished turns. Recording starts with this version and covers chat, task and review turns that report usage. Older transcripts and terminal tiles are excluded. A dash means the provider supplied no count for that field.
 - **Sharing diagnostics.** Expand **Support Details** to inspect technical checks and select **Copy support bundle**. Review the sanitized metadata before sharing. Terminal IDs, preview details, token usage and recent error history stay out of the bundle.
-- **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. **Title bar clock** adds up to four other time zones beside your computer's time: type a name such as `UTC` or `Europe/Paris`, pick it from the suggestions and choose **Add**; **Remove** takes one away. Times are 24-hour and follow each zone's daylight saving. The zones are saved with this installation, so every browser that opens it shows the same clocks. An installation updated from an earlier version keeps the two zones that version showed, UTC and Chicago, until you remove them. Escape closes Settings.
+- **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. **Notifications** below it turns [notifications](#get-notified-on-your-phone-or-computer) on for the device you are on. **Title bar clock** adds up to four other time zones beside your computer's time: type a name such as `UTC` or `Europe/Paris`, pick it from the suggestions and choose **Add**; **Remove** takes one away. Times are 24-hour and follow each zone's daylight saving. The zones are saved with this installation, so every browser that opens it shows the same clocks. An installation updated from an earlier version keeps the two zones that version showed, UTC and Chicago, until you remove them. Escape closes Settings.
 - **Animations switched off:** when your system asks for reduced motion (on Windows, **Settings → Accessibility → Visual effects → Animation effects** off), Meridian drops its decorative motion, but anything that shows work in progress keeps going: spinners and status dots stop moving and fade gently in and out. A ring or dot that is fading means something is running.
 
 ## Sign a browser in
@@ -567,6 +567,40 @@ The first time a browser or phone opens Meridian it asks for a code. You do this
 - **From a terminal in Meridian's folder:** `pnpm sign-in` opens your browser already signed in, and `pnpm sign-in --print` prints the code.
 
 A code works once, and there is a new one after every start of Meridian. After ten wrong codes in a minute, wait a minute.
+
+## Get notified on your phone or computer
+
+Meridian can send a notification when a task moves into **Needs you**, also when Meridian is closed and your phone is locked. It names the task and the project and says what is needed, in the words of the task's own card. Press it and the task opens. Work that is only waiting, for example for checks, sends nothing. Several tasks that arrive together make one notification, and pressing it opens the task list.
+
+Notifications are off until you turn them on, on each device that should get them: **Settings → Appearance → Notifications**, **Notify this device when a task needs you**. The browser then asks for permission. **Send a test** sends a real one. If the device cannot receive any, the same place says why and what to do.
+
+**Windows**
+
+1. Open Meridian in Chrome, Edge or Firefox, at `localhost` on the computer it runs on or at your private HTTPS address.
+2. Turn the setting on and choose **Allow** when the browser asks.
+3. Press **Send a test**. If nothing appears, look in Windows **Settings → System → Notifications**: notifications and your browser must be on, and **Do not disturb** off.
+
+The browser has to be running, but Meridian need not be open in it. What arrives while it is closed is shown when it starts again, for up to 12 hours.
+
+**Android**
+
+1. Open your private HTTPS address in Chrome. An address that starts with `http://` cannot receive notifications.
+2. Optional: choose **Add to Home screen**, then **Install**, in Chrome's menu and open Meridian from its icon.
+3. Turn the setting on, choose **Allow** and press **Send a test**.
+4. If notifications come late, let Chrome (or the installed Meridian) run in the background without battery restrictions in Android's app settings.
+
+**iPhone and iPad** (iOS or iPadOS 16.4 or later)
+
+1. Open your private HTTPS address in Safari.
+2. Press **Share**, then **Add to Home Screen**, and open Meridian from the new icon. A Safari tab cannot receive notifications.
+3. Sign in there if it asks, turn the setting on in that app, choose **Allow** and press **Send a test**.
+4. If nothing appears, look at **Settings → Notifications → Meridian** on the phone, and at **Focus**.
+
+**While you are looking at Meridian** on a device, that device gets no notification; the others do. If you leave the page just as a task arrives, the notification can take up to about 40 seconds.
+
+**Turning it off.** Use the same switch, or press **Remove** beside the device in the list, which every device shows. Removing a lost phone from your computer stops it at once. A device that no longer exists, or whose browser data was cleared, leaves the list by itself when a message to it is refused. If a device in the list shows a problem, its last notification was not delivered.
+
+**What is sent, and through whom.** There is no Meridian service and no account. Your computer sends each notification through the push service of the browser's maker: Google for Chrome, Mozilla for Firefox, Apple for Safari and everything on an iPhone, Microsoft for Edge on Windows. The text (task title, project name, what happened and what is needed) is encrypted on your computer for that one device, so the service cannot read it. It does see that your computer sent something, when, and how long it was. The text can show on a locked screen; your phone's notification settings can hide it there. To open the task from a phone you still need to reach your private address.
 
 ## Phone and tablet
 

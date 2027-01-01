@@ -1,30 +1,16 @@
 import type { ProjectChatPullRequest } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewKind, TaskReviewLane } from "../../../../shared/contracts/review";
-import {
-  ASK_TO_FINISH,
-  ASK_TO_FIX_CONFLICTS,
-  CONNECT_GITHUB_LABEL,
-  recommendNextAction,
-  recommendationStateForTask,
-  SEND_FAILED_CHECKS_LABEL,
-  reviewComparedElsewhere,
-  type RecommendationReviewState,
-  type ReviewNextAction,
-  type ReviewRecommendation,
-  type TaskRecommendationInput as SharedRecommendationInput,
+import type {
+  RecommendationReviewState,
+  ReviewNextAction,
+  TaskRecommendationInput as SharedRecommendationInput,
 } from "../../../../shared/review-recommendation.js";
-import { RETURN_TO_BRANCH_LABEL } from "../../../../shared/task-branch.js";
-import { reviewRoundName, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
+import {
+  recommendedButtonLabel, recommendForTask, SEND_AGAIN_LABEL, VIEW_CHECKS_LABEL, type ShownRecommendation,
+} from "../../../../shared/task-answer.js";
+import { reviewRoundName, type ReviewSeverity } from "./reviewStatus";
 
-/** A recommendation with the wording of the real button it points at. */
-export interface ShownRecommendation extends ReviewRecommendation {
-  /** The recommended button's own label, e.g. `Ship & Merge` or `Review updates`. */
-  readonly label: string;
-  /** The whole line, as shown and as the tooltip. */
-  readonly text: string;
-  /** The worst finding the reviewed round left open, when the action is about those findings. */
-  readonly severity: ReviewSeverity;
-}
+export { recommendedButtonLabel, recommendForTask, SEND_AGAIN_LABEL, VIEW_CHECKS_LABEL, type ShownRecommendation };
 
 /** The latest round in one line: what it found, and its top finding. */
 export interface ReviewRoundLead {
@@ -81,85 +67,9 @@ export function recommendationSection(action: ReviewNextAction, offBranch = fals
   return action === "ship_merge" || action === "resolve_conflicts" || action === "inspect_checks" || action === "send_failed_checks" || action === "wait_for_checks" ? "pr" : "review";
 }
 
-/** The link that shows a pull request's failed checks, where they ran. */
-export const VIEW_CHECKS_LABEL = "View failed checks";
-
 /** The page of a pull request that lists its checks. */
 export function pullRequestChecksUrl(url: string): string {
   return `${url.replace(/\/+$/, "")}/checks`;
-}
-
-/** What is advised while a pull request's checks have not finished. It names no button: there is nothing to press. */
-export const WAIT_FOR_CHECKS_LABEL = "Wait for the checks";
-
-/** What is advised while a task waits for its base branch: "Wait for main". Nothing to press here either. */
-export function waitForBaseLabel(base: string | null | undefined): string {
-  return `Wait for ${(base ?? "").trim() || "the base branch"}`;
-}
-
-/** The send button of findings that were sent before, when the task stopped before it worked on them. */
-export const SEND_AGAIN_LABEL = "Send findings again";
-
-/** The label of the button an action points at, in the state the rail is showing. */
-export function recommendedButtonLabel(
-  action: ReviewNextAction,
-  input: TaskRecommendationInput,
-  blocked = false,
-  resend = false,
-): string {
-  if (blocked) {
-    if (action === "run_review" || action === "re_review") return "Add a reviewer model";
-    if (action === "resolve_conflicts") return ASK_TO_FIX_CONFLICTS.label;
-    if (action === "ship_merge") return CONNECT_GITHUB_LABEL;
-  }
-  switch (action) {
-    case "decide":
-      return "Decide in chat";
-    case "check_work":
-      if (input.offBranch) return RETURN_TO_BRANCH_LABEL;
-      return input.hasUncommitted && !input.workUnknown ? ASK_TO_FINISH.label : "Check task changes";
-    case "run_review":
-      return "Run Review";
-    case "re_review": {
-      const review = input.review;
-      // Mirrors the Review banner's own button wording for the same states.
-      if (review?.sentBackAt) {
-        return review.stale || input.hasUncommitted ? "Review fixes" : "Review updates";
-      }
-      return !review?.stale || review.changedDuring ? "Re-review" : reviewComparedElsewhere(review) ? "Review again" : "Review updates";
-    }
-    case "send_findings":
-      return resend ? SEND_AGAIN_LABEL : "Send findings to task";
-    case "ship_merge":
-      if (input.queued) return input.pr?.state === "open" ? "Queue merge PR" : "Queue ship & merge";
-      return input.pr?.state === "open" ? "Merge PR" : "Ship & Merge";
-    case "resolve_conflicts":
-      return "Resolve conflicts";
-    case "inspect_checks":
-      return VIEW_CHECKS_LABEL;
-    case "send_failed_checks":
-      return SEND_FAILED_CHECKS_LABEL;
-    case "wait_for_checks":
-      return WAIT_FOR_CHECKS_LABEL;
-  }
-}
-
-/** The one recommendation for a task's Pull Request and Review sections, or `null` when there is
- *  nothing to decide. Deterministic: the only model-written part is a reviewer's own suggestion
- *  that arrived with its finished review, and the shared rule decides whether that may stand. */
-export function recommendForTask(input: TaskRecommendationInput): ShownRecommendation | null {
-  const review = input.review ?? null;
-  const recommendation = recommendNextAction(recommendationStateForTask(input));
-  if (!recommendation) return null;
-  const label = recommendation.waits === "base"
-    ? waitForBaseLabel(input.pr?.checksOnBase?.base)
-    : recommendedButtonLabel(recommendation.action, input, Boolean(recommendation.blocked), Boolean(recommendation.resend));
-  const open = recommendation.action === "decide" || recommendation.action === "send_findings"
-    ? reviewSeverity(review) : "none";
-  // Findings that were sent and not worked on are amber: the blocker is said in words, and red is kept
-  // for findings nobody has sent yet.
-  const severity = recommendation.resend && open === "blocker" ? "warning" : open;
-  return { ...recommendation, label, text: `Recommended: ${label}. ${recommendation.reason}`, severity };
 }
 
 /** What a decision is about: the latest round first, then how each earlier round ended and what the task
