@@ -148,8 +148,8 @@ messages. Idle eviction keeps that live transcript in `evictedTranscripts` (boun
   has a verdict, `completed` with an error; `followUpRunning` is cleared with an error.
 * Legacy `task-reviews.json` migrates per task and is removed only when every task migrated.
 * `review-settings.json`: `rankedModels`, `excludeAuthorProvider` (default true), `verifyUiByDefault`
-  (false), `uiVerifyMode` (`visible`), `instructions`, and `automation` (the six install-wide
-  automation settings, §9.8).
+  (false), `uiVerifyMode` (`visible`), `instructions`, and `automation` (the seven
+  install-wide automation settings, §9.8).
 
 ### 3.3 Other files
 
@@ -274,7 +274,7 @@ the whole message), `model`, `title`, `turn` (`running` → `interrupting`? → 
 With `planSteps=1` the chat stream also carries `ProjectChatPlanStepEvent` lines for a Grouped Plan Run:
 `plan-step`, `plan-step-message` and `plan-step-settled`, each naming its step. A stream that does not ask
 is never sent them. `GET /project-chat/plan/step?project&session&step=N` reads one step in full
-(`TaskPlanStepLog`).
+(`TaskPlanStepLog`); `step` counts from zero.
 
 The progress track and the Pull Request and Review warnings use the same [plan commands](../apps/ui/src/chat/PlanActions.tsx).
 A step with `commitWaiting: true` is finished and waits only for the person's OK to commit: it is sent with
@@ -283,7 +283,7 @@ start, retry, skip and done answer 409 meanwhile). A step with `commitRefused: t
 commit that was refused: status `failed` too, shown as **Commit blocked** with **Send to task** alone, or as
 **Fixing the commit** while that is under way; the commit that goes through settles it. A failed or blocked step offers retry, mark done and skip. A paused plan offers resume and skip.
 Resume and Start plan both call `POST /project-chat/plan/start`. The other commands use
-`/project-chat/plan/retry`, `/project-chat/plan/done` and `/project-chat/plan/skip`.
+`/project-chat/plan/pause`, `/project-chat/plan/retry`, `/project-chat/plan/done` and `/project-chat/plan/skip`.
 The returned session updates the task row. The phone bar invokes the recommended Pull Request control.
 
 The snapshot also carries `context`, the session's latest context reading (`ProjectChatContextUsage`, or
@@ -696,12 +696,12 @@ request's checks pass. It is saved with the row and listed in the summary and th
 |---|---|
 | Written | `openPr({ merge: true })` from a person (no `beforeMerge`, no `overChecks`): before the Ship & Merge turn (no `head` yet), and when the merge path finds the checks running, restarted or the pushed head unseen. `openPr` then resolves `{ waitingForChecks: true, message }` (`mergeWaitsForChecks`). |
 | Head set or moved | The Ship & Merge turn that opened the pull request; Meridian's sync commit; the end of a failed-checks repair turn (`Turn.repair`) or a conflict-resolution turn (`settleMergeWhenChecksPassHead`). |
-| Removed with a line | Any other turn that ends on a new commit; a head that is no longer the remembered one; a person's pause, Stop, `POST /project-chat/pr/merge/cancel` (`cancelMergeByPerson`); a stop with no saved cause (timeout, refusal, a push that needs an OK). The line begins `MERGE_WAIT_CANCELLED`. |
+| Removed with a line | Any other turn that ends on a new commit; a head that is no longer the remembered one; a person's pause, Stop, `POST /project-chat/pr/merge/cancel` (`cancelMergeByPerson`); a stop with no saved cause (checks that could not be read, a refusal, a push that needs an OK). The line begins `MERGE_WAIT_CANCELLED`. |
 | Removed silently | The task landed; the Ship & Merge turn ended with no pull request. |
 | Acted on | `TaskAutomation.ship` (§9.9). |
 
 `POST /project-chat/pr` answers `{ ok: true, waitingForChecks: true, message }` when the merge was
-remembered. `POST /project-chat/pr/merge/cancel` (`{ project }`) answers `{ ok: true, cancelled }`.
+remembered. `POST /project-chat/pr/merge/cancel` (`{ project, session }`) answers `{ ok: true, cancelled }`.
 
 ### 7.3 Landing (`landMergedTask`)
 
@@ -796,7 +796,7 @@ it runs `git checkout <branch>` and adds a notice. Nothing calls it but that rou
    A non-repository or a git that cannot answer fails here (409) before any row exists.
 2. `requireOpenTaskSlot` (64 open tasks; drafts count; done or landed do not).
 3. Save the row with `folder`, `branch`, `creating: true`; failure → 507 and nothing on disk.
-4. `git worktree add -b <branch> <folder> <HEAD of project folder>`; [task preparation](../apps/bridge/src/sessions/prepare-task.ts) copies `.seatinclude` files and links configured directories, leaving out what Git does not ignore or a link leads away, with
+4. `git worktree add -b <branch> <folder> <commit>`: the commit an automatic draft start settled on, else the project's base branch (local, then `origin`'s; neither is a 409), else the project folder's `HEAD`; [task preparation](../apps/bridge/src/sessions/prepare-task.ts) copies `.seatinclude` files and links configured directories, leaving out what Git does not ignore or a link leads away, with
    failure logged, not fatal and what was left out named in the transcript; `recordSeeded` hashes what was copied before any CLI runs.
 5. Clear `creating`, save (or throw 507).
 6. Any failure after step 3 re-marks the row and calls `settleInterrupted`, which undoes the create
@@ -804,7 +804,7 @@ it runs `git checkout <branch>` and adds a notice. Nothing calls it but that rou
    drops the row only when git is seen to hold neither.
 
 7. With `start`, the prompt and any attachments are sent as the opening turn (`send`) once the row is ready, before
-   the summary is returned. Quick Task preserves the original prompt and adds provider-specific context (§8.5).
+   the summary is returned. A task with `planSteps` starts its plan instead (`dispatchPlanWave`), and takes no attachments. Quick Task preserves the original prompt and adds provider-specific context (§8.5).
    The task exists from step 5 on: a `send` that throws leaves a task with no opening turn.
 
 A draft (`draft: true`) does none of steps 1 and 3 to 6: it saves a row with the prompt, and with
@@ -931,7 +931,10 @@ the existing row. Standard task creation and conversation handoff use their exis
 
 ### 9.1 Start
 
-`POST /project-chat/review/start {project, session, model?, verifyUi?, uiVerifyMode?, effort?}`:
+`POST /project-chat/review/start {project, session, model?, verifyUi?, uiVerifyMode?, effort?, lane?}`:
+
+* `lane` (`fast`, `standard`, `deep`) is for this run only. `POST /project-chat/review/lane` saves one for the
+  task, or clears it with `null`.
 
 * 404 unknown task; 409 merged or landed, author turn running, review already active, a PR post in
   flight for this task, or zero commits since the diff base.
@@ -960,10 +963,11 @@ the existing row. Standard task creation and conversation handoff use their exis
   model here, so neither reviews the other's work. With no ranking, or none of it on offer, the offered models
   are used in order without their `@fast` ids: Fast uses an allowance faster, so only a person's ranking or
   pick chooses it. The fallback after a failed review (`pickNextFallbackReviewerModel`) follows the same rules.
-* Incremental round: when the newest completed review covers another commit and used the same model,
-  `gatherReviewDiffContext` sends its findings and `git diff <reviewed> HEAD` if the reviewed commit is an
-  ancestor with no merges in between; otherwise the whole task diff.
-* The run is recorded (`round` = previous max + 1, `revision: 1`), `coderReply` evidence is frozen from
+* Incremental round: when the newest review with a decision covers another commit, still holds and used the
+  same model, its findings are sent with `git diff <reviewed> HEAD`. With merges of the base in between, only
+  the task's own commits and the resolutions are sent, or the round becomes a conflict check
+  ([9.2](#92-prompt)). In every other case the whole task diff is reviewed.
+* The run is recorded (`round` = previous max + 1, or the same round for a conflict check, `revision: 1`), `coderReply` evidence is frozen from
   the previous round's handoff (§9.6), and execution continues asynchronously.
 
 ### 9.2 Prompt
@@ -989,14 +993,15 @@ that does not fit is cut on a character boundary, followed by a line naming the 
 under `## Review Lanes` in `.meridian/review-rules.md`, never from `REVIEW.md`, and per-task override via
 `POST /project-chat/review/lane`): `deep` when any changed path matches a repo deep rule or built-in
 high-risk path (auth, billing, security, migrations, CI/hooks/gates) or changed source lines exceed 800;
-`fast` for non-empty diffs of docs/tests, styles/copy, repo fast rules, or small UI tweaks (≤150 source
-lines, ≤6 files, excluding transport/state/config plumbing); `standard` otherwise, and whenever `REVIEW.md`,
+`fast` for docs and tests of any size, and, up to 150 changed source lines, for repo fast rules, styles/copy
+and small UI tweaks (≤6 files, excluding transport/state/config plumbing); `standard` otherwise, and whenever `REVIEW.md`,
 `.meridian/review-rules.md`, `.gitattributes` or a non-media file Git shows no lines for changed. `assessSuggestedEffort`
 still drives the deep-review prompt directive.
 
-On Round 2+, `buildReviewPrompt` emits a scope-locked re-review prompt (`### Re-review scope (locked)`)
-instructing the reviewer to verify only earlier open blockers and direct regressions of the fix commits
-with zero new-scope fishing.
+For an incremental round (§9.1), `buildReviewPrompt` emits a scope-locked re-review prompt
+(`### Re-review scope (locked)`): verify only the earlier open blockers, direct regressions of the fix
+commits and any conflict resolution since, with zero new-scope fishing. The round number alone locks nothing:
+a later round by another model is a full review.
 
 **After a merge of the base.** `start` reads the first-parent history from the newest review with a
 decision to `HEAD` (`readChangesSinceReview` in
@@ -1049,13 +1054,15 @@ the Review controls or jump straight there via the lane badge pill.
 
 ### 9.3 Running
 
-* `readOnly = !verifyUi`. A read-only reviewer is started with `look` access
-  ([tool-access.ts](../apps/bridge/src/project-chat/tool-access.ts)): Meridian's look-only tools and no shell.
-  Any other request is refused (`isLookOnlyRequest`), with one exception: Antigravity may read the file it
-  kept a long answer of a look-only tool in, for this review's own session only
+* `readOnly = !shouldVerifyUi`. A read-only reviewer is started with `look` access
+  ([tool-access.ts](../apps/bridge/src/project-chat/tool-access.ts)): Meridian's look-only tools, or Muse's own
+  reader and search, and no shell. Any other request is refused (`isLookOnlyRequest`), with two exceptions: a
+  read inside the task's copy (`isCopyRead`, below), and the file Antigravity kept a long answer of a look-only
+  tool in, for this review's own session only
   ([the rule](../TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool)). A reviewer that writes nothing has
-  failed, and its error says what it asked for and was refused. A live UI check keeps the tool's normal start,
-  and is not offered while the tool is set to ask.
+  failed, and its error says what it asked for and was refused. A live UI check keeps the tool's normal start.
+  While the tool is set to ask, `verifyUi: true` with UI changes is a 409, and a request without `verifyUi`
+  runs without the check even when Settings has it on.
 * Before the CLI starts: porcelain status (`--untracked-files=all`) and a refs snapshot of this
   worktree only (`HEAD` symbolic ref and commit, `refs/heads/<task branch>`).
 * `sendWithTimeout`: `DEFAULT_REVIEW_TIMEOUT_MS` (12 min; `MERIDIAN_REVIEW_TIMEOUT_MS` or
@@ -1069,7 +1076,7 @@ the Review controls or jump straight there via the lane badge pill.
 * `askOnceAfterRefusal`: when the first turn ends by itself with no reply and at least one request was
   refused, one more prompt goes to the same session within the time the review has left
   (`buildReviewAfterRefusalPrompt`): finish with what you have and give the verdict block. It is sent once.
-  A review that was asked this gets no format-repair turn after it, and no reply to it is still no verdict.
+  A review that was asked this gets no format-repair turn after it, and with no reply to it either the review has failed.
 * `cancel()` escalates to driver close plus process-tree kill after 3 s.
 * A [structured verdict](../TECHNICAL-GUIDE.md#review-verdicts-and-findings) comes only from
   initial assistant replies. Repeated equivalent decisions and consistent confirmations survive
@@ -1121,8 +1128,12 @@ meanwhile is the task's business. The pending notice is replaced by the answer o
 
 `latestSummary` (sidebar poll) and `snapshot` compare the latest run's `commitSha` with `HEAD`
 (`lastCommitSha` for the poll). A different `HEAD` is not stale when it equals `verifiedHeadSha`, or when
-a recomputed `diffHash` matches (persisted as `verifiedHeadSha`); the poll path only starts a deduplicated
-background check and reports stale until it lands. The tried-model set is pruned when the commit changes.
+`verifyFreshness` walks from it back to the reviewed (or already verified) commit and finds only clean merges
+of the base: each step is a two-parent merge whose second parent is in the base's history, `git merge-tree
+--write-tree` of its parents gives exactly its tree, and the task's diff still has the review's `diffHash`. An
+equal diff alone proves nothing about how a merge was made. The result is saved as `verifiedHeadSha` only
+with a confirmed base (§9.1). The task list waits for the same check (`prepareSession`), so it never shows a
+provisional verdict. The tried-model set is pruned when the commit changes.
 A run with `changedDuring` (§9.3) is stale before any of this is asked, at every `HEAD`, and is never
 given a `verifiedHeadSha`; the summary carries `changedDuring` so the list and the recommendation can
 say why.
@@ -1206,7 +1217,7 @@ the first reason and time. A pause that cannot be read on load is kept as a paus
 checks, for checks that timed out waiting (`checks_timeout`), because no checks ran (`no_checks`), or for a pull request that still conflicted also carries
 `cause: { kind: "checks_failed", pr, head, failed[] } | { kind: "checks_timeout", pr, head } | { kind: "no_checks", pr, head } | { kind: "conflict", pr, head }`
 (`readAutomationPauseCause`; any part unreadable drops the cause and keeps the pause). Only a pause with
-a cause can be lifted without a person (§9.9), and a person's pause replaces one. Resuming a paused task
+a cause (§9.9), or one marked `commitRefused`, once the commit is settled, can be lifted without a person, and a person's pause replaces either. Resuming a paused task
 (`paused: false`) resets `automationWait`'s clock while preserving its `rerun` history and releases any
 wait-timeout or no-checks `stopKey` for the current head so its checks get a fresh wait window. Both task routes answer
 `{ ok, overrides, automation, automationPaused }`.
@@ -1228,7 +1239,7 @@ the review feature and presses a task's recommended button when its setting is o
 | The Bridge started | once, after `resumeInterruptedTasks` (`setAfterRestartPass`) |
 
 **A stop whose cause is over** (`recover`, first in every evaluation). For a row paused with
-`by: "automation"` and a `cause`, at rest, with a setting on: read `projectStatus` (the copy's head; the
+`by: "automation"` and a `cause`, at rest, with a setting on or a merge the person asked for: read `projectStatus` (the copy's head; the
 pull request must be open, the cause's number, with no refused merge and no conflicts in the copy), then
 `taskPullRequestEvidence` (one `gh pr view` with the checks, asked for this call), and pass both to
 `automaticStopIsOver`. A `no_checks` stop is over once any check shows at the head, or once the project's
@@ -1335,7 +1346,8 @@ consecutive commits; a last turn that failed, was stopped or ended waiting is le
 the ordinary stop for failed checks. When a person owns the merge, checks with no code failure leave the ready notice, hold or quiet approval intact, including a second read that returns `not_fixable`. At the automatic merge gate that refusal stops with the service's
 sentence; `head_mismatch`, `not_failed`, `busy` and `changed` mean the world moved and the task is read
 again; any other fault pauses with "Could not send the failed checks…". The turn's end brings the task
-back as a new commit, which is reviewed like any other.
+back as a new commit. An automatic merge needs that commit reviewed like any other; a merge the person asked
+for goes on once its checks pass.
 
 `restartBlockers.shipping` counts every key in `merging` that has no turn, so a merge or a landing in
 flight holds a restart whoever started it.
@@ -1431,8 +1443,8 @@ What `autoStartDrafts` acts on. The rule and its reasons are in the
 2. For each `due` draft: wait for the project's merge lock, resolve the setting, and look at the hold, the pause and unsaved edits.
    Anything that keeps it writes `ready` with `stayed`.
 3. `startDraft` (§8.2) with the draft's own model. It checks that an account is left, asks `origin` for the base branch
-   and checks that it contains every `links[].commit`, then makes the copy from that commit and reads the row and the
-   settings once more. A draft whose contents changed meanwhile begins again, up to three times.
+   and checks that it contains every `links[].commit`, reads the row and the settings once more, and makes the copy
+   from that commit. A draft whose contents changed before the copy is begun starts again, for three attempts in all.
 4. The transcript gets one line before the opening turn. A failure writes `ready` with `failed` and is not repeated.
 
 Routes, besides `POST /project-chat/automation` for the setting on one draft:
@@ -1528,8 +1540,9 @@ the compiler's first error line with machine paths removed (`buildFailureLine`).
 8. Rowless cleanup requires a clean store load and task-home ownership.
 9. Process probes fail closed (`unknown` blocks) for close, landing and sweep; the boolean in-use check
    used by pruning returns "in use" on failure.
-10. Treat newly dirty paths and moved refs as review failures when observed, not proof of who changed them.
-11. Verify the commit or diff hash before reusing an approval; background verification can lag a moving branch.
+10. Files or refs that changed during a review make its result out of date, and name no culprit. Only a
+    reviewer that could run commands, with no work of Meridian's in that copy, has failed its review (§9.3).
+11. Carry an approval to another commit only after both the merges and the reviewed diff are verified (§9.5).
 12. Review history keeps verdicts and findings over transcripts and screenshots.
 13. A task's preview starts only from `POST /project-chat/preview/start`. Visual proof starts no
     server and no script: it only takes in PNG files the task's session saved to its drop folder.

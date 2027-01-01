@@ -27,17 +27,17 @@ You decide every piece of work and its order. Meridian is not a job queue or a s
 
 ### Start work in seconds
 
-- **[Quick Task](USER-GUIDE.md#quick-task).** Press `Ctrl+Q` anywhere for a floating composer. Type a sentence, paste a screenshot or drop files, and Meridian turns it into a full brief with the project's context and starts the task. Or save it as a draft for later without calling a model.
+- **[Quick Task](USER-GUIDE.md#quick-task).** Press `Ctrl+Q` in Tasks for a floating composer. Type a sentence, paste a screenshot or drop files, and Meridian turns it into a full brief with the project's context and starts the task. Or save it as a draft for later without calling a model.
 - **[Grouped Plan Runs](USER-GUIDE.md#grouped-plan-runs).** Hand over a plan of 2 to 24 steps. Steps run in order, and independent steps run at the same time in worktrees of their own, wave by wave, merging back onto one shared branch and one pull request. Pause, retry or skip a step, and open any step to watch it work.
 - **Design options without opening a task.** Ask Project Chat for throwaway mockups and visual previews outside your project while deciding what to build; once you pick one, hand the build to a task as usual.
 - **Any model, any moment.** Switch model, tool or reasoning effort in the middle of a conversation; a handoff brief carries the goal, the commits and the open findings across. Choose **Fast** speed separately from effort where the model offers it.
 
 ### Have a second model check the work
 
-- **[Read-only code review](USER-GUIDE.md#review-a-change).** A different model reviews the task's actual diff. The reviewer can only look: it has no shell and cannot change a file.
+- **[Read-only code review](USER-GUIDE.md#review-a-change).** A different model reviews the task's actual diff. The reviewer can only look: it has no shell and cannot change a file, unless you ask it to run the app for a live UI check.
 - **Review as deep as the change deserves.** `Fast`, `Standard` and `Deep` lanes match the scrutiny to the risk, set for a project or changed for one task in a click.
 - **Your rules, your definition of done.** The reviewer reads your repository's `REVIEW.md` and `.meridian/review-rules.md`, keeps your original request even on long tasks, checks the change against each "done when" line, and treats a test that was removed, skipped or weakened to get a pass as a blocker. Beside the merge button, the reviewer verdict, pull request checks and screenshots each stand apart.
-- **No wasted rounds.** After a resolved merge conflict, the re-review is a conflict check of how the two sides were put together, not the whole change again.
+- **No wasted rounds.** When an approved task only had a merge conflict to resolve, the same reviewer's next look is a conflict check of how the two sides were put together, not the whole change again.
 - **Visual Proof.** A task that changes the UI saves focused screenshots of what it changed, shown beside the review. An optional live UI check has the reviewer run the app and look.
 
 ### Let it finish what you started (optional, off by default)
@@ -60,7 +60,7 @@ Automation only presses the button the task's screen already recommends, through
 
 ### Use it from anywhere
 
-- **[Desktop, tablet and phone](USER-GUIDE.md#phone-and-tablet).** Install the page to your home screen. The phone app does what the desktop does: one screen at a time, finger-sized buttons, upright or on its side, with a bar above the message box that shows the open task's next step and has the button for it.
+- **[Desktop, tablet and phone](USER-GUIDE.md#phone-and-tablet).** Install the page to your home screen. The phone app does what the desktop does, apart from a few settings that are changed only on the computer itself: one screen at a time, finger-sized buttons, upright or on its side, with a bar above the message box that shows the open task's next step and has the button for it.
 - **[Phone and desktop notifications](USER-GUIDE.md#get-notified-on-your-phone-or-computer).** Turn them on per device to hear when a task needs you, even with Meridian closed and your phone locked. Encrypted on your computer and delivered through the browser maker's own push service, with no Meridian server.
 - **Built for real connections.** The app's files travel compressed and stay cached, an idle task list costs almost nothing, and keys typed in a terminal arrive in order even on a slow, uneven link.
 - **[Private by default](USER-GUIDE.md#sign-a-browser-in).** Each new browser signs in with a one-time code.
@@ -152,7 +152,7 @@ An installation updated from an earlier version keeps what that version did, as 
 
 1. In **Tasks**, select **Project** on the empty screen or **Add project** below the project list. Adding an existing folder leaves its files alone unless you tick **Add starter documents**.
 2. Choose **New task**, check the project and model, and describe one change. **Start task** creates the working copy; **Save as draft** saves text for later without starting a process.
-3. Read the reply and inspect **Details → Pull Request**. Once there is a commit, choose **Run Review** in **Review**. You don't need to open a pull request to request a review.
+3. Read the reply and inspect **Details → Pull Request**. Once there is a commit, choose **Run Review** on the card at the top of **Details**, or in **Review** when the card suggests shipping a small change without one. You don't need to open a pull request to request a review.
 4. Review the evidence and run the project's checks. **Open PR** publishes the branch for discussion. **Ship & Merge** also attempts to merge it. Neither a successful reply nor a review is proof that the changes are live.
 
 ## Find your way around
