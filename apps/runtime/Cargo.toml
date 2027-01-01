@@ -11,19 +11,19 @@ serde_json = "1"
 chrono = "0.4"
 tokio = { version = "1", features = ["process", "time", "sync", "net", "rt-multi-thread", "macros"] }
 portable-pty = "0.9.0"
-base64 = "0.22.1"
+base64 = "0.23.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
-tokio-tungstenite = "0.29.0"
+tokio-tungstenite = "0.30.0"
 futures-util = "0.3.32"
 uuid = { version = "1", features = ["v4"] }
-getrandom = "0.2"
+getrandom = "0.4"
 
 [dev-dependencies]
 # The error type in the terminal library's traits, for a stand-in console in the exit tests.
 anyhow = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-core = "0.61"
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+windows-core = "0.62"
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
