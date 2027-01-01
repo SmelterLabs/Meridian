@@ -1,25 +1,20 @@
 import { resolveMeridianBasePath } from "../appPath";
-import { isLoopbackHost } from "../transport/http";
 
+/** Where the Bridge listens, for a caller that is not a page (a test). */
 export const DEFAULT_BRIDGE_URL = "http://127.0.0.1:8740";
 
 /** Narrow location shape for deterministic tests; production callers omit it. */
 export interface BridgeLocation {
-  hostname?: string;
   origin?: string;
   pathname?: string;
 }
 
 /**
  * Resolve the Bridge base URL for the settings clients (profiles, accounts,
- * model defaults, model catalog) and the usage roster.
- * Loopback keeps the direct Bridge URL; remote browsers use same-origin paths
- * at the current mount (`/` or `/chat`). Explicit baseUrl always wins.
- *
- * A missing pathname is kept backward-compatible with older deterministic tests
- * and callers by treating a remote origin as the `/chat` mount. Browser
- * locations always provide pathname, so a remote root mount correctly resolves
- * to the origin without a prefix.
+ * model defaults, model catalog) and the usage roster: the page's own origin,
+ * at its current mount (`/` or `/chat`). The cookie that signs this browser in
+ * is sent only to that origin, so the Bridge is never asked at another address,
+ * not even another name of this computer. Explicit baseUrl always wins.
  */
 export function resolveBridgeUrl(
   baseUrl?: string,
@@ -29,11 +24,6 @@ export function resolveBridgeUrl(
   const loc = locationOverride ?? (
     globalThis as { location?: BridgeLocation }
   ).location;
-  const mountPath = resolveMeridianBasePath(loc?.pathname);
-  if (!loc || isLoopbackHost(loc.hostname)) {
-    return mountPath ? `${DEFAULT_BRIDGE_URL}${mountPath}` : DEFAULT_BRIDGE_URL;
-  }
-  const origin = typeof loc.origin === "string" ? loc.origin.replace(/\/$/, "") : "";
-  const remoteMount = typeof loc.pathname === "string" ? mountPath : "/chat";
-  return origin ? `${origin}${remoteMount}` : remoteMount || "/";
+  if (!loc?.origin) return DEFAULT_BRIDGE_URL;
+  return `${loc.origin.replace(/\/$/, "")}${resolveMeridianBasePath(loc.pathname ?? "/")}`;
 }

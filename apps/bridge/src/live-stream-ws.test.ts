@@ -169,9 +169,15 @@ describe("live streams over a WebSocket", () => {
   });
 
   const CHAT = "/project-chat/stream?project=alpha&context=1";
-  async function ws(path: string | undefined, over: { token?: string | null; headers?: Record<string, string>; query?: Record<string, string> } = {}) {
+  /** A ticket for one socket, asked for as a page does. */
+  async function ticketFor(headers: Record<string, string> = auth): Promise<string> {
+    const response = await fetch(`${base}/ws-ticket`, { method: "POST", headers });
+    expect(response.status).toBe(200);
+    return (await response.json() as { ticket: string }).ticket;
+  }
+  async function ws(path: string | undefined, over: { ticket?: string | null; headers?: Record<string, string>; query?: Record<string, string> } = {}) {
     const query: Record<string, string> = { ...over.query };
-    if (over.token !== null) query.token = over.token ?? TOKEN;
+    if (over.ticket !== null) query.ticket = over.ticket ?? await ticketFor();
     if (path !== undefined) query.path = path;
     const client = await openSocket(port, query, over.headers);
     sockets.push(client.socket);
@@ -307,14 +313,17 @@ describe("live streams over a WebSocket", () => {
     expect(first).toEqual(await plain.event());
   });
 
-  it("refuses a missing or wrong token before anything else, as /termhost-ws does", async () => {
-    for (const token of [null, "", "wrong", `${TOKEN}x`]) {
-      const refused = await ws(CHAT, { token });
-      expect(refused.status, String(token)).toBe(401);
+  it("refuses a missing, wrong or used ticket before anything else, and the daemon token in the address", async () => {
+    const used = await ticketFor();
+    expect((await ws(CHAT, { ticket: used })).status).toBe(101);
+    for (const ticket of [null, "", "wrong", TOKEN, used]) {
+      const refused = await ws(CHAT, { ticket });
+      expect(refused.status, String(ticket)).toBe(401);
       await refused.ended();
     }
-    // The token is checked first: a page from elsewhere with no token learns nothing about origins.
-    expect((await ws(CHAT, { token: "wrong", headers: { Origin: "http://elsewhere.example" } })).status).toBe(401);
+    expect((await ws(CHAT, { ticket: null, query: { token: TOKEN } })).status).toBe(401);
+    // The ticket is checked first: a page from elsewhere with none learns nothing about origins.
+    expect((await ws(CHAT, { ticket: "wrong", headers: { Origin: "http://elsewhere.example" } })).status).toBe(401);
   });
 
   it("admits a page exactly when a plain GET from that page is admitted", async () => {
@@ -368,9 +377,9 @@ describe("live streams over a WebSocket", () => {
     expect(await probe.answer()).toEqual({ status: 204, body: "" });
     expect((await probe.frame())?.opcode).toBe(8);
     await probe.ended();
-    // The token, then the origin, exactly as for a stream.
-    expect((await ws(undefined, { query: { probe: "1" }, token: "wrong" })).status).toBe(401);
-    expect((await ws(undefined, { query: { probe: "1" }, token: null })).status).toBe(401);
+    // The ticket, then the origin, exactly as for a stream.
+    expect((await ws(undefined, { query: { probe: "1" }, ticket: "wrong" })).status).toBe(401);
+    expect((await ws(undefined, { query: { probe: "1" }, ticket: null })).status).toBe(401);
     expect((await ws(undefined, { query: { probe: "1" }, headers: { Origin: "http://elsewhere.example" } })).status).toBe(403);
     // It is not a way to name another route, and anything but "1" is not a probe.
     expect((await ws("/health", { query: { probe: "1" } })).status).toBe(400);
@@ -450,7 +459,7 @@ describe("live streams over a WebSocket", () => {
       });
     });
     // Keep the client writable after the Bridge sends its FIN, until the acknowledgment is received.
-    const probe = await openSocket(port, { token: TOKEN, probe: "1" }, {}, true);
+    const probe = await openSocket(port, { ticket: await ticketFor(), probe: "1" }, {}, true);
     sockets.push(probe.socket);
     expect(await probe.answer()).toMatchObject({ status: 204 });
     expect((await probe.frame())?.opcode).toBe(8);
@@ -474,6 +483,66 @@ describe("live streams over a WebSocket", () => {
     await second.answer();
     second.socket.write(Buffer.concat([Buffer.from([0x82, 0x80 | 126, 0xff, 0xff]), Buffer.alloc(4)]));
     await second.ended();
+  });
+
+  it("ends a revoked browser's streams at once, over a socket with 4401 and over HTTP, and nobody else's", async () => {
+    const signIn = async () => {
+      const { session, cookieValue } = await bridge.browserSessions.create("Chrome on Windows (this computer)");
+      return { id: session.id, headers: { Cookie: `meridian_session=${cookieValue}` } };
+    };
+    const [lost, kept] = [await signIn(), await signIn()];
+    const open = async (headers: Record<string, string>) => {
+      const socket = await ws(CHAT, { ticket: await ticketFor(headers) });
+      expect(await socket.answer()).toEqual({ status: 200 });
+      expect((await socket.event()).type).toBe("snapshot");
+      return socket;
+    };
+    const [first, second, other, daemon] = [await open(lost.headers), await open(lost.headers), await open(kept.headers), await open(auth)];
+    const fetched = await fetch(base + CHAT, { headers: lost.headers });
+    expect(fetched.status).toBe(200);
+    const fetchEnded = fetched.text().then(() => "ended", () => "ended");
+    const unused = await ticketFor(lost.headers);
+
+    const started = Date.now();
+    expect(await bridge.browserSessions.revoke(lost.id)).toBe(true);
+    for (const socket of [first, second]) {
+      expect(await socket.frame()).toEqual({ opcode: 8, data: Buffer.from([4401 >> 8, 4401 & 0xff]) });
+      await socket.ended();
+    }
+    expect(await fetchEnded).toBe("ended");
+    expect(Date.now() - started).toBeLessThan(2_000);
+
+    // It cannot come back: not with a ticket it still had, nor with a new one.
+    expect((await ws(CHAT, { ticket: unused })).status).toBe(401);
+    expect((await fetch(`${base}/ws-ticket`, { method: "POST", headers: lost.headers })).status).toBe(401);
+    expect((await post("send", { text: "[fake:echo-prompt] hello", attachments: [] })).status).toBe(200);
+    await Promise.all([until(other, finished), until(daemon, finished)]);
+  });
+
+  it("closes a browser's sockets with 4401 when it is signed out by itself or from another", async () => {
+    const browsers = await Promise.all([0, 1, 2, 3].map(async () => {
+      const { session, cookieValue } = await bridge.browserSessions.create("Chrome on Windows (this computer)");
+      const headers = { Cookie: `meridian_session=${cookieValue}` };
+      const socket = await ws(CHAT, { ticket: await ticketFor(headers) });
+      expect(await socket.answer()).toEqual({ status: 200 });
+      expect((await socket.event()).type).toBe("snapshot");
+      return { id: session.id, headers, socket };
+    }));
+    const [pc, phone, tablet, laptop] = browsers as [typeof browsers[0], typeof browsers[0], typeof browsers[0], typeof browsers[0]];
+    const ask = (path: string, headers: Record<string, string>, body = "") => fetch(base + path, { method: "POST", headers, body });
+    const isOut = async ({ headers, socket }: typeof pc) => {
+      expect(await socket.frame()).toEqual({ opcode: 8, data: Buffer.from([4401 >> 8, 4401 & 0xff]) });
+      await socket.ended();
+      expect((await fetch(`${base}/sessions`, { headers })).status).toBe(401);
+    };
+    expect((await ask("/sessions/revoke", pc.headers, JSON.stringify({ id: phone.id }))).status).toBe(200);
+    await isOut(phone);
+    expect([pc, tablet, laptop].map(({ socket }) => socket.isClosed())).toEqual([false, false, false]);
+    expect((await ask("/sessions/revoke", pc.headers, '{"allOther":true}')).status).toBe(200);
+    await Promise.all([isOut(tablet), isOut(laptop)]);
+    expect(pc.socket.isClosed()).toBe(false);
+    expect((await ask("/sign-out", pc.headers)).status).toBe(200);
+    await isOut(pc);
   });
 
   it("ends every stream socket when the Bridge closes", async () => {

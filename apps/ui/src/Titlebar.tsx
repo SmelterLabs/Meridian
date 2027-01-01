@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { buildIdentityMismatch, parseBridgeBuildIdentity, readBuildInfo, readSourceShas, type BuildInfo, type BridgeBuildIdentity, type SourceShas } from "./buildTag";
 import { resolveBridgeUrl } from "./settings/bridgeClient";
-import { bootstrapDaemonToken, requestBridge } from "./transport/http";
+import { requestBridge } from "./transport/http";
 import { closeSettings, getSettingsState, openSettings, subscribeSettings } from "./settings/settingsStore";
 import { AppUpdateTitlebarButton } from "./appUpdate/AppUpdatePanel";
 import type { ContextMenuAction } from "./components/ContextMenu";
@@ -28,7 +28,6 @@ const bridgeShaListeners = new Set<() => void>();
 
 async function loadBridgeSha(): Promise<void> {
   try {
-    await bootstrapDaemonToken();
     const res = await requestBridge(`${resolveBridgeUrl()}/health`, { method: "GET" });
     bridgeIdentity = parseBridgeBuildIdentity(await res.json());
     const sha = bridgeIdentity.sha;

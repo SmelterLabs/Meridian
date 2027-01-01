@@ -189,8 +189,9 @@ seconds and never end for a CLI that hangs.
 On both transports, `images=ref` applies from the first saved snapshot through the live reply. The image
 route can read the saved bytes while the CLI is starting. Other readers still receive inline images.
 
-Either stream can also be read over a WebSocket: `GET /live-ws?token=<bridge token>&path=<route and query>`
-([`live-stream-ws.ts`](../apps/bridge/src/live-stream-ws.ts)). The first frame is text, `{"status":200}` or
+Either stream can also be read over a WebSocket: `GET /live-ws?ticket=<one-time ticket>&path=<route and query>`
+([`live-stream-ws.ts`](../apps/bridge/src/live-stream-ws.ts)), with a ticket from `POST /ws-ticket`. Close code
+4401 means the browser's session has ended. The first frame is text, `{"status":200}` or
 `{"status":<n>,"body":"<the JSON body of the refusal>"}` followed by a close; after a 200 every chunk of the
 stream is one binary frame carrying the same bytes as the HTTP body, keep-alive lines included. The page
 uses it on HTTP/1.x, where each open stream would otherwise hold one of the browser's six connections per

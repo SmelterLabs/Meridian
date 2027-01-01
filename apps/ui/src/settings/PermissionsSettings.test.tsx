@@ -1,7 +1,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestDocument, TestNode, findAll, findOne, installTestDom } from "../chat/testDom";
+import * as sessions from "../transport/browserSessions";
+import type { BrowserSession } from "../transport/browserSessions";
 import * as transport from "../transport/toolSettings";
 import type { ToolSettings } from "../transport/toolSettings";
 import { PermissionsSection } from "./PermissionsSettings";
@@ -18,6 +20,19 @@ const AUTO_ALL: ToolSettings = {
   approvals: { claude: "auto", codex: "auto", antigravity: "auto", grok: "auto", opencode: "auto", muse: "auto" },
   passApiKeys: false,
 };
+
+const device = (id: string, label: string, minutesAgo: number, current = false): BrowserSession => ({
+  id, label, current, createdAt: "2026-01-01T00:00:00.000Z", lastSeenAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+});
+const THIS_PC = device("pc", "Chrome on Windows (this computer)", 0, true);
+const PHONE = device("phone", "Safari on iPhone (remote)", 125);
+const TABLET = device("tablet", "Firefox on Android (remote)", 60 * 24 * 3);
+const devices = () => findAll(doc.body, (node) => node.getAttribute("data-testid") === "settings-device").map((node) => node.textContent);
+const button = (name: string) => findOne(doc.body, (node) => node.tagName === "BUTTON" && (node.getAttribute("aria-label") ?? node.textContent) === name);
+async function click(node: TestNode) {
+  act(() => (reactProps(node) as unknown as { onClick: () => void }).onClick());
+  await flush();
+}
 
 const selects = () => findAll(doc.body, (node) => node.tagName === "SELECT");
 const select = (tool: string) => findOne(doc.body, (node) => node.tagName === "SELECT" && node.getAttribute("aria-label") === `Approval prompts for ${tool}`);
@@ -53,6 +68,7 @@ async function mount() {
 beforeEach(() => {
   ({ doc, container } = installTestDom(new Map()));
   root = createRoot(container as unknown as Element);
+  vi.spyOn(sessions, "getBrowserSessions").mockResolvedValue([THIS_PC]);
 });
 
 afterEach(() => {
@@ -144,4 +160,83 @@ it("shows the code a new browser signs in with, when asked", async () => {
   expect(toggle("settings-sign-in-code").textContent).toBe("ABCD-EFGH");
   await press();
   expect(alerts()).toEqual(["unreachable"]);
+});
+
+describe("the signed-in devices", () => {
+  beforeEach(() => {
+    vi.spyOn(transport, "getToolSettings").mockResolvedValue(ASK_ALL);
+    vi.mocked(sessions.getBrowserSessions).mockResolvedValue([THIS_PC, PHONE, TABLET]);
+  });
+
+  it("lists each with when it was last active, and marks this browser", async () => {
+    await mount();
+    expect(devices()).toEqual([
+      "Chrome on Windows (this computer)This browserLast active just nowSign out",
+      "Safari on iPhone (remote)Last active 2 hours agoSign out",
+      "Firefox on Android (remote)Last active 3 days agoSign out",
+    ]);
+  });
+
+  it("signs one out at once and shows who is left", async () => {
+    const revoke = vi.spyOn(sessions, "revokeBrowserSessions").mockResolvedValue([THIS_PC, TABLET]);
+    await mount();
+    await click(button("Sign out Safari on iPhone (remote)"));
+    expect(revoke.mock.calls).toEqual([[{ id: "phone" }]]);
+    expect(devices()).toHaveLength(2);
+    expect(doc.body.textContent).not.toContain("iPhone");
+  });
+
+  it("signs out all the others, and offers that only while there are others", async () => {
+    const revoke = vi.spyOn(sessions, "revokeBrowserSessions").mockResolvedValue([THIS_PC]);
+    await mount();
+    await click(button("Sign out all other devices"));
+    expect(revoke.mock.calls).toEqual([[{ allOther: true }]]);
+    expect(devices()).toHaveLength(1);
+    expect(doc.body.textContent).not.toContain("Sign out all other devices");
+  });
+
+  it("asks before it signs this browser out, and then starts the page again", async () => {
+    const revoke = vi.spyOn(sessions, "revokeBrowserSessions").mockResolvedValue([PHONE, TABLET]);
+    const reload = vi.fn();
+    (window as unknown as { location: unknown }).location = { reload };
+    await mount();
+    const own = "Sign out Chrome on Windows (this computer), this browser";
+    await click(button(own));
+    expect(doc.body.textContent).toContain("Sign out this browser?");
+    await click(button("Cancel"));
+    expect(revoke).not.toHaveBeenCalled();
+    await click(button(own));
+    await click(findAll(doc.body, (node) => node.tagName === "BUTTON" && node.textContent === "Sign out" && !node.getAttribute("aria-label")).at(-1)!);
+    expect(revoke.mock.calls).toEqual([[{ id: "pc" }]]);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when a sign-out failed, and shows the list as it is then", async () => {
+    vi.spyOn(sessions, "revokeBrowserSessions").mockRejectedValue(new Error("Signed out now, but Meridian could not save that."));
+    await mount();
+    vi.mocked(sessions.getBrowserSessions).mockResolvedValue([THIS_PC, TABLET]);
+    await click(button("Sign out Safari on iPhone (remote)"));
+    expect(alerts()).toEqual(["Signed out now, but Meridian could not save that."]);
+    expect(devices()).toHaveLength(2);
+  });
+
+  it("does not let a list read before a sign-out bring the device back", async () => {
+    let answer!: (list: BrowserSession[]) => void;
+    vi.mocked(sessions.getBrowserSessions).mockResolvedValueOnce([THIS_PC, PHONE]);
+    await mount();
+    vi.mocked(sessions.getBrowserSessions).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    act(() => doc.dispatchEvent(new Event("visibilitychange")));
+    vi.spyOn(sessions, "revokeBrowserSessions").mockResolvedValue([THIS_PC]);
+    await click(button("Sign out Safari on iPhone (remote)"));
+    answer([THIS_PC, PHONE]);
+    await flush();
+    expect(devices()).toHaveLength(1);
+  });
+
+  it("says so when the list cannot be read, and keeps the other settings", async () => {
+    vi.mocked(sessions.getBrowserSessions).mockRejectedValue(new Error("The Bridge is away."));
+    await mount();
+    expect(alerts()).toEqual(["The signed-in devices could not be read: The Bridge is away."]);
+    expect(selects()).toHaveLength(6);
+  });
 });

@@ -228,6 +228,27 @@ describe("termhost-proxy: auth", () => {
     expect(receivedHeaders["cookie"]).toBeUndefined();
   });
 
+  it("serves whoever the Bridge's own rule admits, with the daemon token and never the browser's cookie", async () => {
+    const received: IncomingMessage["headers"][] = [];
+    upstream.close();
+    upstream = createServer((req, res) => { received.push(req.headers); res.end("ok"); });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    upstreamPort = (upstream.address() as AddressInfo).port;
+    const proxy = createTermhostProxy({
+      origin: `http://127.0.0.1:${upstreamPort}`, token: DAEMON_TOKEN, authorize: (req) => req.headers.cookie === "meridian_session=good",
+    });
+    const send = async (cookie: string) => {
+      const res = new FakeRes() as any;
+      await proxy(makeFakeReq(null, "GET", "", { cookie }), res, "/pty/list_sessions");
+      return res.status;
+    };
+    expect(await send("meridian_session=bad")).toBe(401);
+    expect(await send("meridian_session=good")).toBe(200);
+    expect(received).toHaveLength(1);
+    expect(received[0]!.authorization).toBe(`Bearer ${DAEMON_TOKEN}`);
+    expect(received[0]!.cookie).toBeUndefined();
+  });
+
   it("forwards method, query, and body", async () => {
     let receivedMethod = "";
     let receivedPath = "";

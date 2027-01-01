@@ -6,11 +6,12 @@ import { join } from "node:path";
 import { createServer } from "vite";
 import config from "./vite.config";
 import { httpRouteTable } from "./src/transport/http";
+import { BRIDGE_NATIVE_ROUTES } from "../bridge/src/routes-table";
 
 const scratch = tmpdir();
-it("proxies every retained transport route, including bootstrap and health", () => {
+it("proxies every route of the Bridge, because the page asks no other origin", () => {
   const proxy = config.server!.proxy!;
-  const paths = [...Object.values(httpRouteTable).map((route) => route.path), "/token-bootstrap", "/health"];
+  const paths = [...[...httpRouteTable().values()].map((route) => route.path), ...BRIDGE_NATIVE_ROUTES.map((route) => route.path)];
   for (const path of paths) expect(Object.keys(proxy).some((prefix) => path.startsWith(prefix)), path).toBe(true);
   expect(proxy["/termhost-ws"]).toMatchObject({ ws: true, changeOrigin: true });
   expect(proxy["/live-ws"]).toMatchObject({ ws: true, changeOrigin: true });

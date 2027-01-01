@@ -143,7 +143,6 @@ export class EffortNotSupportedError extends Error {
 
 export interface ModelFleetOptions {
   readonly fetchImpl?: typeof fetch;
-  readonly token?: string | null;
   readonly baseUrl?: string;
   readonly location?: BridgeLocation;
   readonly signal?: AbortSignal;

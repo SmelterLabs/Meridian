@@ -157,7 +157,7 @@ describe("TaskDiskPanel", () => {
     await act(async () => {
       root.render(
         <TaskDiskPanel
-          clientOptions={{ fetchImpl: fetchImpl as unknown as typeof fetch, token: "tok", baseUrl: "http://127.0.0.1:8740" }}
+          clientOptions={{ fetchImpl: fetchImpl as unknown as typeof fetch, baseUrl: "http://127.0.0.1:8740" }}
         />,
       );
     });

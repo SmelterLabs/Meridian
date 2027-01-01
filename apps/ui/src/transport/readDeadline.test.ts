@@ -19,7 +19,6 @@ function hung(): { fetchImpl: typeof fetch; signals: AbortSignal[] } {
 describe("a read with a time limit", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    vi.stubGlobal("localStorage", { getItem: () => "fixture-token" });
   });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 

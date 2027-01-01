@@ -8,7 +8,6 @@ import { setLiveHarnessModels } from "../mc/modelDisplayName";
 export interface ProfilesFetchOptions {
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
-  readonly token?: string | null;
   readonly baseUrl?: string;
   readonly location?: BridgeLocation;
 }

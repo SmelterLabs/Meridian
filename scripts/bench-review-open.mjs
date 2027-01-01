@@ -85,7 +85,7 @@ const lazy = await import(pathToFileURL(join(REPO, "shared", "review-transcript.
 const PROJECT = "orchard";
 const REVIEWED = opts.bridge ? "t-reviewed" : "task-cart-api";
 const OTHER = opts.bridge ? "t-other" : "task-summary";
-// Not a loopback name: on one, a page off port 8740 would ask the Bridge of a running Meridian.
+// A name of its own, so that the page has nothing to do with a running Meridian.
 const HOST = "meridian.test";
 const median = (list) => { const s = [...list].sort((a, b) => a - b); return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2; };
 const round1 = (n) => Math.round(n * 10) / 10;
@@ -224,7 +224,9 @@ async function startBridge(dir) {
     setTimeout(() => fail(new Error(`The Bridge did not start.\n${log}`)), 120_000).unref();
   });
   if (!/ui served from/.test(log)) throw new Error(`The Bridge has no built UI to serve.\n${log}`);
-  return { port, stop: () => child.kill() };
+  // A code works once; the file then has the next one.
+  const code = () => readFileSync(join(data, "sign-in-code.txt"), "utf8").split("\n")[0].trim();
+  return { port, code, stop: () => child.kill() };
 }
 /** How many bytes the Bridge answers each of `urls` with (a stream: its first line), asked for once each. */
 const answerSizes = new Map();
@@ -256,7 +258,7 @@ async function answeredBytes(urls, port) {
 
 // Terminal sockets go nowhere, and each page starts from saved settings: the fixtures', or ones for the invented project.
 const STORAGE = opts.bridge
-  ? { "meridian.daemon.token": TOKEN, "meridian.theme": "celestial", "meridian.selectedTask": JSON.stringify({ projectKey: PROJECT, sessionId: OTHER }), "meridian.taskDetailsOpen": "1", "meridian.projectChat.detailsWidth": "480" }
+  ? { "meridian.theme": "celestial", "meridian.selectedTask": JSON.stringify({ projectKey: PROJECT, sessionId: OTHER }), "meridian.taskDetailsOpen": "1", "meridian.projectChat.detailsWidth": "480" }
   : FIXTURE_STORAGE;
 const INIT = initScript(STORAGE);
 
@@ -356,7 +358,7 @@ const server = createServer(async (req, res) => {
 });
 if (opts.serve) {
   await new Promise((ok) => server.listen(opts.serve, opts.host, ok));
-  console.log(`The stand-in Bridge is on port ${opts.serve} of ${opts.host}. Open it by a name that is not loopback (on one, the page asks port 8740 instead). Ctrl+C stops it.`);
+  console.log(`The stand-in Bridge is on port ${opts.serve} of ${opts.host}. Ctrl+C stops it.`);
   await new Promise(() => {});
 }
 const scratch = opts.bridge ? mkdtempSync(join(tmpdir(), "meridian-bench-bridge-")) : "";
@@ -454,7 +456,7 @@ async function onePage(port, last) {
   if (opts.phone) await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: INIT });
   if (opts.cpu > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: opts.cpu });
-  await cdp.send("Page.navigate", { url: `${ORIGIN}/` });
+  await cdp.send("Page.navigate", { url: `${ORIGIN}/${bridge ? `#sign-in=${bridge.code()}` : ""}` });
   await evaluate(`(window.__t0 = performance.now(), ${WHEN(`document.querySelector(".project-chat-session") && document.querySelector("textarea[aria-label='Message']")`, 120)})`);
   await sleep(1500);
   if (NETS[opts.net]) await cdp.send("Network.emulateNetworkConditions", { offline: false, ...NETS[opts.net] });

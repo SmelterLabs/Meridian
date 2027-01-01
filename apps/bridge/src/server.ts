@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { Readable } from "node:stream";
-import { authorizeApiOrigin, authorizeBearer, authorizeTokenBootstrap, type RequestOriginInput } from "./auth.js";
+import { authorizeApiOrigin, authorizeRequest, authorizeTokenBootstrap, fromThisComputer, isHttpsRequest, type RequestAdmission, type RequestAuthInput } from "./auth.js";
+import { BrowserSessionStore, hasSessionCookie, sessionCookie, sessionLabel } from "./browser-sessions.js";
 import { readBodyBuffer, sendJson } from "./http-util.js";
 import { MAX_PROFILES_BODY_BYTES } from "./profiles-routes.js";
 import { allowedMethodsFor, isTermhostProxyPath } from "./routes-table.js";
@@ -17,8 +18,9 @@ import { type RegistryRouteDeps } from "./registry-routes.js";
 import { SignInCode, signInBucket } from "./sign-in-code.js";
 import { createStaticUiHandler, isUiServed, resolveUiDir } from "./static-ui.js";
 import { createTermhostProxy, resolveTermhostOrigin } from "./termhost-proxy.js";
-import { createLiveStreamWsHandler, type LiveStreamWsHandler } from "./live-stream-ws.js";
+import { createLiveStreamWsHandler, LIVE_STREAM_ROUTES, type LiveStreamWsHandler } from "./live-stream-ws.js";
 import { createTermhostWsHandler, type TermhostWsHandler } from "./termhost-ws.js";
+import { DAEMON_OWNER, WS_TICKET_TTL_MS, WsAccess } from "./ws-access.js";
 import type { UsageRosterService } from "./usage/roster.js";
 import { CliUpdatesManager, createProductionCliUpdatesManager, type CliUpdatesManagerDeps } from "./cli-updates.js";
 import { CliUseRegistry } from "./cli-use.js";
@@ -30,6 +32,7 @@ import { createDiagnostics } from "./features/diagnostics.js";
 import { DiagnosticErrors } from "./diagnostic-errors.js";
 export { probeTcpPort } from "./features/diagnostics.js";
 import { createAccounts } from "./features/accounts.js";
+import { createBrowserSessionsFeature } from "./features/browser-sessions.js";
 import { createProfiles } from "./features/profiles.js";
 import { createLocalModelsFeature } from "./features/local-models.js";
 import { createProjects } from "./features/projects.js";
@@ -142,6 +145,8 @@ export interface BridgeServer {
   readonly server: Server;
   readonly uiDir: string;
   readonly cliUpdatesManager: CliUpdatesManager;
+  /** The browsers that are signed in. */
+  readonly browserSessions: BrowserSessionStore;
   close(): Promise<void>;
 }
 
@@ -164,7 +169,10 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const uiDir = options.uiDir ?? resolveUiDir();
   const staticUi = createStaticUiHandler(uiDir);
   const termhostOrigin = options.termhostOrigin ?? resolveTermhostOrigin();
-  const termhostProxy = createTermhostProxy({ origin: termhostOrigin, token });
+  const wsAccess = new WsAccess({ servedOrigin: config.servedOrigin });
+  const browserSessions = new BrowserSessionStore(config.appDataDir, { log, onEnded: (id) => wsAccess.endSession(id) });
+  const admission = (req: IncomingMessage) => authorizeRequest(requestInput(req), token, browserSessions);
+  const termhostProxy = createTermhostProxy({ origin: termhostOrigin, token, authorize: (req) => admission(req).ok });
   const errors = new DiagnosticErrors();
   // Every check that a task's copy is not in use reads the process list the same way: from the Runtime, which
   // lists natively, and from the system's own slower query when the Runtime's answer cannot be used.
@@ -272,8 +280,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     log,
   });
 
-  function originInput(req: IncomingMessage): RequestOriginInput {
+  function requestInput(req: IncomingMessage): RequestAuthInput {
+    const secFetchSite = req.headers["sec-fetch-site"];
     return {
+      authorization: req.headers.authorization,
+      cookie: req.headers.cookie,
+      secFetchSite: Array.isArray(secFetchSite) ? secFetchSite[0] : secFetchSite,
       peerAddress: req.socket.remoteAddress,
       host: req.headers.host,
       origin: req.headers.origin,
@@ -283,23 +295,23 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     };
   }
 
-  /**
-   * Every bearer route: the token first (401), then the same origin admission
-   * (403) — the direct loopback cockpit or the configured served origin.
-   */
   const signIn = new SignInCode(config.appDataDir);
 
-  function requireAuth(req: IncomingMessage, res: ServerResponse): boolean {
-    if (!authorizeBearer(req.headers.authorization, token)) {
-      sendJson(res, 401, { error: "Unauthorized" });
-      return false;
-    }
-    if (!authorizeApiOrigin(originInput(req))) {
-      sendJson(res, 403, { error: "Forbidden" });
-      return false;
-    }
-    return true;
+  /**
+   * Every route that is not open to all: a browser session or the daemon token first (401), then the same
+   * origin admission (403) — the direct loopback cockpit or the configured served origin.
+   */
+  function admit(req: IncomingMessage, res: ServerResponse): RequestAdmission {
+    const answer = admission(req);
+    if (!answer.ok) sendJson(res, answer.status, { error: answer.status === 401 ? "Unauthorized" : "Forbidden" });
+    return answer;
   }
+  function requireAuth(req: IncomingMessage, res: ServerResponse): boolean {
+    return admit(req, res).ok;
+  }
+
+  const isHttps = (req: IncomingMessage) => isHttpsRequest(requestInput(req));
+  const sessionRoutes = createBrowserSessionsFeature(context, browserSessions, admit, isHttps);
 
   /** The settings dialog may be served from a different loopback origin (vite dev). */
   function applyCors(req: IncomingMessage, res: ServerResponse): boolean {
@@ -313,6 +325,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   }
 
   const features: ReadonlyArray<readonly [FeatureName, FeatureHandler]> = [
+    ["browserSessions", sessionRoutes.handle],
     ["accounts", accounts.handle],
     ["profiles", profiles.handle],
     ["localModels", localModels.handle],
@@ -355,9 +368,10 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     if (method === "GET" && path === "/health") {
       // Anybody who can reach the port may ask whether the Bridge is up. Where it is installed, which build it
       // is and what it is doing are for the cockpit, which signs in to ask.
-      const known = req.headers.authorization !== undefined;
+      // A page whose session has ended still sends its cookie, and learns from the 401 that it has to sign in.
+      const known = req.headers.authorization !== undefined || hasSessionCookie(req.headers.cookie);
       if (known && !requireAuth(req, res)) return;
-      if (!authorizeApiOrigin(originInput(req))) { sendJson(res, 403, { error: "Forbidden" }); return; }
+      if (!authorizeApiOrigin(requestInput(req))) { sendJson(res, 403, { error: "Forbidden" }); return; }
       const about = { service: SERVICE_NAME, version: SERVICE_VERSION, ready: true };
       if (!known) { sendJson(res, 200, about); return; }
       sendJson(res, 200, {
@@ -383,17 +397,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     }
 
     if ((method === "GET" && path === "/token-bootstrap") || (method === "POST" && path === "/sign-in")) {
-      const secFetchSiteRaw = req.headers["sec-fetch-site"];
-      const allowed = authorizeTokenBootstrap({
-        ...originInput(req),
-        secFetchSite: Array.isArray(secFetchSiteRaw) ? secFetchSiteRaw[0] : secFetchSiteRaw,
-      });
-      if (!allowed) {
+      if (!authorizeTokenBootstrap(requestInput(req))) {
         sendJson(res, 403, { error: "Forbidden" });
         return;
       }
       if (path === "/token-bootstrap") {
-        // The page asks this first. Its headers are no proof of who it is, so the answer is how to sign in.
+        // Asked by pages from before browser sessions. Their headers are no proof of who they are, so the answer is to sign in.
         sendJson(res, 401, { error: "Sign in with the code from this computer.", signIn: true });
         return;
       }
@@ -403,8 +412,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       let code = "";
       try { code = String((JSON.parse(body.toString("utf8")) as { code?: unknown } | null)?.code ?? ""); } catch { /* wrong, below */ }
       const answer = signIn.use(code, bucket);
-      if (answer === "ok") sendJson(res, 200, { token });
-      else if (answer === "wait") sendJson(res, 429, { error: "Too many wrong codes. Wait a minute and try again." });
+      if (answer === "ok") {
+        const label = sessionLabel(req.headers["user-agent"], fromThisComputer(req));
+        const { session, cookieValue } = await browserSessions.create(label, browserSessions.find(req.headers.cookie));
+        res.setHeader("Set-Cookie", sessionCookie(cookieValue, isHttps(req)));
+        sendJson(res, 200, { ok: true, session: { id: session.id, label: session.label, createdAt: session.createdAt } });
+      } else if (answer === "wait") sendJson(res, 429, { error: "Too many wrong codes. Wait a minute and try again." });
       else sendJson(res, 403, { error: "That code is not right. Each code works once, so look it up again." });
       return;
     }
@@ -413,6 +426,20 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       if (!requireAuth(req, res)) return;
       sendJson(res, 200, { code: signIn.current() });
       return;
+    }
+
+    if (method === "POST" && path === "/ws-ticket") {
+      const who = admit(req, res);
+      if (!who.ok) return;
+      sendJson(res, 200, { ticket: wsAccess.mint(who.sessionId ?? DAEMON_OWNER), expiresInMs: WS_TICKET_TTL_MS });
+      return;
+    }
+
+    if (LIVE_STREAM_ROUTES.includes(path)) {
+      // Read over HTTP, a live stream outlasts the check at its start just as a socket does, so it ends with the
+      // session too. One that came over a socket carries the daemon token, and its socket is held already.
+      const who = admission(req);
+      if (who.ok && who.sessionId !== null) wsAccess.hold(who.sessionId, res, () => res.destroy());
     }
 
     for (const [feature, handle] of features) {
@@ -459,16 +486,16 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
 
   // The two live streams may also be carried over a WebSocket, served by the same router as a plain GET.
   const liveStreamWs: LiveStreamWsHandler = createLiveStreamWsHandler(server, {
+    access: wsAccess,
     token,
-    servedOrigin: config.servedOrigin,
     serve,
   });
 
   const wsHandler: TermhostWsHandler = createTermhostWsHandler(server, {
+    access: wsAccess,
     token,
     daemonOrigin: `http://${new URL(termhostOrigin).hostname}:8850`,
     originHeader: termhostOrigin,
-    servedOrigin: config.servedOrigin,
   });
 
   if (options.taskSweepOnStart === true || !process.env.VITEST) {
@@ -499,13 +526,13 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     const stopTaskSweeper = taskSweeper.dispose();
     localModels.stop();
     notifications.service.stop();
-    return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
+    return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop(), browserSessions.close()]).then(() => new Promise((resolve, reject) => {
       server.closeAllConnections();
       server.close((error) => (error ? reject(error) : resolve()));
     }));
   }
 
-  return { server, uiDir, cliUpdatesManager, close: closeBridge };
+  return { server, uiDir, cliUpdatesManager, browserSessions, close: closeBridge };
 }
 
 export {

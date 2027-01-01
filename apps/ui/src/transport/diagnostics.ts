@@ -66,7 +66,6 @@ export class DiagnosticsClientError extends Error {
 
 export interface DiagnosticsClientOptions {
   readonly fetchImpl?: typeof fetch;
-  readonly token?: string | null;
   readonly baseUrl?: string;
   readonly location?: BridgeLocation;
   readonly signal?: AbortSignal;

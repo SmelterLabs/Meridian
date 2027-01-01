@@ -1153,7 +1153,6 @@ export function setCliUpdatesScene(scene) {
  */
 let settingsScene = false;
 export function setSettingsScene(on) { settingsScene = on; }
-export function settingsSceneOn() { return settingsScene; }
 function settingsAnswer(path, url) {
   const build = (sha) => ({ version: "0.4.1", sha, date: "2026-12-24", dirty: false, source: "stamped" });
   const health = (state, detail = null) => ({ state, checkedAt: ago(0), detail });
@@ -1348,7 +1347,6 @@ const stepScene = { reviewFinished: false, conflicted: false, mergeWaiting: fals
  * that state, as the Bridge would send it (the last reading at once, dated when it was taken).
  */
 const usageScene = { roster: null };
-export const usageSceneOn = () => usageScene.roster !== null;
 export function setUsageScene(name) {
   // The strip counts resets down from the clock of the browser it is drawn in, so these times are real ones.
   const now = Date.now();
@@ -1470,6 +1468,9 @@ export function answerRequest(method, url, postData) {
     return { body: { ok: true, cancelled: true } };
   }
   if (method === "POST" && path === "/project-chat/send" && walkScene.refuseSend) return { status: 409, body: { error: walkScene.refuseSend } };
+  // A check for updates answers with the status; where no state is about updates, neither has an answer.
+  if (method === "POST" && path === "/app-update/check") return settingsScene ? settingsAnswer("/app-update/status", url) : null;
+  if (method === "POST" && path === "/ws-ticket") return { body: { ticket: "review-ui", expiresInMs: 30_000 } };
   if (method === "POST") {
     // Nothing else is changed by a capture run: every other write is accepted and forgotten.
     return { body: { ok: true } };
@@ -1479,7 +1480,11 @@ export function answerRequest(method, url, postData) {
     if (answer) return answer;
   }
   switch (path) {
-    case "/token-bootstrap": return { body: { token: "review-ui" } };
+    case "/sessions": return { body: { sessions: [
+      { id: "this", label: "Chrome on Windows (this computer)", createdAt: ago(60 * 24 * 40), lastSeenAt: ago(0), current: true },
+      { id: "phone", label: "Safari on iPhone (remote)", createdAt: ago(60 * 24 * 12), lastSeenAt: ago(125), current: false },
+      { id: "tablet", label: "Firefox on Android (remote)", createdAt: ago(60 * 24 * 90), lastSeenAt: ago(60 * 24 * 3), current: false },
+    ] } };
     case "/health": return { body: { service: "meridian-bridge", version: "0.0.0", ready: true, chatTurns: 0, ui: { served: true } } };
     case "/projects":
       if (phoneScene.projects === "down") return { status: 503, body: { error: "The project registry could not be read." } };
@@ -1572,7 +1577,6 @@ export function answerRequest(method, url, postData) {
 
 /** Saved choices the cockpit starts from: the fixture task selected with its Details open. */
 export const FIXTURE_STORAGE = {
-  "meridian.daemon.token": "review-ui",
   "meridian.theme": "celestial",
   "meridian.selectedTask": JSON.stringify({ projectKey: PROJECT, sessionId: TASK_UI }),
   "meridian.taskDetailsOpen": "1",

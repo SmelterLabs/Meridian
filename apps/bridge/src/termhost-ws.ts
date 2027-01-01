@@ -3,9 +3,8 @@ import { request as httpRequest, type ClientRequest } from "node:http";
 import type { Socket } from "node:net";
 import { createHash } from "node:crypto";
 
-import { authorizeApiOrigin, safeEqualString } from "./auth.js";
-import { DEFAULT_ALLOWED_ORIGINS } from "./config.js";
 import { isStrippedProxyHeader, resolveTermhostOrigin } from "./termhost-proxy.js";
+import { closeEndedSession, type WsAccess } from "./ws-access.js";
 
 /** Path the Bridge exposes for WebSocket passthrough to the daemon. */
 export const TERMHOST_WS_PATH = "/termhost-ws";
@@ -23,16 +22,14 @@ export function wsAcceptKey(clientKey: string): string {
 }
 
 export interface TermhostWsOptions {
-  /** Daemon token appended as `?token=` query param. */
+  /** Who may connect, and whose each connection is. */
+  readonly access: WsAccess;
+  /** Daemon token the Bridge presents to the Runtime as `?token=`. Never taken from or given to a page. */
   readonly token: string;
   /** Daemon WS origin (scheme + host, no path). */
   readonly daemonOrigin?: string;
   /** Origin presented to the daemon on the upstream upgrade (default: the HTTP daemon origin). */
   readonly originHeader?: string;
-  /** Allowed browser origins on direct loopback (defaults to DEFAULT_ALLOWED_ORIGINS). */
-  readonly allowedOrigins?: readonly string[];
-  /** Optional served cockpit origin (e.g. Tailscale Serve mount). */
-  readonly servedOrigin?: string | undefined;
   readonly timeoutMs?: number;
 }
 
@@ -45,16 +42,16 @@ export interface TermhostWsHandler {
  * Wire a `/termhost-ws` upgrade handler onto the Bridge's HTTP server.
  *
  * On upgrade:
- * 1. Validates the client carries a valid `?token=<bridge token>` query param
- *    (browsers cannot set headers on WebSocket). On mismatch responds HTTP/1.1
- *    401 and destroys the socket.
+ * 1. Uses up the client's `?ticket=` (`POST /ws-ticket`) and checks its origin.
+ *    Otherwise responds HTTP/1.1 401 or 403 and destroys the socket.
  * 2. Opens a TCP connection to the daemon WS listener (default 8850).
  * 3. Performs the WebSocket opening handshake with the daemon, setting the
  *    `Origin` header to the daemon origin (`resolveTermhostOrigin`, default
  *    `http://127.0.0.1:8750`) and appending `?token=<daemon token>` to the
  *    upstream URL.
  * 4. Sends the WebSocket accept frame to the client.
- * 5. Pipes bytes bidirectionally between client and daemon.
+ * 5. Pipes bytes bidirectionally between client and daemon, until either side
+ *    goes or the browser's session ends (close code 4401).
  *
  * Returns true if the upgrade was handled by this function, false otherwise.
  */
@@ -80,9 +77,6 @@ export function createTermhostWsHandler(
   // origin, never derived from the WS target. Overridable for tests.
   const daemonOriginHeader = options.originHeader ?? resolveTermhostOrigin();
 
-  const allowedOrigins = options.allowedOrigins ?? DEFAULT_ALLOWED_ORIGINS;
-  const servedOrigin = options.servedOrigin;
-
   function handleUpgrade(
     req: IncomingMessage,
     socket: Socket,
@@ -97,26 +91,9 @@ export function createTermhostWsHandler(
       return true;
     }
 
-    // Validate client token via ?token= query param (browsers cannot set WS headers).
-    const clientToken = url.searchParams.get("token");
-    if (!clientToken || !safeEqualString(clientToken, options.token)) {
-      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
-      socket.destroy();
-      return true;
-    }
-
-    // Apply the same channel and origin admission the HTTP routes enforce.
-    if (
-      !authorizeApiOrigin({
-        peerAddress: req.socket.remoteAddress,
-        host: req.headers.host,
-        origin: req.headers.origin,
-        headerNames: Object.keys(req.headers),
-        allowedOrigins,
-        servedOrigin,
-      })
-    ) {
-      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+    const admission = options.access.admit(req, url);
+    if ("refusal" in admission) {
+      socket.write(`HTTP/1.1 ${admission.refusal}\r\n\r\n`);
       socket.destroy();
       return true;
     }
@@ -169,6 +146,9 @@ export function createTermhostWsHandler(
 
     requests.add(upstreamReq);
     trackSocket(socket);
+    /** What to do when the session ends. Until the Runtime has answered there is no WebSocket to close in order. */
+    let endForSession = (): void => { socket.destroy(); };
+    options.access.hold(admission.owner, socket, () => endForSession());
     let settled = false;
     const timer = setTimeout(() => {
       if (!settled) {
@@ -219,12 +199,24 @@ export function createTermhostWsHandler(
       socket.pipe(upstreamSocket);
       upstreamSocket.pipe(socket);
 
+      let sessionEnded = false;
+      endForSession = () => {
+        // Nothing typed after this reaches a terminal, and no more output reaches the page. Should the Runtime be
+        // halfway through a frame, the page cannot read the close code and sees the connection drop instead.
+        sessionEnded = true;
+        socket.unpipe(upstreamSocket);
+        upstreamSocket.unpipe(socket);
+        upstreamSocket.destroy();
+        socket.resume();
+        closeEndedSession(socket);
+      };
+
       // Cleanup on close
       socket.on("close", () => {
         upstreamSocket.destroy();
       });
       upstreamSocket.on("close", () => {
-        socket.destroy();
+        if (!sessionEnded) socket.destroy();
       });
       socket.on("error", () => {
         upstreamSocket.destroy();

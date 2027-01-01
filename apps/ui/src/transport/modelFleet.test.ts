@@ -1,4 +1,4 @@
-import { expectBridgeRetry } from "./auth.fixture";
+import { expectCookieRequest } from "./auth.fixture";
 import { describe, expect, it, vi } from "vitest";
 import {
   CliUpdateInProgressError,
@@ -37,14 +37,14 @@ function snapshot(): ModelFleetSnapshot {
 
 describe("model fleet transport", () => {
   it.each([
-    [{ hostname: "meridian.example", origin: "https://meridian.example", pathname: "/chat/" }, "https://meridian.example/chat"],
-    [{ hostname: "meridian.example", origin: "https://meridian.example", pathname: "/" }, "https://meridian.example"],
-    [{ hostname: "localhost", origin: "http://localhost:5173", pathname: "/" }, "http://127.0.0.1:8740"],
-    [{ hostname: "127.0.0.1", origin: "http://127.0.0.1:5173", pathname: "/chat/" }, "http://127.0.0.1:8740/chat"],
-  ])("uses the Bridge mount and authenticated methods for %j", async (location, base) => {
+    [{ origin: "https://meridian.example", pathname: "/chat/" }, "https://meridian.example/chat"],
+    [{ origin: "https://meridian.example", pathname: "/" }, "https://meridian.example"],
+    [{ origin: "http://localhost:5173", pathname: "/" }, "http://localhost:5173"],
+    [{ origin: "http://127.0.0.1:5173", pathname: "/chat/" }, "http://127.0.0.1:5173/chat"],
+  ])("uses the Bridge mount and the right methods for %j", async (location, base) => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(snapshot())));
     const controller = new AbortController();
-    const options = { fetchImpl, token: "fixture-token", location, signal: controller.signal };
+    const options = { fetchImpl, location, signal: controller.signal };
     await getModelFleet(options);
     await refreshModelFleet(options);
     await putModelDefault({ harness: "codex", model: "gpt-6.2-sol", effort: "medium" }, options);
@@ -54,46 +54,46 @@ describe("model fleet transport", () => {
       [`${base}/models/defaults`, "PUT", '{"harness":"codex","model":"gpt-6.2-sol","effort":"medium"}'],
     ]);
     for (const [, init] of fetchImpl.mock.calls) {
-      expect(init?.headers).toMatchObject({ Authorization: "Bearer fixture-token" });
+      expect(init?.credentials).toBe("same-origin");
       expect(init?.signal).toBe(controller.signal);
     }
-    expect(fetchImpl.mock.calls[0][1]?.headers).toEqual({ Authorization: "Bearer fixture-token" });
+    expect(fetchImpl.mock.calls[0][1]?.headers).toEqual({});
     expect(fetchImpl.mock.calls[1][1]?.headers).toMatchObject({ "Content-Type": "application/json" });
     expect(fetchImpl.mock.calls[2][1]?.headers).toMatchObject({ "Content-Type": "application/json" });
   });
 
-  it("respects an explicit base and omits an absent token", async () => {
+  it("respects an explicit base and sends no credential of its own", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(snapshot())));
-    await getModelFleet({ fetchImpl, baseUrl: "http://fixture:9999/chat/", token: "" });
+    await getModelFleet({ fetchImpl, baseUrl: "http://fixture:9999/chat/" });
     expect(fetchImpl).toHaveBeenCalledWith("http://fixture:9999/chat/models/inventory", expect.objectContaining({ headers: {} }));
   });
 
   it("does not retry a lost request", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("network"));
-    await expect(refreshModelFleet({ fetchImpl, token: "" })).rejects.toThrow("Couldn't reach the model fleet service.");
+    await expect(refreshModelFleet({ fetchImpl })).rejects.toThrow("Couldn't reach the model fleet service.");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it("renders a 404 as not available on this Bridge yet", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response("missing", { status: 404 }));
-    await expect(getModelFleet({ fetchImpl, token: "" })).rejects.toThrow("not available on this Bridge yet");
+    await expect(getModelFleet({ fetchImpl })).rejects.toThrow("not available on this Bridge yet");
   });
 
   it("maps the three contract errors and leaves other statuses plain", async () => {
     const respond = (status: number, body: unknown) => vi.fn<typeof fetch>(async () => new Response(JSON.stringify(body), { status }));
-    await expect(refreshModelFleet({ fetchImpl: respond(409, { code: "cli_update_in_progress", error: "Busy" }), token: "" })).rejects.toBeInstanceOf(CliUpdateInProgressError);
-    await expect(putModelDefault({ harness: "codex", model: "nope", effort: "high" }, { fetchImpl: respond(400, { code: "model_not_selectable" }), token: "" })).rejects.toBeInstanceOf(ModelNotSelectableError);
-    await expect(putModelDefault({ harness: "codex", model: "gpt-6.2-sol", effort: "nope" }, { fetchImpl: respond(400, { code: "effort_not_supported", error: "No such effort" }), token: "" })).rejects.toMatchObject({ name: "EffortNotSupportedError", message: "No such effort" });
-    await expect(putModelDefault({ harness: "codex", model: "gpt-6.2-sol", effort: "high" }, { fetchImpl: respond(400, { code: "bad_request", error: "Bad" }), token: "" })).rejects.toThrow("Bad");
-    await expect(refreshModelFleet({ fetchImpl: respond(409, { code: "busy", error: "Other" }), token: "" })).rejects.toThrow("Other");
-    const plain = putModelDefault({ harness: "codex", model: "gpt-6.2-sol", effort: "high" }, { fetchImpl: respond(400, { code: "bad_request" }), token: "" });
+    await expect(refreshModelFleet({ fetchImpl: respond(409, { code: "cli_update_in_progress", error: "Busy" }) })).rejects.toBeInstanceOf(CliUpdateInProgressError);
+    await expect(putModelDefault({ harness: "codex", model: "nope", effort: "high" }, { fetchImpl: respond(400, { code: "model_not_selectable" }) })).rejects.toBeInstanceOf(ModelNotSelectableError);
+    await expect(putModelDefault({ harness: "codex", model: "gpt-6.2-sol", effort: "nope" }, { fetchImpl: respond(400, { code: "effort_not_supported", error: "No such effort" }) })).rejects.toMatchObject({ name: "EffortNotSupportedError", message: "No such effort" });
+    await expect(putModelDefault({ harness: "codex", model: "gpt-6.2-sol", effort: "high" }, { fetchImpl: respond(400, { code: "bad_request", error: "Bad" }) })).rejects.toThrow("Bad");
+    await expect(refreshModelFleet({ fetchImpl: respond(409, { code: "busy", error: "Other" }) })).rejects.toThrow("Other");
+    const plain = putModelDefault({ harness: "codex", model: "gpt-6.2-sol", effort: "high" }, { fetchImpl: respond(400, { code: "bad_request" }) });
     await expect(plain).rejects.not.toBeInstanceOf(ModelNotSelectableError);
     await expect(plain).rejects.not.toBeInstanceOf(EffortNotSupportedError);
   });
 
   it("rejects invalid JSON and an invalid snapshot", async () => {
-    await expect(getModelFleet({ fetchImpl: async () => new Response("broken"), token: "" })).rejects.toThrow("invalid JSON");
-    await expect(getModelFleet({ fetchImpl: async () => new Response(JSON.stringify({ schema: "nope" })), token: "" })).rejects.toThrow("invalid response");
+    await expect(getModelFleet({ fetchImpl: async () => new Response("broken") })).rejects.toThrow("invalid JSON");
+    await expect(getModelFleet({ fetchImpl: async () => new Response(JSON.stringify({ schema: "nope" })) })).rejects.toThrow("invalid response");
   });
 
   it("rejects a default change before any request when the selection is not usable", () => {
@@ -141,5 +141,5 @@ describe("model fleet transport", () => {
 });
 
 it("retries modelFleet with the refreshed browser token", async () => {
-  await expectBridgeRetry(snapshot(), getModelFleet);
+  await expectCookieRequest(snapshot(), getModelFleet);
 });

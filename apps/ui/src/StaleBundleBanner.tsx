@@ -1,5 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type JSX } from "react";
-import { getSessionExpired, SESSION_EXPIRED_MESSAGE, subscribeSessionExpired } from "./transport/http";
+import { useEffect, useState, type JSX } from "react";
 import {
   STALE_BUNDLE_MESSAGE,
   STALE_BUNDLE_POLL_MS,
@@ -10,17 +9,16 @@ import { startVisiblePoll } from "./mc/visiblePoll";
 
 export function StaleBundleBannerView(props: {
   stale: boolean;
-  sessionExpired?: boolean;
   onReload?: () => void;
 }): JSX.Element | null {
-  if (!props.stale && !props.sessionExpired) return null;
+  if (!props.stale) return null;
   return (
     <div
       className="stale-bundle-banner"
       data-testid="stale-bundle-banner"
       role="status"
     >
-      <span>{props.sessionExpired ? SESSION_EXPIRED_MESSAGE : STALE_BUNDLE_MESSAGE}</span>
+      <span>{STALE_BUNDLE_MESSAGE}</span>
       <button
         type="button"
         className="stale-bundle-reload"
@@ -42,7 +40,6 @@ export function StaleBundleBanner(props: {
   onReload?: () => void;
 }): JSX.Element | null {
   const [stale, setStale] = useState(false);
-  const sessionExpired = useSyncExternalStore(subscribeSessionExpired, getSessionExpired, () => false);
   const check = props.check;
   const pollMs = props.pollMs;
   const onReload = props.onReload;
@@ -72,5 +69,5 @@ export function StaleBundleBanner(props: {
     };
   }, [check, pollMs, stale]);
 
-  return <StaleBundleBannerView stale={stale} sessionExpired={sessionExpired} onReload={onReload} />;
+  return <StaleBundleBannerView stale={stale} onReload={onReload} />;
 }

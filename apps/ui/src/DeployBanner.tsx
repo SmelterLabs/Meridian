@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type JSX } from "react";
+import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import { meridianPath } from "./appPath";
 import { readBuildInfo } from "./buildTag";
 import { useConfirmDialog } from "./components/ConfirmDialog";
@@ -9,10 +9,7 @@ import {
 } from "./staleBundle";
 import {
   PERIODIC_READ_TIMEOUT_MS,
-  SESSION_EXPIRED_MESSAGE,
-  getSessionExpired,
   requestBridge,
-  subscribeSessionExpired,
 } from "./transport/http";
 import { isDocumentVisible, onVisibilityChange } from "./visibility";
 import "./DeployBanner.css";
@@ -60,8 +57,6 @@ export interface DeployBannerProps {
   buildSha?: string;
   /** Override fetch implementation passed to requestBridge (tests). */
   fetchImpl?: typeof fetch;
-  /** Override auth token passed to requestBridge (tests). */
-  token?: string | null;
   /** Override page reload action (tests). */
   onReload?: () => void;
   /** Override how long a restarting Bridge may stay unreachable before the banner says so (tests). */
@@ -149,7 +144,6 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
     checkStale,
     buildSha,
     fetchImpl,
-    token,
     onReload,
     restartOverdueMs = BRIDGE_RESTART_OVERDUE_MS,
   } = props;
@@ -169,17 +163,10 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
   const [actionError, setActionError] = useState<string | null>(null);
   const [dismissedServerError, setDismissedServerError] = useState<string | null>(null);
 
-  const sessionExpired = useSyncExternalStore(
-    subscribeSessionExpired,
-    getSessionExpired,
-    () => false,
-  );
   const { confirm, dialog } = useConfirmDialog();
   const refreshRef = useRef<(() => void) | null>(null);
 
-  const reqOpts = fetchImpl !== undefined || token !== undefined
-    ? { ...(fetchImpl !== undefined ? { fetchImpl } : {}), ...(token !== undefined ? { token } : {}) }
-    : undefined;
+  const reqOpts = fetchImpl !== undefined ? { fetchImpl } : undefined;
   // The status poll is given up when the Bridge does not answer; the actions below are not.
   const pollOpts = { ...reqOpts, timeoutMs: PERIODIC_READ_TIMEOUT_MS };
 
@@ -229,7 +216,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
       stop();
       sequencer.dispose();
     };
-  }, [pollMs, fetchImpl, token, restartOverdueMs]);
+  }, [pollMs, fetchImpl, restartOverdueMs]);
 
   // Notify the Bridge once on mount with the loaded UI build SHA so refreshing
   // the page automatically clears pending.ui.
@@ -259,7 +246,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
     return () => {
       cancelled = true;
     };
-  }, [buildSha, fetchImpl, token]);
+  }, [buildSha, fetchImpl]);
 
   // Keep stale-bundle detection unified in this banner so there is never a
   // duplicate reload bar on older Bridges or manual UI builds.
@@ -313,7 +300,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
     } finally {
       setBusyAction(null);
     }
-  }, [busyAction, fetchImpl, token]);
+  }, [busyAction, fetchImpl]);
 
   const handleRestartRuntime = useCallback(async () => {
     if (busyAction) return;
@@ -339,7 +326,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
     } finally {
       setBusyAction(null);
     }
-  }, [busyAction, confirm, fetchImpl, token]);
+  }, [busyAction, confirm, fetchImpl]);
 
   const serverError = status?.lastError && status.lastError !== dismissedServerError
     ? status.lastError
@@ -359,7 +346,6 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
   const showStaleUiFallback = stale && !buildingUi && pendingUi === 0;
   const showStaleBridgeFallback = bridgeStale && !buildingBridge && pendingBridge === 0;
   const hasContent =
-    sessionExpired ||
     showStaleUiFallback ||
     showStaleBridgeFallback ||
     buildingUi ||
@@ -385,19 +371,6 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
         aria-live="polite"
       >
         <div className="deploy-banner-items">
-          {sessionExpired ? (
-            <div className="deploy-banner-item deploy-banner-item--error" data-testid="deploy-session-expired">
-              <span className="deploy-banner-label">{SESSION_EXPIRED_MESSAGE}</span>
-              <button
-                type="button"
-                className="deploy-banner-btn deploy-banner-btn--primary"
-                onClick={handleReload}
-              >
-                Reload
-              </button>
-            </div>
-          ) : null}
-
           {buildingUi ? (
             <div className="deploy-banner-item deploy-banner-item--building" data-testid="deploy-ui-building">
               <span className="deploy-banner-dot" aria-hidden="true" />

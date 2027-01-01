@@ -169,6 +169,55 @@ export function authorizeApiOrigin(input: RequestOriginInput): boolean {
   return false;
 }
 
+/** The signed-in browsers, as request admission needs them (`BrowserSessionStore`). */
+export interface SessionLookup {
+  /** The session a `Cookie` header proves, or null. */
+  find(cookieHeader: string | undefined): string | null;
+  seen(id: string): void;
+}
+
+export interface RequestAuthInput extends TokenBootstrapGateInput {
+  readonly authorization: string | undefined;
+  readonly cookie: string | undefined;
+}
+
+/** `sessionId` is null for a request with the daemon token. */
+export type RequestAdmission =
+  | { readonly ok: true; readonly sessionId: string | null }
+  | { readonly ok: false; readonly status: 401 | 403 };
+
+/**
+ * Who may use the API: a signed-in browser, by its session cookie, or a program on this computer, by the daemon
+ * token. Who is asking is settled first (401), then where the page comes from (403).
+ *
+ * A browser attaches the cookie by itself, and `SameSite` does not tell one port of this computer from another.
+ * A page of some other local server could therefore send it with a GET, which names no Origin. Such a request is
+ * admitted only when the browser says it is the cockpit's own, or is too old to say.
+ */
+export function authorizeRequest(
+  input: RequestAuthInput,
+  token: string,
+  sessions: SessionLookup,
+): RequestAdmission {
+  const bearer = authorizeBearer(input.authorization, token);
+  const session = bearer ? null : sessions.find(input.cookie);
+  if (!bearer && session === null) return { ok: false, status: 401 };
+  if (!authorizeApiOrigin(input)) return { ok: false, status: 403 };
+  if (session !== null) {
+    const site = input.secFetchSite?.trim().toLowerCase();
+    if (input.origin === undefined && site !== undefined && site !== "same-origin" && site !== "none") {
+      return { ok: false, status: 403 };
+    }
+    sessions.seen(session);
+  }
+  return { ok: true, sessionId: session };
+}
+
+/** True when the browser reached the Bridge over HTTPS, which only the served origin offers. */
+export function isHttpsRequest(input: RequestOriginInput): boolean {
+  return requestChannel(input) === "served" && new URL(input.servedOrigin!).protocol === "https:";
+}
+
 /**
  * Token bootstrap is intentionally stricter than ordinary bridge auth.
  * Every signal must identify a cockpit page on a trusted channel; missing data denies.

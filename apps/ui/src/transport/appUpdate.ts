@@ -51,7 +51,6 @@ export function normalizeAppUpdateStatus(raw: AppUpdateStatus): AppUpdateStatus 
 
 export interface AppUpdateRequestOptions {
   readonly fetchImpl?: typeof fetch;
-  readonly token?: string | null;
   readonly baseUrl?: string;
   readonly location?: BridgeLocation;
   readonly signal?: AbortSignal;

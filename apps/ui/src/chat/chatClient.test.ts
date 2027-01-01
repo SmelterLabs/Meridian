@@ -139,7 +139,6 @@ describe("project chat browser session", () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(wire.body));
     vi.stubGlobal("fetch", fetch);
     vi.stubGlobal("location", { pathname: "/chat/", origin: "https://cockpit.example" });
-    vi.stubGlobal("localStorage", { getItem: () => "fixture-token" });
     const session = open("project-a");
     wire.event(snapshot);
     const first = new TextEncoder().encode(JSON.stringify({
@@ -155,7 +154,7 @@ describe("project chat browser session", () => {
       snapshot.messages[0], { id: "answer", role: "assistant", text: "🙂 final" },
     ]));
     expect(fetch).toHaveBeenCalledWith("/chat/project-chat/stream?project=project-a&context=1&images=ref",
-      expect.objectContaining({ headers: { Authorization: "Bearer fixture-token", Accept: "application/x-ndjson" } }));
+      expect.objectContaining({ credentials: "same-origin", headers: { Accept: "application/x-ndjson" } }));
   });
 
   it("accepts image attachments on a message, keeps them across appends, and rejects malformed ones", async () => {

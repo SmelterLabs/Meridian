@@ -4,7 +4,6 @@ import { resolveBridgeUrl, type BridgeLocation } from "../settings/bridgeClient"
 
 export interface UsageClientOptions {
   readonly fetchImpl?: typeof fetch;
-  readonly token?: string | null;
   readonly baseUrl?: string;
   readonly location?: BridgeLocation;
 }

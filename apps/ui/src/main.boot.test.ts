@@ -4,8 +4,8 @@ import { ErrorBoundary } from "./ErrorBoundary";
 
 /**
  * Behavioural replacement for the old source-text boot guard (S0-J):
- * main.tsx must await the daemon-token bootstrap before React renders, so
- * the first transport calls the Shell makes already carry the token. The
+ * main.tsx must find out whether this browser is signed in before React
+ * renders, so the Shell never starts with every call it makes refused. The
  * boot module is imported for real, with its side-effecting neighbours
  * mocked, and the render is held behind a bootstrap promise we control.
  */
@@ -45,16 +45,16 @@ vi.mock("react-dom/client", () => ({
 }));
 
 vi.mock("./transport", () => ({
-  bootstrapDaemonToken: () => {
-    boot.order.push("bootstrapDaemonToken");
+  bootstrapSession: () => {
+    boot.order.push("bootstrapSession");
     return new Promise<void>((resolve) => {
       boot.resolveBootstrap = resolve;
     });
   },
   detectEnvironment: () => "browser",
-  needsSignIn: () => false,
+  isSignedOut: () => false,
 }));
-vi.mock("./SignIn", () => ({ SignIn: () => null }));
+vi.mock("./SignIn", () => ({ SignIn: () => null, SignedOutPrompt: () => null }));
 
 vi.mock("./Shell", () => ({ Shell: () => null }));
 vi.mock("./bootChrome", () => ({
@@ -94,7 +94,7 @@ describe("main.tsx boot order", () => {
   it("loads the base tokens, design tokens and Night Circuit override before rendering", async () => {
     await finishBoot();
     expect(boot.order).toEqual([
-      "base tokens", "design tokens", "night override", "bootstrapDaemonToken", "createRoot",
+      "base tokens", "design tokens", "night override", "bootstrapSession", "createRoot",
     ]);
     expect(boot.createRoot).toHaveBeenCalledTimes(1);
     expect(boot.render).toHaveBeenCalledTimes(1);

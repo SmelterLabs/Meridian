@@ -445,23 +445,6 @@ async function measureBrowserOnce() {
     if (!target) throw new Error("No browser page target.");
     cdp = await Cdp.connect(target.webSocketDebuggerUrl);
 
-    // Block any accidental request to a live Bridge on 8740; answer from fixtures instead.
-    cdp.on("Fetch.requestPaused", (event) => {
-      const url = new URL(event.request.url);
-      const ans = answerRequest(event.request.method, url, event.request.postData);
-      const payload = ans ? (typeof ans.body === "string" ? ans.body : JSON.stringify(ans.body)) : '{"models":[]}';
-      void cdp.trySend("Fetch.fulfillRequest", {
-        requestId: event.requestId,
-        responseCode: ans?.status ?? 200,
-        responseHeaders: [
-          { name: "Content-Type", value: ans?.contentType ?? "application/json; charset=utf-8" },
-          { name: "Access-Control-Allow-Origin", value: new URL(appUrl).origin },
-          { name: "Access-Control-Allow-Credentials", value: "true" },
-        ],
-        body: Buffer.from(payload).toString("base64"),
-      });
-    });
-
     const send = (method, params = {}) => cdp.send(method, params, { timeoutMs: 180_000 });
     const evaluate = async (expression) => {
       const res = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
@@ -474,7 +457,6 @@ async function measureBrowserOnce() {
     await send("Page.enable");
     await send("Runtime.enable");
     await send("Performance.enable");
-    await send("Fetch.enable", { patterns: [{ urlPattern: "http://127.0.0.1:8740/*" }, { urlPattern: "http://localhost:8740/*" }] });
     await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     const storage = {

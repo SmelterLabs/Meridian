@@ -415,8 +415,8 @@ describe("the review transport", () => {
   it("asks for the short form by default and for the whole history on request", async () => {
     const urls: string[] = [];
     const fetchImpl = (async (input: RequestInfo | URL) => { urls.push(String(input)); return json(SHORT); }) as typeof fetch;
-    await reviewTransport.getTaskReview("orchard", "sess-1", { fetchImpl, token: "t" });
-    await reviewTransport.getTaskReview("orchard", "sess-1", { fetchImpl, token: "t", whole: true });
+    await reviewTransport.getTaskReview("orchard", "sess-1", { fetchImpl });
+    await reviewTransport.getTaskReview("orchard", "sess-1", { fetchImpl, whole: true });
     expect(urls[0]).toMatch(/\/project-chat\/review\?project=orchard&session=sess-1&transcript=lazy$/);
     expect(urls[1]).toMatch(/\/project-chat\/review\?project=orchard&session=sess-1$/);
     expect(reviewTransport.taskReviewStreamUrl("orchard", "sess-1")).toMatch(/\/project-chat\/review\/stream\?project=orchard&session=sess-1&transcript=lazy$/);
@@ -425,7 +425,7 @@ describe("the review transport", () => {
   it("reads one run's transcript from its own route", async () => {
     const urls: string[] = [];
     const fetchImpl = (async (input: RequestInfo | URL) => { urls.push(String(input)); return json({ reviewId: "rev-2", messages: NEWEST.messages }); }) as typeof fetch;
-    expect(await reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl, token: "t" })).toEqual(NEWEST.messages);
+    expect(await reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl })).toEqual(NEWEST.messages);
     expect(urls).toHaveLength(1);
     expect(urls[0]).toMatch(/\/project-chat\/review\/transcript\?project=orchard&session=sess-1&review=rev-2$/);
   });
@@ -437,7 +437,7 @@ describe("the review transport", () => {
       if (urls.length === 1) throw new TypeError("Failed to fetch");
       return json({ reviewId: "rev-2", messages: NEWEST.messages });
     }) as typeof fetch;
-    expect(await reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl, token: "t", retryDelaysMs: [0, 0] })).toEqual(NEWEST.messages);
+    expect(await reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl, retryDelaysMs: [0, 0] })).toEqual(NEWEST.messages);
     expect(urls).toHaveLength(2);
     expect(urls.every((url) => url.includes("/project-chat/review/transcript?"))).toBe(true);
   });
@@ -453,7 +453,7 @@ describe("the review transport", () => {
         }
         return json(WHOLE);
       }) as typeof fetch;
-      expect(await reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-1", { fetchImpl, token: "t", retryDelaysMs: [0, 0] })).toEqual(OLDER.messages);
+      expect(await reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-1", { fetchImpl, retryDelaysMs: [0, 0] })).toEqual(OLDER.messages);
       expect(urls).toHaveLength(transcriptReads + 1);
       expect(urls.slice(0, -1).every((url) => url.includes("/project-chat/review/transcript?"))).toBe(true);
       expect(urls.at(-1)).toMatch(/\/project-chat\/review\?project=orchard&session=sess-1$/);
@@ -464,7 +464,7 @@ describe("the review transport", () => {
     const controller = new AbortController();
     let calls = 0;
     const fetchImpl = (async () => { calls++; throw new TypeError("Failed to fetch"); }) as typeof fetch;
-    const reading = reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl, token: "t", signal: controller.signal, retryDelaysMs: [60_000, 60_000] });
+    const reading = reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl, signal: controller.signal, retryDelaysMs: [60_000, 60_000] });
     await Promise.resolve();
     await new Promise((done) => setTimeout(done, 5));
     controller.abort();
@@ -474,14 +474,14 @@ describe("the review transport", () => {
 
   it("fails when neither read has the run, and does not fall back after being dropped by the caller", async () => {
     const down = (async () => { throw new TypeError("Failed to fetch"); }) as typeof fetch;
-    await expect(reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl: down, token: "t", retryDelaysMs: [0, 0] })).rejects.toThrow("Failed to fetch");
+    await expect(reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl: down, retryDelaysMs: [0, 0] })).rejects.toThrow("Failed to fetch");
     const other = (async (input: RequestInfo | URL) => String(input).includes("/review/transcript") ? json({}, 404) : json({ ...WHOLE, latest: OLDER, history: [OLDER] })) as typeof fetch;
-    await expect(reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl: other, token: "t" })).rejects.toThrow("Couldn’t load the review transcript.");
+    await expect(reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl: other })).rejects.toThrow("Couldn’t load the review transcript.");
 
     const controller = new AbortController();
     let calls = 0;
     const aborted = (async () => { calls++; controller.abort(); throw new DOMException("Aborted", "AbortError"); }) as typeof fetch;
-    await expect(reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl: aborted, token: "t", signal: controller.signal })).rejects.toThrow();
+    await expect(reviewTransport.getTaskReviewTranscript("orchard", "sess-1", "rev-2", { fetchImpl: aborted, signal: controller.signal })).rejects.toThrow();
     expect(calls).toBe(1);
   });
 });

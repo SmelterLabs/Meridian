@@ -1,13 +1,18 @@
-import { useState, type FormEvent } from "react";
-import { signInWithCode } from "./transport/http";
+import { useCallback, useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
+import { checkSession, isSignedOut, signInWithCode, subscribeSignedOut } from "./transport/http";
+import { onPageResume } from "./visibility";
 import "./components/ConfirmDialog.css";
 import "./signIn.css";
 
-/** What a browser that has never been here sees: a box for the one-time code, and where to find it. */
+/** What a browser that is not signed in sees: a box for the one-time code, and where to find it. */
 export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Every tab of a browser shares its sign-in, so the code may have been typed in another one.
+  useEffect(() => onPageResume(() => {
+    void checkSession().then(() => { if (!isSignedOut()) onSignedIn(); });
+  }), [onSignedIn]);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy || !code.trim()) return;
@@ -21,7 +26,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
     <main className="sign-in">
       <form className="meridian-confirm-dialog sign-in-card" onSubmit={(event) => void submit(event)} aria-labelledby="sign-in-title">
         <h1 id="sign-in-title" className="meridian-confirm-title">Sign in to Meridian</h1>
-        <p className="meridian-confirm-detail">This browser is new here. Type the one-time code; you only do this once per browser.</p>
+        <p className="meridian-confirm-detail">This browser is not signed in. Type the one-time code; it then stays signed in until you sign it out.</p>
         <label className="sign-in-field">
           <span>Code</span>
           <input
@@ -54,5 +59,31 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
         </div>
       </form>
     </main>
+  );
+}
+
+const nothing = () => {};
+
+/**
+ * Asks for the code over the page when the Bridge signs this browser out while it is open. The page stays as it
+ * is underneath, so unsent text is still there afterwards; a modal dialog keeps it covered and out of reach.
+ */
+export function SignedOutPrompt() {
+  const signedOut = useSyncExternalStore(subscribeSignedOut, isSignedOut, () => false);
+  const show = useCallback((dialog: HTMLDialogElement | null) => {
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+  if (!signedOut) return null;
+  return (
+    <dialog
+      ref={show}
+      className="sign-in-prompt"
+      aria-labelledby="sign-in-title"
+      onCancel={(event) => event.preventDefault()}
+      // A browser lets a second Escape close any dialog.
+      onClose={(event) => show(event.currentTarget)}
+    >
+      <SignIn onSignedIn={nothing} />
+    </dialog>
   );
 }
