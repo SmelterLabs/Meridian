@@ -163,10 +163,11 @@ const AUTOMATION_ALL = { ...AUTOMATION_OFF, autoReview: "on", autoSendFindings: 
 /** What a write in a capture run changed: the install's values, the project's overrides, and each task's
  *  overrides and pause. Put back by `resetAutomation` before every state that reads it. */
 const automationState = { global: { ...AUTOMATION_OFF }, project: {}, tasks: {}, paused: {} };
-/** Whether the Accounts page is shown with a primary whose payment was refused. Off except in its own state. */
-const accountsState = { refused: false };
+/** Whether the Accounts page is shown with a primary whose payment was refused, or with a second Claude
+ *  account that is manual only. Off except in their own states. */
+const accountsState = { refused: false, second: false };
 export function resetAutomation() {
-  accountsState.refused = false;
+  accountsState.refused = accountsState.second = false;
   Object.assign(automationState, { global: { ...AUTOMATION_OFF }, project: {}, tasks: {}, paused: {} });
 }
 /** A task's settings as the Bridge resolves them: its own, then the project's, then the install's. */
@@ -1409,6 +1410,11 @@ export function answerRequest(method, url, postData) {
     return { body: { endpointId: "default:11434", model: "heron:latest", action: "swap", loaded: ["heron:latest"] } };
   }
   const sent = () => { try { return JSON.parse(postData ?? "{}"); } catch { return {}; } };
+  // Saved for the page that sent it, as the Bridge answers; the accounts read again are the scene's own.
+  if (method === "PUT" && path === "/accounts/policy") {
+    const { policy } = sent();
+    return { body: { ok: true, applies: "next_turn", policy: { ...policy, revision: policy.revision + 1 } } };
+  }
   if (method === "PUT" && path === "/review/settings") {
     automationState.global = { ...automationState.global, ...sent().automation };
     return { body: { ...REVIEW_SETTINGS, automation: automationState.global } };
@@ -1510,6 +1516,8 @@ export function answerRequest(method, url, postData) {
       if (accountsState.refused) {
         // The primary's payment was refused on a real request; work has moved to the fallback.
         Object.assign(accounts[0], { state: "payment_required", checkedAt: "2026-12-07T09:00:00.000Z" });
+      }
+      if (accountsState.refused || accountsState.second) {
         accounts.push({ id: "claude_work", provider: "claude", label: "Work", state: "ready", checkedAt: "2026-12-07T09:00:00.000Z", resetAt: null, identityVerified: true });
       }
       return { body: {
@@ -4425,6 +4433,25 @@ export const SHOTS = [
       }
       const overflow = await page.evaluate(`(() => { const el = document.querySelector(".account-settings-body"); return el.scrollWidth - el.clientWidth; })()`);
       if (overflow > 2) throw new Error(`Accounts body overflows horizontally by ${overflow}px.`);
+    },
+  },
+  {
+    // Making another account primary leaves automatic rollover as it was, here off, and says so.
+    file: "39c-settings-accounts-primary-changed.png",
+    async prepare(page) {
+      resetAutomation();
+      accountsState.second = true;
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='accounts']");
+      await page.waitFor("[data-testid='account-row-claude_work'] select:enabled");
+      await page.evaluate(`(() => { const el = document.querySelector("[data-testid='account-row-claude_work'] select"); el.value = "primary"; el.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      await page.waitFor("[data-testid='account-row-claude_work'] .login-primary");
+      const said = await page.evaluate(`document.querySelector(".login-feedback")?.textContent`);
+      if (said !== "Work is now primary for Claude. Every project uses it from the next message. Automatic rollover is still off.") throw new Error(`The page says "${said}".`);
+      const rollover = await page.evaluate(`document.querySelector("[data-testid='provider-rollover-claude']").textContent`);
+      if (rollover !== "Automatic rollover: off (no fallback chosen).") throw new Error(`Claude rollover reads "${rollover}".`);
     },
   },
   {

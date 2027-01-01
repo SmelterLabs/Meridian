@@ -433,8 +433,11 @@ export class AccountStore {
         } else {
           const provider = policy.policies.find((p) => p.provider === entry.provider)!;
           if (provider.primary === id) throw new PolicyValidationError("Choose another primary before removing this account.");
-          provider.fallbackOrder = provider.fallbackOrder.filter((other) => other !== id);
-          if (!provider.fallbackOrder.length) provider.automaticFallback = false;
+          // Removing the last fallback leaves nothing to switch to. Removing any other account changes no choice.
+          if (provider.fallbackOrder.includes(id)) {
+            provider.fallbackOrder = provider.fallbackOrder.filter((other) => other !== id);
+            if (!provider.fallbackOrder.length) provider.automaticFallback = false;
+          }
           next.splice(index, 1);
         }
       }

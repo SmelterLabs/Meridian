@@ -102,7 +102,8 @@ an ordered `fallbackOrder` and an `automaticFallback` flag. All references must 
 of that provider. A changed provider needs a bound, verified primary and, when automatic fallback is set,
 verified fallbacks. Choosing **Use as fallback** enables automatic rollover for that provider. Removing
 the last active fallback turns it off. Accounts outside the active order are available for manual use.
-In Settings → Accounts, choosing **Make primary** keeps the previous verified primary as first fallback
+In Settings → Accounts, choosing **Make primary** leaves `automaticFallback` as it was. When it is on, the
+previous verified primary is kept as first fallback
 (never silently dropping it to Manual only; an unavailable one is skipped until it recovers), confirms
 that every project uses the new primary from the next message, shows which account is in use now (and
 why when rolled over), lists the rollover order (warning when no fallback is chosen or none is available),

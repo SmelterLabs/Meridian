@@ -160,6 +160,30 @@ function timestamp(value: string) {
   });
 }
 
+const providerName = (provider: AccountProvider) => provider === "claude" ? "Claude" : "Codex";
+
+/** What a saved change of roles did, in plain words, including whether accounts still switch by themselves. */
+function savedMessage(before: ProviderPolicy, after: ProviderPolicy, accounts: readonly PublicAccount[]): string {
+  const name = providerName(after.provider);
+  const label = (id: AccountId) => accounts.find((row) => row.id === id)?.label ?? id;
+  const used = before.automaticFallback ? before.fallbackOrder : [];
+  const uses = after.automaticFallback ? after.fallbackOrder : [];
+  if (before.primary !== after.primary) {
+    const said = `${label(after.primary)} is now primary for ${name}. Every project uses it from the next message.`;
+    if (!after.automaticFallback) return `${said} Automatic rollover is still off.`;
+    if (uses.includes(before.primary)) return `${said} Automatic rollover is still on, with ${label(before.primary)} as the first fallback.`;
+    return `${said} ${label(before.primary)} is not verified, so it was not added as a fallback. ` +
+      (uses.length ? "Automatic rollover is still on." : "Automatic rollover is still on, but no fallback is chosen.");
+  }
+  const added = uses.find((id) => !used.includes(id));
+  if (added) return `${label(added)} is now a fallback for ${name}.${before.automaticFallback ? "" : " Automatic rollover is now on."}`;
+  const removed = used.find((id) => !uses.includes(id));
+  if (removed) {
+    return `${label(removed)} is now manual only for ${name}.${after.automaticFallback ? "" : " Automatic rollover is now off, because no fallback is left."}`;
+  }
+  return `Rollover order for ${name} is now ${[after.primary, ...uses].map(label).join(" → ")}.`;
+}
+
 type Editor = {
   action: "add" | "rename" | "remove";
   provider: AccountProvider;
@@ -180,7 +204,7 @@ function ProviderLogins({ policy, accounts, launchAccountId, busy, editor, setEd
   check: (action: IdentityAction, id: AccountId) => void;
 }) {
   const { provider, primary, fallbackOrder, automaticFallback } = policy;
-  const name = provider === "claude" ? "Claude" : "Codex";
+  const name = providerName(provider);
   const fallbacks = automaticFallback ? fallbackOrder : [];
   const order = [primary, ...fallbacks];
   const rank = (id: AccountId) => order.includes(id) ? order.indexOf(id) : order.length;
@@ -192,19 +216,22 @@ function ProviderLogins({ policy, accounts, launchAccountId, busy, editor, setEd
   const availableFallbacks = fallbacks.filter((id) => available(byId.get(id)));
   const rolloverLabels = order.map((id) => byId.get(id)?.label ?? id);
   const blocked = busy || !!editor;
-  const commitOrder = (next: AccountId[], first = primary) =>
-    save({ provider, primary: first, fallbackOrder: next, automaticFallback: next.length > 0 });
+  const commitOrder = (next: AccountId[]) =>
+    save({ provider, primary, fallbackOrder: next, automaticFallback: next.length > 0 });
+
+  /** Changes which account comes first and nothing else: whether accounts switch by themselves stays as it was. */
+  function makePrimary(id: AccountId) {
+    const next = fallbackOrder.filter((candidate) => candidate !== id);
+    const previous = byId.get(primary);
+    if (automaticFallback && previous && choosable(previous)) next.unshift(primary);
+    save({ provider, primary: id, fallbackOrder: next, automaticFallback });
+  }
 
   function changeRole(id: AccountId, role: string) {
+    if (role === "primary") return makePrimary(id);
     const next = fallbacks.filter((candidate) => candidate !== id);
-    if (role === "primary") {
-      const previous = sorted.find((row) => row.id === primary);
-      if (previous && previous.id !== id && choosable(previous)) next.unshift(primary);
-      commitOrder(next, id);
-    } else {
-      if (role === "fallback") next.push(id);
-      commitOrder(next);
-    }
+    if (role === "fallback") next.push(id);
+    commitOrder(next);
   }
 
   function move(index: number, step: number) {
@@ -277,7 +304,7 @@ function ProviderLogins({ policy, accounts, launchAccountId, busy, editor, setEd
         </div>
         <div className="login-rollover" data-testid={`provider-rollover-${provider}`}>
           {fallbacks.length === 0 ? (
-            <span className="login-rollover-warn">Automatic rollover: off (no fallback chosen).</span>
+            <span className="login-rollover-warn">Automatic rollover: {automaticFallback ? "on, but no fallback is chosen" : "off (no fallback chosen)"}.</span>
           ) : (
             <>
               <span>Rollover order: {rolloverLabels.join(" → ")}</span>
@@ -434,9 +461,9 @@ export function AccountSettingsBody({ services = DEFAULT_SERVICES }: { services?
   }
 
   function save(change: ProviderPolicy) {
-    if (!truth) return;
-    const previousPolicy = truth.policy.policies.find((row) => row.provider === change.provider);
-    const primaryChanged = !!previousPolicy && previousPolicy.primary !== change.primary;
+    const previousPolicy = truth?.policy.policies.find((row) => row.provider === change.provider);
+    if (!truth || !previousPolicy) return;
+    const primaryChanged = previousPolicy.primary !== change.primary;
     const policy = { ...truth.policy, policies: truth.policy.policies.map((row) =>
       row.provider === change.provider ? change : row) };
     void run("Saving order…", async (signal) => {
@@ -450,17 +477,8 @@ export function AccountSettingsBody({ services = DEFAULT_SERVICES }: { services?
         ...truth.launchAccounts,
         [change.provider]: effectiveLaunchAccountId(savedRow, accounts),
       };
-      let message = "Account order saved.";
-      if (primaryChanged) {
-        const providerName = change.provider === "claude" ? "Claude" : "Codex";
-        const chosen = accounts.find((row) => row.id === change.primary);
-        const prev = accounts.find((row) => row.id === previousPolicy.primary);
-        message = `${chosen?.label ?? "Selected account"} is now primary for ${providerName}. Every project uses it from the next message.`;
-        if (prev && !savedRow.fallbackOrder.includes(prev.id)) {
-          message += ` ${prev.label} is not verified, so it was not added as a fallback.`;
-        }
-      }
-      return [{ ...truth, policy: saved.policy, accounts, launchAccounts: nextLaunch }, message];
+      return [{ ...truth, policy: saved.policy, accounts, launchAccounts: nextLaunch },
+        savedMessage(previousPolicy, savedRow, accounts)];
     });
   }
 

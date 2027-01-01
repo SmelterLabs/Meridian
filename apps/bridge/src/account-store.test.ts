@@ -85,6 +85,24 @@ describe("AccountStore", () => {
       expect((await store.getPolicy()).revision).toBe(3);
     });
 
+    it("turns automatic rollover off with the last fallback, and not with an account outside the order", async () => {
+      const store = new AccountStore(testDir);
+      const fallback = await store.changeAccount({ action: "add", provider: "codex", label: "Fallback" }, 1);
+      const manual = await store.changeAccount({ action: "add", provider: "codex", label: "Manual" }, 2);
+      const codex = async () => (await store.getPolicy()).policies.find((row) => row.provider === "codex")!;
+      // On with no fallback: what is left when the only fallback was made primary over a signed-out account.
+      const policy = await store.getPolicy();
+      Object.assign(policy.policies.find((row) => row.provider === "codex")!, { fallbackOrder: [], automaticFallback: true });
+      await store.savePolicy(policy, 3);
+      await store.changeAccount({ action: "remove", id: manual.id }, 4);
+      expect(await codex()).toMatchObject({ fallbackOrder: [], automaticFallback: true });
+      const next = await store.getPolicy();
+      next.policies.find((row) => row.provider === "codex")!.fallbackOrder = [fallback.id];
+      await store.savePolicy(next, 5);
+      await store.changeAccount({ action: "remove", id: fallback.id }, 6);
+      expect(await codex()).toMatchObject({ fallbackOrder: [], automaticFallback: false });
+    });
+
     it("starts with one default per provider on an empty directory", async () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       const policy = await store.getPolicy();
