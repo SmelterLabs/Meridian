@@ -182,7 +182,7 @@ the ChatGPT usage endpoint. Each call has a 10-second timeout; Claude calls are 
 - **`GET /usage` answers with the last reading at once, however old, and refreshes behind the answer.** A full
   reading asks every account in turn with the two-second spacing, so it takes several seconds at best and
   minutes with slow providers and many accounts; waiting for it left the strip empty after every restart
-  and on every timed read. The answer carries `refreshedAt`, the time the figures were read, beside `at`, the
+  and on every timed read. The answer carries `refreshedAt`, the time that reading began, beside `at`, the
   time of the answer, so an old reading is always dated. A reading older than five minutes starts one
   refresh that every caller shares: no more provider calls than waiting did, and several tabs cost one run.
   The spacing between Claude calls is unchanged.

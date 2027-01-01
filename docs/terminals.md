@@ -55,7 +55,7 @@ The order is the rule: nothing that can wait runs before the binds. A restart al
 4. The Bridge ([`features/terminal-launch.ts`](../apps/bridge/src/features/terminal-launch.ts)) refuses with 503 `cli_update_in_progress` while an update that needs its CLI free is at work, injects the account home for Claude and Codex ([`pty-start.ts`](../apps/bridge/src/pty-start.ts)), writes OpenCode's provider file into its private home ([`opencode-terminal-config.ts`](../apps/bridge/src/opencode-terminal-config.ts)), and forwards.
 5. The Runtime ([`fleet_bus/pty_routes.rs`](../apps/runtime/src/fleet_bus/pty_routes.rs) → [`pty/spawn.rs`](../apps/runtime/src/pty/spawn.rs)) reserves the id, builds the argv through the harness adapter ([`harness/`](../apps/runtime/src/harness)), filters the environment, spawns the child, commits the session, writes its manifest row, starts a reader thread and an exit watcher, and makes the requesting viewer the owner. Two terminals may share a folder.
 
-**Launch arguments** come from one function, `spawn_command`: base program, Fast-lane args, model, effort, permission, resume, then id-dependent args (Claude and Grok get `--session-id <tile id>`). A Claude kickoff up to 25,000 characters is appended to argv; a longer one is logged and dropped, and the caller must deliver it.
+**Launch arguments** come from one function, `spawn_command`: base program, Fast-lane args, model, effort, permission, resume, then id-dependent args (Claude and Grok get `--session-id <tile id>`). A Claude kickoff up to 25,000 bytes (UTF-8) is appended to argv; a longer one is logged and dropped, and the caller must deliver it.
 
 **Environment**: every adapter first prepares the merged environment (`prepare_env`: Claude's parent-session markers removed, OpenCode's per-folder home and generated configuration set). Then, unless the start request says `pass_api_keys`, keys are removed: request env keys whose names look like API keys (`API_KEY`, `_TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, …) are refused for every program, Claude keeps `CLAUDE_CODE_OAUTH_TOKEN`, and each adapter strips its own keys (`strip_api_keys`). A plain shell or a literal program strips nothing either way. With `pass_api_keys` nothing is refused or stripped. `TERM=xterm-256color`, `COLORTERM=truecolor`, and `NO_COLOR` removed.
 
@@ -232,7 +232,7 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Writes of one terminal unanswered at once | 6; text typed meanwhile is joined, up to 16,384 characters a write | `MAX_OPEN_WRITES` in [`ptyWriteQueue.ts`](../apps/ui/src/mc/ptyWriteQueue.ts) |
 | Unanswered write keeps its place | 5 s | `WRITE_ANSWER_WAIT_MS` |
 | Bridge wait for a write typed earlier | 2 s from the first write held; 64 writes held per terminal | `WRITE_ORDER_HOLD_MS`, `WRITE_ORDER_MAX_HELD` in [`pty-write-order.ts`](../apps/bridge/src/pty-write-order.ts) |
-| Claude kickoff in argv | 25,000 characters | `spawn_session` |
+| Claude kickoff in argv | 25,000 bytes | `spawn_session` |
 | Held terminal replies | 16, 15 s each | [`heldTerminalReplies.ts`](../apps/ui/src/mc/heldTerminalReplies.ts) |
 | Remembered task places | 200 folders per browser | [`terminalPlaces.ts`](../apps/ui/src/mc/terminalPlaces.ts) |
 | Cockpit reconnect | 1 s → 30 s, reset after 5 s open; once, 50 to 150 ms after a socket that had been open 5 s closes on a visible page | `WsHub` |

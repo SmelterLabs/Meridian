@@ -1346,7 +1346,8 @@ consecutive commits; a last turn that failed, was stopped or ended waiting is le
 the ordinary stop for failed checks. When a person owns the merge, checks with no code failure leave the ready notice, hold or quiet approval intact, including a second read that returns `not_fixable`. At the automatic merge gate that refusal stops with the service's
 sentence; `head_mismatch`, `not_failed`, `busy` and `changed` mean the world moved and the task is read
 again; any other fault pauses with "Could not send the failed checks…". The turn's end brings the task
-back as a new commit, which is reviewed like any other.
+back as a new commit. An automatic merge needs that commit reviewed like any other; a merge the person asked
+for goes on once its checks pass.
 
 `restartBlockers.shipping` counts every key in `merging` that has no turn, so a merge or a landing in
 flight holds a restart whoever started it.

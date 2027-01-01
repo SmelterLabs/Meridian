@@ -60,7 +60,7 @@ Automation only presses the button the task's screen already recommends, through
 
 ### Use it from anywhere
 
-- **[Desktop, tablet and phone](USER-GUIDE.md#phone-and-tablet).** Install the page to your home screen. The phone app does what the desktop does: one screen at a time, finger-sized buttons, upright or on its side, with a bar above the message box that shows the open task's next step and has the button for it.
+- **[Desktop, tablet and phone](USER-GUIDE.md#phone-and-tablet).** Install the page to your home screen. The phone app does what the desktop does, apart from a few settings that are changed only on the computer itself: one screen at a time, finger-sized buttons, upright or on its side, with a bar above the message box that shows the open task's next step and has the button for it.
 - **[Phone and desktop notifications](USER-GUIDE.md#get-notified-on-your-phone-or-computer).** Turn them on per device to hear when a task needs you, even with Meridian closed and your phone locked. Encrypted on your computer and delivered through the browser maker's own push service, with no Meridian server.
 - **Built for real connections.** The app's files travel compressed and stay cached, an idle task list costs almost nothing, and keys typed in a terminal arrive in order even on a slow, uneven link.
 - **[Private by default](USER-GUIDE.md#sign-a-browser-in).** Each new browser signs in with a one-time code.
