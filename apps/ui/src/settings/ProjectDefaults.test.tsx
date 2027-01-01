@@ -146,6 +146,27 @@ it("opens on the category asked for, and says how many of this project's drafts 
   expect(ui.patch).toHaveBeenCalledWith({ automation: { autoStartDrafts: "on" } });
 });
 
+it("offers a merge without checks as a plain Off or On, off unless the project says so, and clears it when it goes back to Off", async () => {
+  const ui = await mount({});
+  const byId = (id: string) => findOne(ui.container, node => node.getAttribute("data-testid") === id);
+  const pick = async (value: string) => {
+    const select = byId("automation-mergeWithoutChecks");
+    select.value = value;
+    const key = Object.keys(select).find(k => k.startsWith("__reactProps$"))!;
+    await act(async () => (select as unknown as Record<string, { onChange(event: unknown): void }>)[key]!.onChange({ target: select, currentTarget: select }));
+  };
+  await ui.click("Automation");
+  // Shown although Merge automatically is off: it also decides for Ship & Merge. There is no default to follow.
+  expect(byId("automation-mergeWithoutChecks").textContent).toBe("OffOn");
+  await pick("on");
+  ui.patch.mockResolvedValueOnce({ automation: { mergeWithoutChecks: "on" } });
+  await ui.save();
+  expect(ui.patch).toHaveBeenLastCalledWith({ automation: { mergeWithoutChecks: "on" } });
+  await pick("off");
+  await ui.save();
+  expect(ui.patch).toHaveBeenLastCalledWith({ automation: { mergeWithoutChecks: null } });
+});
+
 it("says nothing of ready drafts when the install's values arrive after the project's, only when starting them is chosen", async () => {
   let arrive!: (settings: unknown) => void;
   const late = new Promise(resolve => { arrive = resolve; });

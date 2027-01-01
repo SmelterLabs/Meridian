@@ -13,7 +13,7 @@ import { AutomationSection } from "../settings/AutomationSettings";
 import * as http from "../transport/http";
 import * as reviewTransport from "../transport/review";
 import { AutomationControls } from "./AutomationControls";
-import { automationActive, automationChoices, automationLine, automationRecoveryText, readResolvedAutomation } from "./automationText";
+import { automationActive, automationChoices, automationLine, automationRecoveryText, automationStopRowLabel, readResolvedAutomation } from "./automationText";
 
 /** The automation settings as a person meets them: in Settings, in a task's Details and on a task's row. */
 
@@ -27,7 +27,7 @@ function resolved(values: Partial<AutomationSettings> = {}, sources: Partial<Res
     values: on(values),
     sources: {
       autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", autoStartDrafts: "global",
-      holdUiChanges: "global", holdDeepLane: "global", ...sources,
+      holdUiChanges: "global", holdDeepLane: "global", mergeWithoutChecks: "global", ...sources,
     },
   };
 }
@@ -129,6 +129,12 @@ describe("what a task's automation says in one line", () => {
       .toBe("The merge you asked for goes on once Meridian confirms the checks have passed.");
     expect(automationRecoveryText({ automation: resolved(), automationPaused: timeoutStop }, 7))
       .toBe("Automation is off. Turn on an automatic action to check again.");
+    // A stop because no checks ran.
+    const noChecks = { reason: "No checks ran on pull request #7, so Meridian did not merge it.", at: "t", by: "automation" as const, cause: { kind: "no_checks" as const, pr: 7, head: "a".repeat(40) } };
+    expect(automationRecoveryText({ automation: ALL, automationPaused: noChecks }, 7)).toBe("Automation resumes if checks appear on this pull request.");
+    expect(automationRecoveryText({ automation: resolved(), mergeWhenChecksPass: waiting, automationPaused: noChecks }, 7))
+      .toBe("The merge you asked for goes on if checks appear and pass.");
+    expect(automationStopRowLabel(noChecks.reason)).toBe("No checks ran");
   });
 
   it("names the recommended step when its setting is off and something else is on", () => {
@@ -284,6 +290,24 @@ describe("the controls", () => {
 
     await render(on({ autoMerge: "on", autoReview: "on" }));
     expect(maybe("automation-merge-needs-review")).toBeUndefined();
+  });
+
+  it("offers a merge without checks to a project only, as Off or On with nothing to inherit", async () => {
+    const changes: [string, string | null][] = [];
+    const render = (props: object) => act(async () => {
+      root!.render(<AutomationControls values={on({})} onChange={(key, value) => changes.push([key, value])} {...props} />);
+    });
+    // The install, and a task's own menu.
+    await render({});
+    expect(maybe("automation-mergeWithoutChecks")).toBeUndefined();
+    await render({ overrides: {}, defaults: on({}), compact: true });
+    expect(maybe("automation-mergeWithoutChecks")).toBeUndefined();
+    await render({ overrides: {}, defaults: on({}), forProject: true });
+    expect(options("automation-mergeWithoutChecks")).toEqual(["Off", "On"]);
+    expect(byTestId("automation-mergeWithoutChecks").value).toBe("off");
+    await choose("automation-mergeWithoutChecks", "on");
+    await choose("automation-mergeWithoutChecks", "off");
+    expect(changes).toEqual([["mergeWithoutChecks", "on"], ["mergeWithoutChecks", null]]);
   });
 
   it("offers Use default first for a project or a task, saying what the default is", async () => {

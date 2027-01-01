@@ -1124,8 +1124,8 @@ Completed round, open PR, not already posted, nothing active: `formatReviewPrCom
 
 ### 9.8 Automation settings (storage and resolution only)
 
-Seven settings say whether Meridian may finish a task a person started, and start a draft that waited for
-others. This section covers where they are saved and how one value is resolved; §9.9 and §9.10 are what acts on them
+Eight settings say whether Meridian may finish a task a person started, start a draft that waited for
+others, and merge a pull request that has no checks. This section covers where they are saved and how one value is resolved; §9.9 and §9.10 are what acts on them
 ([rules](../TECHNICAL-GUIDE.md#automation-settings), `shared/automation-settings.js`,
 [contract](../shared/contracts/automation.d.ts)).
 
@@ -1134,6 +1134,7 @@ others. This section covers where they are saved and how one value is resolved; 
 | `autoReview`, `autoResolveConflicts`, `autoMerge`, `autoStartDrafts` | `off`, `on` | `off` |
 | `autoSendFindings` | `off`, `blockers`, `blockers_and_warnings` | `off` |
 | `holdUiChanges`, `holdDeepLane` | `on`, `off` | `on` |
+| `mergeWithoutChecks` (a project's only) | `off`, `on` | `off` |
 
 | Level | Saved in | Read and write |
 |---|---|---|
@@ -1148,18 +1149,20 @@ others. This section covers where they are saved and how one value is resolved; 
 that cannot be read becomes its safe value (`off`, or `on` for a hold) at that level, so it cannot
 inherit `on` from the level above. Writes are strict: an unknown key or value is a 400 and nothing is saved. Only the settings' own names
 count: a name every object has, such as `toString`, is an unknown key.
+`mergeWithoutChecks` is read from the project alone (`PROJECT_ONLY_AUTOMATION_KEYS`): `on` in a write for the
+install or a task is a 400, and a value saved there is not read.
 When a project's settings cannot be read, a task resolves against the defaults, not the install's values.
 
 `POST /project-chat/automation/pause {project, session, paused, reason?}` sets or clears
 `automationPaused: { reason, at, by? }` on the row (`setTaskAutomationPaused`). `by: "automation"` marks a
 pause automation made itself when it could not go on; a pause from the route or Stop has none. Pausing a paused task keeps
 the first reason and time. A pause that cannot be read on load is kept as a pause. A stop for failed
-checks, for checks that timed out waiting (`checks_timeout`), or for a pull request that still conflicted also carries
-`cause: { kind: "checks_failed", pr, head, failed[] } | { kind: "checks_timeout", pr, head } | { kind: "conflict", pr, head }`
+checks, for checks that timed out waiting (`checks_timeout`), because no checks ran (`no_checks`), or for a pull request that still conflicted also carries
+`cause: { kind: "checks_failed", pr, head, failed[] } | { kind: "checks_timeout", pr, head } | { kind: "no_checks", pr, head } | { kind: "conflict", pr, head }`
 (`readAutomationPauseCause`; any part unreadable drops the cause and keeps the pause). Only a pause with
 a cause can be lifted without a person (§9.9), and a person's pause replaces one. Resuming a paused task
 (`paused: false`) resets `automationWait`'s clock while preserving its `rerun` history and releases any
-wait-timeout `stopKey` for the current head so running checks get a fresh wait window. Both task routes answer
+wait-timeout or no-checks `stopKey` for the current head so its checks get a fresh wait window. Both task routes answer
 `{ ok, overrides, automation, automationPaused }`.
 
 ### 9.9 Automation executor
@@ -1182,8 +1185,9 @@ the review feature and presses a task's recommended button when its setting is o
 `by: "automation"` and a `cause`, at rest, with a setting on: read `projectStatus` (the copy's head; the
 pull request must be open, the cause's number, with no refused merge and no conflicts in the copy), then
 `taskPullRequestEvidence` (one `gh pr view` with the checks, asked for this call), and pass both to
-`automaticStopIsOver`. On a no, read the row again and pass its `lastTurn` to `automaticStopIsSuperseded`: yes
-only for a `checks_failed` or `checks_timeout` stop whose `head` is not the copy's, when GitHub has the pull request at the
+`automaticStopIsOver`. A `no_checks` stop is over once any check shows at the head, or once the project's
+`mergeWithoutChecks` is `on`. On a no, read the row again and pass its `lastTurn` to `automaticStopIsSuperseded`: yes
+only for a `checks_failed`, `checks_timeout` or `no_checks` stop whose `head` is not the copy's, when GitHub has the pull request at the
 copy's head and the last turn finished after the stop, without the waiting line, on that very commit
 (`lastTurn.commit`). On a yes from either, read the row again and call `liftAutomaticStop(project, session, pause,
 line)`, which clears the pause only if it is still the one read (same `at`, same `cause`, still
@@ -1196,7 +1200,7 @@ the ordinary look below (which, while a merge waits, acts only for `resolve_conf
 not the remembered one cancels the request; otherwise `merge(..., ship)` reads the checks with
 `judgeChecks` for that head, waits with `recheckLater`, and merges through
 `openPr({ merge: true, beforeMerge })`, whose callback reads the row's request, the head and the pause
-again inside the merge lock. A stop with a saved cause (`checks_failed`, `checks_timeout`) keeps the request and `recover`
+again inside the merge lock. A stop with a saved cause (`checks_failed`, `checks_timeout`, `no_checks`) keeps the request and `recover`
 lifts it as for any task; a stop without one cancels the request.
 
 **One evaluation** (`evaluate`), one at a time per task: read the row (`automationTask`); stop if every
@@ -1237,10 +1241,11 @@ with one line that is added to the transcript once (`ready:<head>:<why>`). For `
    adopts it and starts no turn, so the executor notifies itself and goes on to the checks at once.
 2. Reads the checks (`taskPullRequestChecks` → `pullRequestChecks`) and passes them to `judgeChecks` with
    how long this head has been waited for (`automationWait: { head, since }` on the row, started at the
-   first look). `go`: every check finished and passed for this head, or there are none and the head has
-   been waited on for `CHECKS_SETTLE_MS`. `wait`: pending, unreadable, or GitHub's head is another
-   commit; the task is read again after `CHECKS_RECHECK_MS` (`recheckLater`, one timer per task). `stop`:
-   a failed check, or a wait longer than `CHECKS_TIMEOUT_MS`. A failed check goes to the task first
+   first look) and the project's `mergeWithoutChecks`. `go`: every check finished and passed for this head,
+   or there are none, the project allows that and the head has been waited on for `CHECKS_SETTLE_MS`.
+   `wait`: pending, unreadable, none so far, or GitHub's head is another commit; the task is read again after `CHECKS_RECHECK_MS` (`recheckLater`, one timer per task). `stop`:
+   a failed check, a wait longer than `CHECKS_TIMEOUT_MS`, or still no checks after `NO_CHECKS_SETTLES`
+   settle times (three minutes) in a project that does not allow it, saved as the cause `no_checks`. A failed check goes to the task first
    when `autoSendFindings` is not `off` (below); the stop is what is left when it does not.
 3. Claims `merge:<head>`, adds its line, and calls `openPr({ merge: true, beforeMerge })`. Inside the
    merge lock, after the push and the sync with the base, `beforeMerge({ headMoved })` throws when the sync

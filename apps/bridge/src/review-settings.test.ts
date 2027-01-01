@@ -301,7 +301,7 @@ describe("ReviewSettingsStore & validation", () => {
 
 describe("install-wide automation settings", () => {
   const base = { rankedModels: [], excludeAuthorProvider: true, verifyUiByDefault: false, instructions: "" };
-  const allOff = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" };
+  const allOff = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off" };
   const write = (dir: string, automation: unknown) =>
     writeFileSync(join(dir, "review-settings.json"), JSON.stringify({ ...base, automation }), "utf8");
 
@@ -314,7 +314,7 @@ describe("install-wide automation settings", () => {
 
   it("reads a damaged value as off, and a damaged hold as on", () => {
     const dir = makeTempDir();
-    write(dir, { autoReview: true, autoSendFindings: "everything", autoMerge: "ON", autoResolveConflicts: "on", holdUiChanges: 0, holdDeepLane: "off" });
+    write(dir, { autoReview: true, autoSendFindings: "everything", autoMerge: "ON", autoResolveConflicts: "on", holdUiChanges: 0, holdDeepLane: "off", mergeWithoutChecks: "on" });
     expect(new ReviewSettingsStore(dir).load().automation).toEqual({ ...allOff, autoResolveConflicts: "on", holdDeepLane: "off" });
     for (const damaged of ["on", ["on"], 1]) {
       const other = makeTempDir();
@@ -345,7 +345,7 @@ describe("install-wide automation settings", () => {
   });
 
   it("refuses an unknown setting or value", () => {
-    for (const automation of [{ autoReview: true }, { autoSendFindings: "nits" }, { autoDeploy: "on" }, { autoMerge: null }, "on", []]) {
+    for (const automation of [{ autoReview: true }, { autoSendFindings: "nits" }, { autoDeploy: "on" }, { autoMerge: null }, { mergeWithoutChecks: "on" }, "on", []]) {
       expect(validateReviewSettingsInput({ ...base, automation })).toMatchObject({ ok: false });
     }
   });

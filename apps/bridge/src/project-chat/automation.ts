@@ -49,9 +49,14 @@ export const CHECKS_TIMEOUT_MS = 30 * 60 * 1000;
  *  every half hour, which is the whole of the wait, so the wait has a re-read of its own; it exists only
  *  while a merge is waiting and ends with it. */
 export const CHECKS_RECHECK_MS = 60 * 1000;
-/** A commit that has only just reached GitHub shows no checks before its checks are registered. "No checks"
- *  counts as "none configured" only once the commit has been seen that long. */
+/** A commit that has only just reached GitHub shows no checks before its checks are registered. Where the
+ *  project allows a merge without checks, "no checks" counts as an answer only once the commit has been seen
+ *  that long. */
 export const CHECKS_SETTLE_MS = 60 * 1000;
+/** How many settle times a commit is given to show its first check before the merge stops because none ran.
+ *  Longer than the settle time, because this answer asks a person to come and look: GitHub being slow to
+ *  register checks must not stop a project that has them. Three minutes. */
+export const NO_CHECKS_SETTLES = 3;
 /** How often a task that waits for its base branch has the base's checks read again. The half-hourly sweep
  *  and a merge into the base bring it back as well; this is what notices a base that was repaired some other
  *  way within a few minutes. One question to GitHub per waiting task, and only while one waits. */
@@ -355,14 +360,19 @@ export type ChecksVerdict =
       failed?: string[];
       /** The checks were still running when `CHECKS_TIMEOUT_MS` elapsed. */
       timedOut?: true;
+      /** GitHub reported no checks at all for the commit, and the project does not allow that. */
+      noChecks?: true;
     };
 
 /**
  * Whether a pull request's checks allow a merge of `head`. Fails closed: only checks that have all
- * finished and succeeded, on exactly this commit, are a yes. `waitedMs` is how long this commit has been
- * waited for.
+ * finished and succeeded, on exactly this commit, are a yes. No checks at all are a yes only with
+ * `allowNone`, the project's own `mergeWithoutChecks`: a project without tests and one whose checks failed
+ * to start look the same from here. `waitedMs` is how long this commit has been waited for.
  */
-export function judgeChecks(checks: PullRequestChecks, head: string, waitedMs: number, pr: number, settleMs = CHECKS_SETTLE_MS): ChecksVerdict {
+export function judgeChecks(
+  checks: PullRequestChecks, head: string, waitedMs: number, pr: number, settleMs = CHECKS_SETTLE_MS, allowNone = false,
+): ChecksVerdict {
   const late = waitedMs > CHECKS_TIMEOUT_MS;
   if (checks.state === "unreadable") {
     return late
@@ -383,8 +393,17 @@ export function judgeChecks(checks: PullRequestChecks, head: string, waitedMs: n
       ? { go: false, wait: false, reason: `The checks of pull request #${pr} had not finished after ${Math.round(CHECKS_TIMEOUT_MS / 60000)} minutes.`, timedOut: true }
       : { go: false, wait: true, why: "its checks are still running" };
   }
-  if (checks.state === "none" && waitedMs < settleMs) return { go: false, wait: true, why: "its checks have not been reported yet" };
-  return { go: true, none: checks.state === "none" };
+  if (checks.state === "none") {
+    if (waitedMs < noChecksWaitMs(settleMs, allowNone)) return { go: false, wait: true, why: "its checks have not been reported yet" };
+    if (!allowNone) return { go: false, wait: false, reason: `No checks ran on pull request #${pr}, so Meridian did not merge it.`, noChecks: true };
+    return { go: true, none: true };
+  }
+  return { go: true, none: false };
+}
+
+/** How long a commit with no checks is waited on before that is taken as the answer. */
+function noChecksWaitMs(settleMs: number, allowNone: boolean): number {
+  return allowNone ? settleMs : settleMs * NO_CHECKS_SETTLES;
 }
 
 /**
@@ -393,6 +412,9 @@ export function judgeChecks(checks: PullRequestChecks, head: string, waitedMs: n
  *
  * - A conflict is over only when GitHub says the pull request is mergeable. "Unknown" is not an answer.
  * - A checks timeout is over only when every check has finished and passed at `head`, with none failed.
+ * - A stop because no checks ran is over as soon as GitHub shows any check at `head`, in whatever state:
+ *   the ordinary look that follows waits for it, or finds that it failed. (It is also over when the project
+ *   comes to allow a merge without checks, which is not GitHub's to say: see `recover`.)
  * - Failed checks are over only when every check has finished, none failed, and each check that had failed
  *   is there again by name and succeeded. A check that is now missing, skipped, neutral or still running
  *   proves nothing, and neither do checks of another commit or an answer that could not be read.
@@ -401,6 +423,7 @@ export function automaticStopIsOver(cause: TaskAutomationPauseCause, seen: PullR
   if (!seen || seen.state !== "open" || seen.number !== cause.pr || !head || seen.headSha !== head) return false;
   if (cause.kind === "conflict") return seen.mergeable === "MERGEABLE";
   const checks = seen.checks;
+  if (cause.kind === "no_checks") return Boolean(checks && checks.state !== "unreadable" && checks.state !== "none" && checks.headSha === head);
   if (!checks || checks.state !== "passed" || checks.headSha !== head || checks.failed.length > 0) return false;
   if (cause.kind === "checks_timeout") return true;
   const succeeded = new Set(checks.succeeded ?? []);
@@ -408,11 +431,11 @@ export function automaticStopIsOver(cause: TaskAutomationPauseCause, seen: PullR
 }
 
 /**
- * Whether a stop automation made for failed or timed-out checks is about a commit the task's own work has
+ * Whether a stop automation made for failed, timed-out or absent checks is about a commit the task's own work has
  * since gone past, so that nothing it said is about what would merge now. Fails closed, and every part has
  * to hold:
  *
- * - the stop is one for failed or timed-out checks, with its commit saved. A conflict stop is not lifted
+ * - the stop is one for failed, timed-out or absent checks, with its commit saved. A conflict stop is not lifted
  *   this way: a conflict is a fact about whichever commit the pull request is on, which GitHub answers in
  *   one read (`automaticStopIsOver`), and a new commit that still conflicts would only be stopped again at
  *   once, because the attempts to resolve it are spent;
@@ -429,7 +452,7 @@ export function automaticStopIsSuperseded(
   pause: Pick<TaskAutomationPause, "at" | "by" | "cause">, seen: PullRequestSeen | null, head: string, lastTurn: TaskLastTurn | undefined,
 ): boolean {
   const cause = pause.by === "automation" ? pause.cause : undefined;
-  if ((cause?.kind !== "checks_failed" && cause?.kind !== "checks_timeout") || !head || head === cause.head) return false;
+  if (!cause || cause.kind === "conflict" || !head || head === cause.head) return false;
   if (!seen || seen.state !== "open" || seen.number !== cause.pr || seen.headSha !== head) return false;
   if (!lastTurn || lastTurn.outcome !== "finished" || lastTurn.waiting || lastTurn.usageLimit || lastTurn.commit !== head) return false;
   const stopped = Date.parse(pause.at);
@@ -744,14 +767,17 @@ export class TaskAutomation {
     // Every setting off: nothing is read, as everywhere else. The pause waits for a person. A merge the
     // person asked for and that waits for these checks is the exception: it was stopped for them, whatever
     // the settings are, and goes on when they pass.
-    if (!before.ship && !anyAutomationOn((await this.chat.automationFor(projectKey, session)).values)) return;
+    const { values } = await this.chat.automationFor(projectKey, session);
+    if (!before.ship && !anyAutomationOn(values)) return;
     const detail = (await this.chat.projectStatus(before.root, session)).task;
     const head = detail?.headSha;
     if (!detail || !head || detail.pr?.state !== "open" || detail.pr.number !== cause.pr) return;
     // A merge GitHub refused for another reason, or conflicts still in the copy, are a person's to look at.
     if ((detail.pr.mergeError && !detail.pr.conflicted) || (detail.conflictingFiles ?? []).length > 0) return;
     const seen = await this.chat.taskPullRequestEvidence(projectKey, session);
-    const over = automaticStopIsOver(cause, seen, head);
+    // The project has since allowed a merge without checks: that was the whole of this stop.
+    const allowed = cause.kind === "no_checks" && values.mergeWithoutChecks === "on";
+    const over = allowed || automaticStopIsOver(cause, seen, head);
     // Read again after the slow part: a person may have sent a message or started something meanwhile.
     const task = this.chat.automationTask(projectKey, session);
     if (!task || busy(task) || this.stopped) return;
@@ -759,9 +785,13 @@ export class TaskAutomation {
     if (!over && !automaticStopIsSuperseded(pause, seen, head, task.lastTurn)) return;
     const short = head.slice(0, 7);
     const lifted = this.chat.liftAutomaticStop(projectKey, session, pause, !over
-      ? `Automation resumed for this task: it stopped ${cause.kind === "checks_timeout" ? "when checks did not finish" : "for failed checks"} at ${cause.head.slice(0, 7)}, and the task has since finished a reply that moved pull request #${cause.pr} to a new commit, ${short}. That commit is looked at from the start.`
+      ? `Automation resumed for this task: it stopped ${cause.kind === "checks_timeout" ? "when checks did not finish" : cause.kind === "no_checks" ? "because no checks ran" : "for failed checks"} at ${cause.head.slice(0, 7)}, and the task has since finished a reply that moved pull request #${cause.pr} to a new commit, ${short}. That commit is looked at from the start.`
       : cause.kind === "conflict"
       ? `Automation resumed for this task: GitHub now reports that pull request #${cause.pr} has no conflicts with its base at ${short}.`
+      : cause.kind === "no_checks"
+      ? allowed
+        ? `Automation resumed for this task: “${AUTOMATION_SETTING_NAMES.mergeWithoutChecks}” is now on for this project.`
+        : `Automation resumed for this task: GitHub now shows checks on pull request #${cause.pr} at ${short}.`
       : cause.kind === "checks_timeout"
       ? `Automation resumed for this task: the checks on pull request #${cause.pr} have passed at ${short}.`
       : `Automation resumed for this task: the checks that had failed on pull request #${cause.pr} have passed at ${short}.`);
@@ -1039,8 +1069,10 @@ export class TaskAutomation {
       const wait = this.chat.automationTask(projectKey, session)?.wait;
       return wait?.head === head ? this.now() - Date.parse(wait.since) : 0;
     };
-    const checks = await this.chat.taskPullRequestChecks(projectKey, session);
-    const verdict = judgeChecks(checks, head, waited(), pr, this.settleMs);
+    // The project's own word on a pull request without checks, read each time it is needed.
+    const allowsNone = async () => (await this.chat.automationFor(projectKey, session)).values.mergeWithoutChecks === "on";
+    const [checks, allowNone] = await Promise.all([this.chat.taskPullRequestChecks(projectKey, session), allowsNone()]);
+    const verdict = judgeChecks(checks, head, waited(), pr, this.settleMs, allowNone);
     if (!verdict.go) {
       // An answer that cannot be read is neither a pass nor a failure. A task that waits for its base has
       // usually waited longer than a wait for checks may last, so the time limit does not end it here:
@@ -1056,7 +1088,7 @@ export class TaskAutomation {
         this.chat.setAutomationActivity(projectKey, session, { state: "waiting_checks", detail: verdict.why });
         // A commit with no checks reported is only being given time to show some: it is read again when
         // that time is up, not a whole interval later.
-        const settles = checks.state === "none" ? Math.max(0, this.settleMs - waited()) + 1 : this.recheckMs;
+        const settles = checks.state === "none" ? Math.max(0, noChecksWaitMs(this.settleMs, allowNone) - waited()) + 1 : this.recheckMs;
         this.recheckLater(projectKey, session, Math.min(this.recheckMs, settles));
         return;
       }
@@ -1083,7 +1115,8 @@ export class TaskAutomation {
       if (sent === "moved") this.recheckLater(projectKey, session);
       if (sent !== "no") return;
       // Anything else that failed is reported, here and in the pause.
-      const cause = checksFailedCause(pr, head, verdict.failed) ?? (verdict.timedOut ? { kind: "checks_timeout" as const, pr, head } : undefined);
+      const cause = checksFailedCause(pr, head, verdict.failed) ?? (verdict.timedOut ? { kind: "checks_timeout" as const, pr, head }
+        : verdict.noChecks ? { kind: "no_checks" as const, pr, head } : undefined);
       await stop(verdict.reason, cause);
       // Never leave an unpaused task with pending checks silently idle (for example if its stop key was
       // already claimed or saving the pause failed): keep watching so checks finishing later can still merge.
@@ -1099,7 +1132,7 @@ export class TaskAutomation {
     if (!this.chat.claimAutomationAction(projectKey, session, key)) {
       return this.giveBack(projectKey, session, `Meridian already tried to merge pull request #${pr} at ${short}, and it is still open.`, "Merge did not go through");
     }
-    const because = verdict.none ? "no checks are configured for it" : "its checks passed";
+    const because = verdict.none ? "GitHub reports no checks for it, which this project allows" : "its checks passed";
     this.chat.automationNotice(projectKey, session, ship
       ? `Merging pull request #${pr} at ${short}, as you asked: ${because}.`
       : `Automation: merging pull request #${pr} at ${short}. The review approved it and ${because} (${source}).`);
@@ -1121,7 +1154,7 @@ export class TaskAutomation {
             const fresh = await this.read(projectKey, session, true);
             if (typeof fresh === "string" || fresh.choice?.kind !== "merge" || fresh.choice.key !== key) throw new MergeHold("changed");
           }
-          const again = judgeChecks(await this.chat.taskPullRequestChecks(projectKey, session), head, waited(), pr, this.settleMs);
+          const again = judgeChecks(await this.chat.taskPullRequestChecks(projectKey, session), head, waited(), pr, this.settleMs, await allowsNone());
           if (!again.go) throw new MergeHold("changed");
         },
       });
@@ -1595,6 +1628,8 @@ export class TaskAutomation {
           ? "It carries on by itself once Meridian sees those checks pass on the pull request's latest commit, or when you resume it."
           : answer.automationPaused.cause?.kind === "checks_timeout"
             ? "It carries on by itself once Meridian sees the checks pass on the pull request's latest commit, or when you resume it."
+            : answer.automationPaused.cause?.kind === "no_checks"
+              ? `Press Merge PR if you want it merged. It carries on by itself if checks appear, or if you turn on “${AUTOMATION_SETTING_NAMES.mergeWithoutChecks}” in this project's automation settings.`
             : answer.automationPaused.cause?.kind === "conflict"
               ? "It carries on by itself once Meridian sees GitHub report the pull request free of conflicts at its latest commit, or when you resume it."
               : "Resume it when you have looked.";

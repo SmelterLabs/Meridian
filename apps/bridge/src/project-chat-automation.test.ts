@@ -165,6 +165,8 @@ describe("a task's automation settings", () => {
       await expect(chat.setTaskAutomation("alpha", task.id, { autoMerge: "yes" })).rejects.toMatchObject({ status: 400 });
       await expect(chat.setTaskAutomation("alpha", task.id, { autoDeploy: "on" })).rejects.toMatchObject({ status: 400 });
       await expect(chat.setTaskAutomation("alpha", task.id, "on")).rejects.toMatchObject({ status: 400 });
+      // Only a project can allow a merge without checks.
+      await expect(chat.setTaskAutomation("alpha", task.id, { mergeWithoutChecks: "on" })).rejects.toMatchObject({ status: 400 });
       expect(saved(task.id).automation).toBeUndefined();
       await expect(chat.setTaskAutomation("alpha", "main", { autoMerge: "on" })).rejects.toMatchObject({ status: 404 });
       await expect(chat.setTaskAutomationPaused("alpha", "missing", {})).rejects.toMatchObject({ status: 404 });

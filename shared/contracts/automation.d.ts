@@ -19,6 +19,9 @@ export interface AutomationSettings {
   holdUiChanges: AutomationToggle;
   /** With `autoMerge` on: leave a task on the Deep review lane for a person to merge. */
   holdDeepLane: AutomationToggle;
+  /** Let a merge nobody is watching go ahead when GitHub reports no checks for the pull request. Only a
+   *  project can turn it on: an install and a task always have it `off`. */
+  mergeWithoutChecks: AutomationToggle;
 }
 
 /** What one level saved. A missing key inherits from the level above. */
@@ -46,6 +49,8 @@ export type TaskAutomationPauseCause =
   | { kind: "checks_failed"; pr: number; head: string; failed: string[] }
   /** Checks of the pull request had not finished within the wait limit. */
   | { kind: "checks_timeout"; pr: number; head: string }
+  /** GitHub reported no checks at all for the commit, and the project does not allow a merge without them. */
+  | { kind: "no_checks"; pr: number; head: string }
   /** The pull request still conflicted with its base after the automatic attempts to resolve it. */
   | { kind: "conflict"; pr: number; head: string };
 

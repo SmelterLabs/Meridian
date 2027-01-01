@@ -10,8 +10,9 @@
  * a finished review; that suggestion is used only while it cannot contradict the state (see
  * `reviewerRecommendationAllowed`), and the deterministic rule answers everywhere else.
  *
- * No imports and no model call.
+ * No model call, and no import but the names the automation settings go by.
  */
+import { AUTOMATION_SETTING_NAMES } from "./automation-settings.js";
 
 /** Rail buttons and manual decisions. */
 export const REVIEW_NEXT_ACTIONS = Object.freeze([
@@ -789,6 +790,8 @@ function oneSentence(text) {
  *
  * - A stop for failed checks names its commit. It is stale once the task is on another commit, once the
  *   checks of that commit have passed, or once the pull request it named is no longer the open one.
+ * - A stop because no checks ran names its commit too. It is stale once the task is on another commit, or
+ *   once GitHub shows any check for that one.
  * - A stop for a conflict is about the pull request, whichever commit it is on: stale once it no longer
  *   conflicts.
  * - A stop with no saved cause cannot be held against a commit. It is stale when the task has worked
@@ -808,7 +811,7 @@ export function stopStanding(pause, about = {}) {
   const head = typeof about.headSha === "string" ? about.headSha : "";
   // What GitHub's checks say of the commit the task is on, when that is known.
   const checks = pr?.checks && (!head || !pr.checks.headSha || pr.checks.headSha === head) ? pr.checks.state ?? null : null;
-  if (!cause || (cause.kind !== "checks_failed" && cause.kind !== "checks_timeout" && cause.kind !== "conflict")) {
+  if (!cause || (cause.kind !== "checks_failed" && cause.kind !== "checks_timeout" && cause.kind !== "no_checks" && cause.kind !== "conflict")) {
     const aboutChecks = isChecksFailedReason(reason);
     return {
       by: "automation", reason, kind: null,
@@ -821,7 +824,8 @@ export function stopStanding(pause, about = {}) {
   if (kind === "conflict") return { by: "automation", reason, kind, stale: !pr.conflicted };
   const stoppedAt = typeof cause.head === "string" ? cause.head : "";
   const moved = Boolean(head && stoppedAt && head !== stoppedAt);
-  return { by: "automation", reason, kind, aboutChecks: true, stale: moved || checks === "passed", ...(stoppedAt ? { commit: stoppedAt } : {}) };
+  const over = kind === "no_checks" ? checks !== null && checks !== "none" : checks === "passed";
+  return { by: "automation", reason, kind, aboutChecks: true, stale: moved || over, ...(stoppedAt ? { commit: stoppedAt } : {}) };
 }
 
 /** "The check “build”" or "The checks “build” and “lint”", with whether it is more than one. @param {readonly string[] | undefined} names */
@@ -1213,6 +1217,8 @@ function pressable(answer) {
  * - A pause holds nothing back when nothing is automatic for the task: it then changes only the details.
  * - A stop that is about the present work keeps the recommendation's step when there is one: the same
  *   failed checks or conflict are what both are about, and pressing a task's own button resumes automation.
+ *   A stop because no checks ran says so first, and always offers the merge: nothing is coming that would
+ *   make it, so it is the person's.
  *   When there is nothing to press, the checks that failed are either running again (nothing needed, if
  *   automation can see them pass) or the step is Resume automation.
  * - A pause the person made keeps the recommendation too, with Resume automation as the alternative. When
@@ -1280,16 +1286,22 @@ export function answerNextStep(input) {
   if (pressable(answer)) {
     const happened = stop.kind === "conflict" ? `Meridian asked the task to settle the clash with newer work and it still clashes. ${answer.happened}`
       : stop.kind === "checks_failed" ? checksStopHappened(stop.reason, answer.happened)
-      : stop.kind === "checks_timeout" && answer.step === "ship_merge" ? `${stop.reason} ${answer.happened}`.trim()
+      : stop.kind === "no_checks" || (stop.kind === "checks_timeout" && answer.step === "ship_merge") ? `${stop.reason} ${answer.happened}`.trim()
       // Said once: the rule's own sentence may already be the stop's.
       : stop.kind === null && !stop.aboutChecks && !answer.happened.includes(firstSentence(stop.reason)) ? `${stop.reason} ${answer.happened}`.trim() : answer.happened;
     // A stop with a saved cause ends by itself when its cause does.
-    const after = !carries ? answer.after
+    const merges = stop.kind === "no_checks" && answer.step === "ship_merge";
+    if (stop.kind === "no_checks") detail.push(`To have Meridian merge without checks here, turn on “${AUTOMATION_SETTING_NAMES.mergeWithoutChecks}” in this project's automation settings.`);
+    const after = !carries || merges ? answer.after
       : stop.kind === "checks_failed" || (stop.kind === "checks_timeout" && answer.step !== "ship_merge")
         ? `${answer.where === "button" ? `${answer.after} ` : ""}When the checks pass, Meridian carries on by itself.`
       : stop.kind === "conflict" ? `${answer.after} Meridian carries on by itself once the clash is settled.`
       : answer.where === "button" ? `${answer.after} Automation carries on from there.` : answer.after;
-    return { ...answer, happened, detail, after: after.trim(), alternatives: carries && !stop.kind && answer.where !== "button" ? [...answer.alternatives, resume] : answer.alternatives };
+    const alternatives = carries && !stop.kind && answer.where !== "button" ? [...answer.alternatives, resume]
+      : stop.kind === "no_checks" && !merges && !answer.alternatives.some((choice) => choice.step === "merge_now" || choice.step === "ship_anyway")
+        ? [...answer.alternatives, alt("merge_now", "Merge PR", "merges although no checks ran")]
+      : answer.alternatives;
+    return { ...answer, happened, detail, after: after.trim(), alternatives };
   }
   if (busy || !carries) return { ...answer, detail };
   if (stop.kind === "checks_failed" && input.recommendation?.action === "wait_for_checks") {

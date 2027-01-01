@@ -19,7 +19,7 @@ describe("automation settings: defaults", () => {
   it("automates nothing and holds both kinds of merge when nothing is saved", () => {
     expect(AUTOMATION_DEFAULTS).toEqual({
       autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off",
-      holdUiChanges: "on", holdDeepLane: "on",
+      holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off",
     });
     expect(resolveAutomation({})).toEqual({ values: AUTOMATION_DEFAULTS, sources: allGlobal });
     expect(resolveAutomation({ global: undefined, project: null, task: {} }).values).toEqual(AUTOMATION_DEFAULTS);
@@ -63,12 +63,34 @@ describe("automation settings: task, then project, then install", () => {
     });
     expect(resolved.values).toEqual({
       autoReview: "off", autoSendFindings: "blockers", autoResolveConflicts: "off", autoMerge: "on", autoStartDrafts: "off",
-      holdUiChanges: "on", holdDeepLane: "on",
+      holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off",
     });
     expect(resolved.sources).toEqual({
       autoReview: "task", autoSendFindings: "project", autoResolveConflicts: "global", autoMerge: "task", autoStartDrafts: "global",
-      holdUiChanges: "task", holdDeepLane: "global",
+      holdUiChanges: "task", holdDeepLane: "global", mergeWithoutChecks: "global",
     });
+  });
+});
+
+describe("automation settings: a merge without checks is allowed by a project and nowhere else", () => {
+  it("takes it from the project, whatever the install or the task says", () => {
+    expect(resolveAutomation({ project: { mergeWithoutChecks: "on" } }))
+      .toMatchObject({ values: { mergeWithoutChecks: "on" }, sources: { mergeWithoutChecks: "project" } });
+    expect(resolveAutomation({ global: { mergeWithoutChecks: "on" }, task: { mergeWithoutChecks: "on" } }))
+      .toMatchObject({ values: { mergeWithoutChecks: "off" }, sources: { mergeWithoutChecks: "global" } });
+    expect(resolveAutomation({ project: { mergeWithoutChecks: "yes" } }).values.mergeWithoutChecks).toBe("off");
+    expect(readGlobalAutomation({ mergeWithoutChecks: "on", autoMerge: "on" })).toMatchObject({ mergeWithoutChecks: "off", autoMerge: "on" });
+  });
+
+  it("is refused anywhere but on a project, and its default is let through with the install's whole object", () => {
+    expect(automationInputError({ mergeWithoutChecks: "on" })).toBe("“Merge when no checks run” can only be turned on for a project.");
+    expect(automationInputError({ mergeWithoutChecks: "on" }, { allowNull: true })).toContain("only be turned on for a project");
+    expect(automationInputError({ mergeWithoutChecks: "on" }, { project: true })).toBeNull();
+    expect(automationInputError({ ...AUTOMATION_DEFAULTS })).toBeNull();
+  });
+
+  it("makes nothing automatic by itself", () => {
+    expect(anyAutomationOn(resolveAutomation({ project: { mergeWithoutChecks: "on" } }).values)).toBe(false);
   });
 });
 
@@ -144,6 +166,7 @@ describe("automation settings: a saved pause", () => {
     const head = "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90";
     expect(readAutomationPauseCause({ kind: "checks_timeout", pr: 12, head, extra: "ignored" }))
       .toEqual({ kind: "checks_timeout", pr: 12, head });
+    expect(readAutomationPauseCause({ kind: "no_checks", pr: 12, head })).toEqual({ kind: "no_checks", pr: 12, head });
     expect(readAutomationPauseCause({ kind: "checks_timeout", pr: 0, head })).toBeUndefined();
     expect(readAutomationPauseCause({ kind: "checks_timeout", pr: 12, head: "not-a-sha" })).toBeUndefined();
     expect(readAutomationPause({

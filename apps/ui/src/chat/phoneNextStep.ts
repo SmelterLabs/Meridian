@@ -6,6 +6,7 @@ import {
 } from "./chatClient";
 import { recommendationSection, recommendForTask } from "./reviewRecommendation";
 import { taskAnswer } from "./taskAnswer";
+import { mergeAwaitsChecks } from "../../../../shared/task-turn.js";
 
 /** The Details section a button lives in. */
 export type DetailsSection = "pr" | "review";
@@ -81,7 +82,7 @@ export function rowStepSection(row: ChatSessionSummary): DetailsSection | null {
     commits: row.commits, pr: open, review: row.latestReview, lane: row.reviewLaneOverride ?? row.suggestedLane,
     workUnknown: Boolean(row.workUnknown), hasUncommitted: row.hasUncommitted,
     repliedAfterSendBack: row.latestReview?.repliedAfterSendBack,
-    mergeWaiting: Boolean(row.mergeWhenChecksPass),
+    mergeWaiting: mergeAwaitsChecks(row),
   });
   return recommendation ? recommendationSection(recommendation.action) : null;
 }

@@ -18,8 +18,8 @@ const plan: TaskPlanRun = {
   ],
 };
 const automation = (autoSendFindings: "off" | "blockers") => ({
-  values: { autoReview: "on", autoSendFindings, autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off" },
-  sources: { autoReview: "task", autoSendFindings: "task", autoResolveConflicts: "task", autoMerge: "task", autoStartDrafts: "task", holdUiChanges: "default", holdDeepLane: "default" },
+  values: { autoReview: "on", autoSendFindings, autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", mergeWithoutChecks: "off" },
+  sources: { autoReview: "task", autoSendFindings: "task", autoResolveConflicts: "task", autoMerge: "task", autoStartDrafts: "task", holdUiChanges: "default", holdDeepLane: "default", mergeWithoutChecks: "default" },
 }) as never;
 const question = "The project's pre-commit check still refuses the commit after the task tried to fix it twice: “notes.md: one problem” Let it try again, or look yourself?";
 const stopped: TaskAutomationPause = { reason: question, at: "2026-12-08T10:07:00Z", by: "automation", commitRefused: true };

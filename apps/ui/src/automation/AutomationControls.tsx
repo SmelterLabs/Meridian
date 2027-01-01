@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { AutomationOverrides, AutomationSettings } from "../../../../shared/contracts/automation";
+import { AUTOMATION_DEFAULTS, PROJECT_ONLY_AUTOMATION_KEYS } from "../../../../shared/automation-settings.js";
 import {
   AUTOMATION_ACTIONS, AUTOMATION_HOLDS, AUTOMATION_SENTENCES, AUTOMATION_SETTING_NAMES, automationChoices, automationValueLabel,
 } from "./automationText";
@@ -22,6 +23,8 @@ export interface AutomationControlsProps {
   readonly compact?: boolean | undefined;
   /** Counts the drafts that are ready now, asked when starting drafts is turned on here. */
   readonly countReady?: (() => Promise<number>) | undefined;
+  /** A project's own settings: also offers what only a project can allow, a merge without checks. */
+  readonly forProject?: boolean | undefined;
 }
 
 /** Said once the person has turned starting drafts on here, and gone when it is off again. */
@@ -45,11 +48,13 @@ function ReadyDraftsNote({ on, count }: { on: boolean; count: () => Promise<numb
 /**
  * The four automation settings, in the order they happen to a task, and the two holds under Merge
  * while Merge is on; then the one that starts the next draft, except in a task's own menu, where the task has
- * started already (a draft has a choice of its own). One component for Settings, a project's settings and a task's own menu, so the
+ * started already (a draft has a choice of its own). A project also has the one setting only a project can
+ * change, whether a merge may go ahead without checks: there is no default to follow, so it is Off or On. It
+ * shows with Merge off too, because it also decides for Ship & Merge. One component for Settings, a project's settings and a task's own menu, so the
  * three always offer the same choices in the same words. Native selects: they work from the keyboard,
  * with a screen reader and under a finger without anything of their own.
  */
-export function AutomationControls({ values, overrides, defaults, onChange, disabled, compact, countReady }: AutomationControlsProps) {
+export function AutomationControls({ values, overrides, defaults, onChange, disabled, compact, countReady, forProject }: AutomationControlsProps) {
   const id = useId();
   const inherits = overrides !== undefined;
   const mergeOn = values.autoMerge === "on";
@@ -66,6 +71,8 @@ export function AutomationControls({ values, overrides, defaults, onChange, disa
   const row = (key: keyof AutomationSettings, hold = false) => {
     const own = overrides?.[key];
     const usual = defaults?.[key];
+    const projectOnly = PROJECT_ONLY_AUTOMATION_KEYS.includes(key);
+    const offersDefault = inherits && !projectOnly;
     return (
       <div key={key} className="automation-row" data-setting={key} data-hold={hold ? "true" : undefined}>
         <label className="automation-row-text" htmlFor={`${id}-${key}`} title={compact ? AUTOMATION_SENTENCES[key] : undefined}>
@@ -77,10 +84,10 @@ export function AutomationControls({ values, overrides, defaults, onChange, disa
           className="automation-select"
           data-testid={`automation-${key}`}
           disabled={disabled}
-          value={inherits ? own ?? "" : values[key]}
-          onChange={(event) => change(key, event.currentTarget.value || null)}
+          value={offersDefault ? own ?? "" : values[key]}
+          onChange={(event) => change(key, projectOnly && event.currentTarget.value === AUTOMATION_DEFAULTS[key] ? null : event.currentTarget.value || null)}
         >
-          {inherits && <option value="">{usual ? `Use default · ${automationValueLabel(usual)}` : "Use default"}</option>}
+          {offersDefault && <option value="">{usual ? `Use default · ${automationValueLabel(usual)}` : "Use default"}</option>}
           {automationChoices(key).map((choice) => <option key={choice} value={choice}>{automationValueLabel(choice)}</option>)}
         </select>
       </div>
@@ -105,6 +112,7 @@ export function AutomationControls({ values, overrides, defaults, onChange, disa
           {AUTOMATION_HOLDS.map((key) => row(key, true))}
         </div>
       )}
+      {forProject && row("mergeWithoutChecks")}
       {!compact && row("autoStartDrafts")}
       {!compact && countReady && <ReadyDraftsNote on={turnedOn && startsDrafts} count={countReady} />}
     </div>

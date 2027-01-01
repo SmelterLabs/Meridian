@@ -105,6 +105,14 @@ it("saves a project's automation overrides per key and inherits again on null", 
   expect(JSON.parse(await readFile(path, "utf8"))).toEqual([{ key: "sample", folder: dir, pinned: true, extension: { keep: true } }]);
 });
 
+it("lets a project allow a merge without checks, and take that back", async () => {
+  const writer = new RegistryWriter(path);
+  const patch = (automation: unknown) => patchProjectSettings(writer, "sample", { automation });
+  expect((await patch({ mergeWithoutChecks: "on" })).automation).toEqual({ mergeWithoutChecks: "on" });
+  expect((await readProjectSettings(path, "sample")).automation).toEqual({ mergeWithoutChecks: "on" });
+  expect((await patch({ mergeWithoutChecks: null })).automation).toBeUndefined();
+});
+
 it("reads a damaged automation override as its safe value, so it cannot inherit on from the install", async () => {
   const write = (project_settings: unknown) => writeFile(path, JSON.stringify([{ key: "sample", folder: dir, project_settings }]));
   await write({ reviewLane: "deep", automation: { autoMerge: true, autoReview: "on", holdUiChanges: "sometimes", extra: 1 } });
@@ -113,7 +121,7 @@ it("reads a damaged automation override as its safe value, so it cannot inherit 
   });
   await write({ automation: "on" });
   expect((await readProjectSettings(path, "sample")).automation).toEqual({
-    autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on",
+    autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off",
   });
   // The next write stores what was read.
   expect((await patchProjectSettings(new RegistryWriter(path), "sample", { automation: { autoReview: "on" } })).automation)

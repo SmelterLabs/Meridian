@@ -599,8 +599,49 @@ describe("a merge a person asked for waits for the pull request's checks", () =>
     }
   }, 60_000);
 
-  it("in a repository with no checks, merges after the short settle time and not at once", async () => {
+  it("in a repository with no checks, Ship & Merge stops and says no checks ran, and Merge PR then merges", async () => {
     const { chat, github, target, row, notices } = await setUp({ open: false });
+    const automation = attach(chat, { settleMs: 400 });
+    try {
+      github.rollup = [];
+      await chat.openPr(target);
+      await until("the stop", async () => Boolean((await row())?.automationPaused));
+      expect(github.merges).toBe(0);
+      const reason = "No checks ran on pull request #21, so Meridian did not merge it.";
+      expect((await row())?.automationPaused).toMatchObject({ by: "automation", reason, cause: { kind: "no_checks", pr: 21 } });
+      expect(notices().filter((text) => text.includes(reason))).toHaveLength(1);
+      await aRecheck();
+      await automation.idle();
+      expect(github.merges).toBe(0);
+      // By hand it works as it always did: one press.
+      await chat.openPr(target, { merge: true });
+      expect(github.merges).toBe(1);
+      expect((await row())?.pr?.state).toBe("merged");
+    } finally {
+      await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("watches again after Resume automation, and stops again with the same words when still no checks run", async () => {
+    const { chat, github, target, row, notices, id } = await setUp({ open: false });
+    const automation = attach(chat, { settleMs: 200 });
+    try {
+      github.rollup = [];
+      await chat.openPr(target);
+      await until("the stop", async () => Boolean((await row())?.automationPaused));
+      await chat.setTaskAutomationPaused("proj", id, null);
+      await until("the second stop", async () => notices().filter((text) => text.includes("No checks ran on pull request #21")).length === 2);
+      await until("the pause", async () => (await row())?.automationPaused?.cause?.kind === "no_checks");
+      expect(github.merges).toBe(0);
+    } finally {
+      await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("where the project allows a merge without checks, merges after the short settle time and not at once", async () => {
+    const { chat, github, target, row, notices } = await setUp({ open: false, automation: { mergeWithoutChecks: "on" } });
     const automation = attach(chat, { settleMs: 1500 });
     try {
       github.rollup = [];
@@ -613,7 +654,7 @@ describe("a merge a person asked for waits for the pull request's checks", () =>
       await until("the merge", () => github.merges === 1);
       expect(Date.now() - since).toBeGreaterThanOrEqual(1500);
       await until("the task to land", async () => (await row())?.pr?.state === "merged");
-      expect(notices().some((text) => text.endsWith("as you asked: no checks are configured for it."))).toBe(true);
+      expect(notices().some((text) => text.endsWith("as you asked: GitHub reports no checks for it, which this project allows."))).toBe(true);
     } finally {
       await automation.stop();
       await chat.dispose();

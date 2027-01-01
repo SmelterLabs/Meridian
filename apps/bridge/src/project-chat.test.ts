@@ -3521,9 +3521,9 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
       const entry = prs.get(args[2]!);
       if (!entry) return { code: 1, stdout: "", stderr: "not found" };
       const mergeable = entry.state !== "OPEN" ? "UNKNOWN" : entry.conflicting ? "CONFLICTING" : "MERGEABLE";
-      // A repository that runs no checks: GitHub names the head and reports none for it.
+      // GitHub names the head, and its one check has passed.
       const headRefOid = (await runGit(["ls-remote", origin, `refs/heads/${entry.branch}`], root)).stdout.split(/\s/)[0] ?? "";
-      return { code: 0, stdout: JSON.stringify({ number: entry.number, url: entry.url, state: entry.state, baseRefName: "main", mergeable, headRefOid, statusCheckRollup: [] }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ number: entry.number, url: entry.url, state: entry.state, baseRefName: "main", mergeable, headRefOid, statusCheckRollup: [{ __typename: "CheckRun", name: "unit tests", status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
     }
     return { code: 1, stdout: "", stderr: "" };
   };
@@ -3912,10 +3912,10 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
       return { code: 0, stdout: "", stderr: "" };
     }
     if (args[1] === "view") {
-      // No pull request until one is created; then one whose head has no checks.
+      // No pull request until one is created; then one whose check has passed.
       if (!prBranch) return { code: 1, stdout: "", stderr: "no pull requests found" };
       const headRefOid = (await runGit(["ls-remote", origin, `refs/heads/${prBranch}`], root)).stdout.split(/\s/)[0] ?? "";
-      return { code: 0, stdout: JSON.stringify({ number: 42, url: "https://example.test/o/r/pull/42", state: prState, baseRefName: "main", headRefOid, statusCheckRollup: [] }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ number: 42, url: "https://example.test/o/r/pull/42", state: prState, baseRefName: "main", headRefOid, statusCheckRollup: [{ __typename: "CheckRun", name: "unit tests", status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
     }
     return { code: 1, stdout: "", stderr: "" };
   };
@@ -5044,9 +5044,9 @@ it("compacts oversized tool-call outputs when a task lands while keeping user/as
     if (args[1] === "view") {
       if (!prBranch) return { code: 1, stdout: "", stderr: "no pull requests found" };
       if (merged) return { code: 0, stdout: JSON.stringify({ number: 99, url: prUrl, state: "MERGED", baseRefName: "main" }), stderr: "" };
-      // A repository that runs no checks: GitHub names the head and reports none for it.
+      // GitHub names the head, and its one check has passed.
       const headRefOid = (await runGit(["ls-remote", origin, `refs/heads/${prBranch}`], root)).stdout.split(/\s/)[0] ?? "";
-      return { code: 0, stdout: JSON.stringify({ number: 99, url: prUrl, state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE", headRefOid, statusCheckRollup: [] }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ number: 99, url: prUrl, state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE", headRefOid, statusCheckRollup: [{ __typename: "CheckRun", name: "unit tests", status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
     }
     return { code: 1, stdout: "", stderr: "unexpected gh" };
   };

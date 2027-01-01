@@ -38,6 +38,7 @@ import { hasCurrentVisualProof, useTaskVisualProof } from "./VisualProof";
 import { DecisionEvidence, pullRequestChecksUrl, recommendationSection, recommendForTask, VIEW_CHECKS_LABEL, type DecisionCardActions, type TaskRecommendationInput } from "./reviewRecommendation";
 import { TaskAnswerCard, type AnswerPress } from "./TaskAnswerCard";
 import { answerBlock, meridianStep, rowStopStanding, taskAnswer, type TaskAnswer } from "./taskAnswer";
+import { mergeAwaitsChecks } from "../../../../shared/task-turn.js";
 
 type TaskAnswerAlternativeStep = TaskAnswer["alternatives"][number]["step"];
 import { reviewFindingCounts } from "./reviewStatus";
@@ -491,7 +492,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
       taskRunning: task.running,
       merging: Boolean(task.merging) || currentActing !== null,
       merged: isMerged,
-      mergeWaiting: Boolean(task.mergeWhenChecksPass),
+      mergeWaiting: mergeAwaitsChecks(task, taskStatusData.headSha),
       pr,
       hasLocalConflicts: conflictingFiles.length > 0,
       reviewerAvailable: currentLive.reviewerAvailable,
@@ -622,7 +623,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
   // The person asked for the merge and Meridian is waiting for the checks to make it. Shown as waiting
   // unless a check failed, which has words of its own; never as a plain approval.
   const mergeWaiting = Boolean(task?.mergeWhenChecksPass) && pr?.state === "open" && !isMerged;
-  const waitingForChecks = mergeWaiting && checksHold?.state !== "failed" && !pr?.conflicted;
+  // Stopped because no checks ran: still remembered, and the merge is the person's to press.
+  const noChecksRan = mergeWaiting && Boolean(task) && !mergeAwaitsChecks(task!, taskStatusData?.headSha);
+  const waitingForChecks = mergeWaiting && !noChecksRan && checksHold?.state !== "failed" && !pr?.conflicted;
   // A merge GitHub refused, in Meridian's words; what GitHub said stays beside it.
   const refusal = mergeRefused && pr ? explainMergeRefusal(pr.mergeError, { pr: pr.number, base: pr.base }) : null;
   const recommendsMerge = !mergeBlocked && !advisory && !checksHold && marks?.action === "ship_merge" && !marks.blocked;
@@ -1207,6 +1210,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
                       ? `${WAITING_FOR_CHECKS_LABEL}. Meridian merges pull request #${pr.number} when they pass; nothing is needed from you.`
                       : pr.conflicted
                         ? `You asked for pull request #${pr.number} to be merged. It is merged once its conflicts are resolved and its checks have passed.`
+                        : noChecksRan
+                          ? `You asked for pull request #${pr.number} to be merged when its checks pass, and no checks ran. Press Merge PR to merge it without them. If checks appear and pass, it is merged then.`
                         : waitingOnBase
                           ? `You asked for pull request #${pr.number} to be merged. Meridian brings ${waitingOnBase} in once ${waitingOnBase} passes, and merges when the checks of the new commit have passed.`
                           : `You asked for pull request #${pr.number} to be merged. It is merged once the failed checks pass.`}

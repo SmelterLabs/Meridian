@@ -278,7 +278,7 @@ export interface StopStanding {
   /** The pause's reason, as one sentence. */
   reason: string;
   /** What automation stopped for, when it saved a cause. */
-  kind: "checks_failed" | "checks_timeout" | "conflict" | null;
+  kind: "checks_failed" | "checks_timeout" | "no_checks" | "conflict" | null;
   /** The reason is about work that has moved on: it is never shown as the present problem. */
   stale: boolean;
   /** The stop is about the pull request's checks: its saved cause says so, or (an older stop) its reason does. */

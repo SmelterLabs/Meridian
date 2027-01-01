@@ -438,7 +438,7 @@ describe("a 0-commit task that finished replying", () => {
 
 describe("a task automation takes from the reply to the end", () => {
   const HEAD = "a".repeat(40);
-  const on = (over: object = {}) => ({ values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", ...over }, sources: {} });
+  const on = (over: object = {}) => ({ values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", mergeWithoutChecks: "off", ...over }, sources: {} });
   const review = (over: object = {}) => ({
     id: "r1", revision: 1, commitSha: HEAD, headSha: HEAD, model: "codex:gpt", status: "completed", verdict: "approve",
     findingCount: 0, blockerCount: 0, warningCount: 0, nitCount: 0, round: 1, stale: false, finishedAt: "2026-12-08T10:10:00Z", ...over,

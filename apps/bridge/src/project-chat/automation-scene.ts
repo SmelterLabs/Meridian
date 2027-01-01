@@ -137,11 +137,12 @@ function fakeGitHub(world: World) {
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
   const prs: { number: number; url: string; branch: string; state: "OPEN" | "MERGED"; mergeCommit?: string; mergedAt?: string }[] = [];
   const seen = { merges: [] as string[], duringMerge: [] as unknown[], reruns: [] as string[] };
-  /** What the checks of a pull request say; a test replaces it. `base`: the base branch's latest commits,
+  /** What the checks of a pull request say: one that passed, until a test replaces it. `base`: the base branch's latest commits,
    *  newest first, each with its checks, or null when that cannot be read. `onRerun`: whether GitHub takes a
    *  rerun of that run. */
   const control = {
-    rollup: (_branch: string): unknown[] => [], onMerge: (): unknown => undefined,
+    rollup: (_branch: string): unknown[] => [{ __typename: "CheckRun", name: "tests", status: "COMPLETED", conclusion: "SUCCESS" }],
+    onMerge: (): unknown => undefined,
     base: (): { oid: string; checks: unknown[] }[] | null => null,
     onRerun: (_runId: string): boolean => false,
   };
@@ -237,7 +238,7 @@ export function start(
   });
   const feature = createReviewFeature({
     config: { appDataDir: dataDir, maxBodyBytes: 1_000_000 },
-    // A waiting merge is read again at once, and "no checks" needs no time to settle.
+    // A waiting merge is read again at once, and a commit without checks is given no time to show any.
     options: {
       projectChatSpawn: spawnReviewer,
       registryPath: join(scripts, "projects.json"),

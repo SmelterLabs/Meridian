@@ -46,7 +46,7 @@ import { explainMergeRefusal, MERGE_ATTEMPTS, mergeHeldForChecks, mergeRefusalPa
 import { taskPreview } from "../../../shared/task-preview.js";
 import { draftHold, draftKeptBy, DRAFT_EDIT_MS, MAX_DRAFT_START_REASON } from "../../../shared/draft-start.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
-import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, readStoredAutomation, resolveAutomation } from "../../../shared/automation-settings.js";
+import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, readStoredAutomation, resolveAutomation, withoutProjectOnly } from "../../../shared/automation-settings.js";
 import { automationNext, automationStopKey, settingSource } from "./project-chat/automation.js";
 import type {
   AutomationOverrides, AutomationPatch, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse,
@@ -1752,9 +1752,9 @@ export class ProjectChat {
     if (error) throw new ProjectChatError(400, error);
     const row = this.automationRow(projectKey, session);
     const before = { automation: row.automation, updatedAt: row.updatedAt };
-    const next = Object.fromEntries(
+    const next = withoutProjectOnly(Object.fromEntries(
       Object.entries({ ...row.automation, ...(patch as AutomationPatch) }).filter(([, value]) => value !== null),
-    ) as AutomationOverrides;
+    ) as AutomationOverrides);
     if (Object.keys(next).length) row.automation = next; else delete row.automation;
     this.saveAutomationRow(row, before);
     this.oweAutomationLook(projectKey, session);
@@ -1810,10 +1810,10 @@ export class ProjectChat {
         }
       }
       // Release any wait-timeout stopKey for the current head so a fresh wait window can pause again cleanly
-      // if checks still do not finish, instead of silently giving up on a pre-claimed stop key.
+      // if checks still do not finish, or still none run, instead of silently giving up on a pre-claimed stop key.
       if (row.automationActed?.length) {
         const head = (prevPause.by === "automation" ? prevPause.cause?.head : undefined) ?? before.automationWait?.head ?? row.pr?.headSha;
-        const exactTimeoutKey = prevPause.by === "automation" && prevPause.cause?.kind === "checks_timeout"
+        const exactTimeoutKey = prevPause.by === "automation" && (prevPause.cause?.kind === "checks_timeout" || prevPause.cause?.kind === "no_checks")
           ? automationStopKey(prevPause.cause.head, prevPause.reason)
           : null;
         const filtered = row.automationActed.filter((item) => {

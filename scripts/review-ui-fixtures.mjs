@@ -158,7 +158,7 @@ const TASK_STEP_REVIEWING = "task-barcode-scanner";
 // Findings were sent and the turn that carried them failed: nothing was worked on, and the step is to send again.
 const TASK_STEP_UNWORKED = "task-gift-balance";
 
-const AUTOMATION_OFF = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" };
+const AUTOMATION_OFF = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off" };
 const AUTOMATION_ALL = { ...AUTOMATION_OFF, autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "on", autoMerge: "on" };
 /** What a write in a capture run changed: the install's values, the project's overrides, and each task's
  *  overrides and pause. Put back by `resetAutomation` before every state that reads it. */
@@ -986,6 +986,15 @@ function listedSessions() {
     const row = listed.id === TASK_STEP_REVIEWING && stepScene.reviewFinished ? { ...listed, latestReview: stepSummary(finishedStepReview) }
       : listed.id === TASK_STEP_APPROVED && stepScene.conflicted
         ? { ...listed, pr: { number: 244, url: "https://example.com/orchard/pull/244", state: "open", base: "main", conflicted: true } }
+        // No check ever ran on this approved pull request, so automation stopped short of the merge.
+        : listed.id === TASK_STEP_CHECKS_RUNNING && stepScene.noChecks
+          ? {
+            ...listed, pr: { ...listed.pr, checks: undefined }, automation: resolvedAutomation(listed.id, AUTOMATION_ALL),
+            automationPaused: {
+              reason: `No checks ran on pull request #${listed.pr.number}, so Meridian did not merge it.`, at: ago(2), by: "automation",
+              cause: { kind: "no_checks", pr: listed.pr.number, head: REVIEW_RUN.commitSha },
+            },
+          }
         // The person asked for this pull request to be merged when its checks pass.
         : listed.id === TASK_STEP_CHECKS_RUNNING && stepScene.mergeWaiting
           ? { ...listed, mergeWhenChecksPass: { since: ago(2), head: REVIEW_RUN.commitSha } }
@@ -1001,7 +1010,7 @@ function listedSessions() {
               : listed;
     if (row.kind !== "task" || row.draft && !row.draftStart || row.landed) return row;
     const paused = row.id in automationState.paused ? automationState.paused[row.id] : autoPaused;
-    return { ...row, automation: resolvedAutomation(row.id, autoBase), ...(paused ? { automationPaused: paused } : {}) };
+    return { ...row, automation: row.automation ?? resolvedAutomation(row.id, autoBase), ...(paused ? { automationPaused: paused } : {}) };
   });
 }
 function automationAnswer(id) {
@@ -1330,7 +1339,7 @@ const ndjson = (events) => ({ body: events.map((event) => JSON.stringify(event))
 /** Every write the page asked for since the last reset, as `path` and the body sent: what a tap really did. */
 const posted = [];
 /** The review of the "Barcode scanner" task: running until a state says it has finished. */
-const stepScene = { reviewFinished: false, conflicted: false, mergeWaiting: false, checksOnBase: false, baseWaiting: false };
+const stepScene = { reviewFinished: false, conflicted: false, mergeWaiting: false, checksOnBase: false, baseWaiting: false, noChecks: false };
 /**
  * What `GET /usage` answers. Nothing, unless a state is about the quota strip: then the reading of
  * that state, as the Bridge would send it (the last reading at once, dated when it was taken).
@@ -1376,6 +1385,7 @@ export function resetStepScene() {
   walkScene.turns = false;
   Object.assign(draftScene, { on: false, holds: {} });
   stepScene.baseWaiting = false;
+  stepScene.noChecks = false;
   moreProjectsScene.on = false;
   moreProjectsScene.waiting = false;
 }
@@ -3491,6 +3501,25 @@ export const SHOTS = [
     },
   },
   {
+    // No checks ran on an approved pull request: the card says so and its one button is the merge.
+    file: "54z-no-checks-ran.png",
+    async prepare(page) {
+      resetStepScene();
+      stepScene.noChecks = true;
+      await openTask(page, "Store pickup");
+      await page.waitFor("[data-testid='task-answer']");
+      await page.settle();
+      const seen = await page.evaluate(`(() => ({
+        card: document.querySelector("[data-testid='task-answer']")?.textContent ?? "",
+        marked: [...document.querySelectorAll(".project-chat-details [data-recommended='true']")].map((el) => el.textContent.trim()),
+        row: [...document.querySelectorAll(".project-chat-session")].find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Store pickup")?.textContent ?? "",
+      }))()`);
+      if (!seen.card.includes("No checks ran on pull request #242, so Meridian did not merge it.")) throw new Error(`The card reads "${seen.card}".`);
+      if (!seen.card.includes("Merge PR")) throw new Error(`The card offers no merge: "${seen.card}".`);
+      if (!seen.row.includes("No checks ran")) throw new Error(`The task's row reads "${seen.row}".`);
+    },
+  },
+  {
     // The same wait on a phone: Details says it, with Cancel, and the page does not scroll sideways.
     file: "54j-phone-merge-waiting.png",
     ...PHONE,
@@ -4316,6 +4345,27 @@ export const SHOTS = [
       for (let i = 0; i < 40 && (await status()) !== "Saved"; i++) await new Promise((done) => setTimeout(done, 50));
       if ((await status()) !== "Saved") throw new Error(`After saving, the project settings say "${await status()}".`);
       if (automationState.project.autoMerge !== "off") throw new Error("The project's override did not reach the Bridge.");
+    },
+  },
+  {
+    // Only a project can allow a merge without checks: Off or On, off to begin with, and no default to follow.
+    file: "37b-settings-project-merge-without-checks.png",
+    async prepare(page) {
+      resetAutomation();
+      automationState.global = { ...AUTOMATION_OFF, autoReview: "on", autoMerge: "on" };
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='projects']");
+      await page.evaluate(`[...document.querySelectorAll(".settings-project-row")].find((el) => el.textContent.includes("Orchard")).querySelector("button, [role='button']")?.click() ?? [...document.querySelectorAll(".settings-project-row")].find((el) => el.textContent.includes("Orchard")).click()`);
+      await page.waitFor(".project-defaults .pd-nav");
+      await page.evaluate(`[...document.querySelectorAll(".pd-nav button")].find((el) => el.textContent === "Automation").click()`);
+      const row = ".project-defaults [data-testid='automation-mergeWithoutChecks']";
+      await page.waitFor(row);
+      const offered = await page.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(row)}); return [...el.options].map((option) => option.textContent).join(" | ") + " = " + el.value; })()`);
+      if (offered !== "Off | On = off") throw new Error(`Merge when no checks run offers "${offered}".`);
+      await page.evaluate(`document.querySelector(${JSON.stringify(row)}).scrollIntoView({ block: "center" })`);
+      await page.settle();
     },
   },
   {

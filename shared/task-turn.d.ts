@@ -18,6 +18,8 @@ export interface TaskTurn {
 export declare function rowHeadSha(row: TurnRow): string | null;
 export declare function rowWorkedSince(row: TurnRow): boolean;
 export declare function rowStopStanding(row: TurnRow, headSha?: string | null): StopStanding | null;
+/** Whether a merge the person asked for still waits for checks: not once it stopped because none ran. */
+export declare function mergeAwaitsChecks(row: TurnRow, headSha?: string | null): boolean;
 export declare function rowRecommendationInput(row: TurnRow): Omit<TaskRecommendationInput, "pr"> & {
   readonly pr: ProjectChatPullRequest | null; readonly replied: boolean; readonly done: boolean;
 };
