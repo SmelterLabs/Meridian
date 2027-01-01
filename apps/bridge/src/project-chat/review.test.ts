@@ -3909,7 +3909,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       // Both started without the earlier rounds in view; they still come after them.
       expect(back.history.map((run) => run.round)).toEqual([4, 3, 2, 1]);
 
-      // The same when opening the task is what finds the file back.
+      // The same when opening the task is what finds the file back, once during a review and once after it.
+      rmSync(release);
+      block();
+      runner.deleteTaskReviews("proj", "locked");
+      const during = await runner.start("proj", "locked");
+      unblock();
+      expect((await runner.snapshot("proj", "locked")).history).toHaveLength(5);
+      writeFileSync(release, "");
+      await vi.waitFor(() => expect(onDisk()[0]).toBe(`${during.reviewId} completed`), { timeout: 10_000 });
+      expect((await runner.snapshot("proj", "locked")).latest?.round).toBe(5);
+
       runner.deleteTaskReviews("proj", "locked");
       writeFileSync(filePath, JSON.stringify(earlier));
       block();

@@ -2418,11 +2418,18 @@ function yieldEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-/** A task's runs, newest first, with this one in its place: where its earlier version was, or on top. */
+/** The highest round in a task's history. Runs saved before rounds were numbered count by their place. */
+function lastRound(runs: readonly TaskReviewRun[]): number {
+  return runs.reduce((max, entry, idx) => Math.max(max, entry.round && entry.round > 0 ? entry.round : runs.length - idx), 0);
+}
+
+/** A task's runs, newest first, with this one in its place: where its earlier version was, or on top. A review
+ *  started while the history could not be read was numbered as if there were none: it follows the last round. */
 function withRun(runs: TaskReviewRun[], run: TaskReviewRun): TaskReviewRun[] {
-  return runs.some((entry) => entry.id === run.id)
-    ? runs.map((entry) => (entry.id === run.id ? run : entry))
-    : [run, ...runs].slice(0, MAX_HISTORY_PER_TASK);
+  if (runs.some((entry) => entry.id === run.id)) return runs.map((entry) => (entry.id === run.id ? run : entry));
+  const last = lastRound(runs);
+  if (run.kind !== "conflict_check" && run.round && run.round <= last) run.round = last + 1;
+  return [run, ...runs].slice(0, MAX_HISTORY_PER_TASK);
 }
 
 function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary | null {
@@ -2763,9 +2770,7 @@ export class TaskReviewRunner {
       error instanceof Error && (error.name === "CorruptReviewFileError" || error instanceof SyntaxError)
         ? "corrupt"
         : "io";
-    if (mtimeMs >= 0) {
-      this.setReadFailure(key, { mtimeMs, size, kind });
-    }
+    this.setReadFailure(key, { mtimeMs, size, kind });
     this.deleteSidecarEntry(key);
     if (!this.readErrorLogged.has(key)) {
       this.readErrorLogged.add(key);
@@ -2892,14 +2897,7 @@ export class TaskReviewRunner {
   private withUnsaved(key: string, saved: TaskReviewRun[]): TaskReviewRun[] {
     const unsaved = this.unsavedRuns.get(key);
     if (!unsaved) return saved;
-    return unsaved.runs.reduceRight((runs, run) => {
-      // A review started while the earlier rounds could not be read was numbered as if there were none.
-      const last = Math.max(0, ...runs.map((entry) => entry.round ?? 0));
-      if (!unsaved.whole && run.kind !== "conflict_check" && run.round && run.round <= last && !runs.some((entry) => entry.id === run.id)) {
-        run.round = last + 1;
-      }
-      return withRun(runs, run);
-    }, saved);
+    return unsaved.whole ? unsaved.runs : unsaved.runs.reduceRight(withRun, saved);
   }
 
   private serializeTaskRuns(runs: TaskReviewRun[]): string {
@@ -3764,7 +3762,7 @@ export class TaskReviewRunner {
     return {
       latest,
       history,
-      ...(this.readFailureCache.has(key) || this.unsavedRuns.get(key)?.whole === false ? { historyUnavailable: true } : {}),
+      ...(this.readFailureCache.has(key) ? { historyUnavailable: true } : {}),
       ...(latest?.sentBackAt ? { repliedAfterSendBack: Boolean(replyToHandoff(task, latest, history).coderReply) } : {}),
       ...(standing ? { sendBack: standing } : {}),
       suggestedModel,
@@ -3926,10 +3924,7 @@ export class TaskReviewRunner {
       }
 
       const existingHistory = this.historyFor(key);
-      const previousMaxRound = existingHistory.reduce(
-        (max, entry, idx) => Math.max(max, entry.round && entry.round > 0 ? entry.round : existingHistory.length - idx),
-        0,
-      );
+      const previousMaxRound = lastRound(existingHistory);
       const wantsUi = (opts.verifyUi ?? settings.verifyUiByDefault) && gitState.uiFilesTouched;
       // The live check starts the project and runs commands, and a review has nobody to ask about them.
       const asksFirst = this.deps.autoApproves?.(parsedModel.provider) === false;
