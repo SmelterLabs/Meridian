@@ -1506,7 +1506,10 @@ the compiler's first error line with machine paths removed (`buildFailureLine`).
 
 1. Validation happens at the HTTP edge: project key must match exactly one registry row with an absolute
    folder; session ids ≤64 chars; bodies ≤8 KiB (draft/start 64 KiB, create/send 8 MiB, review reply
-   140 KiB); attachments ≤6, ≤4 MiB total, canonical base64, image types limited.
+   140 KiB); attachments ≤6, ≤4 MiB total, canonical base64, image types limited
+   and checked against the file's first bytes. `send`, `session/create` and `review/start` are each taken
+   60 times a minute, then 429 with `Retry-After`. New work is a 429 with `atCapacity` while 16 turns or
+   8 reviews run; a steer, a plan's next step, a resumed turn and automation are not held to it.
 2. One turn per session; a session's row moves in the list only when a turn starts or ends.
 3. Every task turn ends with the copy committed or with a notice saying why not.
 4. Only a finished, un-stopped, not-cut-short reply becomes a PR; Stop is refused once publishing starts.

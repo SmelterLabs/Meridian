@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PHONE_QUERY, TOUCH_QUERY } from "../smallScreen";
 import { AttachmentPicker } from "./ChatComposer";
-import { attachmentError } from "./chatShared";
+import { attachmentError, readAttachments } from "./chatShared";
 import { TestDocument, TestNode, findAll, findOne, findOptional, installTestDom } from "./testDom";
 
 /* The paperclip: straight to the file picker on a desktop; Gallery, Camera and Files on a phone or a touch
@@ -165,4 +165,14 @@ it("is shut while the composer is reading or sending, and stays shut afterwards"
   for (const kind of ["files", "gallery", "camera"]) expect(input(kind).disabled).toBe(true);
   mount(false);
   expect(menu()).toBeUndefined();
+});
+
+it("sends a picture as what it is, whatever its extension made the browser call it", async () => {
+  const jpeg = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2])], "photo.png", { type: "image/png" });
+  const unknown = new File(["not a picture"], "odd.png", { type: "image/png" });
+  const text = new File([new Uint8Array([0xff, 0xd8, 0xff])], "notes.bin", { type: "" });
+  const sent = await readAttachments([jpeg, unknown, text]);
+  expect(sent.map(({ name, mediaType }) => [name, mediaType])).toEqual([
+    ["photo.png", "image/jpeg"], ["odd.png", "image/png"], ["notes.bin", "application/octet-stream"],
+  ]);
 });

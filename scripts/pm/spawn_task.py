@@ -144,25 +144,15 @@ def spawn_task(project_key, title, prompt="", model=None, draft=False, call_fn=c
             body["condition"] = condition
         if hold:
             body["hold"] = True
-    elif plan_steps:
+    else:
+        # Made and started in one call: when the Bridge refuses it, no idle task is left without its prompt.
         body["start"] = True
+        if not plan_steps:
+            body["prompt"] = prompt
     created = call_fn("POST", "/project-chat/session/create", body, timeout=120)
     session = created.get("session") if isinstance(created, dict) else None
     if not isinstance(session, dict) or not session.get("id"):
         raise SystemExit("Bridge did not return a created task session.")
-    if draft or plan_steps:
-        return session
-    call_fn(
-        "POST",
-        "/project-chat/send",
-        {
-            "project": project_key,
-            "session": session["id"],
-            "text": prompt,
-            "attachments": [],
-        },
-        timeout=30,
-    )
     return session
 
 

@@ -97,6 +97,9 @@ export interface BridgeServerOptions {
   readonly quickPlanRunner?: import("./bounded-spawn.js").ProcessRunner;
   readonly quickPlanAcpSpawn?: import("./project-chat/quick-planner.js").QuickPlanAcpSpawn;
   readonly projectChatSpawn?: import("./project-chat/cli-drivers.js").ChatSpawnFn;
+  /** How much AI work runs at once and how many requests for it are taken in a minute. For tests; the
+   *  defaults are the product's (`MAX_ACTIVE_TURNS`, `MAX_ACTIVE_REVIEWS`, `REQUESTS_PER_MINUTE`). */
+  readonly workLimits?: { activeTurns?: number; activeReviews?: number; requestsPerMinute?: number } | undefined;
   /** How often a merge that waits for a pull request's checks is read again, and how long "no checks" must
    *  hold before it means none are configured. For tests; the defaults are the product's. */
   readonly automationTiming?: { recheckMs?: number; settleMs?: number; baseRecheckMs?: number } | undefined;

@@ -43,8 +43,6 @@ class SpawnTaskTests(unittest.TestCase):
                         "branch": "task/add-export-sess1234",
                     },
                 }
-            if path == "/project-chat/send":
-                return {"ok": True}
             raise AssertionError(f"Unexpected call: {method} {path}")
 
         created = spawn_task.spawn_task("meridian", "Add export", "Build CSV export.", call_fn=fake_call)
@@ -52,13 +50,11 @@ class SpawnTaskTests(unittest.TestCase):
         self.assertEqual(calls[1], (
             "POST",
             "/project-chat/session/create",
-            {"project": "meridian", "title": "Add export", "model": "antigravity:gemini-4-neon-medium", "effort": "medium"},
+            {"project": "meridian", "title": "Add export", "model": "antigravity:gemini-4-neon-medium", "effort": "medium",
+             "start": True, "prompt": "Build CSV export."},
         ))
-        self.assertEqual(calls[2], (
-            "POST",
-            "/project-chat/send",
-            {"project": "meridian", "session": "sess-1234", "text": "Build CSV export.", "attachments": []},
-        ))
+        # Made and started in one call, so a refusal leaves no idle task behind.
+        self.assertEqual(len(calls), 2)
 
     def test_default_project_model_matches_main_id(self):
         def fake_call(method, path, body=None, timeout=15):
@@ -97,13 +93,11 @@ class SpawnTaskTests(unittest.TestCase):
             calls.append((method, path, body))
             if path == "/project-chat/session/create":
                 return {"ok": True, "session": {"id": "sess-5678", "title": body["title"], "model": body["model"], "branch": "task/fix-5678"}}
-            if path == "/project-chat/send":
-                return {"ok": True}
             raise AssertionError(f"Unexpected call: {method} {path}")
 
         created = spawn_task.spawn_task("meridian", "Fix bug", "Fix it.", model="claude:opus[1m]", call_fn=fake_call)
         self.assertEqual(created["model"], "claude:opus[1m]")
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][2]["model"], "claude:opus[1m]")
 
     def test_draft_passes_all_prerequisites_without_starting(self):

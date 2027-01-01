@@ -7,6 +7,7 @@ import { TaskAutomation } from "../project-chat/automation.js";
 import { lazyTranscriptSnapshot } from "../../../../shared/review-transcript.js";
 import { isValidReviewEffort, isValidReviewLane, TaskReviewRunner } from "../project-chat/review.js";
 import { isValidUiVerifyMode, ReviewSettingsStore, validateReviewSettingsInput } from "../review-settings.js";
+import { RequestRate } from "../request-rate.js";
 import { allowedMethodsFor } from "../routes-table.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
@@ -29,6 +30,7 @@ export function createReviewFeature(
     accountRollover: (provider, accountId, failure, tried) => chat.accountRollover(provider, accountId, failure, tried),
     accountServed: (accountId, since) => chat.accountServed(accountId, since),
     spawnCli: options.projectChatSpawn,
+    maxActiveReviews: options.workLimits?.activeReviews,
     cliUse,
     localTurnGate,
     log,
@@ -92,6 +94,7 @@ export function createReviewFeature(
     return raw;
   }
 
+  const rate = new RequestRate(options.workLimits?.requestsPerMinute);
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
     if (!requireAuth(req, res)) return true;
     const allowed = allowedMethodsFor(path);
@@ -101,6 +104,8 @@ export function createReviewFeature(
       sendJson(res, 405, { error: "Method not allowed." });
       return true;
     }
+
+    if (path === "/project-chat/review/start" && rate.refuses(res, path)) return true;
 
     let changedProjectKey: string | undefined;
     let changedAllProjects = false;

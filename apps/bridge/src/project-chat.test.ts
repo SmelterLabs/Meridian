@@ -33,6 +33,8 @@ import { UsageRosterService } from "./usage/roster.js";
 
 const fixture = fileURLToPath(new URL("./project-chat/fake-cli.mjs", import.meta.url));
 const headers = { Authorization: "Bearer test-chat-token", "Content-Type": "application/json" };
+/** The bytes every PNG begins with: what makes an invented image one. */
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const noProcesses = async () => ({ status: "ok" as const, processes: [] });
 class ProjectChat extends BaseProjectChat {
   constructor(dataDir: string, deps: ProjectChatDeps = {}) {
@@ -575,14 +577,14 @@ it("switches to Codex and Antigravity cleanly, passing Codex primary account env
 it("uploads images and files and cleans up temp upload dir", async () => {
   const a = await connect();
   const attachments = [
-    { name: "screen.png", mediaType: "image/png", base64: "aW1hZ2U=" },
+    { name: "screen.png", mediaType: "image/png", base64: PNG.toString("base64") },
     { name: "note.txt", mediaType: "text/plain", base64: "dGV4dCBmaWxl" },
   ];
   expect((await post("send", { text: "upload", attachments })).status).toBe(200);
   expect(await a.until("message", ({ message }) => message.role === "user"))
     .toMatchObject({ message: { text: "upload", images: [attachments[0]] } });
   expect(await a.until("message", ({ message }) => message.role === "assistant"))
-    .toMatchObject({ message: { text: "image/png aW1hZ2U= text file" } });
+    .toMatchObject({ message: { text: `image/png ${PNG.toString("base64")} text file` } });
   await a.until("turn", ({ state }) => state === "finished");
   await expect.poll(() => readdir(join(root, "chat-uploads"))).toEqual([]);
 });
@@ -591,7 +593,7 @@ it.each([
   { includeFile: false, expectedFiles: undefined },
   { includeFile: true, expectedFiles: [{ name: "note.txt", mediaType: "text/plain" }] },
 ])("streams and reloads images without a caption (include file: $includeFile)", async ({ includeFile, expectedFiles }) => {
-  const image = { name: "screen.png", mediaType: "image/png", base64: "aW1hZ2U=" };
+  const image = { name: "screen.png", mediaType: "image/png", base64: PNG.toString("base64") };
   const attachments = includeFile
     ? [image, { name: "note.txt", mediaType: "text/plain", base64: "dGV4dA==" }]
     : [image];
@@ -616,7 +618,7 @@ it.each([
 it("persists per-session transcripts, keeps the index lightweight, and evicts oldest images within a session", async () => {
   const alphaStream = await connect("alpha");
   const betaStream = await connect("beta");
-  const base64 = "YWFh".repeat(1_100_000);
+  const base64 = Buffer.concat([PNG, Buffer.alloc(3_300_000 - PNG.length, "a")]).toString("base64");
   const oldImage = { name: "old.png", mediaType: "image/png", base64 };
   const newImage = { name: "new.png", mediaType: "image/png", base64 };
 
@@ -660,7 +662,7 @@ it("persists per-session transcripts, keeps the index lightweight, and evicts ol
 
 it("trims old in-memory images without losing their captions", async () => {
   const stream = await connect();
-  const base64 = "YWFh".repeat(1_100_000);
+  const base64 = Buffer.concat([PNG, Buffer.alloc(3_300_000 - PNG.length, "a")]).toString("base64");
   for (const name of ["older", "newer"]) {
     const image = { name: `${name}.png`, mediaType: "image/png", base64 };
     expect((await post("send", { text: name, attachments: [image] })).status).toBe(200);
@@ -4373,7 +4375,7 @@ it("auto-titles only unnamed tasks, preserving supplied names, draft titles and 
     const inFailed = { key: "alpha", folder: failed.folder!, session: failed.id };
     failPrompt = true;
     const failedEvents = await turn(inFailed, () => chat.send(inFailed, "", [
-      { name: "toolbar.png", mediaType: "image/png", base64: "aW1hZ2U=" },
+      { name: "toolbar.png", mediaType: "image/png", base64: PNG.toString("base64") },
     ]));
     failPrompt = false;
     expect(failedEvents.some((e) => e.type === "turn" && e.state === "failed")).toBe(true);
@@ -5521,7 +5523,8 @@ describe("images by reference", () => {
   /** An invented image of `size` bytes: its attachment and what its reference must say. */
   const picture = (name: string, size: number, fill: number) => {
     const bytes = Buffer.alloc(size, fill);
-    bytes.writeUInt32BE(size, 0);
+    PNG.copy(bytes);
+    bytes.writeUInt32BE(size, PNG.length);
     const id = sha256(bytes);
     return { bytes, id, attachment: { name, mediaType: "image/png", base64: bytes.toString("base64") } };
   };
