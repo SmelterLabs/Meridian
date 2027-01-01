@@ -332,10 +332,10 @@ export function subscribeTerminalOutput({
 }
 
 export function bindTerminalInput({
-  id, host, term, cleanups, reportColorScheme, reportColorSchemeRef, sendHeldRepliesRef,
+  id, host, term, cleanups, reportColorScheme, reportColorSchemeRef, sendHeldRepliesRef, dropWaitingKeysRef,
   heldRepliesRef, ownershipRef, demoteOnConflict, isReadOnly, isObservingOnly, setSearchOpen, confirmPaste, markBackendDead,
 }: Pick<MountTerminalTileOptions,
-  "id" | "reportColorSchemeRef" | "sendHeldRepliesRef" | "heldRepliesRef" | "ownershipRef" |
+  "id" | "reportColorSchemeRef" | "sendHeldRepliesRef" | "dropWaitingKeysRef" | "heldRepliesRef" | "ownershipRef" |
   "demoteOnConflict" | "isReadOnly" | "isObservingOnly" | "setSearchOpen" | "confirmPaste"
 > & {
   host: HTMLDivElement;
@@ -363,10 +363,12 @@ export function bindTerminalInput({
     // a short query timeout; a scheme report makes it ask again.
     reportColorScheme();
   };
+  dropWaitingKeysRef.current = () => writes.dropWaiting();
   cleanups.push(() => {
     writes.dispose();
     reportColorSchemeRef.current = null;
     sendHeldRepliesRef.current = null;
+    dropWaitingKeysRef.current = null;
     heldRepliesRef.current.clear();
   });
 

@@ -6442,7 +6442,7 @@ export class ProjectChat {
           }
           // A copy with nothing left to commit is not waiting behind a refused commit any more, however it
           // got there (the changes were committed by hand, or thrown away).
-          if (!entries.length && row.commitFailure && this.clearCommitFailure(rowKey, row.commitFailure.at, head)) {
+          if (!entries.length && row.commitFailure && await this.clearCommitFailure(rowKey, row.commitFailure.at, head)) {
             delete row.commitFailure;
             const plan = store.get(rowKey)?.plan;
             if (plan) row.plan = clonePlanRun(plan);
@@ -6581,7 +6581,7 @@ export class ProjectChat {
           commits.push(...derived.commits);
           changedFiles.push(...derived.changedFiles);
           taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
-          if (!reused && !rawCopyStatus.trim() && refusedBefore) this.clearCommitFailure(key, refusedBefore, headSha);
+          if (!reused && !rawCopyStatus.trim() && refusedBefore) await this.clearCommitFailure(key, refusedBefore, headSha);
         } else if (copyExists) {
           offBranch = await this.offTaskBranch(row);
           // The count the list, the cards and the recommendation read is the branch's own, taken again here.
@@ -6617,7 +6617,7 @@ export class ProjectChat {
             rawCopyStatus = copyStatus.stdout;
             taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
             // Nothing left to commit: the refused commit is settled (see `listSessions`).
-            if (!rawCopyStatus.trim() && refusedBefore) this.clearCommitFailure(key, refusedBefore, headSha);
+            if (!rawCopyStatus.trim() && refusedBefore) await this.clearCommitFailure(key, refusedBefore, headSha);
           }
         }
         // An open pull request's mergeability is GitHub's: asked here, and kept on the row so the task list
@@ -6975,8 +6975,9 @@ export class ProjectChat {
     busy();
     this.assertNotMerged(project);
     if (status.code === 0 && !status.stdout.trim()) {
-      this.clearCommitFailure(key, seen.at);
-      throw refuse("gone", "This task has no uncommitted changes any more. Nothing was sent.");
+      if (await this.clearCommitFailure(key, seen.at)) throw refuse("gone", "This task has no uncommitted changes any more. Nothing was sent.");
+      busy();
+      this.assertNotMerged(project);
     }
     const { row, failure } = standing();
     const kept = deliveredSends(row.commitSends);
@@ -7246,8 +7247,12 @@ export class ProjectChat {
   /** Forgets a task's refused commit once its copy has no changes left. True when there was one. A turn in
    *  flight, or a commit the person has just allowed, is left alone: it settles the record when it ends. `at`
    *  names the record the caller saw before it read the copy, so an older look never drops a newer question.
-   *  `head` is the commit the copy is on now: a newer one than the refusal's means a commit went through. */
-  private clearCommitFailure(key: string, at: string, head?: string | null): boolean {
+   *  `head` is the commit the copy is on now: a newer one than the refusal's means a commit went through.
+   *  The caller read the copy's own status as clean, which says nothing of unsaved work inside a repository
+   *  in it: that is asked here, and the record stands while there is any. */
+  private async clearCommitFailure(key: string, at: string, head?: string | null): Promise<boolean> {
+    const folder = this.loadStore().get(key)?.folder;
+    if (folder && (await nestedLooseWork(folder, this.deps.git ?? runGit))?.length !== 0) return false;
     const row = this.loadStore().get(key);
     const live = this.projects.get(key);
     if (row?.lastCommitFailure?.at !== at || live?.turn || live?.editing) return false;

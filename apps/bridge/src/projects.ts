@@ -1,11 +1,11 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { appendFile, lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaultServedRepo } from "./post-merge-deploy.js";
-import { programPath } from "./program-path.js";
 import { PREVIEW_COMMAND_FIELD } from "./project-registry.js";
+import { runGh } from "./sessions/git-runner.js";
 import type { StarterDocument } from "./starter-docs.js";
 
 import {
@@ -31,15 +31,10 @@ export type ScaffoldProjectResult = ProjectEntry & {
   readonly githubWarning?: string;
 };
 
-const runGhCommand: ProjectCommand = (args, cwd) => new Promise((resolveCommand) => {
-  execFile(programPath("gh"), args, { cwd, timeout: 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-    const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
-    const exitCode = failure ? (typeof failure.code === "number" ? Number(failure.code) : 1) : 0;
-    const errText = String(stderr) || (failure?.code === "ENOENT" ? "gh was not found on this computer."
-      : failure?.killed ? "gh did not answer in time." : "");
-    resolveCommand({ stdout: String(stdout), stderr: errText, exitCode });
-  });
-});
+const runGhCommand: ProjectCommand = async (args, cwd) => {
+  const { code, stdout, stderr } = await runGh(args, cwd, 60_000);
+  return { stdout, stderr, exitCode: code };
+};
 
 function findProject(list: ProjectEntry[], folder: string): ProjectEntry {
   const key = normalizeFolder(folder);

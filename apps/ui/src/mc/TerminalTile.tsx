@@ -112,6 +112,7 @@ export function TerminalTile({
   // flight; sent the moment the claim confirms. See heldTerminalReplies.ts.
   const heldRepliesRef = useRef(new HeldTerminalReplies());
   const sendHeldRepliesRef = useRef<(() => void) | null>(null);
+  const dropWaitingKeysRef = useRef<(() => void) | null>(null);
   const reportColorSchemeRef = useRef<(() => void) | null>(null);
   const reconcileRef = useRef<(() => void) | null>(null);
   const reclaimRef = useRef<((takeover: boolean) => void) | null>(null);
@@ -134,6 +135,8 @@ export function TerminalTile({
       else if (term.options.disableStdin) term.options.disableStdin = false;
     }
     setOwnership({ role: effectiveRole, holder, epoch, reason });
+    // Keys typed before control was lost must not reach the program after it is regained.
+    if (isReadOnly()) dropWaitingKeysRef.current?.();
     // Another viewer holds the terminal: its terminal answers the CLI, not ours.
     if (effectiveRole === "observer") heldRepliesRef.current.clear();
     else if (effectiveRole === "owner" || effectiveRole === "legacy") sendHeldRepliesRef.current?.();
@@ -267,7 +270,7 @@ export function TerminalTile({
       fast, kickoff, attach, serialized, panelApi, onAutoClose, onStatusChange,
       terminalKind, onNotice, hostRef, hasStartedRef, generationRef, termRef,
       searchOpen, setScanEpoch, setDeadLabel, setDead, setSearchOpen, confirmPaste, ownershipRef, heldRepliesRef,
-      sendHeldRepliesRef, reportColorSchemeRef, reconcileRef, reclaimRef, applyOwnership,
+      sendHeldRepliesRef, dropWaitingKeysRef, reportColorSchemeRef, reconcileRef, reclaimRef, applyOwnership,
       demoteOnConflict, blockWithReason, isReadOnly, isObservingOnly,
     });
     // serialized, model, effort, launch options intentionally omitted: they are

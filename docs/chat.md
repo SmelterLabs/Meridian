@@ -575,8 +575,9 @@ searched by Quick Task's project knowledge, cannot be resumed, and go when the c
 * A commit that leaves changes loose also returns `blocked`: the step that refused (`pre-commit` or
   `commit-msg`, told apart by whether git wrote `COMMIT_EDITMSG` during the commit; `left-changed`;
   `other`), the commit's standard output and error together, and the number of entries still in the
-  status. The turn saves it as the row's `lastCommitFailure`; a commit that goes through, or a list or
-  status read that finds the copy clean, deletes it. Unresolved conflicts and a folder that is not the
+  status and of nested repositories with unsaved work (read after staging, so one made during the turn
+  counts). The turn saves it as the row's `lastCommitFailure`; a commit that goes through, or a list or
+  status read that finds the copy and every repository in it clean, deletes it. Unresolved conflicts and a folder that is not the
   task's own worktree do not set it: they have their own states.
 * While `lastCommitFailure` is on the row, `send` puts `commitFailureNote` before the prompt of a turn
   that is not a pull request turn, a conflict turn, a `notice` turn or the refusal itself.

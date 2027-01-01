@@ -276,6 +276,33 @@ describe("an ordinary nested repository", () => {
     expect(await commitTaskWork(copy, before, "work")).toEqual({ files: 1 });
     expect(git(copy, "rev-parse", "HEAD:nested")).toBe(head);
   });
+
+  it("is reported when it is new and was edited after its own commit", async () => {
+    const before = await taskStand(copy);
+    mkdirSync(nested);
+    git(nested, "init", "-q", "-b", "main");
+    put(nested, "n.txt", "n\n");
+    const head = save(nested, "n");
+    put(nested, "n.txt", "edited\n");
+    expect(await commitTaskWork(copy, before, "work"))
+      .toMatchObject({ failed: expect.stringContaining("inside a submodule"), blocked: { step: "other", files: 1 } });
+    expect(git(copy, "rev-parse", "HEAD:nested")).toBe(head);
+  });
+
+  it("holds work when it has files and its .git is gone or cannot be read", async () => {
+    addNested();
+    rmSync(join(nested, ".git"), { recursive: true, force: true });
+    expect(await nestedLooseWork(copy)).toEqual(["nested"]);
+    expect((await checkSessionClose(copy, [], [])).dirty).toEqual(["nested"]);
+    put(nested, ".git", "not a pointer\n");
+    expect(await nestedLooseWork(copy)).toEqual(["nested"]);
+    // An empty folder is a submodule nobody checked out, and a deleted one is git's own to report.
+    rmSync(nested, { recursive: true, force: true });
+    expect(await nestedLooseWork(copy)).toEqual([]);
+    mkdirSync(nested);
+    expect(await nestedLooseWork(copy)).toEqual([]);
+    expect((await checkSessionClose(copy, [], [])).dirty).toEqual([]);
+  });
 });
 
 describe("the shared git runner", () => {

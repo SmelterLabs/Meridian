@@ -42,6 +42,7 @@ export type MountTerminalTileOptions = LaunchProps & {
   ownershipRef: MutableRefObject<TileOwnership>;
   heldRepliesRef: MutableRefObject<HeldTerminalReplies>;
   sendHeldRepliesRef: MutableRefObject<(() => void) | null>;
+  dropWaitingKeysRef: MutableRefObject<(() => void) | null>;
   reportColorSchemeRef: MutableRefObject<(() => void) | null>;
   reconcileRef: MutableRefObject<(() => void) | null>;
   reclaimRef: MutableRefObject<((takeover: boolean) => void) | null>;
@@ -57,7 +58,7 @@ export function mountTerminalTile({
   fast, kickoff, attach, serialized, panelApi, onAutoClose, onStatusChange,
   terminalKind, onNotice, hostRef, hasStartedRef, generationRef, termRef,
   searchOpen, setScanEpoch, setDeadLabel, setDead, setSearchOpen, confirmPaste, ownershipRef, heldRepliesRef,
-  sendHeldRepliesRef, reportColorSchemeRef, reconcileRef, reclaimRef, applyOwnership,
+  sendHeldRepliesRef, dropWaitingKeysRef, reportColorSchemeRef, reconcileRef, reclaimRef, applyOwnership,
   demoteOnConflict, blockWithReason, isReadOnly, isObservingOnly,
 }: MountTerminalTileOptions) {
   const host = hostRef.current;
@@ -299,7 +300,7 @@ export function mountTerminalTile({
   registerTerminal(id, handle);
 
   bindTerminalInput({
-    id, host, term, cleanups, reportColorScheme, reportColorSchemeRef, sendHeldRepliesRef,
+    id, host, term, cleanups, reportColorScheme, reportColorSchemeRef, sendHeldRepliesRef, dropWaitingKeysRef,
     heldRepliesRef, ownershipRef, demoteOnConflict, isReadOnly, isObservingOnly, setSearchOpen, confirmPaste, markBackendDead,
   });
 

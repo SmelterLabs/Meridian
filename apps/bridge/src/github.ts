@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { basename, isAbsolute, join, parse, resolve } from "node:path";
 import type {
@@ -7,8 +6,8 @@ import type {
   GitHubRepo,
   GitHubStatus,
 } from "../../../shared/contracts/github.js";
-import { programPath } from "./program-path.js";
 import type { ProjectCommand } from "./projects.js";
+import { commandRunner, runGh, runGit } from "./sessions/git-runner.js";
 import type { StarterDocument } from "./starter-docs.js";
 import { normalizeFolder, type ProjectEntry, type RegistryWriter } from "./registry-writer.js";
 import {
@@ -21,7 +20,6 @@ import {
 const STATUS_TIMEOUT_MS = 12_000;
 const REPOS_TIMEOUT_MS = 20_000;
 const CLONE_TIMEOUT_MS = 120_000;
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export interface GitHubCommandResult {
   readonly stdout: string;
@@ -48,32 +46,13 @@ export class GitHubError extends Error {
   }
 }
 
-export const defaultGitHubRunner: GitHubCommandRunner = (file, args, options = {}) =>
-  new Promise((resolveCommand) => {
-    execFile(
-      programPath(file),
-      [...args],
-      {
-        cwd: options.cwd,
-        timeout: options.timeoutMs ?? STATUS_TIMEOUT_MS,
-        windowsHide: true,
-        maxBuffer: MAX_OUTPUT_BYTES,
-      },
-      (error, stdout, stderr) => {
-        const failure = error as (NodeJS.ErrnoException & { killed?: boolean; signal?: string }) | null;
-        const enoent = failure?.code === "ENOENT";
-        const timedOut = Boolean(failure?.killed && !enoent);
-        const exitCode = failure ? (typeof failure.code === "number" ? Number(failure.code) : 1) : 0;
-        resolveCommand({
-          stdout: String(stdout ?? ""),
-          stderr: String(stderr ?? ""),
-          exitCode,
-          ...(enoent ? { enoent: true } : {}),
-          ...(timedOut ? { timedOut: true } : {}),
-        });
-      },
-    );
-  });
+/** Git and GitHub's command line as the rest of the Bridge runs them (`git-runner.ts`): a push of a project
+ *  leaves its submodules alone, whatever the person's own settings say. */
+export const defaultGitHubRunner: GitHubCommandRunner = async (file, args, options = {}) => {
+  const run = file === "git" ? runGit : file === "gh" ? runGh : commandRunner(file);
+  const { code, stdout, stderr, notFound, timedOut } = await run([...args], options.cwd ?? process.cwd(), options.timeoutMs ?? STATUS_TIMEOUT_MS);
+  return { stdout, stderr, exitCode: code, ...(notFound ? { enoent: true } : {}), ...(timedOut ? { timedOut: true } : {}) };
+};
 
 function firstLine(text: string): string {
   return text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "";

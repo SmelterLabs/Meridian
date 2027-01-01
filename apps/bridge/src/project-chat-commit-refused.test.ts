@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { PLAN_STEP_COMMIT_REFUSED } from "../../../shared/commit-failure.js";
 import { endScenes, git, scene, statuses, STRICT_HOOK, type Step } from "./project-chat/commit-scene.js";
@@ -103,6 +105,29 @@ it("never sends the same refusal twice for unchanged work, also after a restart"
   expect(row.plan!.steps[1]).toMatchObject({ status: "failed", error: expect.stringContaining("Mark the step done if its work is on the branch") });
   expect(row.plan!.steps[1]).not.toHaveProperty("commitRefused");
   expect(s.saved().commitSends).toBeUndefined();
+}, 90_000);
+
+it("keeps saying that work is unsaved inside a repository of the task's own until it is not", async () => {
+  const s = await scene([]);
+  const inner = join(s.folder, "inner");
+  mkdirSync(inner);
+  git(["init", "-q", "-b", "main"], inner);
+  writeFileSync(join(inner, "n.txt"), "n\n");
+  git(["add", "-A"], inner);
+  git(["commit", "-qm", "inner"], inner);
+  writeFileSync(join(inner, "n.txt"), "edited\n");
+  await s.say("[[write:a.txt]]");
+  // The copy's own status is clean, so a look at the list or at Details must not take that for settled.
+  expect(git(["status", "--porcelain", "--ignore-submodules=dirty"], s.folder)).toBe("");
+  for (let look = 0; look < 2; look++) {
+    expect((await s.row()).commitFailure).toMatchObject({ step: "other", files: 1 });
+    expect(await s.question()).toMatchObject({ step: "other", files: 1 });
+  }
+  await s.send();
+  await s.rest();
+  expect(s.refusals()).toHaveLength(1);
+  git(["checkout", "-q", "--", "n.txt"], inner);
+  expect((await s.row()).commitFailure).toBeUndefined();
 }, 90_000);
 
 it("asks the person at once when the check itself could not run", async () => {
