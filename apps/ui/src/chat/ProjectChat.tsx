@@ -19,6 +19,7 @@ import {
 import { getTransport } from "../transport";
 import { PERIODIC_READ_TIMEOUT_MS, requestBridge } from "../transport/http";
 import { isDocumentVisible, onPageResume } from "../visibility";
+import { getOpenRequest, openRequestDone, subscribeOpenRequest } from "../notifications/openTask";
 import { startListPoll } from "./listPoll";
 import { NEW_TASK_DRAFT_KEY, readNewTaskProject, writeNewTaskProject } from "./draftStore";
 import { sentReviewHeader } from "../../../../shared/review-recommendation.js";
@@ -567,6 +568,50 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setPhonePane("details");
     setDetailsArrival((prev) => ({ nonce: prev.nonce + 1, section }));
   }, []);
+  /** A task picked from the list opens where its next step is. */
+  const openTaskPane = (projectKey: string, sessionId: string, rows = sessionsByProject[projectKey]) => {
+    const destination = phone
+      ? phoneOpenDestination(rows?.find((row) => row.id === sessionId))
+      : { pane: "chat" as const };
+    if (destination.pane === "details") goToDetails(destination.section);
+    else setPhonePane("chat");
+  };
+  // A pressed notification opens its task as if it was picked from the list. A page that was in the background
+  // still holds the lists of before: on a phone the task is read again, because where it opens depends on what it
+  // needs now, and everywhere when the list does not have it yet.
+  const openRequest = useSyncExternalStore(subscribeOpenRequest, getOpenRequest, getOpenRequest);
+  useEffect(() => {
+    if (!openRequest || !projects) return;
+    const project = "list" in openRequest ? undefined : projects.find((entry) => entry.key === openRequest.project);
+    if ("list" in openRequest || !project) {
+      setPhonePane("tasks");
+      openRequestDone(openRequest);
+      return;
+    }
+    const { session } = openRequest;
+    const known = sessionsByProjectRef.current[project.key];
+    const missing = known !== undefined && !known.some((row) => row.id === session);
+    let current = true;
+    if (!missing) selectTask(project.key, session, project.folder);
+    void (async () => {
+      const rows = phone || missing
+        ? await listChatSessions(project.key, undefined, { timeoutMs: PERIODIC_READ_TIMEOUT_MS }).catch(() => undefined) : undefined;
+      if (!current) return;
+      openRequestDone(openRequest);
+      if (missing) {
+        const row = rows?.find((entry) => entry.id === session);
+        if (!row) {
+          setPhonePane("tasks");
+          setError(rows ? "The task of that notification is no longer in the list." : "The task of that notification could not be read. Choose it from the list.");
+          return;
+        }
+        setSessionsByProject((prev) => prev[project.key]?.some((entry) => entry.id === session) ? prev : { ...prev, [project.key]: [...prev[project.key] ?? [], row] });
+        selectTask(project.key, session, project.folder);
+      }
+      openTaskPane(project.key, session, rows);
+    })();
+    return () => { current = false; };
+  }, [openRequest, projects, phone]);
   // A finger on the page: the pane is not changed under it.
   const touchRef = useRef({ touching: false, lastMovedAt: 0 });
   useEffect(() => {
@@ -1398,14 +1443,6 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // bar above the message box on a phone.
   const carriedStep = detailsMounted && detailsStep?.sessionKey === activeConversationKey && (!phone || nextStep?.kind === "action")
     ? detailsStep.card : null;
-  /** A task picked from the list opens where its next step is. */
-  const openTaskPane = (projectKey: string, sessionId: string) => {
-    const destination = phone
-      ? phoneOpenDestination(sessionsByProject[projectKey]?.find((row) => row.id === sessionId))
-      : { pane: "chat" as const };
-    if (destination.pane === "details") goToDetails(destination.section);
-    else setPhonePane("chat");
-  };
 
   return (
     <div ref={workspaceRef} className="project-chat-workspace" data-phone-pane={shownPhonePane} onContextMenu={sessionMenu.onContextMenu}>

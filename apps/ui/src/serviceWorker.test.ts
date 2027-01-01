@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { OPEN_MESSAGE } from "./notifications/openTask";
 import { registerServiceWorker } from "./serviceWorker";
 
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "public", "sw.js"), "utf8");
@@ -13,7 +14,8 @@ function loadWorker(fetchImpl: (...args: any[]) => Promise<any>) {
   const handlers = new Map<string, Handler>();
   const scope = {
     skipWaiting: vi.fn(),
-    clients: { claim: vi.fn(() => Promise.resolve()) },
+    clients: { claim: vi.fn(() => Promise.resolve()), matchAll: vi.fn(async (): Promise<any[]> => []), openWindow: vi.fn(async (_url: string) => null) },
+    registration: { scope: "https://meridian.test/chat/", showNotification: vi.fn(async (_title: string, _options: any) => undefined) },
     addEventListener: (type: string, handler: Handler) => handlers.set(type, handler),
   };
   const fetchMock = vi.fn(fetchImpl);
@@ -39,7 +41,7 @@ describe("service worker", () => {
     expect(scope.clients.claim).toHaveBeenCalledOnce();
     expect(waitUntil).toHaveBeenCalledOnce();
     expect(source).not.toMatch(/caches\s*\./);
-    expect([...handlers.keys()].sort()).toEqual(["activate", "fetch", "install"]);
+    expect([...handlers.keys()].sort()).toEqual(["activate", "fetch", "install", "notificationclick", "push"]);
   });
 
   it("refetches the page fresh on a navigation", async () => {
@@ -83,6 +85,72 @@ describe("service worker", () => {
     const event = dispatchFetch(page);
     await expect(event.respondWith.mock.calls[0][0]).rejects.toBe(offline);
     expect(fetchMock.mock.calls).toEqual([[page, { cache: "no-cache" }], [page]]);
+  });
+});
+
+describe("a notification", () => {
+  const open = { project: "shop", session: "task-1" };
+  async function push(json: () => unknown) {
+    const worker = loadWorker(async () => ok);
+    const waitUntil = vi.fn();
+    worker.handlers.get("push")!({ data: { json }, waitUntil });
+    await waitUntil.mock.calls[0]![0];
+    expect(worker.scope.registration.showNotification).toHaveBeenCalledOnce();
+    expect(worker.fetchMock).not.toHaveBeenCalled();
+    return worker.scope.registration.showNotification.mock.calls[0]!;
+  }
+  async function press(data: unknown, pages: any[] = []) {
+    const worker = loadWorker(async () => ok);
+    worker.scope.clients.matchAll.mockResolvedValue(pages);
+    const waitUntil = vi.fn();
+    const close = vi.fn();
+    worker.handlers.get("notificationclick")!({ notification: { data, close }, waitUntil });
+    await waitUntil.mock.calls[0]![0];
+    expect(close).toHaveBeenCalledOnce();
+    expect(worker.fetchMock).not.toHaveBeenCalled();
+    return worker.scope.clients.openWindow.mock.calls.map(([url]) => url);
+  }
+  const page = (url = "https://meridian.test/chat/", focus = vi.fn(async () => undefined)) => ({ url, focus, postMessage: vi.fn() });
+
+  it("shows what the Bridge sent, in place of an older one about the same task", async () => {
+    const [title, options] = await push(() => ({ title: "Cart totals", body: "Shop: It is reviewed. Press Merge.", tag: "task:shop:task-1", open }));
+    expect(title).toBe("Cart totals");
+    expect(options).toEqual({
+      body: "Shop: It is reviewed. Press Merge.", icon: "https://meridian.test/chat/meridian-192.png",
+      tag: "task:shop:task-1", renotify: true, data: { open },
+    });
+  });
+
+  it("shows something even when the message cannot be read, so the browser keeps the permission", async () => {
+    for (const json of [() => { throw new Error("not JSON"); }, () => null]) {
+      const [title, options] = await push(json);
+      expect([title, options.body]).toEqual(["Meridian", "A task needs you."]);
+    }
+  });
+
+  it("brings an open Meridian forward on the task", async () => {
+    const other = page("https://meridian.test/other/");
+    const meridian = page("https://meridian.test/chat/?x=1");
+    expect(await press({ open }, [other, meridian])).toEqual([]);
+    expect(meridian.focus).toHaveBeenCalledOnce();
+    expect(meridian.postMessage.mock.calls).toEqual([[{ type: OPEN_MESSAGE, ...open }]]);
+    expect(other.postMessage).not.toHaveBeenCalled();
+  });
+
+  it("opens Meridian on the task when it is closed, or when its page cannot be brought forward", async () => {
+    const address = "https://meridian.test/chat/?open=task&project=shop&task=task-1";
+    expect(await press({ open })).toEqual([address]);
+    expect(await press({ open }, [page("https://meridian.test/other/")])).toEqual([address]);
+    const stuck = page(undefined, vi.fn(async () => { throw new Error("no"); }));
+    expect(await press({ open }, [stuck])).toEqual([address]);
+    expect(stuck.postMessage).not.toHaveBeenCalled();
+  });
+
+  it("opens the list for a notification about several tasks", async () => {
+    expect(await press({})).toEqual(["https://meridian.test/chat/?open=list"]);
+    const meridian = page();
+    expect(await press(null, [meridian])).toEqual([]);
+    expect(meridian.postMessage.mock.calls).toEqual([[{ type: OPEN_MESSAGE }]]);
   });
 });
 

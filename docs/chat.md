@@ -152,6 +152,9 @@ messages. Idle eviction keeps that live transcript in `evictedTranscripts` (boun
 * `<task home>/.meridian-owner`: the data folder of the Bridge that owns the task home, written once on
   the first task creation (`claimTaskHomeOwnership`, exclusive create). Never auto-claimed by a sweep.
 * `project-chat-draft-files/`: checksummed attachment bundles for saved drafts, named by the same project and session key as transcripts.
+* `push-notifications.json`: this install's push keys, the devices that asked for notifications, and per project
+  which tasks were waiting at the last look ([4.2](#42-notifications-notifications)). Private: never logged,
+  and no route answers a device's address or keys.
 * `chat-uploads/turn-*`: per-turn temp folder for attachments that must be on disk (non-images, and
   every attachment for Codex); removed when the turn ends.
 
@@ -338,6 +341,32 @@ A draft or a merged task gets a passive snapshot: no CLI is opened, the model li
   answers so a failed check retries on the next tick or `online`) when the sound is on
   (`projectsToPollForDing`), and aborts any stalled read to refresh immediately when a hidden or restored
   page returns or the network comes back `online`.
+
+### 4.2 Notifications (`/notifications`)
+
+`NotificationService` ([`service.ts`](../apps/bridge/src/notifications/service.ts)) reads the same rows as
+`GET /project-chat/sessions` (`listedSessions`) and compares each task with the last look
+([`needsYouArrivals`](../shared/needs-you.js)). `listChanged(project)` calls its watcher in the same microtask as the
+`list-changed` hint; the watcher sets a timer and returns. The timings are `NOTIFICATION_TIMING`.
+
+| From | To | Wait |
+| --- | --- | --- |
+| the Bridge listens | first look, against the saved state | 20 s |
+| a change in the list | a look at that project | 1 s |
+| an arrival | one more look, then one message for all that still wait | 3 s |
+| a look | the next look at every project | 60 s |
+| a message that could not be delivered | the next try | 15 s, 1 min, 5 min |
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /notifications` | | `publicKey` and the devices: id, name, added, last sent, last problem |
+| `POST /notifications/devices` | `name`, `subscription`, `replaces?` | the same, and this device's `id` |
+| `POST /notifications/devices/remove` | `id` | the same |
+| `POST /notifications/test` | `id` | `ok`, or why it was not delivered |
+| `POST /notifications/presence` | `id`, `page`, `visible` | `known`: false when the device was removed |
+
+Nothing happens while the list of devices is empty: no look, no timer. The rules and their reasons are in
+[TECHNICAL-GUIDE.md](../TECHNICAL-GUIDE.md#notifications).
 
 ## 5. Turn lifecycle (`ProjectChat.send`)
 
@@ -1352,7 +1381,7 @@ task is in line with every slot taken or has a re-read due. `taskTurn(row)`
 ([`shared/task-turn.js`](../shared/task-turn.js)) turns a row into whose turn it is: `agent`, `meridian`,
 `person` or `null`, with a `label` for the row and `says` for everything longer: the path of a task Meridian
 has, or the reason a task was given back. The UI reads it through `meridianStep` and `stalledReason`
-([`taskAnswer.ts`](../apps/ui/src/chat/taskAnswer.ts);
+([`task-answer.js`](../shared/task-answer.js);
 [words and icons](../TECHNICAL-GUIDE.md#sidebar-status-vocabulary)).
 
 A review start that is refused because one runs already carries `reviewRunning` (`REVIEW_RUNNING`). The executor
@@ -1364,7 +1393,7 @@ category is part of `PATCH /projects/settings`; the strip near the top of a task
 **Resume automation** on the answer card above it when resuming is the step. All three
 draw [`AutomationControls`](../apps/ui/src/automation/AutomationControls.tsx), and the words for a task's
 state come from `automationLine` in
-[`automationText.ts`](../apps/ui/src/automation/automationText.ts)
+[`automation-text.js`](../shared/automation-text.js)
 ([rules](../TECHNICAL-GUIDE.md#automation)).
 
 The facts beside the merge button ([`mergeFacts.tsx`](../apps/ui/src/chat/mergeFacts.tsx)) are made in the UI from

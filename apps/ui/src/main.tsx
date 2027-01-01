@@ -20,6 +20,8 @@ import { primeCodexModels } from "./models/codexModelsClient";
 import { primeFleetInventory } from "./models/fleetInventoryClient";
 import { registerServiceWorker } from "./serviceWorker";
 import { installDingUnlock } from "./sound/ding";
+import { startDeviceNotifications } from "./notifications/deviceNotifications";
+import { listenForOpenRequests, takeOpenRequestFromAddress } from "./notifications/openTask";
 
 initializeTheme();
 initTabTitle("Meridian");
@@ -27,6 +29,8 @@ installExternalLinkGuard({ document, origin: window.location.origin });
 installZoomChrome(detectEnvironment());
 registerServiceWorker();
 installDingUnlock();
+listenForOpenRequests();
+takeOpenRequestFromAddress();
 
 await bootstrapDaemonToken();
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
@@ -34,6 +38,7 @@ if (needsSignIn()) await new Promise<void>((signedIn) => root.render(<SignIn onS
 // The live Codex model list; never rejects, and the static registry applies until it lands.
 void primeCodexModels();
 void primeFleetInventory();
+startDeviceNotifications();
 
 root.render(
   <React.StrictMode>

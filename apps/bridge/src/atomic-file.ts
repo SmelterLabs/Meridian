@@ -115,6 +115,8 @@ export interface ReplaceFileOptions extends Omit<RenameRetryOptions, "rename"> {
   readonly io?: Partial<AtomicFileIo>;
   /** Create the target's folder first. */
   readonly ensureDir?: boolean;
+  /** The file's permissions, for one that holds something private: `0o600`. */
+  readonly mode?: number;
 }
 
 /**
@@ -126,7 +128,7 @@ export async function replaceFileAtomic(targetPath: string, content: string, opt
   const tmpPath = options.tmpPath ?? `${targetPath}.tmp`;
   if (options.ensureDir) await io.mkdir(dirname(targetPath), { recursive: true });
   try {
-    await io.writeFile(tmpPath, content, "utf8");
+    await io.writeFile(tmpPath, content, options.mode === undefined ? "utf8" : { encoding: "utf8", mode: options.mode });
     await renameWithRetry(tmpPath, targetPath, { ...options, rename: (from, to) => io.rename(from, to) });
   } catch (error) {
     // The temp file may not exist if the write itself failed.

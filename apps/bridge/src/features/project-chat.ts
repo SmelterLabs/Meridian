@@ -88,6 +88,37 @@ export function createProjectChatFeature(
   let capacity: ReturnType<typeof capacityStatus> = { limit: 0, waiting: [], running: [] };
   let remote: ReturnType<typeof remoteStatus> = { waiting: [], running: [] };
   let refreshAt = 0;
+  /** A project's rows as the task list shows them: what the chat knows, and which copies are testing now. */
+  const listedSessions = async (key: string) => {
+    const sessions = await chat.listSessions(key, chat.pollGit);
+    // All projects poll together. Share one snapshot without sending other projects' paths to the page.
+    if (!sessions.some(row => row.kind === "task" && row.folder)) return sessions;
+    if (Date.now() >= refreshAt) {
+      refreshAt = Date.now() + 1000;
+      // A busy or unavailable capacity ledger must not hide the task list.
+      try {
+        capacity = capacityStatus();
+        remote = remoteStatus();
+      } catch (error) {
+        capacity = { limit: 0, waiting: [], running: [] };
+        remote = { waiting: [], running: [] };
+        log(`[test-capacity] Could not read test slots: ${String(error)}`);
+      }
+    }
+    const { limit, waiting, running } = capacity;
+    if (!waiting.length && !running.length && !remote.waiting.length && !remote.running.length) return sessions;
+    // Never modify a shared list. The test state belongs to this answer and its ETag.
+    return sessions.map(row => {
+      const folder = row.folder;
+      if (row.kind !== "task" || !folder) return row;
+      const inside = (cwd: string) => insideFolder(folder, cwd);
+      // A copy that holds a slot or runs remotely is testing, even while another command is in line.
+      if (running.some(inside) || remote.running.some(inside)) return { ...row, runningTests: true };
+      // Counts only: the holders may be other projects' folders.
+      if (waiting.some(inside)) return { ...row, waitingForTests: true, testSlots: { inUse: running.length, limit } };
+      return remote.waiting.some(inside) ? { ...row, waitingForTests: true } : row;
+    });
+  };
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
     if (!requireAuth(req, res)) return true;
     const allowed = allowedMethodsFor(path);
@@ -139,36 +170,8 @@ export function createProjectChatFeature(
       }
 
       if (path === "/project-chat/sessions") {
-        let sessions = await chat.listSessions(key, chat.pollGit);
-        // All projects poll together. Share one snapshot without sending other projects' paths to the page.
-        if (sessions.some(row => row.kind === "task" && row.folder)) {
-          if (Date.now() >= refreshAt) {
-            refreshAt = Date.now() + 1000;
-            // A busy or unavailable capacity ledger must not hide the task list.
-            try {
-              capacity = capacityStatus();
-              remote = remoteStatus();
-            } catch (error) {
-              capacity = { limit: 0, waiting: [], running: [] };
-              remote = { waiting: [], running: [] };
-              log(`[test-capacity] Could not read test slots: ${String(error)}`);
-            }
-          }
-          const { limit, waiting, running } = capacity;
-          // Never modify a shared list. The test state belongs to this response's ETag.
-          if (waiting.length || running.length || remote.waiting.length || remote.running.length) sessions = sessions.map(row => {
-            const folder = row.folder;
-            if (row.kind !== "task" || !folder) return row;
-            const inside = (cwd: string) => insideFolder(folder, cwd);
-            // A copy that holds a slot or runs remotely is testing, even while another command is in line.
-            if (running.some(inside) || remote.running.some(inside)) return { ...row, runningTests: true };
-            // Counts only: the holders may be other projects' folders.
-            if (waiting.some(inside)) return { ...row, waitingForTests: true, testSlots: { inUse: running.length, limit } };
-            return remote.waiting.some(inside) ? { ...row, waitingForTests: true } : row;
-          });
-        }
         // Asked every few seconds by every open tab: an unchanged list costs its headers, not its body.
-        await sendRevalidatedJson(req, res, { sessions });
+        await sendRevalidatedJson(req, res, { sessions: await listedSessions(key) });
         return true;
       }
       if (path === "/project-chat/status") {
@@ -537,6 +540,7 @@ export function createProjectChatFeature(
   };
   return {
     chat,
+    listedSessions,
     handle,
     get activeTurns() { return chat.activeTurns; },
     get restartBlockers() { return chat.restartBlockers; },

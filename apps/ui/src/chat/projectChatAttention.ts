@@ -1,3 +1,4 @@
+import { rowHasReply } from "../../../../shared/task-turn.js";
 import { isProjectChatSession, type ChatSessionSummary } from "./chatClient";
 
 export type ProjectChatTabAttention = "needs-attention" | "unread" | null;
@@ -316,10 +317,7 @@ export function isTaskUnread(
   isActive: boolean,
 ): boolean {
   if (isActive || isProjectChatSession(row) || row.running || row.merging || row.landed || row.done) return false;
-  const hasReply = Boolean(row.lastAssistantMessageId) ||
-    (row.messageCount ?? 0) > 0 ||
-    (row.messageCount === undefined && Boolean(row.updatedAt));
-  if (!hasReply) return false;
+  if (!rowHasReply(row)) return false;
   const seen = readMap[taskReadKey(projectKey, row.id)];
   if (!seen) return true;
   if (row.lastAssistantMessageId && row.lastAssistantMessageId !== seen.lastAssistantMessageId) return true;
