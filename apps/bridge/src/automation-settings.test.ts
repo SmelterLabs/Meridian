@@ -6,6 +6,7 @@ import {
   anyAutomationOn,
   automationInputError,
   isAutomationValue,
+  leavesMergeHereOnly,
   readAutomationPause,
   readAutomationPauseCause,
   readGlobalAutomation,
@@ -42,6 +43,20 @@ describe("automation settings: defaults", () => {
 
 describe("automation settings: task, then project, then install", () => {
   const global = { ...AUTOMATION_DEFAULTS, autoReview: "on", autoMerge: "on" };
+
+  it("keeps what the task would follow beside each choice of its own, and says when that choice alone leaves the merge to the person", () => {
+    const project = { holdUiChanges: "off", autoReview: "off" };
+    const resolved = resolveAutomation({ global, project, task: { holdUiChanges: "on", holdDeepLane: "on", autoMerge: "off", autoReview: "on" } });
+    expect(resolved.inherited).toEqual({ holdUiChanges: "off", holdDeepLane: "on", autoMerge: "on", autoReview: "off" });
+    expect(resolveAutomation({ global, project })).not.toHaveProperty("inherited");
+    expect(leavesMergeHereOnly(resolved, "holdUiChanges")).toBe(true);
+    expect(leavesMergeHereOnly(resolved, "autoMerge")).toBe(true);
+    // The general settings hold the Deep lane too.
+    expect(leavesMergeHereOnly(resolved, "holdDeepLane")).toBe(false);
+    // The task's own choice that holds nothing, and a project's choice, are not the task's doing.
+    expect(leavesMergeHereOnly(resolveAutomation({ global, task: { holdUiChanges: "off" } }), "holdUiChanges")).toBe(false);
+    expect(leavesMergeHereOnly(resolveAutomation({ global, project: { autoMerge: "off" } }), "autoMerge")).toBe(false);
+  });
 
   it("takes the install's value when neither the project nor the task says", () => {
     const resolved = resolveAutomation({ global });

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { taskAnswer } from "../../../shared/task-answer.js";
 import { blocker, newWorld, removeWorlds, start, warning, type World } from "./project-chat/automation-scene.js";
 import { FAILED_CHECKS_SEND_PREFIX } from "./project-chat/failed-checks.js";
 import { TASK_WAITING_MARKER } from "./project-chat/plan-run.js";
@@ -574,7 +575,7 @@ describe("a pull request's failed checks, end to end", () => {
     try {
       await s.configure();
       const id = await s.task("Change line two. [[two:two from the task]]");
-      expect(s.transcript(id).filter((message) => message.role === "notice").at(-1)?.text).toBe("Ready to merge. Automatic merge is off.");
+      expect(s.transcript(id).filter((message) => message.role === "notice").at(-1)?.text).toBe("Ready to merge. Not merged automatically: “Merge automatically” is off in the general settings.");
       // The person opens the pull request; its check fails on that commit and passes the fix.
       let failedAt = "";
       s.github.control.rollup = () => {
@@ -604,7 +605,7 @@ describe("automatic merge, end to end", () => {
     await first.configure();
     const id = await first.task("Change line two. [[two:two from the task]]");
     expect(first.reviewsRun()).toBe(1);
-    expect(first.transcript(id).filter((message) => message.role === "notice").at(-1)?.text).toBe("Ready to merge. Automatic merge is off.");
+    expect(first.transcript(id).filter((message) => message.role === "notice").at(-1)?.text).toBe("Ready to merge. Not merged automatically: “Merge automatically” is off in the general settings.");
     expect(first.github.prs).toHaveLength(0);
     await first.stop();
 
@@ -648,6 +649,61 @@ describe("automatic merge, end to end", () => {
       await second.stop();
     }
   }, 180_000);
+
+  it.each([
+    ["Hold UI changes", { holdUiChanges: "on" }, "ready:HEAD:ui", "holdUiChanges", "UI files changed, and “Hold UI changes” is on for this task only"],
+    ["Merge automatically", { autoMerge: "off" }, "ready:HEAD:off", "autoMerge", "“Merge automatically” is off for this task only"],
+  ] as const)("merges by itself once the task's own “%s” is cleared, although it had said that the merge was left to the person", async (_name, own, key, setting, detail) => {
+    const s = start(newWorld({ remote: true }), { ...ALL, holdUiChanges: "off", holdDeepLane: "off" });
+    try {
+      await s.configure();
+      const id = await s.begin("Add the panel. [[hold]] [[write:panel.css]]");
+      await s.chat.setTaskAutomation("alpha", id, { ...own, autoSendFindings: "blockers" });
+      s.releaseTask();
+      await s.until("the merge was left to the person", async () => (await s.row(id)).automationStatus?.state === "held");
+      const held = await s.row(id);
+      expect(held.automationStatus).toEqual({ state: "held", detail, setting });
+      expect(taskAnswer(held)).toMatchObject({ step: "ship_merge", label: "Ship & Merge", happened: expect.stringContaining(detail) });
+      expect(taskAnswer(held).alternatives).toEqual([expect.objectContaining({ step: "use_project_setting", setting })]);
+      expect(s.saved(id).automationActed).toContain(key.replace("HEAD", held.latestReview!.commitSha!));
+      expect(s.github.seen.merges).toEqual([]);
+
+      // What the card's button sends, once. The task's other choice, and everybody else's settings, stay.
+      const answer = await s.chat.setTaskAutomation("alpha", id, { [setting]: null });
+      expect(answer.overrides).toEqual({ autoSendFindings: "blockers" });
+      // At once, before automation has looked: the merge is Meridian's again and the card asks for nothing.
+      const next = await s.row(id);
+      expect(next.automationStatus?.state).not.toBe("held");
+      expect(taskAnswer(next).needsYou).toBe(false);
+      await s.merged(id);
+      expect(s.github.seen.merges).toHaveLength(1);
+      expect(s.reviewsRun()).toBe(1);
+    } finally {
+      await s.stop();
+    }
+  }, 120_000);
+
+  it("says what still holds the merge when the task's own hold is cleared and another applies", async () => {
+    const s = start(newWorld({ remote: true }), { ...ALL, holdUiChanges: "off", holdDeepLane: "on" });
+    try {
+      await s.configure();
+      const id = await s.begin("Add the panel. [[hold]] [[write:panel.css]]");
+      await s.chat.setTaskAutomation("alpha", id, { holdUiChanges: "on" });
+      s.chat.setTaskReviewLane("alpha", id, "deep");
+      s.releaseTask();
+      await s.until("the merge was left to the person", async () => (await s.row(id)).automationStatus?.setting === "holdUiChanges");
+      await s.chat.setTaskAutomation("alpha", id, { holdUiChanges: null });
+      await s.until("the other hold was named", async () => (await s.row(id)).automationStatus?.setting === "holdDeepLane");
+      await s.settle(id);
+      const answer = taskAnswer(await s.row(id));
+      expect(answer.happened).toContain("Meridian left the merge to you: Deep review lane, and “Hold Deep-lane tasks” is on in the general settings.");
+      // Not the task's own setting, so there is nothing of the task's to put back.
+      expect(answer.alternatives).toEqual([]);
+      expect(s.github.seen.merges).toEqual([]);
+    } finally {
+      await s.stop();
+    }
+  }, 120_000);
 
   it("does not push, sync or merge a task that started answering a message while its merge was on its way to the lock", async () => {
     const world = newWorld({ remote: true });

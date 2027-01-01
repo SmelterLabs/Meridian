@@ -149,11 +149,28 @@ export function readGlobalAutomation(raw) {
   return { ...AUTOMATION_DEFAULTS, ...withoutProjectOnly(readStoredAutomation(raw)) };
 }
 
+/** The value with which each of these leaves an approved task's merge to the person.
+ *  @type {Readonly<Record<import("./contracts/automation.js").MergeHoldingSetting, string>>} */
+const LEAVES_MERGE = Object.freeze({ autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" });
+
+/**
+ * Whether a merge is left to the person by the task's own choice alone: the task has the setting at the value
+ * that leaves it, and what the task would follow without its own choice would not.
+ * @param {import("./contracts/automation.js").ResolvedAutomation | null | undefined} resolved
+ * @param {import("./contracts/automation.js").MergeHoldingSetting} setting
+ */
+export function leavesMergeHereOnly(resolved, setting) {
+  const usual = resolved?.inherited?.[setting];
+  return resolved?.sources[setting] === "task" && resolved.values[setting] === LEAVES_MERGE[setting] &&
+    usual !== undefined && usual !== LEAVES_MERGE[setting];
+}
+
 /**
  * One value per setting and where it came from. The task's override wins, then the project's, then
  * the install's. Each level is read leniently first, so this never returns a value outside
  * `AUTOMATION_VALUES` and never turns an unreadable value into "on". A setting that only a project can
- * change is read from the project alone.
+ * change is read from the project alone. `inherited` has what the task would follow without each choice of its
+ * own, and is left out when it has none.
  * @param {{ global?: unknown, project?: unknown, task?: unknown }} levels
  */
 export function resolveAutomation(levels) {
@@ -164,12 +181,14 @@ export function resolveAutomation(levels) {
   const values = {};
   /** @type {Record<string, string>} */
   const sources = {};
+  /** @type {Record<string, string>} */
+  const inherited = {};
   for (const key of AUTOMATION_KEYS) {
-    if (task[key] !== undefined) { values[key] = task[key]; sources[key] = "task"; }
-    else if (project[key] !== undefined) { values[key] = project[key]; sources[key] = "project"; }
+    if (project[key] !== undefined) { values[key] = project[key]; sources[key] = "project"; }
     else { values[key] = global[key]; sources[key] = "global"; }
+    if (task[key] !== undefined) { inherited[key] = values[key]; values[key] = task[key]; sources[key] = "task"; }
   }
-  return { values, sources };
+  return { values, sources, ...(Object.keys(inherited).length ? { inherited } : {}) };
 }
 
 /**

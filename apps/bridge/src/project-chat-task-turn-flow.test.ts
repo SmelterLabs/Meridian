@@ -110,8 +110,10 @@ describe("whose turn it is while automation works, end to end", () => {
       await s.settle(id);
       await w.end();
       expect(w.who()).toEqual(["agent", "meridian", "person"]);
-      // Nothing between the end of the review and the person: no look that has nothing to do.
-      expect(w.states().slice(w.states().lastIndexOf("review") + 1)).toEqual([""]);
+      // Nothing between the end of the review and the person: no look that has nothing to do. Why the merge is
+      // theirs is said once automation has looked.
+      expect(w.states().slice(w.states().lastIndexOf("review") + 1)).toEqual(["", "held"]);
+      expect((await s.row(id)).automationStatus?.detail).toBe("“Merge automatically” is off in the general settings");
     } finally {
       await stop(s);
     }
@@ -204,7 +206,8 @@ describe("whose turn it is while automation works, end to end", () => {
       go();
       await s.until("the review", async () => approved(await s.row(id)));
       await s.settle(id);
-      expect((await s.row(id)).automationStatus).toBeUndefined();
+      // Nothing of the stop is left: only that the merge is the person's.
+      expect((await s.row(id)).automationStatus).toMatchObject({ state: "held", setting: "autoMerge" });
     } finally {
       go();
       await stop(s);

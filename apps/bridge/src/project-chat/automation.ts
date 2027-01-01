@@ -1,6 +1,7 @@
 import { isAccountFailureText } from "./account-failure.js";
-import { anyAutomationOn, AUTOMATION_SETTING_NAMES, MAX_AUTOMATION_PAUSE_REASON, MAX_PAUSE_CAUSE_CHECKS } from "../../../../shared/automation-settings.js";
-import type { AutomationSettings, TaskAutomationPause, TaskAutomationPauseCause, TaskAutomationStatus } from "../../../../shared/contracts/automation.js";
+import { anyAutomationOn, AUTOMATION_KEYS, AUTOMATION_SETTING_NAMES, leavesMergeHereOnly, MAX_AUTOMATION_PAUSE_REASON, MAX_PAUSE_CAUSE_CHECKS } from "../../../../shared/automation-settings.js";
+import { mergeLeftBySetting } from "../../../../shared/automation-text.js";
+import type { AutomationSettings, MergeHoldingSetting, ResolvedAutomation, TaskAutomationPause, TaskAutomationPauseCause, TaskAutomationStatus } from "../../../../shared/contracts/automation.js";
 import type { ProjectChatSessionSummary, ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewFinding, TaskReviewRun, TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
 import {
@@ -77,7 +78,7 @@ export type AutomaticAction =
    *  request and its checks are looked at next, by the executor. */
   | { kind: "merge"; key: string }
   /** The task is ready to merge and automation leaves the merge to a person: said once, quietly. */
-  | { kind: "ready"; key: string; text: string; /** Which hold kept it, for the task's screen. */ held?: string }
+  | { kind: "ready"; key: string; text: string; /** Why, for the task's screen. */ held?: string; /** The setting that left it, when one did. */ setting?: MergeHoldingSetting }
   /** Approved on this commit with nothing to do or say about a merge. Like `ready`, it is a task whose pull
    *  request's checks are worth a look when failed checks are sent back. */
   | { kind: "approved" }
@@ -87,6 +88,8 @@ export type AutomaticAction =
 
 export interface AutomaticActionInput {
   settings: AutomationSettings;
+  /** Where the settings came from, so that a merge left to the person says whose setting left it. */
+  from?: Pick<ResolvedAutomation, "sources" | "inherited"> | undefined;
   recommendation: ReviewRecommendation | null;
   state: RecommendationState;
   snapshot: Pick<TaskReviewSnapshot, "stale" | "comparisonConfirmed" | "nextFallbackModel" | "repliedAfterSendBack" | "uiFilesTouched"> & {
@@ -103,12 +106,15 @@ export interface AutomaticActionInput {
 }
 
 
+const EVERYTHING_GENERAL = Object.fromEntries(AUTOMATION_KEYS.map((key) => [key, "global"])) as ResolvedAutomation["sources"];
+
 /**
  * What automation does for a task in this state, or null for nothing. Pure: every fact comes in.
  * The recommendation decides; this only says whether its button may be pressed without a person.
  */
 export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAction | null {
   const { settings, recommendation, state, snapshot, head, lastTurn } = input;
+  const resolved: ResolvedAutomation = { values: settings, sources: EVERYTHING_GENERAL, ...input.from };
   // A turn that no account could serve: it was moved to each available account in turn and none was left.
   // The work is not done and another turn would end the same way, so automation stops here, and only here:
   // a turn that carried on with another account is a turn like any other.
@@ -200,19 +206,23 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
           : { kind: "approved" };
       }
       if (settings.autoMerge !== "on") {
-        // What automatic merging would have done, for someone who has the review automated and not the merge.
-        return settings.autoReview === "on"
-          ? { kind: "ready", key: `ready:${head}:off`, text: "Ready to merge. Automatic merge is off." }
+        // What automatic merging would have done, for someone who has the review automated and not the merge, or
+        // who switched the merge off for this task alone.
+        const off = mergeLeftBySetting(resolved, "autoMerge");
+        return settings.autoReview === "on" || leavesMergeHereOnly(resolved, "autoMerge")
+          ? { kind: "ready", key: `ready:${head}:off`, setting: "autoMerge", held: off, text: `Ready to merge. Not merged automatically: ${off}.` }
           : settings.autoSendFindings !== "off" ? { kind: "approved" } : null;
       }
       if (recommendation.blocked) {
         return { kind: "ready", key: `ready:${head}:remote`, held: "the project is not on GitHub yet", text: "Ready to merge. Not merged automatically: this project is not on GitHub yet. Details can connect it." };
       }
       if (settings.holdUiChanges === "on" && snapshot.uiFilesTouched) {
-        return { kind: "ready", key: `ready:${head}:ui`, held: "UI files changed", text: "Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)." };
+        const on = mergeLeftBySetting(resolved, "holdUiChanges");
+        return { kind: "ready", key: `ready:${head}:ui`, setting: "holdUiChanges", held: `UI files changed, and ${on}`, text: `Ready to merge. Not merged automatically: this task changes UI files (${on}).` };
       }
       if (settings.holdDeepLane === "on" && state.lane === "deep") {
-        return { kind: "ready", key: `ready:${head}:deep`, held: "Deep review lane", text: "Ready to merge. Not merged automatically: this task is on the Deep review lane (“Hold Deep-lane tasks” is on)." };
+        const on = mergeLeftBySetting(resolved, "holdDeepLane");
+        return { kind: "ready", key: `ready:${head}:deep`, setting: "holdDeepLane", held: `Deep review lane, and ${on}`, text: `Ready to merge. Not merged automatically: this task is on the Deep review lane (${on}).` };
       }
       // Guard: an approval is of the changes the reviewer was shown. They are held against the base as
       // `origin` has it, because the names in the task's own repository are the task's to move.
@@ -720,7 +730,10 @@ export class TaskAutomation {
     const settings = resolved.values;
     // Every setting off: nothing is read and nothing is done, exactly as before the settings existed.
     if (before.paused) return "busy";
-    if (!anyAutomationOn(settings)) return "person";
+    // One exception, which only says something: merging was switched off for this task alone, so the task is told
+    // that its own setting is what keeps the merge for the person.
+    const anyOn = anyAutomationOn(settings);
+    if (!anyOn && !leavesMergeHereOnly(resolved, "autoMerge")) return "person";
     const busy = (task: typeof before) => task.summary.running || (!duringMerge && Boolean(task.summary.merging));
     if (busy(before)) return "busy";
     const [status, snapshot] = await Promise.all([
@@ -731,13 +744,14 @@ export class TaskAutomation {
     const task = this.chat.automationTask(projectKey, session);
     if (!task || task.paused || busy(task) || this.stopped) return "busy";
     const detail = status.task;
-    if (!detail || !detail.headSha) return "unreadable";
+    if (!detail || !detail.headSha) return anyOn ? "unreadable" : "person";
     // The cockpit shows no recommendation while a plan has steps left or failed, or after a merge that
     // was refused for a reason other than a conflict. Those are a person's.
     if (task.planUnfinished || (detail.pr?.state === "open" && detail.pr.mergeError && !detail.pr.conflicted)) return "person";
     const state = recommendationStateForTask(automationRecommendationInput({ ...task.summary, merging: false }, detail, snapshot));
     const choice = chooseAutomaticAction({
       settings,
+      from: resolved,
       recommendation: recommendNextAction(state),
       state,
       snapshot,
@@ -746,6 +760,7 @@ export class TaskAutomation {
       hasPlan: Boolean(task.summary.plan),
       resolves: task.resolves,
     });
+    if (!anyOn && choice?.kind !== "ready") return "person";
     return { task, resolved, settings, detail: { ...detail, headSha: detail.headSha }, snapshot, choice };
   }
 
@@ -860,7 +875,7 @@ export class TaskAutomation {
     const checksFor = (pr: number) => ({ root: task.root, head: detail.headSha, pr, merging: choice.kind === "merge", settings, source: sourceOf("autoSendFindings"), lastTurn: task.lastTurn });
 
     if (choice.kind === "ready" || choice.kind === "approved") {
-      const rests = () => say(choice.kind === "ready" && choice.held ? { state: "held", detail: choice.held } : null);
+      const rests = () => say(choice.kind === "ready" && choice.held ? { state: "held", detail: choice.held, ...(choice.setting ? { setting: choice.setting } : {}) } : null);
       // The merge is the person's from here on. Failed checks are looked into first, and what is said of the
       // task stands until that is decided.
       if (!sendsFailedChecks(settings, detail.pr)) rests();

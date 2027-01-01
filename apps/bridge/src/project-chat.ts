@@ -1720,13 +1720,15 @@ export class ProjectChat {
   /** Something ended or changed that automation answers to, and it is about to look at the task: the task says
    *  so from this moment. Whether it is shown is settled where the row is read (`shownAutomationStatus`).
    *  Something automation is already doing or waiting for keeps its own words, unless `over` is `always` (what
-   *  it was doing is what just ended). `held`: also in place of a merge that was left to the person. */
+   *  it was doing is what just ended). `held`: also in place of a merge that was left to the person. One left
+   *  because merging is off is always looked at again: nothing but a setting stands in its way. */
   oweAutomationLook(projectKey: string, session: string, over?: "always" | "held"): void {
     const key = storeKey(projectKey, session);
     const row = this.loadStore().get(key);
     if (!this.automationWaits || this.disposed || !this.isTask(key, row, projectKey) || row.landed || isTaskMerged(row)) return;
-    const now = this.automationActivity.get(key)?.status.state;
-    if (now && now !== "stalled" && over !== "always" && !(over === "held" && now === "held")) return;
+    const now = this.automationActivity.get(key)?.status;
+    const mayLook = !now || now.state === "stalled" || over === "always" || (now.state === "held" && (over === "held" || now.setting === "autoMerge"));
+    if (!mayLook) return;
     this.putAutomationActivity(key, { state: "looking" });
   }
 
@@ -1788,7 +1790,9 @@ export class ProjectChat {
     ) as AutomationOverrides);
     if (Object.keys(next).length) row.automation = next; else delete row.automation;
     this.saveAutomationRow(row, before);
-    this.oweAutomationLook(projectKey, session);
+    // The setting that left the merge to the person was changed: whether it still does is looked at now.
+    const left = this.automationActivity.get(storeKey(projectKey, session))?.status.setting;
+    this.oweAutomationLook(projectKey, session, left && left in (patch as AutomationPatch) ? "held" : undefined);
     this.emitTaskSettled(projectKey, session);
     return this.automationAnswer(projectKey, row);
   }

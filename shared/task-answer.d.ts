@@ -39,6 +39,7 @@ export declare const VIEW_CHECKS_LABEL: string;
 export declare const WAIT_FOR_CHECKS_LABEL: string;
 export declare function waitForBaseLabel(base: string | null | undefined): string;
 export declare const SEND_AGAIN_LABEL: string;
+export declare const USE_PROJECT_SETTING_LABEL: string;
 export declare function recommendedButtonLabel(action: ReviewNextAction, input: ShownRecommendationInput, blocked?: boolean, resend?: boolean): string;
 export declare function recommendForTask(input: ShownRecommendationInput): ShownRecommendation | null;
 export declare function meridianStep(row: AnswerRow): TaskTurn | null;

@@ -322,9 +322,11 @@ export type TaskAnswerStep = ReviewNextAction | "resume_automation" | "open_acco
 
 /** A real second choice, with what it comes to in a few words. */
 export interface TaskAnswerAlternative {
-  step: "merge_anyway" | "merge_now" | "cancel_merge" | "resume_automation" | "try_again" | "view_checks" | "switch_model" | "ship_anyway" | "stop_rethink" | "undo_commit_change" | "mark_done" | "close_task";
+  step: "merge_anyway" | "merge_now" | "cancel_merge" | "resume_automation" | "try_again" | "view_checks" | "switch_model" | "ship_anyway" | "stop_rethink" | "undo_commit_change" | "mark_done" | "close_task" | "use_project_setting";
   label: string;
   consequence: string;
+  /** Only with `use_project_setting`: the task's own setting that is cleared. */
+  setting?: import("./contracts/automation.js").MergeHoldingSetting;
 }
 
 /** The one answer for a task (`answerNextStep`). */

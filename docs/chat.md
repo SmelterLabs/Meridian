@@ -1184,8 +1184,8 @@ others, and merge a pull request that has no checks. This section covers where t
 
 `resolveAutomation` takes the task's value, then the project's, then the install's. Each task row in
 `GET /project-chat/sessions`, and `task` in `GET /project-chat/status`, carries
-`automation: { values, sources }`, where `sources` names the level each value came from (`task`,
-`project` or `global`). Every level is read with `readStoredAutomation`: an absent key inherits, and a key
+`automation: { values, sources, inherited? }`, where `sources` names the level each value came from (`task`,
+`project` or `global`) and `inherited` has what the task would follow in place of each choice of its own. Every level is read with `readStoredAutomation`: an absent key inherits, and a key
 that cannot be read becomes its safe value (`off`, or `on` for a hold) at that level, so it cannot
 inherit `on` from the level above. Writes are strict: an unknown key or value is a 400 and nothing is saved. Only the settings' own names
 count: a name every object has, such as `toString`, is an unknown key.
@@ -1375,7 +1375,7 @@ decides nothing from it. The rule and its reason are in the
 | `review_queue` | Two automatic reviews run already; `ahead` is how many tasks joined the line earlier | |
 | `reviewing`, `sending`, `sending_checks`, `sending_commit`, `resolving`, `opening_pr`, `merging` | The executor starts that step | |
 | `waiting_checks`, `waiting_base` | A re-read of the checks or of the base branch is due | What is waited for |
-| `held` | Ready, and a hold leaves the merge to the person | The hold |
+| `held` | Ready, and a hold, or automatic merging being off, leaves the merge to the person | Why, with the setting and where it was set; `setting` names it |
 | `stalled` | The task is given back: the look threw, the step was tried before without a result, or nothing was heard of it for `AUTOMATION_STALL_MS`; `brief` is the reason in the few words a row has room for | The reason, as a sentence |
 
 A look replaces it, a look with nothing to say clears it (`endAutomationLook`), and a pause clears it.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTOMATION_DEFAULTS } from "../../../../shared/automation-settings.js";
+import { AUTOMATION_DEFAULTS, resolveAutomation } from "../../../../shared/automation-settings.js";
 import type { AutomationSettings, ResolvedAutomation, TaskAutomationPause } from "../../../../shared/contracts/automation.js";
 import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewFinding, TaskReviewRun, TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
@@ -300,6 +300,8 @@ describe("chooseAutomaticAction: automatic conflict resolution", () => {
   });
 });
 
+const MERGE_OFF = "Ready to merge. Not merged automatically: “Merge automatically” is off in the general settings.";
+
 /** A task whose state the test moves by hand, behind the calls the executor makes. */
 function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) {
   const calls: string[] = [];
@@ -313,6 +315,8 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
     settings, detail: detailOf(), lastTurn: finished as TaskLastTurn | undefined, acted: [] as string[],
     resolves: 0, paused: undefined as TaskAutomationPause | undefined, running: false, activeRuns: 0, startFails: "" as string,
     planUnfinished: false,
+    /** Settings by where they were saved, in place of `settings`. */
+    levels: undefined as Parameters<typeof resolveAutomation>[0] | undefined,
     /** A person's message reaches the task after automation looked at it and before its next call. */
     messageFirst: false,
     /** The person starts a review just before automation does. */
@@ -350,7 +354,7 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
     adoptsOutsidePr: false,
     lane: "standard" as "fast" | "standard" | "deep",
     /** What the task’s screen is told automation is doing. */
-    activity: null as { state: string; detail?: string } | null,
+    activity: null as { state: string; detail?: string; setting?: string } | null,
     /** Every state it was told, in order. */
     said: [] as string[],
     /** What GitHub answers when asked afresh about the pull request. Unset: its head is the copy's, it is
@@ -366,7 +370,7 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
     /** What Send failed checks to task answers with instead of sending: a refusal with its code, or a fault. */
     checksSendFails: undefined as Error | undefined,
   };
-  const resolved = (): ResolvedAutomation => ({
+  const resolved = (): ResolvedAutomation => task.levels ? resolveAutomation(task.levels) : ({
     values: task.settings,
     sources: { autoReview: "global", autoSendFindings: "project", autoResolveConflicts: "task", autoMerge: "global", autoStartDrafts: "global", holdUiChanges: "global", holdDeepLane: "global", mergeWithoutChecks: "global" },
   });
@@ -477,7 +481,7 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
     // As the service does: what automation is already at keeps its words, unless that is what just ended.
     oweAutomationLook: (_p: string, _s: string, over?: "always" | "held") => {
       const now = task.activity?.state;
-      if (!now || now === "stalled" || over === "always" || (over === "held" && now === "held")) task.activity = { state: "looking" };
+      if (!now || now === "stalled" || over === "always" || (now === "held" && (over === "held" || task.activity?.setting === "autoMerge"))) task.activity = { state: "looking" };
     },
     beginAutomationLook: () => {},
     endAutomationLook: (_p: string, _s: string, then: { state: string; detail?: string } | null) => { if (task.activity?.state === "looking") task.activity = then; },
@@ -875,9 +879,9 @@ describe("chooseAutomaticAction: automatic merge", () => {
 
   it("stops at ready to merge for UI changes and the Deep lane while their holds are on", () => {
     expect(choose({ settings: merge, history: [run()], snapshot: { uiFilesTouched: true } }).choice)
-      .toEqual({ kind: "ready", key: `ready:${HEAD}:ui`, held: "UI files changed", text: "Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)." });
+      .toEqual({ kind: "ready", key: `ready:${HEAD}:ui`, setting: "holdUiChanges", held: "UI files changed, and “Hold UI changes” is on in the general settings", text: "Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on in the general settings)." });
     expect(choose({ settings: merge, history: [run()], snapshot: { lane: "deep" } }).choice)
-      .toEqual({ kind: "ready", key: `ready:${HEAD}:deep`, held: "Deep review lane", text: "Ready to merge. Not merged automatically: this task is on the Deep review lane (“Hold Deep-lane tasks” is on)." });
+      .toEqual({ kind: "ready", key: `ready:${HEAD}:deep`, setting: "holdDeepLane", held: "Deep review lane, and “Hold Deep-lane tasks” is on in the general settings", text: "Ready to merge. Not merged automatically: this task is on the Deep review lane (“Hold Deep-lane tasks” is on in the general settings)." });
     expect(choose({ settings: on({ autoMerge: "on", holdUiChanges: "off" }), history: [run()], snapshot: { uiFilesTouched: true } }).choice).toEqual(yes);
     expect(choose({ settings: on({ autoMerge: "on", holdDeepLane: "off" }), history: [run()], snapshot: { lane: "deep" } }).choice).toEqual(yes);
     // The other hold still applies.
@@ -905,7 +909,7 @@ describe("chooseAutomaticAction: automatic merge", () => {
 
   it("says what it would have done when the review is automatic and the merge is not", () => {
     expect(choose({ settings: on({ autoReview: "on" }), history: [run()] }).choice)
-      .toEqual({ kind: "ready", key: `ready:${HEAD}:off`, text: "Ready to merge. Automatic merge is off." });
+      .toEqual({ kind: "ready", key: `ready:${HEAD}:off`, setting: "autoMerge", held: "“Merge automatically” is off in the general settings", text: MERGE_OFF });
     // Not for an approval that could not have merged anyway.
     expect(choose({ settings: on({ autoReview: "on" }), history: [run({ commitSha: OLD })] }).choice).toMatchObject({ kind: "review" });
     // With only sending back on there is nothing to say; the approval is still one whose checks are looked at.
@@ -1285,8 +1289,8 @@ describe("TaskAutomation: merging", () => {
     await held.settle();
     await held.settle();
     expect(held.calls).toEqual([]);
-    expect(held.notices).toEqual(["Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)."]);
-    expect(held.task.activity).toEqual({ state: "held", detail: "UI files changed" });
+    expect(held.notices).toEqual(["Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on in the general settings)."]);
+    expect(held.task.activity).toEqual({ state: "held", detail: "UI files changed, and “Hold UI changes” is on in the general settings", setting: "holdUiChanges" });
     expect(held.paused()).toBeUndefined();
 
     const off = world(on({ autoReview: "on" }));
@@ -1294,7 +1298,57 @@ describe("TaskAutomation: merging", () => {
     await off.settle();
     await off.settle();
     expect(off.calls).toEqual([]);
-    expect(off.notices).toEqual(["Ready to merge. Automatic merge is off."]);
+    expect(off.notices).toEqual([MERGE_OFF]);
+  });
+
+  describe("names where the setting that left the merge was made", () => {
+    const MERGES = { ...AUTOMATION_DEFAULTS, autoReview: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off" };
+    const ALONE = { ...AUTOMATION_DEFAULTS, autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off" };
+    const CASES = [
+      ["holdUiChanges", "on", "UI files changed, and “Hold UI changes” is on", "this task changes UI files (“Hold UI changes” is on", ")"],
+      ["holdDeepLane", "on", "Deep review lane, and “Hold Deep-lane tasks” is on", "this task is on the Deep review lane (“Hold Deep-lane tasks” is on", ")"],
+      ["autoMerge", "off", "“Merge automatically” is off", "“Merge automatically” is off", ""],
+    ] as const;
+    const look = async (levels: Parameters<typeof resolveAutomation>[0], setting: string) => {
+      const w = world(settings);
+      approved(w);
+      w.task.levels = levels;
+      w.task.uiFilesTouched = setting === "holdUiChanges";
+      w.task.lane = setting === "holdDeepLane" ? "deep" : "standard";
+      await w.settle();
+      await w.settle();
+      expect(w.calls).toEqual([]);
+      return w;
+    };
+
+    it.each(CASES)("%s", async (setting, value, held, said, end) => {
+      const own = { [setting]: value };
+      for (const [where, levels] of [
+        ["for this task only", { global: MERGES, task: own }],
+        ["for this task only", { global: AUTOMATION_DEFAULTS, project: MERGES, task: own }],
+        // The task would be held without its own choice as well: "only" would not be true.
+        ["for this task", { global: MERGES, project: own, task: own }],
+        ["for this project", { global: MERGES, project: own }],
+        ["in the general settings", { global: { ...MERGES, ...own } }],
+      ] as const) {
+        const w = await look(levels, setting);
+        expect(w.task.activity).toEqual({ state: "held", detail: `${held} ${where}`, setting });
+        expect(w.notices).toEqual([`Ready to merge. Not merged automatically: ${said} ${where}${end}.`]);
+      }
+    });
+
+    it("says it too when merging was the only thing automatic, and does nothing else for such a task", async () => {
+      const off = await look({ project: ALONE, task: { autoMerge: "off" } }, "autoMerge");
+      expect(off.notices).toEqual(["Ready to merge. Not merged automatically: “Merge automatically” is off for this task only."]);
+      // Everything off at every level, or an approval that is for an older commit: nothing is said.
+      expect((await look({ global: AUTOMATION_DEFAULTS, task: { autoMerge: "off" } }, "autoMerge")).notices).toEqual([]);
+      const old = world(settings);
+      old.task.levels = { project: ALONE, task: { autoMerge: "off" } };
+      old.task.history = [run({ commitSha: OLD })];
+      old.task.lastTurn = { ...finished, usageLimit: "No account is left." } as TaskLastTurn;
+      await old.settle();
+      expect([old.calls, old.notices, old.task.activity, old.paused()]).toEqual([[], [], null, undefined]);
+    });
   });
 });
 
@@ -2277,7 +2331,7 @@ describe("TaskAutomation: failed checks go back to the task", () => {
       details: [{ name: "build", conclusion, codeFailure: false }] };
     await w.settle();
     expect(w.calls).toEqual([]);
-    expect(w.notices).toEqual(["Ready to merge. Automatic merge is off."]);
+    expect(w.notices).toEqual([MERGE_OFF]);
     expect(w.paused()).toBeUndefined();
   });
 
@@ -2290,8 +2344,8 @@ describe("TaskAutomation: failed checks go back to the task", () => {
       await w.settle();
       expect(w.calls).toEqual([]);
       expect(w.paused()).toBeUndefined();
-      expect(w.task.activity).toEqual(held ? { state: "held", detail: "UI files changed" } : null);
-      expect(w.notices).toEqual(held ? ["Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)."] : []);
+      expect(w.task.activity).toEqual(held ? { state: "held", detail: "UI files changed, and “Hold UI changes” is on in the general settings", setting: "holdUiChanges" } : null);
+      expect(w.notices).toEqual(held ? ["Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on in the general settings)."] : []);
     }
   });
 
@@ -2321,7 +2375,7 @@ describe("TaskAutomation: failed checks go back to the task", () => {
       fine.task.checks = checks;
       await fine.settle();
       expect(fine.calls).toEqual([]);
-      expect(fine.notices).toEqual(["Ready to merge. Automatic merge is off."]);
+      expect(fine.notices).toEqual([MERGE_OFF]);
       expect(fine.paused()).toBeUndefined();
     }
 
@@ -2552,7 +2606,7 @@ describe("TaskAutomation: a failed check is judged before it is sent back", () =
     w.task.checks = { state: "passed", headSha: HEAD, total: 3, failed: [] };
     await w.settle();
     expect(w.calls).toEqual(["rerun aaaaaaa"]);
-    expect(w.notices.at(-1)).toBe("Ready to merge. Automatic merge is off.");
+    expect(w.notices.at(-1)).toBe(MERGE_OFF);
 
     // A rerun that is still running at the next look is followed until it ends: a second failure of the
     // same commit is otherwise news to nobody, and would never be judged or sent.
@@ -2573,7 +2627,7 @@ describe("TaskAutomation: a failed check is judged before it is sent back", () =
       await slow.settle();
       expect(slow.task.activity).toEqual({ state: "waiting_checks", detail: "its failed checks are running once more" });
       expect(following()).toBe(1);
-      expect(slow.notices).not.toContain("Ready to merge. Automatic merge is off.");
+      expect(slow.notices).not.toContain(MERGE_OFF);
     }
     slow.task.clock += minutes(1);
     slow.task.checks = failedOn(HEAD, "unit tests");
@@ -2588,8 +2642,8 @@ describe("TaskAutomation: a failed check is judged before it is sent back", () =
     stuck.task.clock += minutes(31);
     stuck.task.checks = { state: "pending", headSha: HEAD, total: 3, failed: [] };
     await stuck.settle();
-    expect(stuck.task.activity).toBeNull();
-    expect(stuck.notices.at(-1)).toBe("Ready to merge. Automatic merge is off.");
+    expect(stuck.task.activity).toMatchObject({ state: "held", setting: "autoMerge" });
+    expect(stuck.notices.at(-1)).toBe(MERGE_OFF);
 
     const base = world(on({ autoReview: "on", autoSendFindings: "blockers" }));
     failing(base);
