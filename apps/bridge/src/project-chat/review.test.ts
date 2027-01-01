@@ -3904,7 +3904,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await vi.waitFor(() => expect(onDisk()).toEqual([
         `${second.reviewId} completed`, `${first.reviewId} completed`, "earlier-2 completed", "earlier-1 completed",
       ]), { timeout: 10_000 });
-      expect((await runner.snapshot("proj", "locked")).historyUnavailable).toBeUndefined();
+      const back = await runner.snapshot("proj", "locked");
+      expect(back.historyUnavailable).toBeUndefined();
+      // Both started without the earlier rounds in view; they still come after them.
+      expect(back.history.map((run) => run.round)).toEqual([4, 3, 2, 1]);
 
       // The same when opening the task is what finds the file back.
       runner.deleteTaskReviews("proj", "locked");
@@ -3914,7 +3917,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await vi.waitFor(() => expect(runner.latestSummary("proj", "locked", "ccc3")?.status).toBe("completed"), { timeout: 10_000 });
       unblock();
       const ids = [third.reviewId, "earlier-2", "earlier-1"];
-      expect((await runner.snapshot("proj", "locked")).history.map((run) => run.id)).toEqual(ids);
+      await vi.waitFor(async () => expect((await runner.snapshot("proj", "locked")).history.map((run) => run.id)).toEqual(ids), { timeout: 10_000 });
       expect(onDisk()).toEqual(ids.map((id) => `${id} completed`));
     } finally {
       await runner.dispose();

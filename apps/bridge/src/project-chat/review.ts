@@ -2481,13 +2481,16 @@ const COMMIT_ID = /^[0-9a-f]{40,64}$/;
 /** How long a kept read of a copy is used before git is asked again: the same limit, for the same reason, as
  *  the status read's (`KEPT_GIT_ANSWER_MAX_AGE_MS` in `project-chat.ts`). */
 const KEPT_GIT_ANSWER_MAX_AGE_MS = 60_000;
+/** How long a look at a task's reviews uses the unsaved ones as they are before it tries the file again. */
+const UNSAVED_RETRY_MS = 5_000;
 
 export class TaskReviewRunner {
   /** Bounded LRU cache of full per-task review histories (transcripts + screenshots). */
   private readonly historyCache = new Map<string, TaskReviewRun[]>();
-  /** Runs not written yet because the task's file could not be read, newest first. Kept apart from `historyCache`,
-   *  which stands for a whole history: the next read that works puts the two together and saves them. */
-  private readonly unsavedRuns = new Map<string, TaskReviewRun[]>();
+  /** Runs, newest first, that are not in the task's file yet because it could not be read or written. Kept apart
+   *  from `historyCache`, which stands for what is saved: the next read that works joins the two and saves them.
+   *  `whole` says they are the task's whole history (only the write failed); `at` is the last attempt. */
+  private readonly unsavedRuns = new Map<string, { runs: TaskReviewRun[]; whole: boolean; at: number }>();
   /** Lightweight LRU cache of latest-run summary metadata for session-list polling without keeping full transcripts/screenshots in RAM. */
   private readonly summaryCache = new Map<string, CachedReviewSummary | null>();
   /** Validated on-disk summary sidecar entries keyed by task key, matched against (mtimeMs, size) of each per-task file. */
@@ -2776,12 +2779,6 @@ export class TaskReviewRunner {
     opts: { bypassFailureCache?: boolean } = {},
   ): { runs: TaskReviewRun[]; recovered: boolean; exists: boolean; ok: boolean; kind?: "corrupt" | "io"; mtimeMs?: number; size?: number } {
     const filePath = this.reviewPath(key);
-    if (!existsSync(filePath)) {
-      this.readFailureCache.delete(key);
-      this.readErrorLogged.delete(key);
-      this.deleteSidecarEntry(key);
-      return { runs: [], recovered: false, exists: false, ok: true };
-    }
     let mtimeMs = -1;
     let size = -1;
     try {
@@ -2806,6 +2803,13 @@ export class TaskReviewRunner {
       const { runs, recovered } = this.parseReviewFileRaw(key, raw);
       return { runs, recovered, exists: true, ok: true, mtimeMs, size };
     } catch (error) {
+      // Only this says there is no history. Any other failure may hide one.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        this.readFailureCache.delete(key);
+        this.readErrorLogged.delete(key);
+        this.deleteSidecarEntry(key);
+        return { runs: [], recovered: false, exists: false, ok: true };
+      }
       const kind = this.recordReadError(key, mtimeMs, size, error);
       return { runs: [], recovered: false, exists: true, ok: false, kind };
     }
@@ -2870,17 +2874,32 @@ export class TaskReviewRunner {
     this.ensureLegacyMigrated();
     const cached = this.getCachedHistory(key);
     if (cached) return cached;
+    const unsaved = this.unsavedRuns.get(key);
+    if (unsaved && Date.now() - unsaved.at < UNSAVED_RETRY_MS) return unsaved.runs;
     // A damaged file stays damaged until it changes, but a file that was only locked can be read a moment later.
     const res = this.readTaskFile(key, { bypassFailureCache: this.readFailureCache.get(key)?.kind === "io" });
-    const unsaved = this.unsavedRuns.get(key) ?? [];
-    // Do not permanently cache empty on transient/corrupt read errors; other tasks remain unaffected.
-    if (!res.ok) return unsaved;
-    const runs = unsaved.reduceRight(withRun, res.runs);
-    this.setCachedHistory(key, runs);
-    if ((res.recovered || unsaved.length > 0) && runs.length > 0) {
-      this.saveTaskHistory(key, runs);
+    if (!res.ok) {
+      // Do not permanently cache empty on transient/corrupt read errors; other tasks remain unaffected.
+      if (unsaved) unsaved.at = Date.now();
+      return unsaved?.runs ?? [];
     }
+    const runs = this.withUnsaved(key, res.runs);
+    if ((res.recovered || unsaved) && runs.length > 0) this.saveTaskHistory(key, runs);
+    else this.setCachedHistory(key, runs);
     return runs;
+  }
+
+  private withUnsaved(key: string, saved: TaskReviewRun[]): TaskReviewRun[] {
+    const unsaved = this.unsavedRuns.get(key);
+    if (!unsaved) return saved;
+    return unsaved.runs.reduceRight((runs, run) => {
+      // A review started while the earlier rounds could not be read was numbered as if there were none.
+      const last = Math.max(0, ...runs.map((entry) => entry.round ?? 0));
+      if (!unsaved.whole && run.kind !== "conflict_check" && run.round && run.round <= last && !runs.some((entry) => entry.id === run.id)) {
+        run.round = last + 1;
+      }
+      return withRun(runs, run);
+    }, saved);
   }
 
   private serializeTaskRuns(runs: TaskReviewRun[]): string {
@@ -2949,6 +2968,9 @@ export class TaskReviewRunner {
       return true;
     } catch (error) {
       this.deps.log?.(`[review] failed to save review history for ${key}: ${error instanceof Error ? error.message : String(error)}`);
+      // Not left to a cache that other tasks can push it out of.
+      this.historyCache.delete(key);
+      this.unsavedRuns.set(key, { runs: bounded, whole: true, at: Date.now() });
       return false;
     }
   }
@@ -2958,8 +2980,11 @@ export class TaskReviewRunner {
       run.messages = run.messages.slice(-MAX_MESSAGES);
     }
     this.ensureLegacyMigrated();
-    let existing = this.getCachedHistory(key);
-    if (!existing) {
+    const cached = this.getCachedHistory(key);
+    if (cached) {
+      this.saveTaskHistory(key, withRun(cached, run));
+    } else {
+      this.holdUnsavedRun(key, run);
       const res = this.readTaskFile(key, { bypassFailureCache: true });
       if (res.exists && !res.ok) {
         if (res.kind === "corrupt") {
@@ -2968,29 +2993,24 @@ export class TaskReviewRunner {
           try {
             renameSync(targetPath, backupPath);
             this.deps.log?.(`[review] moved corrupt review history for ${key} aside to ${backupPath}`);
-            existing = [];
           } catch (error) {
             this.deps.log?.(`[review] refusing to overwrite corrupt review history for ${key}: could not move aside (${error instanceof Error ? error.message : String(error)})`);
-            this.holdUnsavedRun(key, run);
             return;
           }
         } else {
           // Transient I/O failure (e.g. Windows file lock): keep the run in memory without overwriting an intact file on disk.
           this.deps.log?.(`[review] refusing to overwrite unreadable review history for ${key} after I/O read failure`);
-          this.holdUnsavedRun(key, run);
           return;
         }
-      } else {
-        existing = res.runs;
       }
-      existing = (this.unsavedRuns.get(key) ?? []).reduceRight(withRun, existing);
+      this.saveTaskHistory(key, this.withUnsaved(key, res.runs));
     }
-    this.saveTaskHistory(key, withRun(existing, run));
   }
 
   private holdUnsavedRun(key: string, run: TaskReviewRun): void {
     this.bumpKeyVersion(key);
-    this.unsavedRuns.set(key, withRun(this.unsavedRuns.get(key) ?? [], run));
+    const unsaved = this.unsavedRuns.get(key);
+    this.unsavedRuns.set(key, { runs: withRun(unsaved?.runs ?? [], run), whole: unsaved?.whole ?? false, at: Date.now() });
   }
 
   /** Removes a task's per-task review file and evicts all in-memory caches for that task. */
@@ -3744,7 +3764,7 @@ export class TaskReviewRunner {
     return {
       latest,
       history,
-      ...(this.readFailureCache.has(key) || this.unsavedRuns.has(key) ? { historyUnavailable: true } : {}),
+      ...(this.readFailureCache.has(key) || this.unsavedRuns.get(key)?.whole === false ? { historyUnavailable: true } : {}),
       ...(latest?.sentBackAt ? { repliedAfterSendBack: Boolean(replyToHandoff(task, latest, history).coderReply) } : {}),
       ...(standing ? { sendBack: standing } : {}),
       suggestedModel,
