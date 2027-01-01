@@ -44,6 +44,7 @@ import { UnreliableChecks } from "./project-chat/unreliable-checks.js";
 import { MERGE_HEAD_READS, mergeChecksHold } from "./project-chat/merge-gate.js";
 import { explainMergeRefusal, MERGE_ATTEMPTS, mergeHeldForChecks, mergeRefusalPasses, mergeWaitsForChecks } from "../../../shared/merge-refusal.js";
 import { taskPreview } from "../../../shared/task-preview.js";
+import { IMAGE_TYPE_BYTES, imageTypeOf } from "../../../shared/image-type.js";
 import { draftHold, draftKeptBy, DRAFT_EDIT_MS, MAX_DRAFT_START_REASON } from "../../../shared/draft-start.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
 import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, readStoredAutomation, resolveAutomation, withoutProjectOnly } from "../../../shared/automation-settings.js";
@@ -529,6 +530,8 @@ const TOOL_NAMES: Record<ChatProvider, string> = {
 };
 
 export interface ProjectChatDeps {
+  /** How many turns may run at once before a request for another is refused (default `MAX_ACTIVE_TURNS`). */
+  readonly maxActiveTurns?: number | undefined;
   /** Loads a local model before a turn on it. Absent: no model is treated as local. */
   readonly localTurnGate?: LocalTurnGate | undefined;
   /** The known local models and the OpenCode providers of the servers running now. */
@@ -1050,6 +1053,21 @@ export const TASK_BUSY = { busy: true } as const;
 /** The detail of a refusal to start a review because one of the task is running. */
 export const REVIEW_RUNNING = { reviewRunning: true } as const;
 
+/** The detail of a refusal made only because as much work runs as may run at once. */
+export const AT_CAPACITY = { atCapacity: true } as const;
+
+/** How many chats, tasks and parallel plan steps may work at one time before a request for more is refused. */
+export const MAX_ACTIVE_TURNS = 16;
+
+/** The refusal for work asked for while `limit` of `what` already run. */
+export function atCapacity(limit: number, what: string): ProjectChatError {
+  return new ProjectChatError(429,
+    `Meridian is already running ${limit} ${what}, the most it runs at once. Try again when one of them has finished.`, AT_CAPACITY);
+}
+
+/** The detail of a refusal of a picture whose contents are not of the type it was sent as. */
+const NOT_THAT_IMAGE = { notThatImage: true } as const;
+
 export class ProjectChatError extends Error {
   /** `detail` rides beside `error` in the JSON answer (e.g. the ignored files a close would delete). */
   constructor(readonly status: number, message: string, readonly detail?: Record<string, unknown>) { super(message); }
@@ -1077,6 +1095,9 @@ export function parseChatAttachments(raw: unknown): ProjectChatAttachment[] {
     const bytes = Buffer.from(base64, "base64");
     if (bytes.toString("base64") !== base64 || (!bytes.length && mediaType.startsWith("image/"))) {
       throw new ProjectChatError(400, "Invalid attachment encoding.");
+    }
+    if (IMAGE_TYPES.has(mediaType) && imageTypeOf(bytes.subarray(0, IMAGE_TYPE_BYTES)) !== mediaType) {
+      throw new ProjectChatError(400, `"${name}" was sent as ${mediaType}, but its contents are not. Attach the original picture again.`, NOT_THAT_IMAGE);
     }
     totalBytes += bytes.length;
     if (totalBytes > FILE_LIMIT) throw new ProjectChatError(413, "Attachments exceed 4 MiB in total.");
@@ -3003,6 +3024,35 @@ export class ProjectChat {
     return count;
   }
 
+  /** Slots held for work that was let in and has no turn yet: a task being planned and given its copy. */
+  private heldTurnSlots = 0;
+
+  /**
+   * Refuses work that was just asked for while as many turns run as may run at once. A message into a turn
+   * that is already running starts nothing, so a chat with one is let through.
+   *
+   * Asked where a request comes in, and for a waiting draft. Work that was let in goes on without asking: a
+   * plan's next step, a turn resumed after a restart, what automation does for a task, and a turn the CLI
+   * starts itself. Refusing those would leave a task half done because others are busy.
+   */
+  requireTurnSlot(project?: Project): void {
+    if (project && this.projects.get(storeKey(project.key, project.session))?.turn) return;
+    const limit = this.deps.maxActiveTurns ?? MAX_ACTIVE_TURNS;
+    if (this.activeTurns + this.heldTurnSlots >= limit) throw atCapacity(limit, "chats and tasks");
+  }
+
+  /** Runs `start` with a slot held for the turn it ends in, so that turn is never refused after the task's
+   *  plan and copy were made. */
+  async withTurnSlot<T>(start: () => Promise<T>): Promise<T> {
+    this.requireTurnSlot();
+    this.heldTurnSlots++;
+    try {
+      return await start();
+    } finally {
+      this.heldTurnSlots--;
+    }
+  }
+
   /** The work in flight that a Bridge restart waits for, by kind: whatever would not start again by itself
    *  afterwards. A task's turn or plan step that carries a resume mark is not counted; the restart cuts it
    *  off and the next Bridge resumes it. `tasks` are task turns and parallel plan steps with no mark: one
@@ -3036,7 +3086,10 @@ export class ProjectChat {
 
   /** A turn or parallel plan step ended: whoever waits on the work in flight may look again. */
   private notifyWorkEnded(): void {
-    if (this.disposed || !this.deps.onChatIdle) return;
+    if (this.disposed) return;
+    // A draft that became due while every slot was taken starts now.
+    this.startDueDrafts();
+    if (!this.deps.onChatIdle) return;
     try { this.deps.onChatIdle(); } catch { /* Never break teardown. */ }
   }
 
@@ -5246,6 +5299,7 @@ export class ProjectChat {
       // Ship & Merge: remembered before the turn starts, so a Bridge that stops in between knows of it. A
       // press that cannot be recorded starts nothing.
       const ships = merge && !opts.beforeMerge;
+      if (!opts.beforeMerge) this.requireTurnSlot();
       if (ships && !this.rememberMergeWhenChecksPass(key)) {
         throw new ProjectChatError(503, "The merge could not be recorded, so nothing was started.");
       }
@@ -8400,7 +8454,9 @@ export class ProjectChat {
           if (!file || file.name !== name || file.mediaType !== mediaType) throw new Error();
           return file;
         });
-      } catch {
+      } catch (error) {
+        // A picture saved before its contents were checked: it is there, and the reason says what is wrong.
+        if (error instanceof ProjectChatError && error.detail === NOT_THAT_IMAGE) throw error;
         throw new ProjectChatError(409, "Draft files are missing or damaged. Restore them or remove them from the draft before starting.");
       }
     }
@@ -8604,7 +8660,8 @@ export class ProjectChat {
 
   /** Takes on every draft whose last prerequisite has merged since it was seen waiting. Called after each save of
    *  the task list, because the save that writes a merge down is the one that makes a draft due: nothing polls,
-   *  and a merge the last Bridge saw is found on disk by the next one. */
+   *  and a merge the last Bridge saw is found on disk by the next one. Called again when a turn ends, for a draft
+   *  that found every slot taken. */
   private startDueDrafts(): void {
     if (!this.draftStartsOpen || this.disposed || !this.deps.projectRoot) return;
     for (const [key, row] of this.loadStore()) {
@@ -8649,13 +8706,15 @@ export class ProjectChat {
       const merged = (row.draftWait?.links ?? []).map((link) => link.label).join(" and ");
       try {
         const project = await this.deps.projectRoot!(row.project);
-        await this.startDraft(project, row.session, {}, {
+        await this.withTurnSlot(() => this.startDraft(project, row.session, {}, {
           kept, says: () => `Automation: started this task because ${merged} merged (${settingSource(resolved!, "autoStartDrafts")}).`,
-        });
+        }));
         return;
       } catch (error) {
         // Someone else started or closed it, or the Bridge is closing: then it is not this start that failed.
         if (!this.dueDraft(key)) return;
+        // Nothing is wrong with it: it stays due and is taken on when a turn ends (`notifyWorkEnded`).
+        if (error instanceof ProjectChatError && error.detail === AT_CAPACITY) return;
         if (error instanceof DraftChangedError) {
           if (read < DRAFT_START_READS) continue;
           return this.leaveDraft(key, "edited");

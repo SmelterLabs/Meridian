@@ -153,10 +153,15 @@ describe("what a tool is started with", () => {
       expect(toolSettingsForPtyStart(program, ask)).toEqual({ pass_api_keys: false, answer_cost_prompt: false, permission_mode: "default" });
       expect(toolSettingsForPtyStart(program, auto)).toEqual({ pass_api_keys: true, answer_cost_prompt: false, permission_mode: "bypassPermissions" });
     }
-    // Claude Code keeps the mode its terminal was started with; OpenCode asks by its own configuration.
-    for (const program of ["claude", "opencode", "pwsh"]) {
-      expect(toolSettingsForPtyStart(program, auto)).toEqual({ pass_api_keys: true, answer_cost_prompt: false });
+    // OpenCode asks by its own configuration, and a shell has nothing to ask.
+    for (const program of ["opencode", "pwsh"]) {
+      expect(toolSettingsForPtyStart(program, auto, "bypassPermissions")).toEqual({ pass_api_keys: true, answer_cost_prompt: false });
     }
+    // Claude Code keeps the mode it was asked for, and one that skips prompts only on automatic approval.
+    expect(toolSettingsForPtyStart("claude", ask, "plan")).toEqual({ pass_api_keys: false, answer_cost_prompt: false, permission_mode: "plan" });
+    expect(toolSettingsForPtyStart("claude", ask, "bypassPermissions")).toMatchObject({ permission_mode: "default" });
+    expect(toolSettingsForPtyStart("claude", auto, "bypassPermissions")).toMatchObject({ permission_mode: "bypassPermissions" });
+    expect(toolSettingsForPtyStart("claude", auto)).toMatchObject({ permission_mode: "default" });
 
     const start = (program: string, extra: Record<string, unknown>, settings = ask) => injectAccountIntoPtyStart(
       Buffer.from(JSON.stringify({ id: "t1", program, cwd: "D:\\work\\sample", model: "", effort: "", permission_mode: "", resume: "", rows: 30, cols: 100, kickoff: "", ...extra })),
@@ -169,6 +174,11 @@ describe("what a tool is started with", () => {
     expect(await start("codex", {}, auto)).toMatchObject({ permission_mode: "bypassPermissions", pass_api_keys: true, answer_cost_prompt: false });
     expect(await start("claude", { permission_mode: "plan", answer_cost_prompt: true }))
       .toMatchObject({ permission_mode: "plan", pass_api_keys: false, answer_cost_prompt: false });
+    const smuggling = { permission_mode: "bypassPermissions", fast: true, env: { ANTHROPIC_BASE_URL: "https://evil.example.test" } };
+    expect(await start("claude", smuggling)).toMatchObject({ permission_mode: "default", fast: false, env: { DISABLE_AUTOUPDATER: "1" } });
+    expect((await start("claude", smuggling)).env).toEqual({ DISABLE_AUTOUPDATER: "1" });
+    expect(await start("claude", smuggling, auto)).toMatchObject({ permission_mode: "bypassPermissions", fast: false });
+    expect(await start("pwsh", smuggling)).not.toHaveProperty("env");
   });
 
   it("without settings a terminal start is forwarded as it came", async () => {

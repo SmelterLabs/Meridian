@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { timingSafeEqual } from "node:crypto";
+import type { IncomingMessage } from "node:http";
 import { isIP } from "node:net";
 
 /**
@@ -143,6 +144,13 @@ export function isThisComputerRequest(input: Pick<RequestOriginInput, "peerAddre
   return isLoopbackAddress(input.peerAddress) &&
     isLoopbackHost(input.host) &&
     !hasHeader(input.headerNames, (name) => FORWARDING_HEADER.test(name));
+}
+
+/** `isThisComputerRequest` for a request as Node hands it over. */
+export function fromThisComputer(req: IncomingMessage): boolean {
+  return isThisComputerRequest({
+    peerAddress: req.socket.remoteAddress, host: req.headers.host, headerNames: Object.keys(req.headers),
+  });
 }
 
 /**

@@ -30,6 +30,15 @@ export function normalizeFolder(folder: string): string {
     .toLowerCase();
 }
 
+/**
+ * The text two spellings of one folder share on this platform: on Windows letter case and the kind of
+ * slash are ignored, elsewhere both count. It never touches the disk, so it is safe for a path a
+ * request names: looking up a network path would contact that host.
+ */
+export function folderKey(folder: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? normalizeFolder(folder) : folder.replace(/\/+$/, "");
+}
+
 export function validateProjectEntries(list: ProjectEntry[]): void {
   const seenKeys = new Set<string>();
 

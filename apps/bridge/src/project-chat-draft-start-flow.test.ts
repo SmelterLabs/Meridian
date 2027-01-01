@@ -130,6 +130,26 @@ describe("starting waiting drafts automatically", () => {
     expect(await scene.row(paused)).toMatchObject({ draft: true, draftStart: { stayed: { why: "paused" } } });
   }, 60_000);
 
+  it("waits while as many tasks work as may, and starts when one of them ends", async () => {
+    const world = newWorld({ remote: true });
+    const scene = await open(world, ON, { maxActiveTurns: 1 });
+    const first = await scene.task("first");
+    const next = await draft(scene, "Next", "the next piece", { after: [first] });
+    const busy = (await scene.chat.createSession(scene.project, { title: "Busy", prompt: "[[hold]] busy work", model: (await scene.row(first)).model!, start: true })).id;
+    await merge(scene, world, first, "landed.txt");
+    await quiet(scene);
+    // Not a failure and not the person's: it is still due, which the list shows as about to start.
+    expect(await scene.row(next)).toMatchObject({ draft: true, draftStart: { state: "starting" } });
+    expect((await scene.row(next)).draftStart!.stayed).toBeUndefined();
+    expect(copies(world)).toBe(1);
+
+    scene.releaseTask();
+    await scene.settle(busy);
+    await started(scene, next);
+    await scene.settle(next);
+    expect(openings(scene, "the next piece")).toBe(1);
+  }, 60_000);
+
   it("starts a grouped plan draft as a plan", async () => {
     const world = newWorld({ remote: true });
     const scene = await open(world, ON);

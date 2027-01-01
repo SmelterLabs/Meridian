@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { endpointPaths, isAllowedAddress, isLoopbackAddress, normalizeBaseUrl } from "./address.js";
+import { endpointPaths, isAllowedAddress, isLoopbackAddress, isPrivateAddress, mayCarryKey, normalizeBaseUrl } from "./address.js";
 import { LOCAL_ENDPOINTS_FILE, LocalEndpointStore, LocalEndpointsInputError, parseEndpointsUpdate } from "./endpoints.js";
 import { pinAddresses } from "./http.js";
 
@@ -52,6 +52,27 @@ describe("base URLs", () => {
     expect(isLoopbackAddress("192.168.1.20")).toBe(false);
   });
 
+  it("knows the private ranges by their exact edges, in both address families", () => {
+    for (const address of [
+      "10.0.0.0", "10.255.255.255", "172.16.0.0", "172.31.255.255", "192.168.0.1", "100.64.0.0", "100.127.255.255",
+      "fc00::1", "fd7a:115c:a1e0::1", "::ffff:10.0.0.5",
+    ]) expect(isPrivateAddress(address), address).toBe(true);
+    for (const address of [
+      "9.255.255.255", "11.0.0.0", "172.15.255.255", "172.32.0.0", "192.167.1.1", "192.169.1.1", "100.63.255.255", "100.128.0.0",
+      "203.0.113.5", "2001:db8::1", "fbff::1", "fe00::1", "::ffff:203.0.113.5", "fc00.example.test", "10.0.0.5.example.test",
+    ]) expect(isPrivateAddress(address), address).toBe(false);
+  });
+
+  it("lets a key travel over HTTPS, or over HTTP inside this computer and private networks", () => {
+    for (const url of [
+      "https://models.example.test/v1", "https://203.0.113.5/v1", "http://localhost:8000", "http://127.0.0.1:1", "http://[::1]:1",
+      "http://192.168.1.20:11434/v1", "http://100.100.1.2:1", "http://[fd7a:115c:a1e0::1]:1",
+    ]) expect(mayCarryKey(new URL(url)), url).toBe(true);
+    for (const url of ["http://203.0.113.5/v1", "http://[2001:db8::1]/v1", "http://models.example.test/v1", "http://tower/v1", "http://localhost.example.test/v1"]) {
+      expect(mayCarryKey(new URL(url)), url).toBe(false);
+    }
+  });
+
   it("finds the server root and the OpenAI-compatible base", () => {
     expect(endpointPaths("http://127.0.0.1:8000")).toEqual({ root: "http://127.0.0.1:8000", openaiBase: "http://127.0.0.1:8000/v1" });
     expect(endpointPaths("http://127.0.0.1:8000/v1")).toEqual({ root: "http://127.0.0.1:8000", openaiBase: "http://127.0.0.1:8000/v1" });
@@ -85,11 +106,11 @@ describe("endpoint list", () => {
   it("keeps given ids, numbers new rows and trims fields", () => {
     expect(parseEndpointsUpdate({
       endpoints: [
-        { id: "ep-kept", name: "  Tower  ", baseUrl: "http://192.168.1.20:11434/v1/", apiKeyEnv: " TOWER_KEY " },
+        { id: "ep-kept", name: "  Tower  ", baseUrl: "http://192.168.1.20:11434/v1/", apiKeyEnv: " MERIDIAN_LOCAL_MODEL_TOWER " },
         { name: "Laptop", baseUrl: "http://127.0.0.1:9000", apiKeyEnv: "" },
       ],
     }, ids())).toEqual([
-      { id: "ep-kept", name: "Tower", baseUrl: "http://192.168.1.20:11434/v1", apiKeyEnv: "TOWER_KEY" },
+      { id: "ep-kept", name: "Tower", baseUrl: "http://192.168.1.20:11434/v1", apiKeyEnv: "MERIDIAN_LOCAL_MODEL_TOWER" },
       { id: "ep-1", name: "Laptop", baseUrl: "http://127.0.0.1:9000", apiKeyEnv: null },
     ]);
   });
@@ -104,6 +125,11 @@ describe("endpoint list", () => {
     ["a bad URL", { endpoints: [{ name: "A", baseUrl: "http://user:pw@127.0.0.1:1" }] }],
     ["a link-local address", { endpoints: [{ name: "A", baseUrl: "http://169.254.169.254/v1" }] }],
     ["a key in place of a variable name", { endpoints: [{ name: "A", baseUrl: "http://127.0.0.1:1", apiKeyEnv: "sk-abc.def" }] }],
+    ...["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "MERIDIAN_LOCAL_MODEL_", "MERIDIAN_LOCAL_MODEL_key", "MERIDIAN_LOCAL_MODEL_A-B",
+      "MY_MERIDIAN_LOCAL_MODEL_A", "meridian_local_model_A", "MERIDIAN_LOCAL_MODEL_A}{env:PATH", `MERIDIAN_LOCAL_MODEL_${"A".repeat(108)}`, 7,
+    ].map((apiKeyEnv): [string, unknown] => [`the key variable ${String(apiKeyEnv).slice(0, 40)}`, { endpoints: [{ name: "A", baseUrl: "http://127.0.0.1:1", apiKeyEnv }] }]),
+    ["a key over plain HTTP to a public address", { endpoints: [{ name: "A", baseUrl: "http://203.0.113.5/v1", apiKeyEnv: "MERIDIAN_LOCAL_MODEL_A" }] }],
+    ["a key over plain HTTP to a host name", { endpoints: [{ name: "A", baseUrl: "http://models.example.test/v1", apiKeyEnv: "MERIDIAN_LOCAL_MODEL_A" }] }],
     ["a key field", { endpoints: [{ name: "A", baseUrl: "http://127.0.0.1:1", apiKey: "secret" }] }],
     ["a bad id", { endpoints: [{ id: "../x", name: "A", baseUrl: "http://127.0.0.1:1" }] }],
     ["a repeated id", { endpoints: [{ id: "a", name: "A", baseUrl: "http://127.0.0.1:1" }, { id: "a", name: "B", baseUrl: "http://127.0.0.1:2" }] }],
@@ -111,6 +137,21 @@ describe("endpoint list", () => {
     ["too many rows", { endpoints: Array.from({ length: 33 }, (_, n) => ({ name: `E${n}`, baseUrl: `http://127.0.0.1:${n + 1}` })) }],
   ])("refuses %s", (_label, body) => {
     expect(() => parseEndpointsUpdate(body)).toThrow(LocalEndpointsInputError);
+  });
+
+  it("takes a public address with a key over HTTPS, and over HTTP without one", () => {
+    const rows = [
+      { id: "a", name: "A", baseUrl: "https://models.example.test/v1", apiKeyEnv: "MERIDIAN_LOCAL_MODEL_2" },
+      { id: "b", name: "B", baseUrl: "http://models.example.test/v1", apiKeyEnv: null },
+    ];
+    expect(parseEndpointsUpdate({ endpoints: rows })).toEqual(rows);
+  });
+
+  it("says what a key variable must be called and when HTTPS is needed, without repeating what was typed", () => {
+    const save = (baseUrl: string, apiKeyEnv: string) => () => parseEndpointsUpdate({ endpoints: [{ name: "A", baseUrl, apiKeyEnv }] });
+    expect(save("http://127.0.0.1:1", "sk-abc.def")).toThrow(/^Endpoint 1: .*starts with MERIDIAN_LOCAL_MODEL_ /);
+    expect(save("http://127.0.0.1:1", "sk-abc.def")).not.toThrow(/sk-abc/);
+    expect(save("http://203.0.113.5", "MERIDIAN_LOCAL_MODEL_A")).toThrow(/^Endpoint 1: .*https:\/\//);
   });
 });
 
@@ -135,7 +176,7 @@ describe("endpoint store", () => {
   });
 
   it("replaces the file whole and leaves no temporary file", async () => {
-    const rows = [{ id: "ep-1", name: "Tower", baseUrl: "http://192.168.1.20:11434/v1", apiKeyEnv: "TOWER_KEY" }];
+    const rows = [{ id: "ep-1", name: "Tower", baseUrl: "http://192.168.1.20:11434/v1", apiKeyEnv: "MERIDIAN_LOCAL_MODEL_TOWER" }];
     await store.replace(rows);
     await expect(store.list()).resolves.toEqual(rows);
     await store.replace([]);
@@ -155,6 +196,23 @@ describe("endpoint store", () => {
     }));
     expect((await store.list()).map((row) => row.id)).toEqual(["ep-1"]);
     expect(logged).toHaveLength(2);
+  });
+
+  it("keeps a server saved with a key variable that is no longer allowed, without the key", async () => {
+    const row = (id: string, baseUrl: string, apiKeyEnv: unknown) => ({ id, name: id, baseUrl, apiKeyEnv });
+    await writeFile(join(dir, LOCAL_ENDPOINTS_FILE), JSON.stringify({
+      version: 1,
+      endpoints: [
+        row("foreign", "http://127.0.0.1:9000/v1", "OPENAI_API_KEY"),
+        row("plaintext", "http://models.example.test/v1", "MERIDIAN_LOCAL_MODEL_A"),
+        row("fine", "http://127.0.0.1:9001/v1", "MERIDIAN_LOCAL_MODEL_A"),
+      ],
+    }));
+    expect((await store.list()).map((saved) => [saved.id, saved.apiKeyEnv])).toEqual([
+      ["foreign", null], ["plaintext", null], ["fine", "MERIDIAN_LOCAL_MODEL_A"],
+    ]);
+    expect(logged).toHaveLength(2);
+    expect(logged.join()).not.toContain("OPENAI_API_KEY");
   });
 
   it("ignores a file that is not a list and keeps a copy of it when the list is next saved", async () => {

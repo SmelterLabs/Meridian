@@ -1411,6 +1411,12 @@ export function answerRequest(method, url, postData) {
   if (method === "POST" && path === "/models/local/apply") {
     return { body: { endpointId: "default:11434", model: "heron:latest", action: "swap", loaded: ["heron:latest"] } };
   }
+  // This page is taken to be on another device, which may not change the servers.
+  if (method === "PUT" && path === "/models/local/endpoints") {
+    return { status: 403, body: {
+      error: "Model servers can be added, changed or removed only from a browser on the computer Meridian runs on.", code: "endpoints_local_only",
+    } };
+  }
   const sent = () => { try { return JSON.parse(postData ?? "{}"); } catch { return {}; } };
   // Saved for the page that sent it, as the Bridge answers; the accounts read again are the scene's own.
   if (method === "PUT" && path === "/accounts/policy") {
@@ -4942,6 +4948,23 @@ export const SHOTS = [
       await page.evaluate(`[...document.querySelectorAll(".settings-local-presets button")].find((el) => el.textContent === "LM Studio").click()`);
       const values = await page.evaluate(`[...document.querySelectorAll("[data-testid='local-endpoint-form'] input")].map((el) => el.value)`);
       if (values.join("|") !== "LM Studio|http://127.0.0.1:1234/v1|") throw new Error(`The preset filled ${values.join("|")}.`);
+    },
+  },
+  // The same form sent from another device: the reason stands in place of the form and its buttons.
+  {
+    file: "22-settings-local-other-device.png",
+    async prepare(page) {
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='local-models']");
+      await page.click("[data-testid='local-add']");
+      await page.waitFor("[data-testid='local-endpoint-form']");
+      await page.evaluate(`[...document.querySelectorAll(".settings-local-presets button")].find((el) => el.textContent === "LM Studio").click()`);
+      await page.evaluate(`document.querySelector("[data-testid='local-endpoint-form']").requestSubmit()`);
+      await page.waitFor("[data-testid='local-endpoints-readonly']");
+      const left = await page.evaluate(`document.querySelectorAll("[data-testid='local-endpoint-form'], [data-testid='local-add'], .settings-local-server-actions").length`);
+      if (left !== 0) throw new Error(`${left} controls that cannot work here are still shown.`);
     },
   },
   {

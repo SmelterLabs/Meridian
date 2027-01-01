@@ -1,5 +1,5 @@
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -62,7 +62,7 @@ function hasToken(reply: Reply): boolean {
 }
 
 /** Tailscale Serve stand-in on loopback; `funnel` marks the request as public-internet. */
-async function startServeFixture(upstreamPort: number, opts: { funnel?: boolean } = {}): Promise<Server> {
+async function startServeFixture(upstreamPort: number, opts: { funnel?: boolean; login?: string | null } = {}): Promise<Server> {
   const server = createServer((req, res) => {
     const rawPath = req.url ?? "/";
     const pathname = rawPath.split("?", 1)[0] ?? "/";
@@ -78,7 +78,8 @@ async function startServeFixture(upstreamPort: number, opts: { funnel?: boolean 
     if (opts.funnel) {
       headers["tailscale-funnel-request"] = "?1";
     } else {
-      headers["tailscale-user-login"] = "someone@example.com";
+      // A tagged device has no person, so Serve names none.
+      if (opts.login !== null) headers["tailscale-user-login"] = opts.login ?? "someone@example.com";
       headers["tailscale-user-name"] = "Someone";
       headers["tailscale-headers-info"] = "https://tailscale.com/s/serve-headers";
     }
@@ -158,7 +159,7 @@ describe("tailnet served-origin bootstrap and API admission", () => {
     return portOf(bridge.server);
   }
 
-  async function serve(bridgePort: number, opts: { funnel?: boolean } = {}): Promise<number> {
+  async function serve(bridgePort: number, opts: { funnel?: boolean; login?: string | null } = {}): Promise<number> {
     const fixture = await startServeFixture(bridgePort, opts);
     fixtures.push(fixture);
     return portOf(fixture);
@@ -201,6 +202,31 @@ describe("tailnet served-origin bootstrap and API admission", () => {
     }
     // Explicit default port names the same served host.
     expect((await send(port, "/chat/token-bootstrap", { ...sameOriginFetch, host: `${SERVED_HOST}:443` })).status).toBe(401);
+  });
+
+  it("counts wrong sign-in codes apart for this computer and for each person on other devices", async () => {
+    const bridgePort = await startBridge(SERVED_ORIGIN);
+    const first = await serve(bridgePort);
+    const second = await serve(bridgePort, { login: "other@example.com" });
+    const nameless = await serve(bridgePort, { login: null });
+    const code = async () => (await readFile(join(root, "app-0", "sign-in-code.txt"), "utf8")).split("\n")[0]!;
+    const signIn = async (port: number, given: string, extra: Record<string, string> = {}) => (await send(port, "/sign-in", port === bridgePort
+      ? { host: `127.0.0.1:${bridgePort}`, origin: "http://127.0.0.1:8740" }
+      : { ...served, origin: SERVED_ORIGIN, ...extra }, "POST", JSON.stringify({ code: given }))).status;
+    const lockOut = async (port: number) => {
+      for (let i = 0; i < 10; i++) expect(await signIn(port, "WRONG")).toBe(403);
+      expect(await signIn(port, await code())).toBe(429);
+    };
+
+    await lockOut(first);
+    // Another name sent by the client is replaced by Serve, so it does not end the wait.
+    expect(await signIn(first, await code(), { "tailscale-user-login": "made-up@example.com" })).toBe(429);
+    expect(await signIn(second, await code())).toBe(200);
+    expect(await signIn(nameless, await code())).toBe(200);
+    expect(await signIn(bridgePort, await code())).toBe(200);
+
+    await lockOut(bridgePort);
+    expect(await signIn(second, await code())).toBe(200);
   });
 
   it("denies bootstrap to hostile origins, wrong hosts or ports, cross-site fetches and Funnel", async () => {

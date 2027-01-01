@@ -18,6 +18,7 @@ import {
   isLocalProviderSlug,
   splitLocalModelId,
 } from "../../../../shared/local-model-id.js";
+import { isLocalModelKeyVariable } from "./endpoints.js";
 
 /**
  * The runtimes whose own name is the provider id of the server found on a
@@ -115,7 +116,8 @@ export function opencodeLocalProviders(
     const listed = withoutConfigPlaceholders(runtime.models);
     const managed = listed.some((model) => model.managed !== undefined);
     if ((runtime.status !== "running" && !managed) || listed.length === 0) continue;
-    const apiKeyEnv = endpoints.find((endpoint) => endpoint.id === runtime.id)?.apiKeyEnv ?? null;
+    const named = endpoints.find((endpoint) => endpoint.id === runtime.id)?.apiKeyEnv ?? null;
+    const apiKeyEnv = named !== null && isLocalModelKeyVariable(named) ? named : null;
     const models: OpencodeProviderConfig["models"] = {};
     for (const model of listed) {
       models[model.id] = {
@@ -195,13 +197,22 @@ function providerMapOf(configText: string | null): Record<string, unknown> {
   }
 }
 
+/** True for a key reference to a variable that is not one a model server's key may be read from. */
+function namesForeignVariable(apiKey: unknown): boolean {
+  const name = typeof apiKey === "string" ? /^\{env:(.*)\}$/.exec(apiKey)?.[1] : undefined;
+  return name !== undefined && !isLocalModelKeyVariable(name);
+}
+
 /**
- * A configuration written by `mergeLocalProviders`, with the rule of
- * `withoutConfigPlaceholders` applied to the models that were generated into
- * it. Those are the entries of the shape written here, under a provider id
- * Meridian gives a server, that none of `seeds` (the settings a person wrote)
- * holds as they are. Everything else stays as it is, and a text without such a
- * model is returned unchanged.
+ * A configuration written by `mergeLocalProviders`, with today's rules applied
+ * to what was generated into it: `withoutConfigPlaceholders` for the models,
+ * and the one for key variables for a saved server's key (an earlier version
+ * took any name, and OpenCode merges its configurations, so the old reference
+ * would outlive the row's). The models are the entries of the shape written
+ * here, under a provider id Meridian gives a server, that none of `seeds` (the
+ * settings a person wrote) holds as they are; the key is that of a provider no
+ * seed defines. Everything else stays as it is, and a text with nothing to
+ * change is returned unchanged.
  */
 export function cleanGeneratedModels(configText: string, seeds: readonly (string | null)[]): string {
   if (!hasConfigPlaceholder(configText)) return configText;
@@ -217,6 +228,12 @@ export function cleanGeneratedModels(configText: string, seeds: readonly (string
   let changed = false;
   for (const [slug, provider] of Object.entries(config.provider)) {
     if (!isLocalProviderSlug(slug) || !isRecord(provider) || provider.npm !== "@ai-sdk/openai-compatible" || !isRecord(provider.models)) continue;
+    // Only a saved server has a key, and its provider id is always its row's.
+    if (slug.startsWith(ROW_SLUG_PREFIX) && isRecord(provider.options) && namesForeignVariable(provider.options.apiKey) &&
+      !written.some((providers) => isRecord(providers[slug]))) {
+      delete provider.options.apiKey;
+      changed = true;
+    }
     for (const [id, model] of Object.entries(provider.models)) {
       if (!isRecord(model) || typeof model.name !== "string" || Object.keys(model).some((key) => key !== "name" && key !== "limit")) continue;
       const [safe] = withoutConfigPlaceholders([{ id, name: model.name }]);

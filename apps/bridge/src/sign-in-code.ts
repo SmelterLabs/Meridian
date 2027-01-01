@@ -7,7 +7,9 @@
  */
 import { randomInt, timingSafeEqual } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
+import { fromThisComputer } from "./auth.js";
 
 export const SIGN_IN_FILE = "sign-in-code.txt";
 /** No letters or digits that are taken for one another. */
@@ -15,12 +17,26 @@ const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const LENGTH = 8;
 const TRIES = 10;
 const TRIES_MS = 60_000;
+/** How many people on other devices are counted apart at one time. */
+export const SIGN_IN_PEOPLE = 64;
+const LOGIN_LENGTH = 200;
+
+/** Whose wrong codes are counted together: this computer's, a named person's on other devices, or everybody else's there. */
+export type SignInBucket = "local" | "served" | `served:${string}`;
+
+/** The bucket of a request. The name is the one Tailscale Serve puts on it, in place of any the client sent. */
+export function signInBucket(req: IncomingMessage): SignInBucket {
+  if (fromThisComputer(req)) return "local";
+  const login = String(req.headers["tailscale-user-login"] ?? "").trim().toLowerCase().slice(0, LOGIN_LENGTH);
+  return login ? `served:${login}` : "served";
+}
 
 const plain = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 export class SignInCode {
   private code = "";
-  private wrong: number[] = [];
+  /** When each bucket's wrong codes of the last minute came. */
+  private readonly wrong = new Map<SignInBucket, number[]>();
 
   constructor(private readonly dataDir: string, private readonly now: () => number = Date.now) {
     this.renew();
@@ -40,14 +56,27 @@ export class SignInCode {
     return this.code;
   }
 
-  /** `wait`: too many wrong codes in the last minute, so none is looked at now. */
-  use(given: string): "ok" | "wrong" | "wait" {
+  /**
+   * `wait`: too many wrong codes from this bucket in the last minute, so none of its codes is looked at now.
+   *
+   * A bucket is forgotten once its wrong codes are a minute old. While there are already as many as are kept,
+   * a new name shares the nameless bucket: dropping a live one instead would hand its owner ten new tries, so
+   * a program that makes up names could guess without end.
+   */
+  use(given: string, bucket: SignInBucket = "local"): "ok" | "wrong" | "wait" {
     const at = this.now();
-    this.wrong = this.wrong.filter((time) => at - time < TRIES_MS);
-    if (this.wrong.length >= TRIES) return "wait";
+    for (const [name, times] of this.wrong) {
+      const recent = times.filter((time) => at - time < TRIES_MS);
+      if (recent.length > 0) this.wrong.set(name, recent);
+      else this.wrong.delete(name);
+    }
+    const counted = bucket.startsWith("served:") && !this.wrong.has(bucket) && this.wrong.size >= SIGN_IN_PEOPLE
+      ? "served" : bucket;
+    const wrong = this.wrong.get(counted) ?? [];
+    if (wrong.length >= TRIES) return "wait";
     const [have, want] = [Buffer.from(plain(given).padEnd(LENGTH).slice(0, LENGTH + 1)), Buffer.from(plain(this.code))];
     if (have.length !== want.length || !timingSafeEqual(have, want)) {
-      this.wrong.push(at);
+      this.wrong.set(counted, [...wrong, at]);
       return "wrong";
     }
     this.renew();

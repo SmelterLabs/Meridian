@@ -23,7 +23,7 @@ For GitHub actions open **Settings → Accounts → Integrations**, verify the s
 
 Pin projects you use frequently. Drag to reorder where offered, or use the project menu's **Move up** and **Move down**. These commands only appear when you can move within the pinned or unpinned group. The menu can also copy the folder path, open the project's terminals, open project settings or start a task.
 
-To set what **Preview** runs for a project, open **Settings → Projects**, enter a **Preview command** and choose **Save**. Write `{port}` where the port number belongs, for example `npm run dev -- --port {port}`; the `PORT` environment variable is set as well. Leave the field empty to let Meridian use the `dev`, `start` or `preview` script from the project's `package.json`. Preview is for web apps only.
+To set what **Preview** runs for a project, open **Settings → Projects**, enter a **Preview command** and choose **Save**. Write `{port}` where the port number belongs, for example `npm run dev -- --port {port}`; the `PORT` environment variable is set as well. Leave the field empty to let Meridian use the `dev`, `start` or `preview` script from the project's `package.json`. The preview command can be changed only in a browser on the computer Meridian runs on; from a phone or another computer you can start a preview, but not change what it runs. Preview is for web apps only.
 
 **To tidy the list without deleting files**, choose **Remove from Meridian** in **Settings → Projects** or **Remove from Meridian…** in the Tasks project menu. In Settings, check the path and confirm **Remove project**. Meridian closes the project’s terminals first. If a terminal cannot close, the project stays listed. Both removal options keep your files on disk.
 
@@ -489,7 +489,7 @@ Meridian can run OpenCode on a model served by your own computer, in a chat, a t
 
 **What Meridian finds.** It looks for Ollama, LM Studio, llama.cpp and vLLM on the ports they use by default on this computer, and recognises each by what it answers, not by its port. Open **Settings → Local models** to see every server found, its kind, address and status, and each model with its state. **Rescan** looks again. With nothing running, the page says what to start.
 
-**Adding a server.** Choose **Add endpoint**, pick one of the suggestions to fill in a runtime's usual address or type your own, give it a name and **Save**. This is how you add a server on another computer on your network or one on an unusual port. If the server needs a key, enter the name of an environment variable that holds it; Meridian never stores the key itself. **Edit** and **Remove** are on the server's row; removing a server changes nothing on the server.
+**Adding a server.** Choose **Add endpoint**, pick one of the suggestions to fill in a runtime's usual address or type your own, give it a name and **Save**. This is how you add a server on another computer on your network or one on an unusual port. If the server needs a key, put the key in an environment variable whose name starts with `MERIDIAN_LOCAL_MODEL_` (for example `MERIDIAN_LOCAL_MODEL_WORKSHOP`) on the computer Meridian runs on, restart Meridian, and enter that name; Meridian never stores the key itself and reads no other variable for this. A server with a key needs an `https://` address unless it is on this computer or has a private network address such as `192.168.1.20`. Servers can be added, changed or removed only in a browser on the computer Meridian runs on. **Edit** and **Remove** are on the server's row; removing a server changes nothing on the server.
 
 **Picking a model.** Local models are listed under OpenCode in every model picker, in a **Local** group, by server. Each has one word beside it:
 
@@ -552,6 +552,7 @@ To stop a program that is running in the background, end its scheduled task in T
 - **Missing build output:** idle tasks awaiting review can have ignored build caches removed automatically. Rebuild when needed. Don't store irreplaceable files in build directories or task copies.
 - **A project list won't load:** a new installation starts with an empty list, so this message means a list that existed is missing or damaged. Use **Retry**. If it persists, check that you are signed in to Windows as the same user and look for `projects.json` and `projects.json.bak` in the `.meridian` folder of your home folder before registering the same folders again.
 - **Meridian did not come back after an update or restart:** read the end of `bridge.log` (or `runtime.log`) in `%LOCALAPPDATA%\com.smelterlabs.meridian`. A line saying Node.js was not found means `node` is not on the `PATH` of a background start: install Node.js for your account, or run `scripts\install-services.ps1 -Force -Node` with its full path.
+- **"Meridian is already running 16 chats and tasks".** That is the most it works on at once, and for reviews it is 8. Nothing was started. Try again when one has finished, or save the work as a draft. A waiting draft that was about to start by itself starts as soon as there is room.
 - **A page looks stale or terminals won't connect.** Open **Settings → Diagnostics** and select **Refresh**. **System Health** flags service failures and version differences. **Active Processes & Ports** lists open terminals and running previews. Match the task and port to the preview you expect. **Recent Errors** shows up to ten failures since the Bridge started, newest first.
 - **Token usage.** In **Settings → Diagnostics**, choose **Today**, **7d**, **30d** or **All time** to compare reported token counts by model and project. The Bridge uses its local calendar and includes today. Select **Refresh** for newly finished turns. Recording starts with this version and covers chat, task and review turns that report usage. Older transcripts and terminal tiles are excluded. A dash means the provider supplied no count for that field.
 - **Sharing diagnostics.** Expand **Support Details** to inspect technical checks and select **Copy support bundle**. Review the sanitized metadata before sharing. Terminal IDs, preview details, token usage and recent error history stay out of the bundle.
@@ -566,7 +567,7 @@ The first time a browser or phone opens Meridian it asks for a code. You do this
 - **On the computer Meridian runs on:** press the Windows key and R, paste `%APPDATA%\com.smelterlabs.meridian\sign-in-code.txt` and press Enter. The code is on the first line.
 - **From a terminal in Meridian's folder:** `pnpm sign-in` opens your browser already signed in, and `pnpm sign-in --print` prints the code.
 
-A code works once, and there is a new one after every start of Meridian. After ten wrong codes in a minute, wait a minute.
+A code works once, and there is a new one after every start of Meridian. After ten wrong codes in a minute, wait a minute. Wrong codes on another device do not make this computer wait, or the other way round.
 
 ## Get notified on your phone or computer
 

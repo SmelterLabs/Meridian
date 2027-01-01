@@ -244,6 +244,7 @@ describe("live streams over a WebSocket", () => {
     const model = models.find(({ id }) => id.startsWith(provider + ":"))!.id;
     expect((await post("model", { model })).status).toBe(200);
     const bytes = Buffer.alloc(1024, 7);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const image = { name: "photo.png", mediaType: "image/png", base64: bytes.toString("base64") };
     expect((await post("send", { text: "saved", attachments: [image] })).status).toBe(200);
     await until(seed, finished);

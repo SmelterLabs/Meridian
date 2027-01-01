@@ -4,6 +4,19 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Security
+
+- **Another device can no longer choose what Meridian runs for a preview.** A project's preview command is set, changed or cleared only in a browser on the computer Meridian runs on. A phone or another computer can still start a preview and change the project's other settings.
+- **Model servers are added, changed and removed only on the computer Meridian runs on.** From another device, **Settings → Local models** says so; you can still pick, load and unload models there.
+- **A page cannot change how a terminal's program runs behind your back.** Environment variables sent with a terminal start are ignored, a Claude Code terminal starts without approval prompts only when Claude Code is on **Approve automatically** in **Settings → Permissions**, and only Codex can be put on its paid fast lane. A Claude Code terminal you saved in a no-prompt mode starts asking unless that setting is on.
+- **A model server's key can only come from a variable made for it.** The variable's name must start with `MERIDIAN_LOCAL_MODEL_`, so no other secret on your computer can be sent to a server. A server with a key also needs an `https://` address, unless it is on your computer or has a private network address. **If you already have a server with a key:** it stays listed but is used without its key. Put the key in a variable with the new name, restart Meridian, and enter that name under **Edit**.
+- **Recent Claude conversations are listed only for your projects.** A request can no longer ask for the conversation titles of any other folder on the computer.
+- **The address Meridian is served on gives out only the app itself.** Hidden files in the app's folder, and links that lead out of it, are answered as not found.
+- **Wrong sign-in codes on another device no longer keep you out on this computer.** The ten tries a minute are counted apart for this computer and for each person on other devices.
+- **A connection that stops halfway is closed.** Meridian gives up on a request that sends nothing for a minute, so unfinished requests cannot pile up.
+- **A runaway script cannot start AI work without end.** Meridian works on at most 16 chats and tasks and 8 reviews at once, and takes 60 messages, 60 new tasks and 60 review starts a minute. Past that it says so and starts nothing. Plans, automation and work resumed after a restart carry on as before.
+- **Only real pictures are accepted as pictures.** A file sent as a PNG, JPEG, GIF or WebP must be one. A picture saved under the wrong extension, such as a JPEG named `.png`, still attaches.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import { createAccountBindingRegistry } from "../account-auth.js";
 import { AccountStore, DurableAccountManager } from "../account-store.js";
 import type { CliUpdatesManager } from "../cli-updates.js";
 import { LocalModelCatalog } from "../local-models/catalog.js";
+import { LOCAL_ENDPOINTS_FILE } from "../local-models/endpoints.js";
 import { LocalModelsService } from "../local-models/service.js";
 import { ModelsCatalog } from "../models-catalog.js";
 import { ProfilesStore } from "../profiles.js";
@@ -17,6 +19,7 @@ import { OLLAMA, closeFakeServers, closedPort, fakeServer, type FakeServer } fro
 import { UsageRosterService } from "../usage/roster.js";
 
 const TOKEN = "test-local-models-token";
+const SERVED = "https://meridian.example.test";
 const headers = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
 
 let root: string;
@@ -35,11 +38,11 @@ beforeEach(async () => {
   const localModels = new LocalModelsService({
     appDataDir: root,
     log,
-    env: { DEMO_MODEL_KEY: "invented-key-for-this-test" },
+    env: { MERIDIAN_LOCAL_MODEL_DEMO: "invented-key-for-this-test" },
     defaultPorts: [{ label: "Ollama", port: ollama.port }, { label: "LM Studio", port: await closedPort() }],
   });
   bridge = createBridgeServer({
-    config: { host: "127.0.0.1", port: 0, appDataDir: root, tokenFile: join(root, "unused"), maxBodyBytes: 65536, taskHome: join(root, "task-home") },
+    config: { host: "127.0.0.1", port: 0, appDataDir: root, tokenFile: join(root, "unused"), maxBodyBytes: 65536, taskHome: join(root, "task-home"), servedOrigin: SERVED },
     token: TOKEN,
     accountManager: new DurableAccountManager(new AccountStore(root)),
     accountBindings: createAccountBindingRegistry([], { allowlistedRoots: [root] }),
@@ -119,11 +122,11 @@ it("adds, edits and removes endpoints, and never returns or logs a key", async (
   const put = (endpoints: unknown) =>
     fetch(`${base}/models/local/endpoints`, { method: "PUT", headers, body: JSON.stringify({ endpoints }) });
 
-  const added = await put([{ name: "Second box", baseUrl: `${keyed.base}/v1`, apiKeyEnv: "DEMO_MODEL_KEY" }]);
+  const added = await put([{ name: "Second box", baseUrl: `${keyed.base}/v1`, apiKeyEnv: "MERIDIAN_LOCAL_MODEL_DEMO" }]);
   expect(added.status).toBe(200);
   const afterAdd = await added.json() as LocalModelsSnapshot;
   expect(afterAdd.endpoints).toEqual([
-    { id: expect.any(String), name: "Second box", baseUrl: `${keyed.base}/v1`, apiKeyEnv: "DEMO_MODEL_KEY", hasApiKey: true },
+    { id: expect.any(String), name: "Second box", baseUrl: `${keyed.base}/v1`, apiKeyEnv: "MERIDIAN_LOCAL_MODEL_DEMO", hasApiKey: true },
   ]);
   expect(afterAdd.runtimes.map((runtime) => runtime.name)).toEqual(["Ollama", "LM Studio", "Second box"]);
   expect(keyed.authorizations.every((value) => value === "Bearer invented-key-for-this-test")).toBe(true);
@@ -141,6 +144,42 @@ it("adds, edits and removes endpoints, and never returns or logs a key", async (
   for (const text of [JSON.stringify(afterAdd), JSON.stringify(edited), ...logged]) {
     expect(text).not.toContain("invented-key-for-this-test");
   }
+});
+
+it.each([
+  ["through the served origin a proxy presents", { Host: "meridian.example.test", Origin: SERVED }],
+  ["with a forwarding header", { "X-Forwarded-For": "192.168.1.44" }],
+  ["with a proxy's identity header", { "Tailscale-User-Login": "someone@example.test" }],
+])("refuses to change the servers from another device (%s), and asks and saves nothing", async (_label, extra) => {
+  const target = await fakeServer(OLLAMA);
+  // A raw request, so the `Host` header can be the one a proxy presents.
+  const send = (method: string, path: string, body?: unknown) => new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+    const req = httpRequest(`${base}${path}`, { method, headers: { ...headers, ...extra } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+    });
+    req.on("error", reject);
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+  for (const endpoints of [[{ name: "Mine", baseUrl: target.base, apiKeyEnv: "MERIDIAN_LOCAL_MODEL_DEMO" }], []]) {
+    expect(await send("PUT", "/models/local/endpoints", { endpoints })).toEqual({
+      status: 403,
+      body: { error: "Model servers can be added, changed or removed only from a browser on the computer Meridian runs on.", code: "endpoints_local_only" },
+    });
+  }
+  expect(target.requests).toEqual([]);
+  await expect(readFile(join(root, LOCAL_ENDPOINTS_FILE), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  // Looking is not changing.
+  expect((await send("GET", "/models/local")).status).toBe(200);
+});
+
+it("refuses another variable of this computer as a key", async () => {
+  const response = await fetch(`${base}/models/local/endpoints`, {
+    method: "PUT", headers, body: JSON.stringify({ endpoints: [{ name: "A", baseUrl: ollama.base, apiKeyEnv: "OPENAI_API_KEY" }] }),
+  });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ code: "bad_request", error: expect.stringContaining("MERIDIAN_LOCAL_MODEL_") });
 });
 
 it("refuses a body it cannot save and leaves the saved list alone", async () => {

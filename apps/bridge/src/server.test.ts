@@ -350,6 +350,11 @@ describe("Bridge server", () => {
     expect((await signIn(next.code)).status).toBe(200);
   });
 
+  it("waits 30 seconds for a request's headers, and never cuts a connection for being quiet", () => {
+    expect(bridge.server.headersTimeout).toBe(30_000);
+    expect(bridge.server.timeout).toBe(0);
+  });
+
   it("requires the bearer token on every other route", async () => {
     for (const path of ["/profiles", "/usage", "/projects", "/pty/list_sessions", "/models/policy", "/accounts"]) {
       const res = await fetch(`${base}${path}`);
@@ -456,6 +461,54 @@ describe("Bridge server", () => {
     const response = await fetch(`${base}/projects/unknown`, { method: "POST", headers: auth });
     expect(response.status).toBe(404);
     expect(runtime.captured.some((row) => row.path === "/projects/unknown")).toBe(false);
+  });
+
+  describe("GET /projects/recent-sessions", () => {
+    const recent = (query: string, init: RequestInit = {}) =>
+      fetch(`${base}/projects/recent-sessions${query}`, { headers: auth, ...init });
+    const forwarded = () => runtime.captured.filter((row) => row.path.startsWith("/projects/recent-sessions"));
+    const registered = "/projects/recent-sessions?folder=C%3A%5Cdev%5CArbor";
+
+    it("passes a registered project's folder on to the Runtime", async () => {
+      const res = await recent("?folder=C%3A%5Cdev%5CArbor&limit=5");
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, echoed: `${registered}&limit=5` });
+    });
+
+    it.runIf(process.platform === "win32")("ignores letter case and the kind of slash on Windows", async () => {
+      const res = await recent(`?folder=${encodeURIComponent("c:/DEV/arbor/")}`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, echoed: registered });
+    });
+
+    it("refuses a request without a folder", async () => {
+      for (const query of ["", "?limit=5", "?folder=", "?folder"]) {
+        expect((await recent(query)).status, query).toBe(400);
+      }
+      expect(forwarded()).toEqual([]);
+    });
+
+    it("refuses a folder that is not a registered project", async () => {
+      for (const folder of ["C:\\dev", "C:\\dev\\Arbor\\src", "C:\\dev\\Arbor\\..\\Other", "C:\\dev\\Arbor2", "\\\\host\\share", "/etc"]) {
+        expect((await recent(`?folder=${encodeURIComponent(folder)}`)).status, folder).toBe(403);
+      }
+      expect(forwarded()).toEqual([]);
+    });
+
+    it("sends the Runtime only the folder it checked", async () => {
+      await recent("?folder=C%3A%5Cdev%5CArbor&folder=C%3A%5Cother&limit=5%26folder%3DC%3A%5Cother&x=1");
+      expect(forwarded().map((row) => row.path)).toEqual([`${registered}&limit=5%26folder%3DC%3A%5Cother`]);
+      expect((await recent("?folder=C%3A%5Cother&folder=C%3A%5Cdev%5CArbor")).status).toBe(403);
+    });
+
+    it("needs the token, is read only, and refuses when the project list cannot be read", async () => {
+      const query = "?folder=C%3A%5Cdev%5CArbor";
+      expect((await recent(query, { headers: {} })).status).toBe(401);
+      expect((await recent(query, { method: "POST" })).status).toBe(404);
+      await writeFile(join(root, "projects.json"), "not json", "utf8");
+      expect((await recent(query)).status).toBe(503);
+      expect(forwarded()).toEqual([]);
+    });
   });
 
   it("proxies runtime prefixes with the query intact and serves GET /projects itself", async () => {

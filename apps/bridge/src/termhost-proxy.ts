@@ -36,8 +36,8 @@ export const TERMHOST_PROJECT_DELETE_PATH = "/projects/delete";
 export const TERMHOST_PROJECT_DELETE_TIMEOUT_MS = 10 * 60 * 1000;
 export const TERMHOST_CLIENT_HEADER_VALUE = "cockpit";
 
-/** The largest body the proxy reads before forwarding; the Runtime applies its own, smaller, limit. */
-export const TERMHOST_PROXY_MAX_BODY_BYTES = 64 * 1024 * 1024;
+/** The largest body the proxy reads before forwarding: the Runtime's own limit (`ROUTE_MAX_BODY_BYTES`), which would refuse more. */
+export const TERMHOST_PROXY_MAX_BODY_BYTES = 1024 * 1024;
 
 /** Termhost origin: MERIDIAN_TERMHOST_ORIGIN override, else 127.0.0.1:8750. */
 export function resolveTermhostOrigin(

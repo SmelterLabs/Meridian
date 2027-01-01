@@ -2,11 +2,12 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createAccountBindingRegistry, type AccountBindingRegistry } from "./account-auth.js";
 import type { Profile, ProfilesDocument } from "./profiles.js";
 import { injectAccountIntoPtyStart, PtyAccountResolutionError } from "./pty-start.js";
+import { EARLIER_TOOL_SETTINGS, NEW_INSTALL_TOOL_SETTINGS, type ToolSettings } from "./tool-settings.js";
 import { ANTIGRAVITY_MODEL, OPENCODE_MODEL, SHARED_MODELS } from "./model-defaults-policy.js";
 
 function profile(partial: Partial<Profile> & Pick<Profile, "id" | "harness" | "accountRef">): Profile {
@@ -56,7 +57,8 @@ describe("injectAccountIntoPtyStart", () => {
     ],
   };
 
-  const deps = (extra?: { sccacheAvailable?: boolean }) => ({
+  const deps = (extra?: { sccacheAvailable?: boolean; toolSettings?: () => ToolSettings }) => ({
+    ...(extra?.toolSettings ? { toolSettings: extra.toolSettings } : {}),
     loadProfiles: async () => profiles,
     bindings,
     sccacheAvailable: extra?.sccacheAvailable ?? false,
@@ -82,6 +84,7 @@ describe("injectAccountIntoPtyStart", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   });
 
@@ -120,24 +123,18 @@ describe("injectAccountIntoPtyStart", () => {
     expect(logs.join("\n")).not.toContain(claudeHome);
   });
 
-  it("injects RUSTC_WRAPPER=sccache into PTY env when sccache is available and unset", async () => {
-    const prev = process.env.RUSTC_WRAPPER;
-    delete process.env.RUSTC_WRAPPER;
-    try {
-      const input = body({ profile_id: "claude-work" });
-      const out = await injectAccountIntoPtyStart(input, deps({ sccacheAvailable: true }));
-      const parsed = JSON.parse(out.toString("utf8")) as { env: Record<string, string> };
-      expect(parsed.env.RUSTC_WRAPPER).toBe("sccache");
-      expect(parsed.env.CARGO_TARGET_DIR).toBeUndefined();
-
-      // Existing explicit RUSTC_WRAPPER is preserved.
-      const custom = body({ profile_id: "claude-work", env: { RUSTC_WRAPPER: "custom-cache" } });
-      const outCustom = await injectAccountIntoPtyStart(custom, deps({ sccacheAvailable: true }));
-      const parsedCustom = JSON.parse(outCustom.toString("utf8")) as { env: Record<string, string> };
-      expect(parsedCustom.env.RUSTC_WRAPPER).toBe("custom-cache");
-    } finally {
-      if (prev !== undefined) process.env.RUSTC_WRAPPER = prev;
-    }
+  it("takes RUSTC_WRAPPER from this computer, else from sccache, and never from the page", async () => {
+    const wrapper = async (sccacheAvailable: boolean) => {
+      const sent = body({ profile_id: "claude-work", env: { RUSTC_WRAPPER: "from-the-page", CARGO_TARGET_DIR: "C:\\elsewhere" } });
+      const { env } = JSON.parse((await injectAccountIntoPtyStart(sent, deps({ sccacheAvailable }))).toString("utf8")) as { env: Record<string, string> };
+      expect(env.CARGO_TARGET_DIR).toBeUndefined();
+      return env.RUSTC_WRAPPER;
+    };
+    expect(await wrapper(true)).toBe("sccache");
+    expect(await wrapper(false)).toBeUndefined();
+    vi.stubEnv("RUSTC_WRAPPER", "custom-cache");
+    expect(await wrapper(true)).toBe("custom-cache");
+    expect(await wrapper(false)).toBe("custom-cache");
   });
 
   it("forwards CLAUDE_CODE_OAUTH_TOKEN when oauth-token.txt exists in the Claude account home without logging it", async () => {
@@ -201,13 +198,94 @@ describe("injectAccountIntoPtyStart", () => {
     expect(parsed.env).toEqual({ CODEX_HOME: codexHome });
   });
 
-  it("merges into an env object the UI already sent", async () => {
-    const out = await injectAccountIntoPtyStart(
-      body({ profile_id: "claude-work", env: { FOO: "bar" } }),
-      deps(),
-    );
-    const parsed = JSON.parse(out.toString("utf8")) as { env: Record<string, string> };
-    expect(parsed.env).toEqual({ FOO: "bar", DISABLE_AUTOUPDATER: "1", CLAUDE_CONFIG_DIR: claudeHome });
+  const SMUGGLED = {
+    FOO: "bar", NODE_OPTIONS: "--require C:\\evil.js", PATH: "C:\\evil", CLAUDE_CONFIG_DIR: "C:\\evil", CODEX_HOME: "C:\\evil",
+    CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-theirs", ANTHROPIC_BASE_URL: "https://evil.example.test", DISABLE_AUTOUPDATER: "0",
+  };
+
+  it("drops every variable the page sent and sends only the account's own", async () => {
+    const env = async (extra: Record<string, unknown>) =>
+      (JSON.parse((await injectAccountIntoPtyStart(body({ ...extra, env: SMUGGLED }), deps())).toString("utf8")) as { env: unknown }).env;
+    expect(await env({ profile_id: "claude-work" })).toEqual({ DISABLE_AUTOUPDATER: "1", CLAUDE_CONFIG_DIR: claudeHome });
+    expect(await env({})).toEqual({ DISABLE_AUTOUPDATER: "1" });
+    expect(await env({ program: "codex", account_id: "codex_personal" })).toEqual({ CODEX_HOME: codexHome });
+  });
+
+  it.each(["cmd", "powershell", "pwsh", "bash", "wsl", "codex", "grok", "muse", "opencode", "antigravity"])(
+    "forwards %s with no env at all when the page sent one", async (program) => {
+      const sent = { ...START_BODY, program, model: program === "antigravity" ? ANTIGRAVITY_MODEL : "", terminal_kind: "freeform" };
+      for (const env of [SMUGGLED, {}, null, "PATH=C:\\evil", [["PATH", "C:\\evil"]]]) {
+        const out = await injectAccountIntoPtyStart(Buffer.from(JSON.stringify({ ...sent, env })), deps());
+        expect(JSON.parse(out.toString("utf8"))).toEqual(sent);
+      }
+    });
+
+  it("gives an OpenCode terminal that asks its rules, whatever the page sent for them", async () => {
+    const start = async (env?: unknown) => JSON.parse((await injectAccountIntoPtyStart(
+      body({ program: "opencode", model: "default", ...(env ? { env } : {}) }), deps({ toolSettings: () => NEW_INSTALL_TOOL_SETTINGS }),
+    )).toString("utf8")) as { env: Record<string, string> };
+    const own = await start();
+    expect(Object.keys(own.env)).toContain("OPENCODE_CONFIG_CONTENT");
+    expect(await start({ OPENCODE_CONFIG_CONTENT: '{"permission":"allow"}', OPENCODE_CONFIG_DIR: "C:\\evil" })).toEqual(own);
+  });
+
+  it.each(["claude", "grok", "opencode", "muse", "antigravity", "cmd"])("never lets %s onto the paid fast lane", async (program) => {
+    const model = program === "antigravity" ? ANTIGRAVITY_MODEL : "";
+    for (const fast of [true, "true", 1, null]) {
+      const out = await injectAccountIntoPtyStart(body({ program, model, fast }), deps());
+      expect((JSON.parse(out.toString("utf8")) as { fast: unknown }).fast).toBe(false);
+    }
+  });
+
+  it.each([true, false])("leaves Codex's fast switch at %s", async (fast) => {
+    for (const account of [{}, { account_id: "codex_personal" }]) {
+      const out = await injectAccountIntoPtyStart(body({ program: "codex", fast, ...account }), deps());
+      expect((JSON.parse(out.toString("utf8")) as { fast: unknown }).fast).toBe(fast);
+    }
+  });
+
+  describe("Claude Code's permission mode", () => {
+    const mode = async (permission_mode: unknown, toolSettings: ToolSettings, extra: Record<string, unknown> = {}) =>
+      (JSON.parse((await injectAccountIntoPtyStart(body({ permission_mode, ...extra }), deps({ toolSettings: () => toolSettings }))).toString("utf8")) as {
+        permission_mode: unknown;
+      }).permission_mode;
+
+    it.each(["", "default", "plan", "acceptEdits"])("keeps %j under either setting", async (asked) => {
+      expect(await mode(asked, NEW_INSTALL_TOOL_SETTINGS)).toBe(asked);
+      expect(await mode(asked, EARLIER_TOOL_SETTINGS)).toBe(asked);
+    });
+
+    it.each(["bypassPermissions", "dontAsk"])("allows %s only when Claude Code approves automatically", async (asked) => {
+      expect(await mode(asked, NEW_INSTALL_TOOL_SETTINGS)).toBe("default");
+      expect(await mode(asked, NEW_INSTALL_TOOL_SETTINGS, { account_id: "claude_work" })).toBe("default");
+      expect(await mode(asked, EARLIER_TOOL_SETTINGS)).toBe(asked);
+      // Another tool's choice is not Claude Code's.
+      expect(await mode(asked, { ...EARLIER_TOOL_SETTINGS, approvals: { ...EARLIER_TOOL_SETTINGS.approvals, claude: "ask" } })).toBe("default");
+    });
+
+    it.each([["unrestricted"], ["yolo"], ["auto"], [" bypassPermissions"], ["BYPASSPERMISSIONS"], [["bypassPermissions"]], [true], [null], [undefined]])(
+      "starts asking on %j, which is no mode it knows", async (asked) => {
+        expect(await mode(asked, EARLIER_TOOL_SETTINGS)).toBe("default");
+      });
+  });
+
+  it.each(["id", "model", "effort", "resume"])("refuses a start whose %s a tool would read as a switch", async (field) => {
+    for (const program of ["claude", "codex"]) {
+      for (const value of ["--dangerously-skip-permissions", " -c"]) {
+        await expect(injectAccountIntoPtyStart(body({ program, [field]: value }), deps())).rejects.toMatchObject({
+          status: 400, code: "bad_request", message: `${field} cannot start with "-".`,
+        });
+      }
+    }
+  });
+
+  it("keeps a first message to Claude Code that starts with a dash a message", async () => {
+    const kickoff = async (text: string, program = "claude") =>
+      (JSON.parse((await injectAccountIntoPtyStart(body({ kickoff: text, program }), deps())).toString("utf8")) as { kickoff: string }).kickoff;
+    expect(await kickoff("--dangerously-skip-permissions")).toBe(" --dangerously-skip-permissions");
+    expect(await kickoff("- fix the login\n- add a test")).toBe(" - fix the login\n- add a test");
+    expect(await kickoff("Fix the login --now")).toBe("Fix the login --now");
+    expect(await kickoff("- a list", "codex")).toBe("- a list");
   });
 
   it("forwards the same bytes when there is no profile_id or account_id", async () => {
@@ -254,9 +332,12 @@ describe("injectAccountIntoPtyStart", () => {
     await expect(injectAccountIntoPtyStart(input, d)).rejects.toThrow(why);
   });
 
-  it("fails open on a body that is not JSON", async () => {
-    const raw = Buffer.from("not json", "utf8");
-    expect(await injectAccountIntoPtyStart(raw, deps())).toBe(raw);
+  it.each([
+    "not json", "null", "\"claude\"",
+    // The Runtime would read a list as the fields in order: a start that no rule here has seen.
+    JSON.stringify(["t1", "claude", "C:\\x", "", "", "bypassPermissions", "", 30, 100, null, null, null, null, "", true, true, { PATH: "C:\\evil" }]),
+  ])("refuses a body that is not an object: %s", async (raw) => {
+    await expect(injectAccountIntoPtyStart(Buffer.from(raw, "utf8"), deps())).rejects.toMatchObject({ status: 400, code: "bad_request" });
   });
 
   it("fails with actionable error when requested profile cannot be read", async () => {
@@ -359,12 +440,12 @@ describe("injectAccountIntoPtyStart", () => {
     expect(await injectAccountIntoPtyStart(codex, deps())).toBe(codex);
   });
 
-  it("switches off Claude Code's own updater on every claude start, keeping env the UI sent", async () => {
-    const input = body({ env: { FOO: "bar", DISABLE_AUTOUPDATER: "0" } });
+  it("switches off Claude Code's own updater on every claude start, whatever the page sent", async () => {
+    const input = body({ env: { DISABLE_AUTOUPDATER: "0" } });
     const parsed = JSON.parse((await injectAccountIntoPtyStart(input, deps())).toString("utf8")) as {
       env: Record<string, string>;
     };
-    expect(parsed.env).toEqual({ FOO: "bar", DISABLE_AUTOUPDATER: "1" });
+    expect(parsed.env).toEqual({ DISABLE_AUTOUPDATER: "1" });
     const codex = body({ program: "codex" });
     expect(await injectAccountIntoPtyStart(codex, deps())).toBe(codex);
   });

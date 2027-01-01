@@ -111,9 +111,9 @@ describe("OpenCode provider configuration", () => {
     const ollama = await fakeServer(OLLAMA);
     const lmstudio = await fakeServer(LM_STUDIO);
     const router = await fakeServer(LLAMA_ROUTER);
-    const local = service([{ label: "Ollama", port: ollama.port }, { label: "LM Studio", port: lmstudio.port }], { DEMO_MODEL_KEY: "invented-key" });
+    const local = service([{ label: "Ollama", port: ollama.port }, { label: "LM Studio", port: lmstudio.port }], { MERIDIAN_LOCAL_MODEL_DEMO: "invented-key" });
     const snapshot = await local.replaceEndpoints({
-      endpoints: [{ id: "ep-0a1b2c3d", name: "Shed router", baseUrl: `${router.base}/v1`, apiKeyEnv: "DEMO_MODEL_KEY" }],
+      endpoints: [{ id: "ep-0a1b2c3d", name: "Shed router", baseUrl: `${router.base}/v1`, apiKeyEnv: "MERIDIAN_LOCAL_MODEL_DEMO" }],
     });
     const providers = opencodeLocalProviders(snapshot.runtimes, snapshot.endpoints);
     expect(Object.keys(providers)).toEqual(["ollama", "lmstudio", "local-ep-0a1b2c3d"]);
@@ -128,7 +128,7 @@ describe("OpenCode provider configuration", () => {
     expect(providers["local-ep-0a1b2c3d"]).toMatchObject({
       name: "Shed router",
       // OpenCode reads the variable itself; the key is not in the configuration.
-      options: { baseURL: `${router.base}/v1`, apiKey: "{env:DEMO_MODEL_KEY}" },
+      options: { baseURL: `${router.base}/v1`, apiKey: "{env:MERIDIAN_LOCAL_MODEL_DEMO}" },
       models: { "nest/osprey-9b:Q4": { name: "nest/osprey-9b:Q4", limit: { context: 12288, output: 3072 } }, "nest/pipit-2b:Q8": { name: "nest/pipit-2b:Q8" } },
     });
     expect(JSON.stringify(providers)).not.toContain("invented-key");
@@ -234,6 +234,18 @@ describe("a model id or name OpenCode would expand", () => {
       // An id a seed also defines does not make another entry under it the person's.
       const own = JSON.stringify({ provider: { ollama: provider({ [ENV_ID]: { name: "Mine" } }) } });
       expect(cleanGeneratedModels(mergeLocalProviders(null, BAD)!, [own])).toBe(mergeLocalProviders(null, GOOD));
+    });
+
+    it("loses a reference to a variable a server's key may not be read from, unless a person wrote the provider", () => {
+      const keyed = (apiKey?: string) => {
+        const { options, ...rest } = provider({ plain: { name: "plain" } });
+        return { "local-ep-1": { ...rest, options: { baseURL: options.baseURL, ...(apiKey ? { apiKey } : {}) } } };
+      };
+      const old = mergeLocalProviders(SEED, keyed("{env:OPENAI_API_KEY}"))!;
+      expect(cleanGeneratedModels(old, [SEED])).toBe(mergeLocalProviders(SEED, keyed()));
+      expect(cleanGeneratedModels(old, [SEED, JSON.stringify({ provider: keyed("{env:OPENAI_API_KEY}") })])).toBe(old);
+      const allowed = mergeLocalProviders(SEED, keyed("{env:MERIDIAN_LOCAL_MODEL_A}"))!;
+      expect(cleanGeneratedModels(allowed, [SEED])).toBe(allowed);
     });
 
     it("leaves a text without one exactly as written", () => {
