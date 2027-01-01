@@ -7,7 +7,7 @@ A tile is a browser view of a host process. A panel, a pseudoterminal (PTY), its
 | Process | Owns | Listens |
 |---|---|---|
 | Runtime ([`termhost/mod.rs`](../apps/runtime/src/termhost/mod.rs)) | PTYs (ConPTY through `portable-pty`), the replay buffer, one input owner per PTY, flow control, the session manifest, CLI launch arguments | HTTP `127.0.0.1:8750` ([`http.rs`](../apps/runtime/src/termhost/http.rs), hyper), WebSocket `127.0.0.1:8850` (tokio-tungstenite). Loopback only. |
-| Bridge | The only door the browser uses: serves the UI, checks the browser's token and origin, adds the Runtime token, rewrites `POST /pty/start` | HTTP 8740, WebSocket `/termhost-ws` |
+| Bridge | The only door the browser uses: serves the UI, checks the browser's session and origin (a one-time ticket for the WebSocket), adds the Runtime token, rewrites `POST /pty/start` | HTTP 8740, WebSocket `/termhost-ws` |
 | Cockpit | xterm.js tiles in Dockview floating groups, one shared WebSocket for all tiles | — |
 
 The browser never talks to 8750 or 8850. The Bridge forwards the prefixes in `TERMHOST_PROXY_PREFIXES` ([`routes-table.ts`](../apps/bridge/src/routes-table.ts)) through [`termhost-proxy.ts`](../apps/bridge/src/termhost-proxy.ts) and pipes `/termhost-ws` through [`termhost-ws.ts`](../apps/bridge/src/termhost-ws.ts). Paths the Bridge serves itself under those prefixes are refused by the proxy (`TERMHOST_PROXY_DENIED_PATHS`). A Runtime route outside those prefixes is not reachable from the page: it is answered with the page itself. The [route contract test](../apps/ui/src/transport/routeContract.test.ts) therefore fails when the page names an address the Bridge neither serves nor forwards.

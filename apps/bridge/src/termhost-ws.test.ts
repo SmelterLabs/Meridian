@@ -12,6 +12,7 @@ import {
   isTermhostWsPath,
   TERMHOST_WS_PATH,
 } from "./termhost-ws.js";
+import { DAEMON_OWNER, WsAccess } from "./ws-access.js";
 
 describe("termhost WebSocket paths", () => {
   it("accepts both the direct root and unstripped `/chat` mount paths", () => {
@@ -79,13 +80,13 @@ function createStubWsUpstream(): Promise<{ server: Server; port: number }> {
 
 function makeUpgradeRequest(
   port: number,
-  token: string,
+  ticket: string,
   pathname: string = TERMHOST_WS_PATH,
   querySuffix = "",
 ): Buffer {
   const key = "dGhlIHNhbXBsZSBub25jZQ=="; // base64 of "the sample nonce"
   const lines = [
-    `GET ${pathname}?token=${encodeURIComponent(token)}${querySuffix} HTTP/1.1`,
+    `GET ${pathname}?ticket=${ticket}${querySuffix} HTTP/1.1`,
     `Host: 127.0.0.1:${port}`,
     "Upgrade: websocket",
     "Connection: Upgrade",
@@ -148,9 +149,11 @@ describe("termhost-ws: passthrough", () => {
   let upstream: Server;
   let upstreamPort: number;
   let bridge: Server;
+  let access: WsAccess;
   const DAEMON_TOKEN = "ws-test-token-xyz";
 
   beforeEach(async () => {
+    access = new WsAccess();
     const stub = await createStubWsUpstream();
     upstream = stub.server;
     upstreamPort = stub.port;
@@ -168,6 +171,7 @@ describe("termhost-ws: passthrough", () => {
     if (phase === "pending") upstream.removeAllListeners("upgrade");
     const upstreamConnected = once(upstream, "upgrade");
     const handler = createTermhostWsHandler(bridge, {
+      access,
       token: DAEMON_TOKEN,
       daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
     });
@@ -177,7 +181,7 @@ describe("termhost-ws: passthrough", () => {
     client.on("error", () => {});
     await once(client, "connect");
     const handshake = phase === "established" ? once(client, "data") : null;
-    client.write(makeUpgradeRequest(port, DAEMON_TOKEN));
+    client.write(makeUpgradeRequest(port, access.mint(DAEMON_OWNER)));
     const [, upstreamSocket] = await upstreamConnected as [unknown, Socket];
     upstreamSocket.on("end", () => upstreamSocket.destroy());
     upstreamSocket.resume();
@@ -203,6 +207,7 @@ describe("termhost-ws: passthrough", () => {
     "pipes bytes bidirectionally through the WebSocket at %s",
     async (pathname) => {
       createTermhostWsHandler(bridge, {
+        access,
         token: DAEMON_TOKEN,
         daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
         timeoutMs: 3000,
@@ -217,7 +222,7 @@ describe("termhost-ws: passthrough", () => {
       const clientBuf: Buffer[] = [];
 
       await once(client, "connect");
-      client.write(makeUpgradeRequest(bridgePort, DAEMON_TOKEN, pathname));
+      client.write(makeUpgradeRequest(bridgePort, access.mint(DAEMON_OWNER), pathname));
 
       // Wait for the upgrade response from the bridge
       const responseBuf = await new Promise<Buffer>((resolve) => {
@@ -296,6 +301,7 @@ describe("termhost-ws: passthrough", () => {
     upstreamPort = addr && typeof addr === "object" ? addr.port : 0;
 
     createTermhostWsHandler(bridge, {
+      access,
       token: DAEMON_TOKEN,
       daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
       timeoutMs: 3000,
@@ -307,7 +313,7 @@ describe("termhost-ws: passthrough", () => {
     const net = await import("node:net");
     const client = net.createConnection({ port: bridgePort, host: "127.0.0.1" });
     await once(client, "connect");
-    client.write(makeUpgradeRequest(bridgePort, DAEMON_TOKEN, TERMHOST_WS_PATH, hint + "&extra=ignored"));
+    client.write(makeUpgradeRequest(bridgePort, access.mint(DAEMON_OWNER), TERMHOST_WS_PATH, hint + "&extra=ignored"));
 
     await new Promise<Buffer>((resolve) => {
       const chunks: Buffer[] = [];
@@ -333,6 +339,7 @@ describe("termhost-ws: passthrough", () => {
 
   it("returns false for non-/termhost-ws paths", () => {
     createTermhostWsHandler(bridge, {
+      access,
       token: DAEMON_TOKEN,
       daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
     });
@@ -342,6 +349,7 @@ describe("termhost-ws: passthrough", () => {
     const fakeHead = Buffer.alloc(0);
 
     const handler = createTermhostWsHandler(bridge, {
+      access,
       token: DAEMON_TOKEN,
       daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
     });
@@ -376,6 +384,7 @@ describe("termhost-ws: passthrough", () => {
     upstreamPort = addr && typeof addr === "object" ? addr.port : 0;
 
     createTermhostWsHandler(bridge, {
+      access,
       token: DAEMON_TOKEN,
       daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
       originHeader: `http://127.0.0.1:${upstreamPort}`,
@@ -390,7 +399,7 @@ describe("termhost-ws: passthrough", () => {
     // Send an upgrade with a fake browser Origin — upstream should see daemon origin instead
     const key = "dGhlIHNhbXBsZSBub25jZQ==";
     const lines = [
-      `GET ${TERMHOST_WS_PATH}?token=${encodeURIComponent(DAEMON_TOKEN)} HTTP/1.1`,
+      `GET ${TERMHOST_WS_PATH}?ticket=${access.mint(DAEMON_OWNER)} HTTP/1.1`,
       `Host: 127.0.0.1:${bridgePort}`,
       "Upgrade: websocket",
       "Connection: Upgrade",
@@ -420,7 +429,7 @@ describe("termhost-ws: passthrough", () => {
     client.destroy();
   });
 
-  it("rejects client without ?token= with 401 and no upstream connection", async () => {
+  it("rejects client without ?ticket= with 401 and no upstream connection", async () => {
     let upstreamConnected = false;
     upstream.close();
     upstream = createServer();
@@ -432,6 +441,7 @@ describe("termhost-ws: passthrough", () => {
     upstreamPort = addr && typeof addr === "object" ? addr.port : 0;
 
     createTermhostWsHandler(bridge, {
+      access,
       token: DAEMON_TOKEN,
       daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
       timeoutMs: 3000,
@@ -442,7 +452,7 @@ describe("termhost-ws: passthrough", () => {
 
     const client = net.createConnection({ port: bridgePort, host: "127.0.0.1" });
     await once(client, "connect");
-    // Send upgrade WITHOUT ?token=
+    // Send upgrade WITHOUT ?ticket=
     const key = "dGhlIHNhbXBsZSBub25jZQ==";
     const lines = [
       `GET ${TERMHOST_WS_PATH} HTTP/1.1`,
@@ -475,7 +485,7 @@ describe("termhost-ws: passthrough", () => {
     client.destroy();
   });
 
-  it("rejects client with wrong token with 401 and no upstream connection", async () => {
+  it("rejects a wrong ticket, and the daemon token itself, with 401 and no upstream connection", async () => {
     let upstreamConnected = false;
     upstream.close();
     upstream = createServer();
@@ -487,6 +497,7 @@ describe("termhost-ws: passthrough", () => {
     upstreamPort = addr && typeof addr === "object" ? addr.port : 0;
 
     createTermhostWsHandler(bridge, {
+      access,
       token: DAEMON_TOKEN,
       daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
       timeoutMs: 3000,
@@ -495,42 +506,18 @@ describe("termhost-ws: passthrough", () => {
     const bridgeAddr = bridge.address();
     const bridgePort = bridgeAddr && typeof bridgeAddr === "object" ? bridgeAddr.port : 0;
 
-    const client = net.createConnection({ port: bridgePort, host: "127.0.0.1" });
-    await once(client, "connect");
-    // Send upgrade with WRONG token
-    const key = "dGhlIHNhbXBsZSBub25jZQ==";
-    const lines = [
-      `GET ${TERMHOST_WS_PATH}?token=wrong-token HTTP/1.1`,
-      `Host: 127.0.0.1:${bridgePort}`,
-      "Upgrade: websocket",
-      "Connection: Upgrade",
-      `Sec-WebSocket-Key: ${key}`,
-      "Sec-WebSocket-Version: 13",
-      "",
-      "",
-    ];
-    client.write(Buffer.from(lines.join("\r\n")));
-
-    const responseBuf = await new Promise<Buffer>((resolve) => {
-      const chunks: Buffer[] = [];
-      const onData = (chunk: Buffer) => {
-        chunks.push(chunk);
-        const joined = Buffer.concat(chunks);
-        if (joined.includes("\r\n\r\n")) {
-          client.removeListener("data", onData);
-          resolve(joined);
-        }
-      };
-      client.on("data", onData);
-    });
-
-    const responseStr = responseBuf.toString("utf8");
-    expect(responseStr).toContain("401");
+    for (const query of ["ticket=wrong", `ticket=${DAEMON_TOKEN}`, `token=${DAEMON_TOKEN}`]) {
+      const client = net.createConnection({ port: bridgePort, host: "127.0.0.1" });
+      await once(client, "connect");
+      client.write(String(makeUpgradeRequest(bridgePort, "")).replace("ticket=", query));
+      const [answer] = await once(client, "data") as [Buffer];
+      expect(String(answer), query).toContain("401");
+      client.destroy();
+    }
     expect(upstreamConnected).toBe(false);
-    client.destroy();
   });
 
-  it("rejects cross-origin and Tailscale Funnel upgrades with 403 even with a valid token", async () => {
+  it("rejects cross-origin and Tailscale Funnel upgrades with 403 even with a valid ticket", async () => {
     let upstreamConnected = false;
     upstream.close();
     upstream = createServer();
@@ -542,6 +529,7 @@ describe("termhost-ws: passthrough", () => {
     upstreamPort = addr && typeof addr === "object" ? addr.port : 0;
 
     createTermhostWsHandler(bridge, {
+      access,
       token: DAEMON_TOKEN,
       daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
       timeoutMs: 3000,
@@ -552,7 +540,7 @@ describe("termhost-ws: passthrough", () => {
       const client = net.createConnection({ port: bridgePort, host: "127.0.0.1" });
       await once(client, "connect");
       const lines = [
-        `GET ${TERMHOST_WS_PATH}?token=${encodeURIComponent(DAEMON_TOKEN)} HTTP/1.1`,
+        `GET ${TERMHOST_WS_PATH}?ticket=${access.mint(DAEMON_OWNER)} HTTP/1.1`,
         `Host: 127.0.0.1:${bridgePort}`,
         "Upgrade: websocket",
         "Connection: Upgrade",
@@ -603,10 +591,11 @@ describe("termhost-ws: passthrough", () => {
     await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
     upstreamPort = (upstream.address() as net.AddressInfo).port;
 
+    access = new WsAccess({ servedOrigin: "https://meridian.tailnet.ts.net" });
     createTermhostWsHandler(bridge, {
+      access,
       token: DAEMON_TOKEN,
       daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
-      servedOrigin: "https://meridian.tailnet.ts.net",
       timeoutMs: 3000,
     });
     const bridgePort = (bridge.address() as net.AddressInfo).port;
@@ -616,7 +605,7 @@ describe("termhost-ws: passthrough", () => {
     client.write(
       Buffer.from(
         [
-          `GET ${TERMHOST_WS_PATH}?token=${encodeURIComponent(DAEMON_TOKEN)} HTTP/1.1`,
+          `GET ${TERMHOST_WS_PATH}?ticket=${access.mint(DAEMON_OWNER)} HTTP/1.1`,
           "Host: meridian.tailnet.ts.net",
           "Origin: https://meridian.tailnet.ts.net",
           "Cookie: session=secret-cookie",
@@ -646,6 +635,73 @@ describe("termhost-ws: passthrough", () => {
     client.destroy();
   });
 
+  /** A terminal socket opened through the Bridge, with everything it has received since the handshake. */
+  async function connectAs(ticket: string) {
+    const port = (bridge.address() as net.AddressInfo).port;
+    const client = net.createConnection({ port, host: "127.0.0.1" });
+    let received = Buffer.alloc(0);
+    client.on("error", () => {});
+    client.on("data", (chunk: Buffer) => { received = Buffer.concat([received, chunk]); });
+    const closed = once(client, "close");
+    await once(client, "connect");
+    client.write(makeUpgradeRequest(port, ticket));
+    await expect.poll(() => received.includes("\r\n\r\n")).toBe(true);
+    const end = received.indexOf("\r\n\r\n");
+    const head = received.subarray(0, end).toString();
+    return { client, closed, head, after: () => received.subarray(end + 4) };
+  }
+
+  it("takes a ticket once", async () => {
+    createTermhostWsHandler(bridge, { access, token: DAEMON_TOKEN, daemonOrigin: `http://127.0.0.1:${upstreamPort}` });
+    const ticket = access.mint("s1");
+    const first = await connectAs(ticket);
+    expect(first.head).toContain("101 Switching Protocols");
+    const replay = await connectAs(ticket);
+    expect(replay.head).toContain("401");
+    await replay.closed;
+    // The first socket is none the worse for it.
+    first.client.write(encodeWsFrame(Buffer.from("still here")));
+    await expect.poll(() => String(decodeWsFrame(first.after())?.data)).toBe("still here");
+    first.client.destroy();
+  });
+
+  it("closes a revoked session's terminals with 4401, cuts them from the Runtime, and leaves the others", async () => {
+    const upstreamSockets: Socket[] = [];
+    upstream.on("upgrade", (_req, socket) => upstreamSockets.push(socket as Socket));
+    createTermhostWsHandler(bridge, { access, token: DAEMON_TOKEN, daemonOrigin: `http://127.0.0.1:${upstreamPort}` });
+    const [one, two, other] = [await connectAs(access.mint("s1")), await connectAs(access.mint("s1")), await connectAs(access.mint("s2"))];
+    const unused = access.mint("s1");
+    const upstreamClosed = upstreamSockets.slice(0, 2).map((socket) => once(socket, "close"));
+    const started = Date.now();
+    access.endSession("s1");
+    await Promise.all([one.closed, two.closed, ...upstreamClosed]);
+    expect(Date.now() - started).toBeLessThan(900);
+    for (const ended of [one, two]) expect([...ended.after()]).toEqual([0x88, 2, 4401 >> 8, 4401 & 0xff]);
+    expect((await connectAs(unused)).head).toContain("401");
+    other.client.write(encodeWsFrame(Buffer.from("mine")));
+    await expect.poll(() => String(decodeWsFrame(other.after())?.data)).toBe("mine");
+    other.client.destroy();
+  });
+
+  it("drops a revoked session's terminal that the Runtime has not answered yet", async () => {
+    upstream.removeAllListeners("upgrade");
+    const asked = once(upstream, "upgrade");
+    createTermhostWsHandler(bridge, { access, token: DAEMON_TOKEN, daemonOrigin: `http://127.0.0.1:${upstreamPort}` });
+    const port = (bridge.address() as net.AddressInfo).port;
+    const client = net.createConnection({ port, host: "127.0.0.1" });
+    client.on("error", () => {});
+    client.resume();
+    await once(client, "connect");
+    client.write(makeUpgradeRequest(port, access.mint("s1")));
+    const [, upstreamSocket] = await asked as [unknown, Socket];
+    upstreamSocket.on("error", () => {});
+    upstreamSocket.on("end", () => upstreamSocket.destroy());
+    upstreamSocket.resume();
+    const gone = Promise.all([once(client, "close"), once(upstreamSocket, "close")]);
+    access.endSession("s1");
+    await gone;
+  });
+
   it("forwards a non-101 upstream HTTP status immediately instead of hanging until timeout", async () => {
     upstream.close();
     upstream = createServer((_req, res) => {
@@ -656,6 +712,7 @@ describe("termhost-ws: passthrough", () => {
     upstreamPort = (upstream.address() as net.AddressInfo).port;
 
     createTermhostWsHandler(bridge, {
+      access,
       token: DAEMON_TOKEN,
       daemonOrigin: `http://127.0.0.1:${upstreamPort}`,
       timeoutMs: 10_000,
@@ -665,7 +722,7 @@ describe("termhost-ws: passthrough", () => {
     const started = Date.now();
     const client = net.createConnection({ port: bridgePort, host: "127.0.0.1" });
     await once(client, "connect");
-    client.write(makeUpgradeRequest(bridgePort, DAEMON_TOKEN));
+    client.write(makeUpgradeRequest(bridgePort, access.mint(DAEMON_OWNER)));
 
     const response = await new Promise<string>((resolve) => {
       const chunks: Buffer[] = [];

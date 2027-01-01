@@ -2,10 +2,9 @@ import type { IncomingHttpHeaders, IncomingMessage, Server, ServerResponse } fro
 import type { Socket } from "node:net";
 import { Readable, Writable } from "node:stream";
 
-import { authorizeApiOrigin, safeEqualString } from "./auth.js";
-import { DEFAULT_ALLOWED_ORIGINS } from "./config.js";
 import { LIVE_STREAM_WS_PATH } from "./routes-table.js";
 import { wsAcceptKey } from "./termhost-ws.js";
+import { closeEndedSession, wsCloseFrame, type WsAccess } from "./ws-access.js";
 
 export { LIVE_STREAM_WS_PATH };
 
@@ -119,9 +118,16 @@ export class LiveStreamResponse extends Writable {
       const cut = setTimeout(() => socket.destroy(), CLOSE_GRACE_MS);
       cut.unref?.();
       socket.once("close", () => clearTimeout(cut));
-      socket.end(wsFrame(OP_CLOSE, Buffer.from([0x03, 0xe8])));
+      socket.end(wsCloseFrame(1000));
     }
     done();
+  }
+
+  /** The browser's session has ended: the handler sees its reader go, and the page is told why. */
+  endForSession(): void {
+    this.finished = true;
+    closeEndedSession(this.socket);
+    this.destroy();
   }
 
   override _destroy(error: Error | null, done: (error?: Error | null) => void): void {
@@ -132,10 +138,10 @@ export class LiveStreamResponse extends Writable {
 }
 
 export interface LiveStreamWsOptions {
-  /** The Bridge token, given by the page as `?token=` (a browser cannot set headers on a WebSocket). */
+  /** Who may connect, and whose each connection is. */
+  readonly access: WsAccess;
+  /** The daemon token: what an admitted socket's request carries on its way through the Bridge's own router. */
   readonly token: string;
-  readonly allowedOrigins?: readonly string[];
-  readonly servedOrigin?: string | undefined;
   /** The Bridge's own request router. The stream is served by the same code as a plain GET of the route. */
   readonly serve: (req: IncomingMessage, res: ServerResponse) => void;
 }
@@ -147,25 +153,27 @@ export interface LiveStreamWsHandler {
 }
 
 /**
- * Wires `/live-ws?token=<bridge token>&path=<stream route and query>` onto the Bridge's HTTP server.
+ * Wires `/live-ws?ticket=<one-time ticket>&path=<stream route and query>` onto the Bridge's HTTP server.
  *
  * Why: a browser allows six HTTP/1.1 connections per host for the whole profile, and every live stream
  * held one for as long as its conversation was on screen. Three windows could hold all six, and then no
  * other request was answered. A WebSocket is not counted against the six.
  *
- * Admission is the rule `/termhost-ws` uses, in the same order: the token (401), then the origin check
+ * Admission is the rule `/termhost-ws` uses (`WsAccess.admit`): the ticket (401), then the origin check
  * (403). Only the routes in {@link LIVE_STREAM_ROUTES} may be named (400). `?probe=1` in place of a path is
  * admitted by the same rule and answered with a 204 and a close: a page uses it to learn that a WebSocket
  * reaches the Bridge again, without opening a stream. The request is then handed to
- * the Bridge's router as a GET of that route carrying the page's own Host, Origin and token, so the route's
- * usual checks run again and nothing refused over HTTP is admitted here.
+ * the Bridge's router as a GET of that route carrying the page's own Host and Origin, so the route's usual
+ * checks run again and nothing refused over HTTP is admitted here. The ticket is used up by then and the page's
+ * cookie may belong to another session by now, so the request carries the daemon token in their place.
+ *
+ * When the browser's session ends, its sockets are closed with code 4401.
  *
  * Returns true when the upgrade was for this path.
  */
 export function createLiveStreamWsHandler(server: Server, options: LiveStreamWsOptions): LiveStreamWsHandler {
   let disposed = false;
   const sockets = new Set<Socket>();
-  const allowedOrigins = options.allowedOrigins ?? DEFAULT_ALLOWED_ORIGINS;
 
   function refuse(socket: Socket, statusLine: string): true {
     socket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\n\r\n`);
@@ -181,16 +189,8 @@ export function createLiveStreamWsHandler(server: Server, options: LiveStreamWsO
       return true;
     }
 
-    const clientToken = url.searchParams.get("token");
-    if (!clientToken || !safeEqualString(clientToken, options.token)) return refuse(socket, "401 Unauthorized");
-    if (!authorizeApiOrigin({
-      peerAddress: req.socket.remoteAddress,
-      host: req.headers.host,
-      origin: req.headers.origin,
-      headerNames: Object.keys(req.headers),
-      allowedOrigins,
-      servedOrigin: options.servedOrigin,
-    })) return refuse(socket, "403 Forbidden");
+    const admission = options.access.admit(req, url);
+    if ("refusal" in admission) return refuse(socket, admission.refusal);
 
     // Only the path and query are taken from what the page named; a scheme or host in it is dropped.
     let target: URL;
@@ -221,6 +221,7 @@ export function createLiveStreamWsHandler(server: Server, options: LiveStreamWsO
     );
 
     const res = new LiveStreamResponse(socket);
+    options.access.hold(admission.owner, socket, () => res.endForSession());
     listenForClose(socket, head, res);
     if (probe) {
       // Answered and ended: `{"status":204,"body":""}`, then a close.
@@ -235,7 +236,7 @@ export function createLiveStreamWsHandler(server: Server, options: LiveStreamWsO
     };
     inner.method = "GET";
     inner.url = `${target.pathname}${target.search}`;
-    inner.headers = { ...req.headers, authorization: `Bearer ${clientToken}`, accept: "application/x-ndjson" };
+    inner.headers = { ...req.headers, authorization: `Bearer ${options.token}`, accept: "application/x-ndjson" };
     inner.socket = req.socket;
     options.serve(inner as unknown as IncomingMessage, res as unknown as ServerResponse);
     return true;

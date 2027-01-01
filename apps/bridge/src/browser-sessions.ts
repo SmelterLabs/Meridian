@@ -38,6 +38,8 @@ export interface BrowserSessionStoreOptions {
   readonly log?: (message: string) => void;
   readonly now?: () => number;
   readonly lastSeenWriteDelayMs?: number;
+  /** Called the moment a session ends by being revoked or replaced, so that what it has open can be closed. */
+  readonly onEnded?: (id: string) => void;
 }
 
 const hashOf = (secret: Buffer): string => createHash("sha256").update(secret).digest("hex");
@@ -58,6 +60,7 @@ export class BrowserSessionStore {
   private readonly log: (message: string) => void;
   private readonly now: () => number;
   private readonly lastSeenWriteDelayMs: number;
+  private readonly onEnded: (id: string) => void;
   private readonly sessions = new Map<string, StoredSession>();
   /** Writes run one after another: they share a temp file, and the last one must hold the newest state. */
   private writing: Promise<void> = Promise.resolve();
@@ -70,6 +73,7 @@ export class BrowserSessionStore {
     this.log = options.log ?? (() => {});
     this.now = options.now ?? Date.now;
     this.lastSeenWriteDelayMs = options.lastSeenWriteDelayMs ?? LAST_SEEN_WRITE_DELAY_MS;
+    this.onEnded = options.onEnded ?? (() => {});
     this.load();
   }
 
@@ -126,6 +130,7 @@ export class BrowserSessionStore {
       if (replaced) this.sessions.set(replaced.id, replaced);
       throw error;
     }
+    if (replaced) this.onEnded(replaced.id);
     return { session: shown(session), cookieValue: `${session.id}.${secret.toString("base64url")}` };
   }
 
@@ -166,6 +171,7 @@ export class BrowserSessionStore {
    */
   async revoke(id: string): Promise<boolean> {
     if (!this.sessions.delete(id)) return false;
+    this.onEnded(id);
     await this.save();
     return true;
   }

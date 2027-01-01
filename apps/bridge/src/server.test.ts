@@ -378,6 +378,28 @@ describe("Bridge server", () => {
     expect((await fetch(`${base}/`, { headers: { cookie } })).status).toBe(200);
   });
 
+  it("gives a WebSocket ticket to a signed-in browser or the daemon token, and to nobody else", async () => {
+    const { cookie } = await signInBrowser();
+    const ask = (headers: Record<string, string>, method = "POST") => fetch(`${base}/ws-ticket`, { method, headers });
+    const tickets = new Set<string>();
+    for (const headers of [{ cookie }, { cookie, origin: "http://127.0.0.1:8740" }, auth]) {
+      const res = await ask(headers as Record<string, string>);
+      expect(res.status).toBe(200);
+      const body = await res.json() as { ticket: string };
+      expect(body).toEqual({ ticket: expect.stringMatching(/^[\w-]{43}$/), expiresInMs: 30_000 });
+      tickets.add(body.ticket);
+    }
+    expect(tickets.size).toBe(3);
+    expect((await ask({})).status).toBe(401);
+    expect((await ask({ cookie: "meridian_session=x" })).status).toBe(401);
+    expect((await ask({ cookie, origin: "https://evil.example" })).status).toBe(403);
+    expect((await ask({ cookie, "sec-fetch-site": "same-site" })).status).toBe(403);
+    // Never by a GET, which a link can make a browser send.
+    expect((await ask({ cookie }, "GET")).status).toBe(404);
+    const preflight = await ask({ origin: "http://localhost:1420" }, "OPTIONS");
+    expect(preflight.headers.get("access-control-allow-methods")).toBe("POST");
+  });
+
   it("lists a browser once when it signs in again", async () => {
     const first = await signInBrowser();
     const second = await signInBrowser({ cookie: first.cookie });

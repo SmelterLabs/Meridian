@@ -93,6 +93,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/token-bootstrap", methods: ["GET"] },
   { path: "/sign-in", methods: ["POST"] },
   { path: "/sign-in/code", methods: ["GET"] },
+  { path: "/ws-ticket", methods: ["POST"] },
   { path: "/accounts", methods: ["GET"] },
   { path: "/accounts/policy", methods: ["PUT"] },
   ...ACCOUNT_ACTION_PATHS.map((path) => ({ path, methods: ["POST"] })),

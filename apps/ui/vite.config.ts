@@ -36,6 +36,7 @@ const BRIDGE_HTTP_PREFIXES = [
   "/fleet",
   "/opencode",
   "/token-bootstrap",
+  "/ws-ticket",
   "/health",
   "/gpus",
   "/cli-updates",

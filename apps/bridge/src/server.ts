@@ -18,8 +18,9 @@ import { type RegistryRouteDeps } from "./registry-routes.js";
 import { SignInCode, signInBucket } from "./sign-in-code.js";
 import { createStaticUiHandler, isUiServed, resolveUiDir } from "./static-ui.js";
 import { createTermhostProxy, resolveTermhostOrigin } from "./termhost-proxy.js";
-import { createLiveStreamWsHandler, type LiveStreamWsHandler } from "./live-stream-ws.js";
+import { createLiveStreamWsHandler, LIVE_STREAM_ROUTES, type LiveStreamWsHandler } from "./live-stream-ws.js";
 import { createTermhostWsHandler, type TermhostWsHandler } from "./termhost-ws.js";
+import { DAEMON_OWNER, WS_TICKET_TTL_MS, WsAccess } from "./ws-access.js";
 import type { UsageRosterService } from "./usage/roster.js";
 import { CliUpdatesManager, createProductionCliUpdatesManager, type CliUpdatesManagerDeps } from "./cli-updates.js";
 import { CliUseRegistry } from "./cli-use.js";
@@ -167,9 +168,10 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const uiDir = options.uiDir ?? resolveUiDir();
   const staticUi = createStaticUiHandler(uiDir);
   const termhostOrigin = options.termhostOrigin ?? resolveTermhostOrigin();
-  const browserSessions = new BrowserSessionStore(config.appDataDir, { log });
+  const wsAccess = new WsAccess({ servedOrigin: config.servedOrigin });
+  const browserSessions = new BrowserSessionStore(config.appDataDir, { log, onEnded: (id) => wsAccess.endSession(id) });
   const admission = (req: IncomingMessage) => authorizeRequest(requestInput(req), token, browserSessions);
-  const termhostProxy = createTermhostProxy({ origin: termhostOrigin, token, authorize: (req) => admission(req) === "ok" });
+  const termhostProxy = createTermhostProxy({ origin: termhostOrigin, token, authorize: (req) => admission(req).ok });
   const errors = new DiagnosticErrors();
   // Every check that a task's copy is not in use reads the process list the same way: from the Runtime, which
   // lists natively, and from the system's own slower query when the Runtime's answer cannot be used.
@@ -298,11 +300,13 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
    * Every route that is not open to all: a browser session or the daemon token first (401), then the same
    * origin admission (403) — the direct loopback cockpit or the configured served origin.
    */
-  function requireAuth(req: IncomingMessage, res: ServerResponse): boolean {
+  function admit(req: IncomingMessage, res: ServerResponse) {
     const answer = admission(req);
-    if (answer === "unauthorized") sendJson(res, 401, { error: "Unauthorized" });
-    if (answer === "forbidden") sendJson(res, 403, { error: "Forbidden" });
-    return answer === "ok";
+    if (!answer.ok) sendJson(res, answer.status, { error: answer.status === 401 ? "Unauthorized" : "Forbidden" });
+    return answer;
+  }
+  function requireAuth(req: IncomingMessage, res: ServerResponse): boolean {
+    return admit(req, res).ok;
   }
 
   /** The settings dialog may be served from a different loopback origin (vite dev). */
@@ -419,6 +423,20 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       return;
     }
 
+    if (method === "POST" && path === "/ws-ticket") {
+      const who = admit(req, res);
+      if (!who.ok) return;
+      sendJson(res, 200, { ticket: wsAccess.mint(who.sessionId ?? DAEMON_OWNER), expiresInMs: WS_TICKET_TTL_MS });
+      return;
+    }
+
+    if (LIVE_STREAM_ROUTES.includes(path)) {
+      // Read over HTTP, a live stream outlasts the check at its start just as a socket does, so it ends with the
+      // session too. One that came over a socket carries the daemon token, and its socket is held already.
+      const who = admission(req);
+      if (who.ok && who.sessionId !== null) wsAccess.hold(who.sessionId, res, () => res.destroy());
+    }
+
     for (const [feature, handle] of features) {
       if ((claimsNativePath(feature, path) || usesNamespaceFallback(feature, path)) &&
           await handle(req, res, featureRoute)) return;
@@ -463,16 +481,16 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
 
   // The two live streams may also be carried over a WebSocket, served by the same router as a plain GET.
   const liveStreamWs: LiveStreamWsHandler = createLiveStreamWsHandler(server, {
+    access: wsAccess,
     token,
-    servedOrigin: config.servedOrigin,
     serve,
   });
 
   const wsHandler: TermhostWsHandler = createTermhostWsHandler(server, {
+    access: wsAccess,
     token,
     daemonOrigin: `http://${new URL(termhostOrigin).hostname}:8850`,
     originHeader: termhostOrigin,
-    servedOrigin: config.servedOrigin,
   });
 
   if (options.taskSweepOnStart === true || !process.env.VITEST) {

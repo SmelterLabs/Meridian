@@ -181,6 +181,11 @@ export interface RequestAuthInput extends TokenBootstrapGateInput {
   readonly cookie: string | undefined;
 }
 
+/** `sessionId` is null for a request with the daemon token. */
+export type RequestAdmission =
+  | { readonly ok: true; readonly sessionId: string | null }
+  | { readonly ok: false; readonly status: 401 | 403 };
+
 /**
  * Who may use the API: a signed-in browser, by its session cookie, or a program on this computer, by the daemon
  * token. Who is asking is settled first (401), then where the page comes from (403).
@@ -193,17 +198,19 @@ export function authorizeRequest(
   input: RequestAuthInput,
   token: string,
   sessions: SessionLookup,
-): "ok" | "unauthorized" | "forbidden" {
+): RequestAdmission {
   const bearer = authorizeBearer(input.authorization, token);
   const session = bearer ? null : sessions.find(input.cookie);
-  if (!bearer && session === null) return "unauthorized";
-  if (!authorizeApiOrigin(input)) return "forbidden";
+  if (!bearer && session === null) return { ok: false, status: 401 };
+  if (!authorizeApiOrigin(input)) return { ok: false, status: 403 };
   if (session !== null) {
     const site = input.secFetchSite?.trim().toLowerCase();
-    if (input.origin === undefined && site !== undefined && site !== "same-origin" && site !== "none") return "forbidden";
+    if (input.origin === undefined && site !== undefined && site !== "same-origin" && site !== "none") {
+      return { ok: false, status: 403 };
+    }
     sessions.seen(session);
   }
-  return "ok";
+  return { ok: true, sessionId: session };
 }
 
 /** True when the browser reached the Bridge over HTTPS, which only the served origin offers. */

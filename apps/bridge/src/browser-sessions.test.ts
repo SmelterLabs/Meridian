@@ -92,6 +92,21 @@ describe("browser sessions", () => {
     expect(store.find(cookie(old.cookieValue))).toBeNull();
   });
 
+  it("says at once which session ended, revoked or replaced", async () => {
+    const ended: string[] = [];
+    const store = open({ onEnded: (id) => ended.push(id) });
+    const [first, second] = [await store.create(LABEL), await store.create(LABEL)];
+    const third = await store.create(LABEL, second.session.id);
+    expect(ended.splice(0)).toEqual([second.session.id]);
+    const revoked = store.revoke(first.session.id);
+    // Before the file is written.
+    expect(ended.splice(0)).toEqual([first.session.id]);
+    await revoked;
+    await store.revoke(first.session.id);
+    expect(ended).toEqual([]);
+    expect(store.list().map(({ id }) => id)).toEqual([third.session.id]);
+  });
+
   it("ends with the cookie's own age", async () => {
     const store = open();
     const { session, cookieValue } = await store.create(LABEL);
