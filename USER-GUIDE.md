@@ -566,7 +566,7 @@ The first time a browser or phone opens Meridian it asks for a code. You do this
 - **On the computer Meridian runs on:** press the Windows key and R, paste `%APPDATA%\com.smelterlabs.meridian\sign-in-code.txt` and press Enter. The code is on the first line.
 - **From a terminal in Meridian's folder:** `pnpm sign-in` opens your browser already signed in, and `pnpm sign-in --print` prints the code.
 
-A code works once, and there is a new one after every start of Meridian. After ten wrong codes in a minute, wait a minute.
+A code works once, and there is a new one after every start of Meridian. After ten wrong codes in a minute, wait a minute. Wrong codes on another device do not make this computer wait, or the other way round.
 
 ## Get notified on your phone or computer
 

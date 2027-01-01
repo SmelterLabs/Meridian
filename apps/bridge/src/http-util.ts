@@ -91,9 +91,20 @@ export function sendJson(
   res.end(payload);
 }
 
+/** How long a body may send nothing before the read is given up. The Runtime waits as long for the bodies it reads. */
+export const BODY_TIMEOUT_MS = 60_000;
+/** How long the 408 has to reach the client before the connection it left half-sent is closed. */
+const STALLED_CLOSE_MS = 1_000;
+
+/**
+ * The whole body, or the status and words to refuse it with. `timeoutMs` counts from the last bytes that
+ * came, so a large picture over a slow phone link is not cut off; Node's own `requestTimeout` (five minutes)
+ * ends one that trickles.
+ */
 export function readBodyBuffer(
   req: IncomingMessage,
   maxBytes: number,
+  timeoutMs = BODY_TIMEOUT_MS,
 ): Promise<Buffer | { status: number; message: string }> {
   return new Promise((resolve) => {
     const contentLength = req.headers["content-length"];
@@ -115,10 +126,17 @@ export function readBodyBuffer(
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
+    const timer = setTimeout(() => {
+      fail(408, "Request body timed out.");
+      setTimeout(() => {
+        if (!req.complete && typeof req.destroy === "function") req.destroy();
+      }, STALLED_CLOSE_MS).unref();
+    }, timeoutMs);
 
     const fail = (status: number, message: string): void => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       chunks.length = 0;
       if (typeof req.removeListener === "function") {
         req.removeListener("data", onData);
@@ -130,6 +148,7 @@ export function readBodyBuffer(
     };
 
     const onData = (chunk: Buffer | string) => {
+      timer.refresh();
       const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
       total += buf.length;
       if (total > maxBytes) {
@@ -142,6 +161,7 @@ export function readBodyBuffer(
     const onEnd = () => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       resolve(Buffer.concat(chunks));
     };
 

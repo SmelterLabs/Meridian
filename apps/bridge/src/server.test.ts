@@ -350,6 +350,11 @@ describe("Bridge server", () => {
     expect((await signIn(next.code)).status).toBe(200);
   });
 
+  it("waits 30 seconds for a request's headers, and never cuts a connection for being quiet", () => {
+    expect(bridge.server.headersTimeout).toBe(30_000);
+    expect(bridge.server.timeout).toBe(0);
+  });
+
   it("requires the bearer token on every other route", async () => {
     for (const path of ["/profiles", "/usage", "/projects", "/pty/list_sessions", "/models/policy", "/accounts"]) {
       const res = await fetch(`${base}${path}`);

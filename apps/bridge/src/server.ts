@@ -14,7 +14,7 @@ import { type ModelFleet } from "./model-fleet.js";
 import type { ModelsCatalog } from "./models-catalog.js";
 import { type ProfilesStore } from "./profiles.js";
 import { type RegistryRouteDeps } from "./registry-routes.js";
-import { SignInCode } from "./sign-in-code.js";
+import { SignInCode, signInBucket } from "./sign-in-code.js";
 import { createStaticUiHandler, isUiServed, resolveUiDir } from "./static-ui.js";
 import { createTermhostProxy, resolveTermhostOrigin } from "./termhost-proxy.js";
 import { createLiveStreamWsHandler, type LiveStreamWsHandler } from "./live-stream-ws.js";
@@ -143,6 +143,9 @@ export interface BridgeServer {
 }
 
 export { readBodyBuffer };
+
+/** How long a client may take to send a request's headers. The Runtime gives as long. */
+const HEADERS_TIMEOUT_MS = 30_000;
 
 /** Strip a trailing slash for route matching (`/profiles/` → `/profiles`). */
 export function normalizeRoutePath(pathname: string): string {
@@ -391,11 +394,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
         sendJson(res, 401, { error: "Sign in with the code from this computer.", signIn: true });
         return;
       }
+      const bucket = signInBucket(req);
       const body = await readBodyBuffer(req, 1024);
       if (!Buffer.isBuffer(body)) { sendJson(res, body.status, { error: body.message }); return; }
       let code = "";
       try { code = String((JSON.parse(body.toString("utf8")) as { code?: unknown } | null)?.code ?? ""); } catch { /* wrong, below */ }
-      const answer = signIn.use(code);
+      const answer = signIn.use(code, bucket);
       if (answer === "ok") sendJson(res, 200, { token });
       else if (answer === "wait") sendJson(res, 429, { error: "Too many wrong codes. Wait a minute and try again." });
       else sendJson(res, 403, { error: "That code is not right. Each code works once, so look it up again." });
@@ -446,6 +450,9 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     });
   };
   const server = createServer(serve);
+  // Only for a request whose headers have not all come. Once they have, a live stream or an open folder dialog
+  // may take as long as it needs.
+  server.headersTimeout = HEADERS_TIMEOUT_MS;
 
   // The two live streams may also be carried over a WebSocket, served by the same router as a plain GET.
   const liveStreamWs: LiveStreamWsHandler = createLiveStreamWsHandler(server, {
