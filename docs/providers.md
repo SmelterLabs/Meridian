@@ -102,7 +102,8 @@ an ordered `fallbackOrder` and an `automaticFallback` flag. All references must 
 of that provider. A changed provider needs a bound, verified primary and, when automatic fallback is set,
 verified fallbacks. Choosing **Use as fallback** enables automatic rollover for that provider. Removing
 the last active fallback turns it off. Accounts outside the active order are available for manual use.
-In Settings → Accounts, choosing **Make primary** keeps the previous verified primary as first fallback
+In Settings → Accounts, choosing **Make primary** leaves `automaticFallback` as it was. When it is on, the
+previous verified primary is kept as first fallback
 (never silently dropping it to Manual only; an unavailable one is skipped until it recovers), confirms
 that every project uses the new primary from the next message, shows which account is in use now (and
 why when rolled over), lists the rollover order (warning when no fallback is chosen or none is available),
@@ -398,6 +399,12 @@ out a plan, not a second engine: the same routes, plan and token, lock, budgets,
 
 - *Where they live.* `local-model-commands.json` in the Bridge's data folder, one entry per server row and model,
   replaced atomically. Never in the repository or a project folder. Removing a server row removes its entries.
+- *A blank never replaces commands that exist.* The editor reads the saved commands each time it is opened and
+  shows its form only once they are here; if they cannot be read it says so, with **Try again** and nothing to
+  save. Adding a model whose id already has commands on that server is refused and points to its **Commands**
+  button. When the file exists and cannot be read, `GET` and `PUT` answer 503 `commands_unreadable` in place of
+  an empty list, because saving over it would drop every other model's commands. Running a model stays lenient:
+  an unreadable entry runs nothing.
 - *What a model with commands is.* It is listed under its server even while the server is off (`managed` on
   the model: group, `canStart`, `canStop`, conflict port), reads `loaded` only while the server lists exactly
   it, and its server's provider id is always `local-<row id>`, so the model's id does not change between the

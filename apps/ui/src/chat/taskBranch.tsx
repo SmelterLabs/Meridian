@@ -2,6 +2,7 @@ import type { TaskOffBranch, TaskOutsideMerge } from "../../../../shared/contrac
 import {
   OFF_BRANCH_FIX, OFF_BRANCH_LABEL, RETURN_TO_BRANCH_LABEL, offBranchSentence, outsideMergeSentence,
 } from "../../../../shared/task-branch.js";
+import { onCard, type CardSteps } from "./cardSteps";
 
 export { OFF_BRANCH_FIX, OFF_BRANCH_LABEL, RETURN_TO_BRANCH_LABEL, offBranchSentence, outsideMergeSentence };
 
@@ -12,7 +13,7 @@ export const OFF_BRANCH_DISABLED = "The task’s copy is not on its branch. Retu
  * The warning in the Pull Request card for a copy that is on another branch or on none: where it is, by
  * name, and a button that puts it back. The button is the person's to press; nothing switches by itself.
  */
-export function OffBranchCallout({ branch, offBranch, busy, error, disabled, step = true, onReturn }: {
+export function OffBranchCallout({ branch, offBranch, busy, error, disabled, step = true, card, onReturn }: {
   branch: string;
   offBranch: TaskOffBranch;
   busy?: boolean;
@@ -21,6 +22,8 @@ export function OffBranchCallout({ branch, offBranch, busy, error, disabled, ste
   disabled?: boolean;
   /** Going back is the task's next step: the button is marked for the answer card and the phone's bar to press. */
   step?: boolean;
+  /** What the answer card has a button for: not drawn here again. */
+  card?: CardSteps | undefined;
   onReturn?: (() => void) | undefined;
 }) {
   return (
@@ -39,6 +42,7 @@ export function OffBranchCallout({ branch, offBranch, busy, error, disabled, ste
             type="button"
             className="project-chat-pill-btn"
             data-testid="pr-return-branch-btn"
+            hidden={onCard(card, "check_work")}
             data-recommended={step ? "true" : undefined}
             disabled={disabled || busy}
             title={`Check out ${branch} in the task’s copy. Refused when that would lose uncommitted changes or commits.`}

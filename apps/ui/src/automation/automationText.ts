@@ -2,7 +2,7 @@ import { AUTOMATION_DEFAULTS, AUTOMATION_KEYS, AUTOMATION_SETTING_NAMES, anyAuto
 import type {
   AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationStatus,
 } from "../../../../shared/contracts/automation";
-import type { ReviewNextAction } from "../../../../shared/review-recommendation.js";
+import { isNoAccountStop, type ReviewNextAction } from "../../../../shared/review-recommendation.js";
 
 /* What a task's automation is, in words. One place, read by the task's Details line, the sidebar row and
  * their tests, so the two can never say different things about the same task. No React here. */
@@ -22,6 +22,7 @@ export const AUTOMATION_SENTENCES: Record<keyof AutomationSettings, string> = {
   autoStartDrafts: "A draft that waits for other tasks starts once they have merged; other drafts and releases wait for you. A chain of drafts can run while you are away, and it uses your accounts’ limits.",
   holdUiChanges: "Leaves a task that changed UI files for you to merge.",
   holdDeepLane: "Leaves a task on the Deep review lane for you to merge.",
+  mergeWithoutChecks: "For a project that has no checks on GitHub. Off, Meridian does not merge a pull request that no checks ran on, and leaves it to you. On, it merges anyway, and a project whose checks failed to start merges too. Also applies to Ship & Merge.",
 };
 
 const VALUE_LABELS: Record<string, string> = {
@@ -187,11 +188,12 @@ const ROW_WORDS_MAX = 34;
  */
 export function automationStopRowLabel(reason: string): string {
   const said = reason.trim().replace(/\.$/, "");
-  if (/^No account is left\b/i.test(said)) return "No account left";
+  if (isNoAccountStop(said)) return "No account left";
   if (/^The review could not run\b/i.test(said)) return "Review could not run";
   if (/^The review was cancell?ed\b/i.test(said)) return "Review cancelled";
   if (/^The checks of pull request #\d+ had not finished\b/i.test(said)) return "Checks did not finish";
   if (/^The checks of pull request #\d+ could not be read\b/i.test(said)) return "Checks could not be read";
+  if (/^No checks ran on pull request #\d+\b/i.test(said)) return "No checks ran";
   if (/\banswered the findings without a new commit\b/i.test(said)) return "Task replied · no new commit";
   if (/^The review failed twice\b/i.test(said)) return "Review failed twice";
   const whole = `Automation stopped: ${said}`;
@@ -226,10 +228,12 @@ export function automationRecoveryText(task: AutomationFacts, openPr: number | u
   // The merge the person asked for goes on when the checks pass, whatever the settings are.
   if (cause.kind === "checks_failed" && task.mergeWhenChecksPass) return "The merge you asked for goes on once Meridian confirms that each failed check has passed.";
   if (cause.kind === "checks_timeout" && task.mergeWhenChecksPass) return "The merge you asked for goes on once Meridian confirms the checks have passed.";
+  if (cause.kind === "no_checks" && task.mergeWhenChecksPass) return "The merge you asked for goes on if checks appear and pass.";
   if (!anyAutomationOn(resolved.values)) return "Automation is off. Turn on an automatic action to check again.";
   if (cause.kind === "conflict") return "Automation resumes once GitHub confirms this pull request has no conflicts.";
   if (cause.kind === "checks_failed") return "Automation resumes once Meridian confirms that each failed check has passed.";
   if (cause.kind === "checks_timeout") return "Automation resumes once Meridian confirms the checks have passed.";
+  if (cause.kind === "no_checks") return "Automation resumes if checks appear on this pull request.";
   return null;
 }
 

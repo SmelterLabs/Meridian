@@ -1,11 +1,12 @@
-import { RESUME_AUTOMATION_LABEL, type ReviewNextAction } from "../../../../shared/review-recommendation.js";
+import type { ReviewNextAction } from "../../../../shared/review-recommendation.js";
 import { ALLOW_COMMIT_LABEL, COMMIT_HOLD_LABEL } from "../../../../shared/commit-failure.js";
 import {
   isProjectChatSession, isTaskDone, taskStatus, taskStatusText, taskStatusTone, WAITING_FOR_ANSWER,
   type ChatSessionSummary, type RowTone, type TaskStatus,
 } from "./chatClient";
 import { recommendationSection, recommendForTask } from "./reviewRecommendation";
-import { taskAnswer } from "./taskAnswer";
+import { taskAnswer, type TaskAnswer } from "./taskAnswer";
+import { mergeAwaitsChecks } from "../../../../shared/task-turn.js";
 
 /** The Details section a button lives in. */
 export type DetailsSection = "pr" | "review";
@@ -29,6 +30,10 @@ export interface DetailsStepFacts {
   readonly busy: string | null;
   /** The step is a message the card sends in one press: its button, and why the last press sent nothing. */
   readonly ask?: { readonly label: string; readonly error?: string | undefined } | undefined;
+  /** The step the answer card has its highlighted button for, or `null`. */
+  readonly card?: TaskAnswer["step"] | undefined;
+  /** What was really checked, on one line, when the step is the merge. */
+  readonly checked?: string | undefined;
   /** A conflict fix is running in the task's chat. */
   readonly resolving: boolean;
 }
@@ -81,7 +86,7 @@ export function rowStepSection(row: ChatSessionSummary): DetailsSection | null {
     commits: row.commits, pr: open, review: row.latestReview, lane: row.reviewLaneOverride ?? row.suggestedLane,
     workUnknown: Boolean(row.workUnknown), hasUncommitted: row.hasUncommitted,
     repliedAfterSendBack: row.latestReview?.repliedAfterSendBack,
-    mergeWaiting: Boolean(row.mergeWhenChecksPass),
+    mergeWaiting: mergeAwaitsChecks(row),
   });
   return recommendation ? recommendationSection(recommendation.action) : null;
 }
@@ -120,10 +125,11 @@ export function phoneNextStep({ row, details = null }: {
   if (row.plan && row.plan.state !== "completed" && /^(Plan |Start plan)/.test(status.label)) {
     return { kind: "chat", ...said, label: "Show plan", target: "plan" };
   }
-  // Automation is paused and resuming it is the step the card in Details names: the bar names it too, and
-  // opens Details at the card, where it is pressed.
-  if (row.automationPaused && taskAnswer(row).step === "resume_automation") {
-    return { kind: "details", ...said, label: RESUME_AUTOMATION_LABEL, section: null };
+  // Automation is paused and the card in Details names a step that is the pause's own (resuming it, or the
+  // accounts it stopped for): the bar names it too, and opens Details at the card, where it is pressed.
+  const paused = row.automationPaused ? taskAnswer(row) : null;
+  if (paused?.label && (paused.step === "resume_automation" || paused.step === "open_accounts")) {
+    return { kind: "details", ...said, label: paused.label, section: null };
   }
   // Waiting only for the pull request's checks: nothing to press, here or in Details. The words stay amber.
   if (status.waitsOn === "checks") return { kind: "quiet", ...said };
@@ -137,7 +143,7 @@ export function phoneNextStep({ row, details = null }: {
     const section = details.section;
     // A failed review comes with a choice (run it again, or with another reviewer): that is made in Details.
     const oneTap = ONE_TAP.has(action) && !blocked && details.button.present && row.latestReview?.status !== "failed";
-    if (oneTap) return { kind: "action", ...said, label, disabled: details.button.disabled, reason: details.button.reason, section };
+    if (oneTap) return { kind: "action", ...said, label, disabled: details.button.disabled, reason: details.button.reason, section, ...(action === "ship_merge" && details.checked ? { detail: details.checked } : {}) };
     // Checks that are overdue have no button of their own: Details shows them and what they are of.
     return { kind: "details", ...said, label: action === "decide" ? "Decide" : action === "wait_for_checks" || (ONE_TAP.has(action) && !blocked) ? "Open Details" : label, section };
   }

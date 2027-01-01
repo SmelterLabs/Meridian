@@ -437,7 +437,7 @@ describe("ProjectChatStore restart-resume marks", () => {
     // A pause with no usable time is still a pause.
     expect(index.get("c")!.automationPaused).toMatchObject({ reason: "Paused." });
     expect(index.get("d")!.automation).toEqual({
-      autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on",
+      autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off",
     });
     expect(index.get("d")!.automationPaused).toBeUndefined();
 

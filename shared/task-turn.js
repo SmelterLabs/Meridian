@@ -26,6 +26,16 @@ export function rowStopStanding(row, headSha = rowHeadSha(row)) {
   return stopStanding(row.automationPaused, { headSha, pr: row.pr?.state === "open" ? row.pr : null, workedSince: rowWorkedSince(row) });
 }
 
+/** Whether a merge the person asked for is still waiting for the pull request's checks. One that stopped
+ *  because no checks ran is not: nothing is coming that would make it, so the merge is theirs to press. It
+ *  stays remembered, and waits again as soon as GitHub shows a check.
+ *  @param {import("./task-turn.js").TurnRow} row @param {string | null} [headSha] */
+export function mergeAwaitsChecks(row, headSha = rowHeadSha(row)) {
+  if (!row.mergeWhenChecksPass) return false;
+  const stop = rowStopStanding(row, headSha);
+  return stop?.kind !== "no_checks" || stop.stale;
+}
+
 /** Whether the task finished a turn after its automation was paused: what makes a stop with no saved cause
  *  a thing of the past.
  *  @param {import("./task-turn.js").TurnRow} row */
@@ -43,7 +53,7 @@ export function rowRecommendationInput(row) {
     commits: row.commits ?? 0, pr: open, review: row.latestReview, lane: row.reviewLaneOverride ?? row.suggestedLane,
     workUnknown: Boolean(row.workUnknown), hasUncommitted: row.hasUncommitted, hasLocalConflicts: row.hasLocalConflicts,
     offBranch: Boolean(row.offBranch), taskRunning: row.running, merging: Boolean(row.merging),
-    repliedAfterSendBack: row.latestReview?.repliedAfterSendBack, mergeWaiting: Boolean(row.mergeWhenChecksPass),
+    repliedAfterSendBack: row.latestReview?.repliedAfterSendBack, mergeWaiting: mergeAwaitsChecks(row),
     replied: typeof row.lastAssistantMessageId === "string" && row.lastAssistantMessageId.trim().length > 0,
     done: row.done === true || (Boolean(row.landed) && row.done !== false),
   };
@@ -234,7 +244,7 @@ export function taskTurn(row, opts = {}) {
     const carries = Boolean(row.mergeWhenChecksPass || anyAutomationOn(row.automation?.values ?? {}));
     // The checks it stopped for are running again: the stop ends by itself when they pass.
     const rerun = waits && stop.kind === "checks_failed" && !stop.stale;
-    if (carries ? !rerun : !stop.stale && stop.kind === null && !stop.aboutChecks) return turn("person", stop.stale ? "" : stop.reason);
+    if (carries ? !rerun : !stop.stale && (stop.kind === "no_checks" || (stop.kind === null && !stop.aboutChecks))) return turn("person", stop.stale ? "" : stop.reason);
   }
   if (waits) {
     return meridians(row, base ? baseWait(row, open?.checksOnBase?.base) : checksWait(row));

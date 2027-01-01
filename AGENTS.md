@@ -12,6 +12,8 @@ That is the whole product.
 
 **Anti-drift rule:** the automation of a task's finish presses the button the task's screen already recommends, through the same code the button calls; it adds no decision of its own. Starting a waiting draft follows the same rule: it is the draft's own Start, in the order the person gave. Outside that, Meridian never gets a feature whose job is to remove a step the user can do in one click. When a friction shows up, the answer is a note in the plan, not a mechanism.
 
+**Few states rule:** a new end-of-task state or a new kind of **Needs you** card is added only if it replaces an existing one, or if without it work could be lost or an unsafe merge could happen. Everything else uses the general stop card (**Automation stopped**, with its reason). The reason is in `TECHNICAL-GUIDE.md`, "One answer at the top of a task's Details".
+
 This file is read by every harness (Claude Code reads `AGENTS.md` when there is no `CLAUDE.md`; Codex, OpenCode and Muse read it natively). There is deliberately no `CLAUDE.md` in this repo.
 
 ## What goes in this repository

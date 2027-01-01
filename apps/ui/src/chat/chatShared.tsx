@@ -122,7 +122,7 @@ export function draftStartConfirmation(row: ChatSessionSummary): ConfirmOptions 
 /** Past this many ignored files, the close is not offered from here: nobody reads a list that long. */
 export const MAX_CONFIRM_IGNORED = 40;
 export const LEGACY_RESTART_NOTICE = "Bridge restarted while this turn was running.";
-export const RESUME_INTERRUPTED_PROMPT = "Continue from where you were interrupted.";
+export { RESUME_INTERRUPTED_PROMPT } from "../../../../shared/review-recommendation.js";
 
 export function isInterruptedNotice(message: ProjectChatMessage): boolean {
   return message.role === "notice" && (message.status === "interrupted" || message.text === LEGACY_RESTART_NOTICE);

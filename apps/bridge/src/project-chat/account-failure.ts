@@ -1,3 +1,4 @@
+import { NO_ACCOUNT_LEFT } from "../../../../shared/review-recommendation.js";
 import { ChatBackendError } from "./acp.js";
 
 /**
@@ -48,7 +49,7 @@ export const ACCOUNT_FAILURE_WORDS: Record<AccountFailureKind, string> = {
 };
 
 /** The start of the one message said when no account is left. Automation and the reviewer fallback read it. */
-export const NO_ACCOUNT_LEFT = "No account is left for this request.";
+export { NO_ACCOUNT_LEFT };
 
 const SERVER_SIDE = /\boverloaded|\b(?:500|502|503|504|529)\b|internal server error|bad gateway|service unavailable|gateway time-?out/i;
 

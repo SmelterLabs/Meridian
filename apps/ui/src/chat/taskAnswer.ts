@@ -185,7 +185,7 @@ export function taskAnswer(row: Row, details?: AnswerDetails): TaskAnswer {
   });
   if (line.tone === "manual") return { ...answer, needed: `${line.text}.` };
   // Automation would have merged it and a hold left the merge to the person.
-  if (line.tone === "held" && answer.step === "ship_merge") {
+  if (line.tone === "held" && answer.step === "ship_merge" && !recommendation.blocked) {
     return { ...answer, happened: `${answer.happened} Meridian left the merge to you: ${line.reason ?? "a hold is on"}.` };
   }
   return answer;

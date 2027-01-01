@@ -5,18 +5,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatStatus, TaskPlanRun, TaskPlanStep } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewRun, TaskReviewSnapshot, TaskReviewSummary } from "../../../../shared/contracts/review";
 import { ASK_TO_FINISH, ASK_TO_FIX_CONFLICTS } from "../../../../shared/review-recommendation.js";
+import * as github from "../transport/github";
 import * as httpTransport from "../transport/http";
+import * as settings from "../settings/settingsStore";
 import * as modelFleetTransport from "../transport/modelFleet";
 import * as previewTransport from "../transport/preview";
 import * as reviewTransport from "../transport/review";
 import * as visualProofTransport from "../transport/visualProof";
 import { ASK_SETTLE_MS } from "./askTask";
 import * as chatClient from "./chatClient";
+import { mergeFacts } from "./mergeFacts";
 import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer, type RunRecommended } from "./DetailsRail";
 import { sidebarState } from "./needsYou";
 import { phoneNextStep, type DetailsStepFacts } from "./phoneNextStep";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
 import { compareRoundFindings, summaryFromSnapshot } from "./TaskReviewPanel";
+import { taskAnswer } from "./taskAnswer";
 import { findAll, findOne, installTestDom, type TestNode } from "./testDom";
 
 function byTestId(root: TestNode, id: string): TestNode {
@@ -239,6 +243,8 @@ async function mountRail(opts: {
 /** The answer card at the top of Details. */
 const card = () => findAll(container, (n) => n.getAttribute("data-testid") === "task-answer")[0];
 const cardText = (part: "happened" | "needed" | "after") => findAll(container, (n) => n.getAttribute("data-testid") === `task-answer-${part}`)[0]?.textContent;
+/** In the page for the card to press, and not drawn. */
+const hidden = (n: TestNode) => n.getAttribute("hidden") !== null || (n as unknown as { hidden?: boolean }).hidden === true;
 const cardPrimary = () => findAll(container, (n) => n.getAttribute("data-testid") === "task-answer-primary")[0];
 const cardDetail = () => findAll(container, (n) => n.getAttribute("data-testid") === "task-answer-detail")[0]?.textContent ?? "";
 /** The card's three sentences, without its buttons and without the lines behind its disclosure. */
@@ -991,7 +997,7 @@ describe("an incomplete plan in the task rail", () => {
     ["paused", "Resume", "startPlanRun"],
     ["paused", "Skip step", "skipPlanStep"],
     ["idle", "Start plan", "startPlanRun"],
-  ] as const)("runs %s recovery via %s from both cards", async (state, label, endpoint) => {
+  ] as const)("runs %s recovery via %s, each from one place in Details", async (state, label, endpoint) => {
     const plan = state === "failed" ? failedPlan : { state, currentStepIndex: 0, steps: [step(1, "Schema", "pending"), step(2, "Docs", "pending")] };
     const task = makeTask({ plan });
     const updated = makeTask({ running: true });
@@ -1001,36 +1007,34 @@ describe("an incomplete plan in the task rail", () => {
     expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn");
     expect(findAll(container, n => n.getAttribute("data-recommended") === "true").map(n => n.textContent))
       .toEqual([state === "failed" ? "Retry step" : state === "paused" ? "Resume" : "Start plan"]);
-    for (const id of ["pr-plan-incomplete", "review-plan-incomplete"]) {
-      await press(findOne(byTestId(container, id), n => n.tagName === "BUTTON" && n.textContent === label));
-      expect(spy).toHaveBeenCalledWith("proj", task.id);
-      expect(onPlanUpdated).toHaveBeenCalledWith(updated);
-    }
-    expect(onPlanUpdated).toHaveBeenCalledTimes(2);
+    const shown = findAll(container, n => n.tagName === "BUTTON" && n.textContent === label && !hidden(n));
+    expect(shown).toHaveLength(1);
+    await press(shown[0]!);
+    expect(spy).toHaveBeenCalledExactlyOnceWith("proj", task.id);
+    expect(onPlanUpdated).toHaveBeenCalledExactlyOnceWith(updated);
   });
 
-  it.each(["running", "merging"] as const)("locks both warnings while the task is %s", async (flag) => {
+  it.each(["running", "merging"] as const)("locks the plan's buttons while the task is %s", async (flag) => {
     await mountRail({ task: makeTask({ plan: failedPlan, [flag]: true }) });
-    for (const id of ["pr-plan-incomplete", "review-plan-incomplete"]) {
-      const buttons = findAll(byTestId(container, id), n => n.tagName === "BUTTON");
-      expect(buttons).toHaveLength(3);
-      expect(buttons.every(n => n.disabled)).toBe(true);
-    }
+    const buttons = findAll(byTestId(container, "pr-plan-incomplete"), n => n.tagName === "BUTTON");
+    expect(buttons).toHaveLength(3);
+    expect(buttons.every(n => n.disabled)).toBe(true);
+    // Review says why it waits and leaves the plan's buttons to the one place that has them.
+    expect(findAll(byTestId(container, "review-plan-incomplete"), n => n.tagName === "BUTTON")).toHaveLength(0);
   });
 
-  it("shares the operation lock and inline error across both warnings", async () => {
+  it("locks the other answers while the card retries, and says why a retry was refused", async () => {
     let reject!: (err: Error) => void;
     vi.spyOn(chatClient, "retryPlanStep").mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
     await mountRail({ task: makeTask({ plan: failedPlan }) });
     const pr = byTestId(container, "pr-plan-incomplete");
-    const review = byTestId(container, "review-plan-incomplete");
     expect(pr.textContent).toContain("Cart page");
     expect(pr.textContent).toContain("Merge conflict in cart.ts");
-    await press(findOne(review, n => n.textContent === "Retry step"));
+    await press(cardPrimary()!);
     expect(findOne(pr, n => n.textContent === "Retrying…").disabled).toBe(true);
-    expect(findOne(review, n => n.textContent === "Skip step").disabled).toBe(true);
+    expect(findOne(pr, n => n.textContent === "Skip step").disabled).toBe(true);
     await act(async () => reject(new Error("Step changed")));
-    expect(findOne(review, n => n.getAttribute("role") === "alert").textContent).toBe("Step changed");
+    expect(pr.textContent).toContain("Step changed");
     expect(findOne(pr, n => n.textContent === "Retry step").disabled).toBe(false);
   });
 
@@ -1394,8 +1398,8 @@ describe("an approved task whose pull request checks failed", () => {
   const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["semgrep", "unit tests"] } };
   const STOP = "Checks failed on pull request #18: semgrep, unit tests.";
   const automation = {
-    values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off" },
-    sources: { autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", autoStartDrafts: "global", holdUiChanges: "global", holdDeepLane: "global" },
+    values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", mergeWithoutChecks: "off" },
+    sources: { autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", autoStartDrafts: "global", holdUiChanges: "global", holdDeepLane: "global", mergeWithoutChecks: "global" },
   };
   const stoppedTask = (pr: ProjectChatPullRequest) => makeTask({
     pr, latestReview: summaryOf({ headSha: HEAD }), automation, automationPaused: { reason: STOP, at: "2026-12-08T10:20:00Z", by: "automation" },
@@ -1578,7 +1582,7 @@ describe("an approved task whose pull request checks failed", () => {
     const pr: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
     const task = stoppedTask(pr);
     task.automation = { ...task.automation!, values: { autoReview: "off", autoMerge: "off", autoResolveConflicts: "off",
-      autoSendFindings: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" } };
+      autoSendFindings: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off" } };
     task.automationPaused = { ...task.automationPaused!, cause: { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] } };
     const rail = await mountRail({ task, status: makeStatus({ headSha: HEAD, pr }), snapshot: approved() });
     const message = "Automation is off. Turn on an automatic action to check again.";
@@ -2063,7 +2067,7 @@ describe("a task that waits for a review nobody started", () => {
   const url = "https://example.test/o/r/pull/18";
   const running: ProjectChatPullRequest = { number: 18, url, state: "open", base: "main", checks: { state: "pending", headSha: HEAD, failed: [] } };
   const automation = (values: Record<string, string> = {}) => {
-    const all = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", ...values };
+    const all = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off", ...values };
     return { values: all, sources: Object.fromEntries(Object.keys(all).map((key) => [key, "project"])) };
   };
   const SEND_ONLY = automation({ autoSendFindings: "blockers_and_warnings" });
@@ -2143,7 +2147,7 @@ describe("one plain answer at the top of a task that needs you", () => {
   const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["unit tests"] } };
   const STOP = "Checks failed on pull request #18: unit tests.";
   const settings = (values: Record<string, string> = {}) => {
-    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", ...values };
+    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", mergeWithoutChecks: "off", ...values };
     return { values: all, sources: Object.fromEntries(Object.keys(all).map((key) => [key, "global"])) };
   };
   const OFF = settings({ autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off" });
@@ -2435,12 +2439,12 @@ describe("every way a task needs you, as a first-time user meets it", () => {
   const pending: ProjectChatPullRequest = { ...open, checks: { state: "pending", headSha: HEAD, failed: [] } };
   const failed: ProjectChatPullRequest = { ...open, checks: { state: "failed", headSha: HEAD, failed: ["unit tests"], fixable: ["unit tests"] } };
   const settings = (values: Record<string, string> = {}) => {
-    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", ...values };
+    const all = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", mergeWithoutChecks: "off", ...values };
     return { values: all, sources: Object.fromEntries(Object.keys(all).map((key) => [key, "global"])) };
   };
   const ON = settings();
   const at = "2026-12-08T10:20:00Z";
-  const stop = (reason: string, cause?: { kind: "checks_failed"; pr: number; head: string; failed: string[] } | { kind: "checks_timeout"; pr: number; head: string } | { kind: "conflict"; pr: number; head: string }) =>
+  const stop = (reason: string, cause?: { kind: "checks_failed"; pr: number; head: string; failed: string[] } | { kind: "checks_timeout" | "no_checks"; pr: number; head: string } | { kind: "conflict"; pr: number; head: string }) =>
     ({ reason, at, by: "automation" as const, ...(cause ? { cause } : {}) });
   const approved = summaryOf({ headSha: HEAD });
   const approvedSnapshot = () => makeSnapshot(makeRun());
@@ -2501,6 +2505,13 @@ describe("every way a task needs you, as a first-time user meets it", () => {
     { name: "checks that never finished, where automation stopped waiting",
       task: task({ pr: pending, latestReview: approved, automation: ON, automationPaused: stop("The checks of pull request #18 had not finished after 30 minutes.", { kind: "checks_timeout", pr: 18, head: HEAD }) }),
       status: withPr(pending), snapshot: approvedSnapshot(), row: "Checks did not finish", press: "Resume automation" },
+    { name: "no checks ran, where automation would have merged",
+      task: task({ pr: open, latestReview: approved, automation: ON, automationPaused: stop("No checks ran on pull request #18, so Meridian did not merge it.", { kind: "no_checks", pr: 18, head: HEAD }) }),
+      status: withPr(open), snapshot: approvedSnapshot(), row: "No checks ran", press: "Merge PR" },
+    { name: "no checks ran, where a person asked for the merge and nothing is automatic",
+      task: task({ pr: open, latestReview: approved, mergeWhenChecksPass: { since: at, head: HEAD }, automation: settings({ autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off" }),
+        automationPaused: stop("No checks ran on pull request #18, so Meridian did not merge it.", { kind: "no_checks", pr: 18, head: HEAD }) }),
+      status: withPr(open), snapshot: approvedSnapshot(), row: "No checks ran", press: "Merge PR" },
     { name: "a check that failed again after its rerun",
       task: task({ pr: failed, latestReview: approved, automation: settings({ autoSendFindings: "off" }), automationPaused: stop("Checks failed on pull request #18: unit tests.", { kind: "checks_failed", pr: 18, head: HEAD, failed: ["unit tests"] }) }),
       status: withPr(failed), snapshot: approvedSnapshot(), row: "PR #18 · checks failed", press: "Send failed checks to task" },
@@ -2532,11 +2543,11 @@ describe("every way a task needs you, as a first-time user meets it", () => {
     { name: "an agent's question", task: task({ waitingFor: "Which carrier's rates should the estimate use?" }), row: "Waiting for your answer", press: "Reply" },
     { name: "an agent's question before any work", task: task({ commits: 0, waitingFor: "Which carrier's rates should the estimate use?" }), status: makeStatus({ commits: [] }), row: "Waiting for your answer", press: "Reply" },
     { name: "an agent waiting for approval", task: task({ needsAttention: true, running: true }), row: "Needs approval", press: "Answer" },
-    { name: "no account left before any work", task: task({ commits: 0, automation: ON, automationPaused: stop("No account is left for this request. Every account that can run this model has reached its limit.") }), status: makeStatus({ commits: [] }), row: "No account left", press: "Resume automation" },
+    { name: "no account left before any work", task: task({ commits: 0, automation: ON, automationPaused: stop("No account is left for this request. Every account that can run this model has reached its limit.") }), status: makeStatus({ commits: [] }), row: "No account left", press: "Open Accounts" },
     { name: "paused by the person", task: task({ automation: ON, automationPaused: { reason: "Paused by you.", at } }), row: "Paused by you", press: "Run Review" },
     { name: "no account left",
       task: task({ latestReview: approved, automation: ON, automationPaused: stop("No account is left for this request. Every account that can run this model has reached its limit.") }),
-      snapshot: approvedSnapshot(), row: "No account left", press: "Ship & Merge" },
+      snapshot: approvedSnapshot(), row: "No account left", press: "Open Accounts" },
     { name: "the review could not run", task: task({ automation: ON, automationPaused: stop("The review could not run: no account is left for this request.") }), row: "Review could not run", press: "Run Review" },
     { name: "the task answered the findings without a new commit",
       task: task({ latestReview: { ...findings, sentBackAt: at, sentBackCommit: HEAD, repliedAfterSendBack: true, sendBack: { state: "answered", at } }, automation: ON, automationPaused: stop("The task answered the findings without a new commit.") }),
@@ -2585,9 +2596,102 @@ describe("every way a task needs you, as a first-time user meets it", () => {
     }
     // Every kind of step a person can be asked for is in the table above.
     expect([...steps].sort()).toEqual([
-      "allow_commit", "answer", "check_work", "commit_refused", "decide", "inspect_checks", "merge_refused", "plan", "re_review", "reply",
+      "allow_commit", "answer", "check_work", "commit_refused", "decide", "inspect_checks", "merge_refused", "open_accounts", "plan", "re_review", "reply",
       "resolve_conflicts", "resume_automation", "run_review", "send_failed_checks", "send_findings", "ship_merge", "view_checks",
     ]);
+  });
+});
+
+describe("a project with no GitHub repository", () => {
+  const press = (node: TestNode) => act(async () => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });
+  const approved = () => ({ task: makeTask({ latestReview: summaryFromSnapshot(approvedSnapshot()) }), snapshot: approvedSnapshot(), status: makeStatus({ headSha: HEAD, noRemote: true }) });
+  const approvedSnapshot = () => makeSnapshot(makeRun(), { headSha: HEAD } as never);
+  const maybe = (id: string) => findAll(container, (n) => n.getAttribute("data-testid") === id)[0];
+
+  it("says so before the press, and links one from the card", async () => {
+    const link = vi.spyOn(github, "linkProjectRemote").mockResolvedValue({ ok: true });
+    await mountRail(approved());
+    expect(cardText("happened")).toBe("This work is ready to ship, but the project is not on GitHub yet, so there is nowhere to open a pull request.");
+    expect(cardPrimary()!.textContent).toBe("Connect to GitHub");
+    // The buttons that would fail cannot be pressed, and say why.
+    for (const id of ["pr-ship-btn", "pr-open-btn"]) {
+      expect(byTestId(container, id).disabled).toBe(true);
+      expect(byTestId(container, id).getAttribute("title")).toContain("not on GitHub yet");
+    }
+    await press(cardPrimary()!);
+    const form = maybe("connect-github")!;
+    expect(form.textContent).toContain("Create a private repository");
+    // The card no longer says to press the button the form took the place of.
+    expect(maybe("task-answer-needed")).toBeUndefined();
+    await press(findOne(form, (n) => n.tagName === "BUTTON" && n.textContent === "Create repository"));
+    expect(link).toHaveBeenCalledWith(expect.objectContaining({ mode: "create", visibility: "private" }));
+    expect(maybe("connect-github")).toBeUndefined();
+  });
+
+  it("keeps the form and says why when it could not be linked", async () => {
+    vi.spyOn(github, "linkProjectRemote").mockRejectedValue(new Error("GitHub CLI (gh) was not found on this computer."));
+    await mountRail(approved());
+    await press(cardPrimary()!);
+    await press(findOne(maybe("connect-github")!, (n) => n.tagName === "BUTTON" && n.textContent === "Create repository"));
+    expect(maybe("connect-github")!.textContent).toContain("GitHub CLI (gh) was not found on this computer.");
+  });
+
+  it("still asks for the review first, and offers the link beside the pull request buttons", async () => {
+    await mountRail({ task: makeTask(), status: makeStatus({ headSha: HEAD, noRemote: true }) });
+    expect(cardPrimary()!.textContent).toBe("Run Review");
+    expect(byTestId(container, "pr-no-remote").textContent).toContain("not on GitHub yet");
+    await press(byTestId(container, "pr-connect-btn"));
+    expect(maybe("connect-github")).toBeDefined();
+  });
+
+  it("leads to Details from the phone's bar", () => {
+    const shown = recommendForTask({ commits: 2, pr: null, noRemote: true, lane: "fast" });
+    expect(shown).toMatchObject({ action: "ship_merge", blocked: true, label: "Connect to GitHub" });
+    expect(phoneNextStep({ row: makeTask(), details: {
+      sessionKey: "k", recommendation: { action: "ship_merge", label: shown!.label, blocked: true }, section: "pr", button: { present: false, disabled: false }, busy: null, resolving: false,
+    } })).toMatchObject({ kind: "details", label: "Connect to GitHub" });
+  });
+});
+
+describe("a task no account could serve", () => {
+  const press = (node: TestNode) => act(async () => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });
+  const REASON = "No account is left for this request. Claude (work) reached its usage limit. Fix one in Settings → Accounts, or change the model.";
+  const stopped = (over: Partial<chatClient.ChatSessionSummary> = {}) => makeTask({
+    automation: { values: { autoReview: "on", autoMerge: "on" }, sources: {} }, automationPaused: { reason: REASON, at: "2026-12-08T10:01:00Z", by: "automation" }, ...over,
+  } as never);
+
+  it("leads to Settings → Accounts, and trying again asks the task to go on and ends the stop", async () => {
+    settings.closeSettings();
+    const sent: string[] = [];
+    const resumed = vi.spyOn(chatClient, "setTaskAutomationPaused").mockResolvedValue(undefined as never);
+    await mountRail({ task: stopped(), status: makeStatus({ headSha: HEAD }), onSendMessage: async (text: string) => { sent.push(text); return null; } });
+    expect(cardText("happened")).toBe("No account is left for this request. Claude (work) reached its usage limit.");
+    expect(cardPrimary()!.textContent).toBe("Open Accounts");
+    await press(cardPrimary()!);
+    expect(settings.getSettingsState()).toMatchObject({ open: true, section: "accounts" });
+    expect(sent).toEqual([]);
+    // The way on is on the card, in plain sight, and only there.
+    const again = cardChoice("try_again")!;
+    expect(again.textContent).toBe("Try again");
+    expect(findAll(container, (n) => n.tagName === "BUTTON" && n.textContent === "Resume automation")).toEqual([]);
+    await press(again);
+    expect(sent).toEqual(["Continue from where you were interrupted."]);
+    expect(resumed).toHaveBeenCalledWith(expect.anything(), expect.anything(), false);
+    settings.closeSettings();
+  });
+
+  it("keeps the stop, and says why, when trying again sent nothing", async () => {
+    const resumed = vi.spyOn(chatClient, "setTaskAutomationPaused").mockResolvedValue(undefined as never);
+    await mountRail({ task: stopped(), status: makeStatus({ headSha: HEAD }), onSendMessage: async () => "The conversation is not connected." });
+    await press(cardChoice("try_again")!);
+    expect(resumed).not.toHaveBeenCalled();
+    expect(findAll(card()!, (n) => n.getAttribute("role") === "alert")[0]?.textContent).toBe("The conversation is not connected.");
+    expect(cardPrimary()!.textContent).toBe("Open Accounts");
+  });
+
+  it("is named the same on the phone's bar, and is over once the task has worked since", () => {
+    expect(phoneNextStep({ row: stopped() })).toMatchObject({ kind: "details", label: "Open Accounts", section: null });
+    expect(taskAnswer(stopped({ lastTurnAt: "2026-12-08T10:30:00Z" })).step).toBe("run_review");
   });
 });
 
@@ -2764,5 +2868,85 @@ describe("a plan step that waits for the person's OK to commit", () => {
     expect(byTestId(container, "pr-commit-blocked").textContent).toContain("lint: 1 error");
     expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Send to task"]);
     expect(byTestId(container, "review-plan-incomplete").textContent).toContain("1 step failed");
+  });
+});
+
+describe("what was really checked, where the merge is decided", () => {
+  const pr = (checks?: ProjectChatPullRequest["checks"]): ProjectChatPullRequest => ({ number: 18, url: "https://example.test/o/r/pull/18", state: "open", base: "main", ...(checks ? { checks } : {}) });
+  const checks = (state: "none" | "passed" | "pending" | "failed", headSha = HEAD) => ({ state, headSha, failed: state === "failed" ? ["unit tests"] : [] });
+  const short = HEAD.slice(0, 7);
+  const shots = (names: string[], stale = false) => ({ capture: { commitSha: HEAD, capturedAt: "2026-12-08T10:09:00Z", stale, shots: names.map((caption) => ({ name: `${caption}.png`, caption, bytes: 10 })) } });
+  const said = (input: Parameters<typeof mergeFacts>[0]) => Object.fromEntries(mergeFacts(input).map((fact) => [fact.key, [fact.said, fact.tone]]));
+  const facts = () => findAll(container, (n) => n.getAttribute("data-testid") === "merge-facts");
+  const shown = (testId: string) => findAll(container, (n) => n.getAttribute("data-testid") === testId && !hidden(n));
+
+  it.each([
+    ["passed", { pr: pr(checks("passed")) }, `Passed on commit ${short}`, "good"],
+    ["failed", { pr: pr(checks("failed")) }, `Failed on commit ${short}`, "bad"],
+    ["running", { pr: pr(checks("pending")) }, `Still running on commit ${short}`, "open"],
+    ["never ran", { pr: pr(checks("none")) }, `No checks ran on commit ${short}`, "none"],
+    ["not started, and still expected", { pr: pr(checks("none")), checksExpected: true }, `No checks have started yet on commit ${short}`, "open"],
+    ["of another commit", { pr: pr(checks("passed", "f".repeat(40))) }, `Not known yet for commit ${short}`, "none"],
+    ["not read", { pr: pr() }, `Not known yet for commit ${short}`, "none"],
+    ["no pull request", { pr: null }, "No checks ran: there is no pull request yet", "none"],
+  ] as const)("says what GitHub's checks came to: %s", (_name, input, words, tone) => {
+    // An approval beside them changes nothing about what the checks are said to be.
+    expect(said({ review: summaryOf(), headSha: HEAD, screenshots: null, ...input }).checks).toEqual([words, tone]);
+  });
+
+  it.each([
+    [null, "No review has run", "none"],
+    [summaryOf(), `Approved commit ${short}`, "good"],
+    [summaryOf({ warningCount: 2, findingCount: 2 }), `Approved commit ${short}, with 2 warnings`, "good"],
+    [summaryOf({ stale: true }), `Approved commit ${short}. The work has changed since`, "open"],
+    [summaryOf({ verdict: "changes_requested", blockerCount: 1, findingCount: 1 }), `Asked for changes to commit ${short}: 1 blocker`, "bad"],
+    [summaryOf({ verdict: "comment" }), `Commented on commit ${short} without approving it`, "open"],
+    [summaryOf({ status: "running", verdict: null }), `Still reviewing commit ${short}`, "open"],
+    [summaryOf({ status: "failed", verdict: null }), `The review of commit ${short} failed`, "bad"],
+  ] as const)("says what the reviewer said, and of which commit (%#)", (review, words, tone) => {
+    // Checks that passed beside it do not make a review.
+    expect(said({ review, pr: pr(checks("passed")), headSha: HEAD, screenshots: null }).review).toEqual([words, tone]);
+  });
+
+  it("says which screenshots exist, and never in green", () => {
+    const of = (screenshots: Parameters<typeof mergeFacts>[0]["screenshots"]) => said({ review: null, pr: null, screenshots }).screenshots;
+    expect(of(null)).toEqual(["Not read yet", "none"]);
+    expect(of({ capture: null })).toEqual(["None", "none"]);
+    expect(of(shots(["Pickup button"]))).toEqual([`1 of commit ${short}: Pickup button`, "none"]);
+    expect(of(shots(["A", "B", "C"], true))).toEqual([`3 of older commit ${short}: A, B and 1 more`, "none"]);
+  });
+
+  it("shows them on the card that merges, once, with one merge button in Details", async () => {
+    await mountRail({ task: makeTask({ pr: pr(checks("none")) }), status: makeStatus({ headSha: HEAD, pr: pr(checks("none")) }), snapshot: makeSnapshot(makeRun()) });
+    expect(cardPrimary()!.textContent).toBe("Merge PR");
+    expect(facts()).toHaveLength(1);
+    expect(facts()[0]!.textContent).toContain(`No checks ran on commit ${short}`);
+    expect(findAll(byTestId(container, "task-answer"), (n) => n === facts()[0])).toHaveLength(1);
+    expect(byTestId(container, "merge-fact-checks").getAttribute("data-tone")).toBe("none");
+    expect(shown("pr-merge-btn")).toEqual([]);
+  });
+
+  it("shows them beside the section's own merge button when the card asks for something else", async () => {
+    await mountRail({ task: makeTask() });
+    expect(cardPrimary()!.textContent).toBe("Run Review");
+    expect(shown("review-run-btn")).toEqual([]);
+    expect(shown("pr-ship-btn")).toHaveLength(1);
+    expect(facts()).toHaveLength(1);
+    expect(findAll(byTestId(container, "right-rail-section-pr"), (n) => n === facts()[0])).toHaveLength(1);
+  });
+
+  it("gives a completed review no label that reads as a test result", async () => {
+    await mountRail({ task: makeTask(), snapshot: makeSnapshot(makeRun()) });
+    const pill = byTestId(container, "review-integrity-pill");
+    expect(pill.textContent).toBe("No weakened tests seen");
+    expect(pill.getAttribute("data-tone")).toBe("none");
+    expect(pill.getAttribute("title")).toContain("does not say that any test ran");
+  });
+
+  it("gives the phone's bar the same facts on one line when it offers the merge", async () => {
+    const seen: DetailsStepFacts[] = [];
+    const task = makeTask({ pr: pr(checks("none")), latestReview: summaryOf({ headSha: HEAD }) });
+    await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: pr(checks("none")) }), snapshot: makeSnapshot(makeRun()), onNextStep: (next) => { seen.push(next); } });
+    expect(phoneNextStep({ row: task, details: seen.at(-1)! })).toMatchObject({ kind: "action", label: "Merge PR", detail: `Approved ${short} · No checks ran · No screenshots` });
   });
 });

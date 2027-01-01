@@ -368,7 +368,7 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
   };
   const resolved = (): ResolvedAutomation => ({
     values: task.settings,
-    sources: { autoReview: "global", autoSendFindings: "project", autoResolveConflicts: "task", autoMerge: "global", autoStartDrafts: "global", holdUiChanges: "global", holdDeepLane: "global" },
+    sources: { autoReview: "global", autoSendFindings: "project", autoResolveConflicts: "task", autoMerge: "global", autoStartDrafts: "global", holdUiChanges: "global", holdDeepLane: "global", mergeWithoutChecks: "global" },
   });
   const statusReads: unknown[][] = [];
   /** What each service call does when the task has started working: it refuses, as busy, and does nothing. */
@@ -885,6 +885,24 @@ describe("chooseAutomaticAction: automatic merge", () => {
       .toMatchObject({ kind: "ready", key: `ready:${HEAD}:deep` });
   });
 
+  it("leaves the merge of a project that is not on GitHub to the person, and still reviews and sends before it", () => {
+    const nowhere = (settings: AutomationSettings, over: Partial<Parameters<typeof chooseAutomaticAction>[0]> = {}) => {
+      const state = { commits: 1, noRemote: true, review: { status: "completed" as const, verdict: "approve" as const, blockerCount: 0, warningCount: 0, nitCount: 0, stale: false, sentBack: false } };
+      return chooseAutomaticAction({
+        settings, state, recommendation: recommendNextAction(state), head: HEAD, hasPlan: false, resolves: 0,
+        lastTurn: { outcome: "finished", at: "2026-12-01T10:00:00.000Z" },
+        snapshot: { latest: { id: "r1", status: "completed", verdict: "approve", commitSha: HEAD, findings: [] }, stale: false, comparisonConfirmed: false } as never,
+        ...over,
+      });
+    };
+    expect(nowhere(on({ autoMerge: "on" }))).toMatchObject({ kind: "ready", key: `ready:${HEAD}:remote`, held: "the project is not on GitHub yet" });
+    // A Fast-lane task nobody reviewed still gets the review that was asked for.
+    const fast = { commits: 1, lane: "fast" as const, noRemote: true, review: null };
+    expect(nowhere(on({ autoReview: "on", autoMerge: "on" }), {
+      state: fast, recommendation: recommendNextAction(fast), snapshot: { latest: null, stale: false, comparisonConfirmed: false } as never,
+    })).toMatchObject({ kind: "review" });
+  });
+
   it("says what it would have done when the review is automatic and the merge is not", () => {
     expect(choose({ settings: on({ autoReview: "on" }), history: [run()] }).choice)
       .toEqual({ kind: "ready", key: `ready:${HEAD}:off`, text: "Ready to merge. Automatic merge is off." });
@@ -912,9 +930,23 @@ describe("judgeChecks", () => {
       .toEqual({ go: false, wait: false, reason: "Checks failed on pull request #7: unit tests, lint.", failed: ["unit tests", "lint"] });
   });
 
-  it("allows no checks at all once the commit has been on GitHub long enough for them to appear", () => {
-    expect(judgeChecks(checks("none"), HEAD, 5_000, 7)).toMatchObject({ go: false, wait: true });
-    expect(judgeChecks(checks("none"), HEAD, 61_000, 7)).toEqual({ go: true, none: true });
+  it("never takes no checks at all for a yes, and gives slow ones three minutes to appear before it says so", () => {
+    for (const waited of [0, 61_000, 179_000]) {
+      expect(judgeChecks(checks("none"), HEAD, waited, 7)).toEqual({ go: false, wait: true, why: "its checks have not been reported yet" });
+    }
+    for (const waited of [180_000, CHECKS_TIMEOUT_MS + 1]) {
+      expect(judgeChecks(checks("none"), HEAD, waited, 7))
+        .toEqual({ go: false, wait: false, reason: "No checks ran on pull request #7, so Meridian did not merge it.", noChecks: true });
+    }
+  });
+
+  it("allows no checks where the project does, once the commit has been on GitHub long enough for them to appear", () => {
+    expect(judgeChecks(checks("none"), HEAD, 5_000, 7, undefined, true)).toMatchObject({ go: false, wait: true });
+    expect(judgeChecks(checks("none"), HEAD, 61_000, 7, undefined, true)).toEqual({ go: true, none: true });
+    // What it allows is their absence, and nothing about checks that are there.
+    expect(judgeChecks(checks("failed", { failed: ["lint"] }), HEAD, 61_000, 7, undefined, true)).toMatchObject({ go: false, wait: false });
+    expect(judgeChecks(checks("pending"), HEAD, 61_000, 7, undefined, true)).toMatchObject({ go: false, wait: true });
+    expect(judgeChecks({ state: "unreadable" }, HEAD, 61_000, 7, undefined, true)).toMatchObject({ go: false, wait: true });
   });
 
   it("gives up after thirty minutes of checks that are running, unreadable or of another commit", () => {
@@ -1025,8 +1057,96 @@ describe("TaskAutomation: merging", () => {
     expect(w.paused()?.reason).toBe("Pull request #7 on GitHub is not at the task's latest commit.");
   });
 
-  it("merges a pull request with no checks once that is settled, and says there are none", async () => {
+  const NO_CHECKS: PullRequestChecks = { state: "none", headSha: HEAD, total: 0, failed: [] };
+  const NO_CHECKS_REASON = "No checks ran on pull request #7, so Meridian did not merge it.";
+
+  it("stops for a person when no checks ran, says so once, and does not merge however often it looks", async () => {
     const w = world(settings);
+    approved(w);
+    w.task.checks = NO_CHECKS;
+    await w.settle();
+    w.task.clock += 61_000;
+    await w.settle();
+    // A minute is not long enough to call it an answer.
+    expect(w.paused()).toBeUndefined();
+    w.task.clock += 120_000;
+    await w.settle();
+    expect(w.paused()).toMatchObject({ by: "automation", reason: NO_CHECKS_REASON, cause: { kind: "no_checks", pr: 7, head: HEAD } });
+    expect(w.notices.at(-1)).toBe(`Automation paused for this task: ${NO_CHECKS_REASON} Press Merge PR if you want it merged. It carries on by itself if checks appear, or if you turn on “Merge when no checks run” in this project's automation settings.`);
+    const said = w.notices.length;
+    w.task.clock += 31 * 60_000;
+    await w.settle();
+    expect(w.notices).toHaveLength(said);
+    expect(merges(w)).toEqual([]);
+  });
+
+  it("does not stop a project whose checks are slow to appear, and merges when they pass", async () => {
+    const w = world(settings);
+    approved(w);
+    w.task.checks = NO_CHECKS;
+    await w.settle();
+    w.task.clock += 150_000;
+    await w.settle();
+    w.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
+    w.task.clock += 60_000;
+    await w.settle();
+    expect(w.paused()).toBeUndefined();
+    expect(merges(w)).toEqual([]);
+    w.task.checks = { state: "passed", headSha: HEAD, total: 2, failed: [] };
+    await w.settle();
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+  });
+
+  it("carries on by itself when checks appear after all, and judges them like any others", async () => {
+    for (const late of ["passed", "failed"] as const) {
+      const w = world(settings);
+      approved(w);
+      w.task.checks = NO_CHECKS;
+      await w.settle();
+      w.task.clock += 181_000;
+      await w.settle();
+      expect(w.paused()?.cause?.kind).toBe("no_checks");
+      w.task.checks = { state: late, headSha: HEAD, total: 1, failed: late === "failed" ? ["lint"] : [] };
+      await w.settle();
+      expect(w.notices).toContain("Automation resumed for this task: GitHub now shows checks on pull request #7 at aaaaaaa.");
+      expect(merges(w), late).toEqual(late === "passed" ? ["merge aaaaaaa"] : []);
+      if (late === "failed") expect(w.paused()?.reason).toContain("Checks failed on pull request #7: lint.");
+    }
+  });
+
+  it("carries on when the project comes to allow a merge without checks", async () => {
+    const w = world(settings);
+    approved(w);
+    w.task.checks = NO_CHECKS;
+    await w.settle();
+    w.task.clock += 181_000;
+    await w.settle();
+    expect(w.paused()?.cause?.kind).toBe("no_checks");
+    w.task.settings = { ...w.task.settings, mergeWithoutChecks: "on" };
+    await w.settle();
+    expect(w.notices).toContain("Automation resumed for this task: “Merge when no checks run” is now on for this project.");
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+  });
+
+  it("does not count no checks as passed for a merge a person asked for, with every setting off", async () => {
+    const w = world(AUTOMATION_DEFAULTS);
+    approved(w);
+    w.task.ship = { since: new Date(w.task.clock).toISOString(), head: HEAD };
+    w.task.checks = NO_CHECKS;
+    await w.settle();
+    w.task.clock += 181_000;
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    expect(w.paused()).toMatchObject({ by: "automation", reason: NO_CHECKS_REASON, cause: { kind: "no_checks" } });
+    // Still what the person asked for: checks that turn up and pass make it.
+    expect(w.task.ship).toBeDefined();
+    w.task.checks = { state: "passed", headSha: HEAD, total: 1, failed: [] };
+    await w.settle();
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+  });
+
+  it("where the project allows it, merges a pull request with no checks once that is settled, and says so", async () => {
+    const w = world({ ...settings, mergeWithoutChecks: "on" });
     approved(w);
     w.task.checks = { state: "none", headSha: HEAD, total: 0, failed: [] };
     await w.settle();
@@ -1034,7 +1154,7 @@ describe("TaskAutomation: merging", () => {
     w.task.clock += 61_000;
     await w.settle();
     expect(merges(w)).toEqual(["merge aaaaaaa"]);
-    expect(w.notices.at(-1)).toBe("Automation: merging pull request #7 at aaaaaaa. The review approved it and no checks are configured for it (“Merge automatically” is on).");
+    expect(w.notices.at(-1)).toBe("Automation: merging pull request #7 at aaaaaaa. The review approved it and GitHub reports no checks for it, which this project allows (“Merge automatically” is on).");
   });
 
   it("waits for the checks of the new head when the merge's sync brought the base in", async () => {
@@ -1263,6 +1383,24 @@ describe("automaticStopIsOver", () => {
     ];
     for (const [name, answer, head] of no) expect(automaticStopIsOver(timeout, answer, head ?? HEAD), name).toBe(false);
     expect(automaticStopIsOver(timeout, seen(), "")).toBe(false);
+  });
+
+  it("is yes for a stop because no checks ran as soon as any check shows at this commit, and not before", () => {
+    const none = { kind: "no_checks" as const, pr: 7, head: HEAD };
+    for (const state of ["passed", "pending", "failed"] as const) {
+      expect(automaticStopIsOver(none, seen({ checks: { state, headSha: HEAD, total: 1, failed: state === "failed" ? ["lint"] : [] } }), HEAD), state).toBe(true);
+    }
+    const no: [string, PullRequestSeen | null, string?][] = [
+      ["GitHub did not answer", null],
+      ["still none", seen({ checks: { state: "none", headSha: HEAD, total: 0, failed: [] } })],
+      ["unreadable", seen({ checks: { state: "unreadable" } })],
+      ["no checks in the answer", (() => { const { checks: _checks, ...rest } = seen(); return rest; })()],
+      ["checks of another commit", seen({ checks: { state: "passed", headSha: OLD, total: 1, failed: [] } })],
+      ["GitHub on another commit than the copy", seen(), NEXT],
+      ["another pull request", seen({ number: 8 })],
+      ["closed pull request", seen({ state: "closed" })],
+    ];
+    for (const [name, answer, head] of no) expect(automaticStopIsOver(none, answer, head ?? HEAD), name).toBe(false);
   });
 });
 

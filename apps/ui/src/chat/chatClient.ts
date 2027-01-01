@@ -13,7 +13,7 @@ import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
 import { planCommitWait, planCommitWaitSentence } from "../../../../shared/commit-failure.js";
 import { COMMIT_FIXING_LABEL, commitRefusedDetail, isRefusedStep, planHasRefusedStep } from "./commitRefusal";
-import { taskTurn } from "../../../../shared/task-turn.js";
+import { mergeAwaitsChecks, taskTurn } from "../../../../shared/task-turn.js";
 import { answerLine, meridianStep, rowStopStanding, stalledReason, taskAnswer } from "./taskAnswer";
 import { RESUME_AUTOMATION_LABEL } from "../../../../shared/review-recommendation.js";
 import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
@@ -1081,8 +1081,8 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
     const standing = rowStopStanding(row);
     const stale = Boolean(standing?.stale);
     // A stop that says something the task's own state does not (the review failed twice, a limit was
-    // reached) leads the card's words, and stays the row's.
-    const leads = Boolean(standing && !stale && standing.kind === null && !standing.aboutChecks);
+    // reached, no checks ran) leads the card's words, and stays the row's.
+    const leads = Boolean(standing && !stale && (standing.kind === "no_checks" || (standing.kind === null && !standing.aboutChecks)));
     if (answer.step === "resume_automation" || leads) {
       if (stale) return { kind: "waiting", automation: "stopped", label: RESUME_AUTOMATION_LABEL, detail: said };
       return { kind: "waiting", automation: "stopped", label: automationStopRowLabel(stopped), detail: `Automation stopped for this task. ${stopped} ${recovery ?? "Resume it in Details when you have looked."}` };
@@ -1103,7 +1103,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
     const recommendation = recommendForTask({
       commits, pr: open, review: latestReview, lane, workUnknown: Boolean(row.workUnknown),
       hasUncommitted: row.hasUncommitted, repliedAfterSendBack: latestReview?.repliedAfterSendBack,
-      mergeWaiting: Boolean(row.mergeWhenChecksPass),
+      mergeWaiting: mergeAwaitsChecks(row),
     });
     const action = recommendation?.action;
     if (row.hasUncommitted && action === "check_work" && !row.workUnknown) return { kind: "waiting", label: UNCOMMITTED_EDITS_LABEL, detail: recommendation?.reason };

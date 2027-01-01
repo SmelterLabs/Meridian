@@ -226,7 +226,7 @@ describe("Details on a phone", () => {
     expect(sectionOrder()).toEqual(["pr", "review", "project"]);
   });
 
-  it("an arrival scrolls to and highlights the recommended section, and shows it after a fold by hand", async () => {
+  it("an arrival lands on the card that has the button, and leaves a section folded by hand as it is", async () => {
     storage.set(RIGHT_PANEL_SECTIONS_KEY, JSON.stringify({ collapsed: { pr: true }, weights: {} }));
     const task = approvedTask();
     await drawer(task, makeStatus(), run(), { phone: true, arrival: { nonce: 0 } });
@@ -235,10 +235,11 @@ describe("Details on a phone", () => {
     expect(folded("pr")).toBe(true);
 
     await drawer(task, makeStatus(), run(), { phone: true, arrival: { nonce: 1, section: "review" } });
-    // The recommendation's own section wins over the hint, which is only for when Details shows none.
-    expect(folded("pr")).toBe(false);
-    expect(section("pr").getAttribute("data-highlighted")).toBe("true");
-    expect(section("pr").scrolledIntoView).toBe(true);
+    expect(folded("pr")).toBe(true);
+    // The card is above the sections. The hint is only for when Details has nothing to ask.
+    expect(byTestId("task-answer").getAttribute("class")).toContain("task-answer-arrived");
+    expect(byTestId("task-answer").scrolledIntoView).toBe(true);
+    expect(section("pr").getAttribute("data-highlighted")).toBeNull();
     expect(section("review").getAttribute("data-highlighted")).toBeNull();
     expect(savedFold()).toEqual({ pr: true });
   });

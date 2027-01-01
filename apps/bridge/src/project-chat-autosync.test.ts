@@ -12,7 +12,7 @@ const tempDirs: string[] = [];
 const noProcesses = async () => ({ status: "ok" as const, processes: [] });
 
 /** What makes the merge a person asked for once the pull request's checks allow it: no setting is on,
- *  no review is read, and a repository with no checks does not wait out the settle time. */
+ *  and no review is read. */
 function mergesWhenChecksPass(chat: ProjectChat): TaskAutomation {
   const noReviews = {
     activeRuns: 0,
@@ -296,9 +296,9 @@ describe("ProjectChat auto-sync with origin/main on Ship & Merge", () => {
             state: prState,
             baseRefName: "main",
             mergeable: prState === "OPEN" ? "MERGEABLE" : "UNKNOWN",
-            // A repository that runs no checks: GitHub names the head and reports none for it.
+            // GitHub names the head, and its one check has passed.
             headRefOid: taskHeadOnOrigin(origin),
-            statusCheckRollup: [],
+            statusCheckRollup: [{ __typename: "CheckRun", name: "unit tests", status: "COMPLETED", conclusion: "SUCCESS" }],
           }),
           stderr: "",
         };
@@ -519,7 +519,7 @@ describe("the branch and the commit a merge is for", () => {
       if (args[1] === "view" && args.includes("--jq")) return ok("OPEN 11 https://github.com/o/r/pull/11");
       if (args[1] === "view") {
         return ok(JSON.stringify({ number: 11, url: "https://github.com/o/r/pull/11", state: pr.state, baseRefName: pr.base, mergeable: "MERGEABLE",
-          headRefOid: taskHeadOnOrigin(origin), statusCheckRollup: [] }));
+          headRefOid: taskHeadOnOrigin(origin), statusCheckRollup: [{ __typename: "CheckRun", name: "unit tests", status: "COMPLETED", conclusion: "SUCCESS" }] }));
       }
       if (args[1] === "merge") { merges.push(args); pr.state = "MERGED"; return ok(""); }
       return { code: 1, stdout: "", stderr: `unexpected gh ${args.join(" ")}` };

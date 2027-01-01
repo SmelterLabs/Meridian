@@ -213,7 +213,9 @@ const pointer = (clientY: number) => ({ pointerId: 1, pointerType: "mouse", butt
 describe("ReviewSection", () => {
   it("explains the global scope, repository rules and project precedence", async () => {
     const { container } = await mountReviewSection({ initial: settings() });
-    expect(container.textContent).toMatch(/apply globally.*AGENTS\.md.*append.*override/);
+    expect(container.textContent).toMatch(/apply globally.*REVIEW\.md and \.meridian\/review-rules\.md.*append.*override/);
+    // The reviewer is not given AGENTS.md as review rules.
+    expect(container.textContent).not.toContain("AGENTS.md");
   });
 
   it("has no arrow buttons and no Save button while nothing is unsaved", async () => {

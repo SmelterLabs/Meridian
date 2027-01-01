@@ -5,8 +5,9 @@ import { COMMIT_BLOCKED_LABEL } from "./commitBlocked";
 import { SEND_TO_TASK_LABEL } from "../../../../shared/review-recommendation.js";
 import { COMMIT_FIXING_LABEL, isRefusedStep, planHasRefusedStep } from "./commitRefusal";
 import { shownPlanState, shownPlanStepStatus, type ChatSessionSummary } from "./chatClient";
-import { PlanButtons, usePlanActions } from "./PlanActions";
+import { failedStepIndex, PlanButtons, usePlanActions } from "./PlanActions";
 import { IconChevron } from "./chatShared";
+import type { TaskAnswer } from "./taskAnswer";
 import { PlanProgressLabel, StepStatusGlyph, planProgressPillProps, stepStatusLabel } from "./PlanStepInspector";
 
 const STATE_LABELS: Record<ReturnType<typeof shownPlanState>, string> = {
@@ -31,6 +32,7 @@ export function PlanProgressTrack({
   selectedStepIndex = null,
   onSelectStep,
   onSettleCommit,
+  carried = null,
 }: {
   projectKey: string;
   sessionId: string;
@@ -51,6 +53,8 @@ export function PlanProgressTrack({
    *  the task. With Details closed it shows what that is about instead. Without it (on a phone, where the bar has
    *  the button) the track has none. */
   onSettleCommit?: ((step: "allow_commit" | "commit_refused") => void) | undefined;
+  /** The step Details' answer card, or the phone's bar, has a button for on the same screen: not drawn here again. */
+  carried?: TaskAnswer["step"] | undefined;
 }) {
   const [userExpanded, setExpanded] = useState(plan.state === "failed" || plan.state === "idle" || isDraft);
   // While a step's inspector is open the rows stay in view: they are how the person moves between steps.
@@ -110,8 +114,8 @@ export function PlanProgressTrack({
 
         {!readOnly && !isDraft && (
           <div className="plan-track-actions">
-            <PlanButtons actions={actions} />
-            {shownState === "waiting" && onSettleCommit && (
+            <PlanButtons actions={actions} carried={carried === "plan"} />
+            {shownState === "waiting" && onSettleCommit && carried !== "allow_commit" && (
               <button
                 type="button"
                 className="plan-track-btn is-primary"
@@ -123,7 +127,7 @@ export function PlanProgressTrack({
                 {ALLOW_COMMIT_LABEL}
               </button>
             )}
-            {refused && !fixing && onSettleCommit && (
+            {refused && !fixing && onSettleCommit && carried !== "commit_refused" && (
               <button
                 type="button"
                 className="plan-track-btn is-primary"
@@ -204,8 +208,9 @@ export function PlanProgressTrack({
                     {summary}
                   </button>
                 ) : <span className="plan-track-step-open">{summary}</span>}
-                {/* Only a failed step offers Retry and Mark done here: a finished step is run again from its own view. */}
-                {!readOnly && !isDraft && !runningTurn && shownState !== "waiting" && !refused && step.status === "failed" && (
+                {/* Only a failed step offers Retry and Mark done here: a finished step is run again from its own view.
+                    The step the plan stopped at has its buttons in the bar above, or in Details. */}
+                {!readOnly && !(actions.buttons.includes("retry") && index === failedStepIndex(plan)) && !isDraft && !runningTurn && shownState !== "waiting" && !refused && step.status === "failed" && (
                   <>
                     <button
                       type="button"

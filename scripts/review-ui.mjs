@@ -319,7 +319,7 @@ async function openPage(port, appOrigin) {
       { name: "Access-Control-Allow-Origin", value: appOrigin },
       { name: "Access-Control-Allow-Credentials", value: "true" },
       { name: "Access-Control-Allow-Headers", value: request.headers["Access-Control-Request-Headers"] ?? "authorization, content-type" },
-      { name: "Access-Control-Allow-Methods", value: "GET, POST, OPTIONS" },
+      { name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, OPTIONS" },
     ] : [];
     const fulfill = (status, body, contentType = "application/json; charset=utf-8") => cdp.trySend("Fetch.fulfillRequest", {
       requestId,

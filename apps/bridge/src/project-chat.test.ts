@@ -3453,6 +3453,32 @@ it("opens a task's pull request with what its model wrote, and keeps the pull re
   }
 }, 90_000);
 
+it("says before the press that a project has no remote, and stops saying it once it has one", async () => {
+  await gitRepo(alpha);
+  await runGit(["config", "user.name", "t"], alpha);
+  await runGit(["config", "user.email", "t@t"], alpha);
+  const chat = new ProjectChat(join(root, "data"), { taskHome: join(root, "task-home"), gh: async () => ({ code: 1, stdout: "", stderr: "" }) });
+  const settled: string[] = [];
+  chat.addTaskSettledListener((_project, session) => settled.push(session));
+  try {
+    const task = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Ready", model: "grok:grok-4.7" });
+    const said = async () => (await chat.projectStatus({ key: "alpha", folder: alpha }, task.id, { github: "background" })).task?.noRemote;
+    // Nothing to ship yet, so nothing is asked or said.
+    expect(await said()).toBeUndefined();
+    await writeFile(join(task.folder!, "a.txt"), "1");
+    await runGit(["add", "-A"], task.folder!);
+    await runGit(["commit", "-m", "work"], task.folder!);
+    expect(await said()).toBe(true);
+    settled.length = 0;
+    await runGit(["remote", "add", "origin", join(root, "nowhere.git")], alpha);
+    expect(await said()).toBeUndefined();
+    // Work that was ready is looked at again: until now it had nowhere to go.
+    expect(settled).toContain(task.id);
+  } finally {
+    await chat.dispose();
+  }
+}, 90_000);
+
 it("ships and merges a task in one click or from chat, cleans up its copy and branches, and updates the project folder", async () => {
   await gitRepo(alpha);
   await runGit(["config", "user.name", "t"], alpha);
@@ -3521,9 +3547,9 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
       const entry = prs.get(args[2]!);
       if (!entry) return { code: 1, stdout: "", stderr: "not found" };
       const mergeable = entry.state !== "OPEN" ? "UNKNOWN" : entry.conflicting ? "CONFLICTING" : "MERGEABLE";
-      // A repository that runs no checks: GitHub names the head and reports none for it.
+      // GitHub names the head, and its one check has passed.
       const headRefOid = (await runGit(["ls-remote", origin, `refs/heads/${entry.branch}`], root)).stdout.split(/\s/)[0] ?? "";
-      return { code: 0, stdout: JSON.stringify({ number: entry.number, url: entry.url, state: entry.state, baseRefName: "main", mergeable, headRefOid, statusCheckRollup: [] }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ number: entry.number, url: entry.url, state: entry.state, baseRefName: "main", mergeable, headRefOid, statusCheckRollup: [{ __typename: "CheckRun", name: "unit tests", status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
     }
     return { code: 1, stdout: "", stderr: "" };
   };
@@ -3912,10 +3938,10 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
       return { code: 0, stdout: "", stderr: "" };
     }
     if (args[1] === "view") {
-      // No pull request until one is created; then one whose head has no checks.
+      // No pull request until one is created; then one whose check has passed.
       if (!prBranch) return { code: 1, stdout: "", stderr: "no pull requests found" };
       const headRefOid = (await runGit(["ls-remote", origin, `refs/heads/${prBranch}`], root)).stdout.split(/\s/)[0] ?? "";
-      return { code: 0, stdout: JSON.stringify({ number: 42, url: "https://example.test/o/r/pull/42", state: prState, baseRefName: "main", headRefOid, statusCheckRollup: [] }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ number: 42, url: "https://example.test/o/r/pull/42", state: prState, baseRefName: "main", headRefOid, statusCheckRollup: [{ __typename: "CheckRun", name: "unit tests", status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
     }
     return { code: 1, stdout: "", stderr: "" };
   };
@@ -5044,9 +5070,9 @@ it("compacts oversized tool-call outputs when a task lands while keeping user/as
     if (args[1] === "view") {
       if (!prBranch) return { code: 1, stdout: "", stderr: "no pull requests found" };
       if (merged) return { code: 0, stdout: JSON.stringify({ number: 99, url: prUrl, state: "MERGED", baseRefName: "main" }), stderr: "" };
-      // A repository that runs no checks: GitHub names the head and reports none for it.
+      // GitHub names the head, and its one check has passed.
       const headRefOid = (await runGit(["ls-remote", origin, `refs/heads/${prBranch}`], root)).stdout.split(/\s/)[0] ?? "";
-      return { code: 0, stdout: JSON.stringify({ number: 99, url: prUrl, state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE", headRefOid, statusCheckRollup: [] }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ number: 99, url: prUrl, state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE", headRefOid, statusCheckRollup: [{ __typename: "CheckRun", name: "unit tests", status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
     }
     return { code: 1, stdout: "", stderr: "unexpected gh" };
   };

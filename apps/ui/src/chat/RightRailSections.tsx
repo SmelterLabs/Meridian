@@ -325,7 +325,7 @@ export function RightRailSectionStack({
     // brought into view. Any other request only makes sure the section can be seen.
     const arrival = focusRequest.arrival === true;
     const show = (behavior: ScrollBehavior) => {
-      const step = arrival ? card?.querySelector?.<HTMLElement>('[data-recommended="true"], [data-next-step="true"], [data-step-target="true"]') : null;
+      const step = arrival ? card?.querySelector?.<HTMLElement>(':is([data-recommended="true"], [data-next-step="true"], [data-step-target="true"]):not([hidden])') : null;
       const room = card?.closest?.<HTMLElement>(".project-chat-details-body")?.clientHeight ?? 0;
       const fits = !step || !room || !card?.getBoundingClientRect || !step.getBoundingClientRect ||
         step.getBoundingClientRect().bottom - card.getBoundingClientRect().top <= room;

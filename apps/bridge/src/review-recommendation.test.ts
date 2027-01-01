@@ -680,6 +680,44 @@ describe("stopStanding and answerNextStep for a checks_timeout stop", () => {
   });
 });
 
+describe("stopStanding and answerNextStep for a stop because no checks ran", () => {
+  const HEAD = "aaaaaaa1111111111111111111111111111111111";
+  const NEXT = "bbbbbbb2222222222222222222222222222222222";
+  const pause = {
+    reason: "No checks ran on pull request #7, so Meridian did not merge it.", at: "2026-12-01T12:30:00.000Z",
+    by: "automation" as const, cause: { kind: "no_checks" as const, pr: 7, head: HEAD },
+  };
+  const approved = { id: "r", commitSha: HEAD, headSha: HEAD, model: "m", status: "completed" as const, verdict: "approve" as const, findingCount: 0, stale: false, finishedAt: "2026-12-01T12:00:00.000Z" };
+  const pr = (state?: "none" | "pending" | "passed" | "failed", headSha = HEAD) => ({ state: "open" as const, number: 7, ...(state ? { checks: { state, headSha, failed: [] } } : {}) });
+
+  it("stands while GitHub shows no checks at its commit, and is over once it shows any or the commit moved", () => {
+    for (const state of [undefined, "none"] as const) {
+      expect(stopStanding(pause, { headSha: HEAD, pr: pr(state) }), String(state)).toMatchObject({ kind: "no_checks", stale: false, commit: HEAD });
+    }
+    for (const state of ["pending", "passed", "failed"] as const) expect(stopStanding(pause, { headSha: HEAD, pr: pr(state) })?.stale, state).toBe(true);
+    expect(stopStanding(pause, { headSha: NEXT, pr: pr("none", NEXT) })?.stale).toBe(true);
+  });
+
+  it("says no checks ran and leaves the merge to the person, with one button", () => {
+    for (const automation of [{ anyOn: true, merge: true }, { anyOn: false, merge: false }]) {
+      const state = recommendationStateForTask({ commits: 1, headSha: HEAD, pr: pr("none"), review: approved });
+      const answer = answerNextStep({ state, recommendation: recommendNextAction(state), label: "Merge PR", pause, headSha: HEAD, pr: pr("none"), automation });
+      expect(answer).toMatchObject({ needsYou: true, step: "ship_merge", label: "Merge PR", where: "button", needed: "Press Merge PR." });
+      expect(answer.happened.startsWith(pause.reason)).toBe(true);
+      expect(answer.after).toBe("The pull request is merged into main and the task is finished.");
+      expect(answer.detail.some((line) => line.includes("“Merge when no checks run”"))).toBe(true);
+    }
+  });
+
+  it("offers the merge beside the recommended step when the work was not reviewed", () => {
+    const state = recommendationStateForTask({ commits: 1, headSha: HEAD, pr: pr("none"), review: null });
+    const answer = answerNextStep({ state, recommendation: recommendNextAction(state), label: "Run Review", pause, headSha: HEAD, pr: pr("none"), automation: {} });
+    expect(answer).toMatchObject({ step: "run_review" });
+    expect(answer.happened).toContain("No checks ran");
+    expect(answer.alternatives.map((choice) => choice.step)).toContain("merge_now");
+  });
+});
+
 describe("answerNextStep for a step in the conversation", () => {
   const answerFor = (overrides: Partial<TaskRecommendationInput> = {}, block: NextStepInput["block"] = null) => {
     const recState = recommendationStateForTask({ commits: 2, ...overrides });

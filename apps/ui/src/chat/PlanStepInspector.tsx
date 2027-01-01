@@ -6,7 +6,7 @@ import {
 import { COMMIT_HOLD_LABEL, planCommitWait } from "../../../../shared/commit-failure.js";
 import { COMMIT_BLOCKED_LABEL } from "./commitBlocked";
 import { COMMIT_FIXING_LABEL, isRefusedStep, planHasRefusedStep } from "./commitRefusal";
-import { usePlanActions } from "./PlanActions";
+import { failedStepIndex, usePlanActions } from "./PlanActions";
 import { providerName } from "./ChatModelPicker";
 import { MessageRow, ToolActivity, groupTranscript } from "./TranscriptView";
 
@@ -83,6 +83,7 @@ export function PlanStepInspector({
   readOnly = false,
   isDraft = false,
   fixing = false,
+  carried = false,
   onBack,
   onPlanUpdated,
 }: {
@@ -97,6 +98,8 @@ export function PlanStepInspector({
   isDraft?: boolean;
   /** The task's refused commit is being put right (`commitBeingFixed`). */
   fixing?: boolean;
+  /** Retrying the step the plan stopped at has a button elsewhere on the screen (see `PlanProgressTrack`). */
+  carried?: boolean;
   onBack: () => void;
   onPlanUpdated?: ((session: ChatSessionSummary) => void) | undefined;
 }) {
@@ -159,7 +162,8 @@ export function PlanStepInspector({
   const refused = isRefusedStep(step);
   const error = shown === "failed" && !refused ? (step.error ?? log?.error) : undefined;
   const showBrief = briefOpen ?? items.length === 0;
-  const canAct = !readOnly && !isDraft && !lacksCommit && (status === "failed" || status === "done");
+  const canAct = !readOnly && !isDraft && !lacksCommit && (status === "failed" || status === "done")
+    && !(carried && status === "failed" && stepIndex === failedStepIndex(plan));
   const emptyText = isDraft || status === "pending" && !log?.attempt
     ? "This step has not run yet."
     : status === "skipped" && !log?.attempt

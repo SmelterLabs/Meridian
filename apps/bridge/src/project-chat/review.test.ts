@@ -373,7 +373,7 @@ describe("buildReviewPrompt", () => {
       baseRef: "origin/main",
       branch: "task/api-fix",
       title: "Fix bridge route",
-      requests: ["Keep the token on a retry.\nDo not change the timeout.", "  ", "Also log\nthe retry count. " + "x".repeat(900)],
+      requests: ["Keep the token on a retry.\nDo not change the timeout.", "  ", "Also log\nthe retry count. " + "x".repeat(2_100)],
       verifyUi: false,
       instructions: "",
     });
@@ -2092,7 +2092,7 @@ describe("Bridge /review/settings HTTP routes", () => {
         verifyUiByDefault: false,
         uiVerifyMode: "visible",
         instructions: "",
-        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" },
+        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off" },
       });
 
       const badPut = await fetch(`${base}/review/settings`, {
@@ -2127,7 +2127,7 @@ describe("Bridge /review/settings HTTP routes", () => {
         verifyUiByDefault: false,
         uiVerifyMode: "headless",
         instructions: "Always check edge cases.",
-        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" },
+        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off" },
       });
 
       const reloaded = await fetch(`${base}/review/settings`, { headers });
@@ -2139,7 +2139,7 @@ describe("Bridge /review/settings HTTP routes", () => {
         verifyUiByDefault: false,
         uiVerifyMode: "headless",
         instructions: "Always check edge cases.",
-        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" },
+        automation: { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off" },
       });
 
       // The automation settings ride on the same route: a write names the keys it changes, a body
@@ -2152,7 +2152,7 @@ describe("Bridge /review/settings HTTP routes", () => {
       expect(turnedOn.status).toBe(200);
       expect((await turnedOn.json()).automation).toEqual({
         autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off",
-        holdUiChanges: "on", holdDeepLane: "on",
+        holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off",
       });
       expect((await put({ ...whole, automation: { autoMerge: "yes" } })).status).toBe(400);
       expect((await put({ ...whole, automation: { autoDeploy: "on" } })).status).toBe(400);

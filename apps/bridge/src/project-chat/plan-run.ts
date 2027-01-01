@@ -410,6 +410,13 @@ export function formatPlanStepPrompt(
   ].join("\n");
 }
 
+/** A step's message without the working rules `formatPlanStepPrompt` puts around it: the step's name and what
+ *  it asks for. Any other text comes back as it is. */
+export function planStepRequest(text: string): string {
+  const rules = /^(\[Plan Step \d+\/\d+: [^\n]*\])\n[\s\S]*?\n\n/.exec(text);
+  return rules ? `${rules[1]}\n${text.slice(rules[0].length)}` : text;
+}
+
 /** Readable per-step commit message for end-of-turn auto-commit on the shared branch. */
 export function planStepCommitMessage(taskTitle: string, plan: TaskPlanRun, stepIndex: number): string {
   const step = plan.steps[stepIndex];

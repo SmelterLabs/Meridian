@@ -73,6 +73,20 @@ with 409 when `<task home>/<project>` would lie inside any registered project's 
 * `project-chat-messages/<transcriptFileName(key)>.json`: last `MAX_PERSISTED_MESSAGES` (200)
   messages of one session. Ceiling `MAX_SESSION_TRANSCRIPT_BYTES` (16 MiB); images evicted oldest-first
   (by `imageOrder`) past `MAX_SESSION_IMAGE_BYTES` (8 MiB).
+* **A task's requests outlive its messages** ([`requests.ts`](../apps/bridge/src/project-chat/requests.ts)). A
+  reviewer judges the work against the request the task began with, and that message leaves a long
+  conversation with the other old ones. `ProjectChatStore` therefore notes every request at each save and
+  `requests(key)` answers from that record, never from the messages still held. It keeps the opening request
+  whole and the later ones at ≤2 000 chars each and 12 000 together; past that the oldest later ones go and
+  are counted (`dropped`). When the saved messages no longer say all of it, the transcript file begins with
+  one entry of the role `requests`, which every reader of messages skips, older versions included.
+  * *A lost beginning is said, not filled in.* A file without that entry vouches for its first message only
+    while it is short of both ceilings. At either ceiling, or when the file is missing or cannot be read, the
+    record is `openingLost`, and no later message ever becomes the opening one.
+  * *What Meridian wrote is not a request:* findings (`reviewId`), failed checks, a refused commit and the
+    pull request turn (`automatic`), and the Resume button's line. Messages from before the marks are known
+    by their fixed words. A plan step counts without the rules Meridian puts around it.
+  * Tasks only. Nothing reads a Project Chat's requests, and Clear chat must leave nothing behind.
 * All writes are temp-file-plus-rename. An empty transcript deletes its file.
 * `loadedCleanly` is true only when an existing index parsed with zero dropped rows; it is set once at
   first load and never upgraded by later saves. The sweeper relies on that.
@@ -353,7 +367,8 @@ reports through the stream.
      reviewer notices) while `needsHandoff` is set (provider switch, an account switch whose session
      could not be carried across, refused resume). A turn moved to another account mid-way adds a
      note that the earlier session stopped partway and to check the state on disk first. For
-     task sessions it prepends a structured `## Handoff Brief` with the task goal, branch/PR state,
+     task sessions it prepends a structured `## Handoff Brief` with the task goal (the
+     opening request from the task's record, §3.1, ≤4 000 chars, or that it is lost), branch/PR state,
      commits, changed files, uncommitted edits, open review blockers (or latest completed review
      summary), and recent key decisions ahead of the bounded transcript excerpt.
    * auto-title instruction only on the first user turn of a task whose title is still the
@@ -717,6 +732,10 @@ skips an unchanged tip for `OUTSIDE_PR_RECHECK_MS` and shares a lookup in flight
 `fresh` always asks and never waits behind another. The row is read again after every await: a task that
 started a turn, began merging or got its pull request meanwhile is left alone.
 
+The lookup reads `origin` first. When there is none, the status answers `noRemote: true` for the project's
+tasks, which blocks the recommended merge and offers **Connect to GitHub**
+([rule](../TECHNICAL-GUIDE.md#no-github-repository)). The field is absent until that has been read.
+
 ### 7.6 A copy that is not on its task branch
 
 `copyBranch` reads what the copy has checked out: a branch name, `null` for a detached HEAD, or
@@ -756,11 +775,13 @@ A draft (`draft: true`) does none of steps 1 and 3 to 6: it saves a row with the
 
 The creation marker makes an interrupted allocation observable on the next read. A CLI must not start in a folder whose row is still `creating`. Rowless copies need separate reconciliation (§10).
 
-An untitled Quick Task draft saves its preview immediately. Background planning may replace
-only an automatic title. The in-memory cache holds up to 32 completed draft plans keyed by draft
+Saving a Quick Task draft calls no model. With no title it gets a preview of its prompt
+(`taskPreview`, marked `quickTitle`), which follows an edited prompt until the person types a title.
+Planning runs at Start and may replace only an automatic title. The in-memory cache holds up to 32 completed draft plans keyed by draft
 and a digest of project, account, model, effort, prompt, evidence and retained attachments.
-A failed preview leaves an editable draft. Start retries planning if necessary and refuses a
-stale result when the draft changes during analysis. Closing a draft cancels pending planning.
+A failed start leaves an editable draft, and the next one reuses a plan that was completed for the same
+inputs. Start refuses a stale result when the draft changes during analysis. Closing or renaming a draft
+cancels pending planning.
 
 ### 8.2 Draft start (`startDraft`)
 
@@ -908,8 +929,9 @@ the existing row. Standard task creation and conversation handoff use their exis
 ### 9.2 Prompt
 
 `buildReviewPrompt`: preloaded diff (≤120 000 chars, lockfiles and minified assets excluded by pathspec
-but listed), the task's requests in the person's words (first ≤4 000 chars, the six latest later ones
-≤800 each; findings send-backs excluded), the coder's latest reply (≤2 500 chars head+tail), severity
+but listed), the task's requests in the person's words (first ≤4 000 chars, then every later one
+the task's record holds, §3.1, with how many were left out; when the original request is lost the prompt says so and
+heads the first one "Earliest message still held"), the coder's latest reply (≤2 500 chars head+tail), severity
 definitions and the verdict rule, at most `MAX_REVIEW_NITS` (3) nits, the deterministic tamper
 warnings, deep-mode directive when `effort: "deep"`, the global instructions, the repository's rules, and the live UI
 check only when enabled and UI files changed (`review:ui` package script if present, else at most three
@@ -1108,8 +1130,8 @@ Completed round, open PR, not already posted, nothing active: `formatReviewPrCom
 
 ### 9.8 Automation settings (storage and resolution only)
 
-Seven settings say whether Meridian may finish a task a person started, and start a draft that waited for
-others. This section covers where they are saved and how one value is resolved; §9.9 and §9.10 are what acts on them
+Eight settings say whether Meridian may finish a task a person started, start a draft that waited for
+others, and merge a pull request that has no checks. This section covers where they are saved and how one value is resolved; §9.9 and §9.10 are what acts on them
 ([rules](../TECHNICAL-GUIDE.md#automation-settings), `shared/automation-settings.js`,
 [contract](../shared/contracts/automation.d.ts)).
 
@@ -1118,6 +1140,7 @@ others. This section covers where they are saved and how one value is resolved; 
 | `autoReview`, `autoResolveConflicts`, `autoMerge`, `autoStartDrafts` | `off`, `on` | `off` |
 | `autoSendFindings` | `off`, `blockers`, `blockers_and_warnings` | `off` |
 | `holdUiChanges`, `holdDeepLane` | `on`, `off` | `on` |
+| `mergeWithoutChecks` (a project's only) | `off`, `on` | `off` |
 
 | Level | Saved in | Read and write |
 |---|---|---|
@@ -1132,18 +1155,20 @@ others. This section covers where they are saved and how one value is resolved; 
 that cannot be read becomes its safe value (`off`, or `on` for a hold) at that level, so it cannot
 inherit `on` from the level above. Writes are strict: an unknown key or value is a 400 and nothing is saved. Only the settings' own names
 count: a name every object has, such as `toString`, is an unknown key.
+`mergeWithoutChecks` is read from the project alone (`PROJECT_ONLY_AUTOMATION_KEYS`): `on` in a write for the
+install or a task is a 400, and a value saved there is not read.
 When a project's settings cannot be read, a task resolves against the defaults, not the install's values.
 
 `POST /project-chat/automation/pause {project, session, paused, reason?}` sets or clears
 `automationPaused: { reason, at, by? }` on the row (`setTaskAutomationPaused`). `by: "automation"` marks a
 pause automation made itself when it could not go on; a pause from the route or Stop has none. Pausing a paused task keeps
 the first reason and time. A pause that cannot be read on load is kept as a pause. A stop for failed
-checks, for checks that timed out waiting (`checks_timeout`), or for a pull request that still conflicted also carries
-`cause: { kind: "checks_failed", pr, head, failed[] } | { kind: "checks_timeout", pr, head } | { kind: "conflict", pr, head }`
+checks, for checks that timed out waiting (`checks_timeout`), because no checks ran (`no_checks`), or for a pull request that still conflicted also carries
+`cause: { kind: "checks_failed", pr, head, failed[] } | { kind: "checks_timeout", pr, head } | { kind: "no_checks", pr, head } | { kind: "conflict", pr, head }`
 (`readAutomationPauseCause`; any part unreadable drops the cause and keeps the pause). Only a pause with
 a cause can be lifted without a person (§9.9), and a person's pause replaces one. Resuming a paused task
 (`paused: false`) resets `automationWait`'s clock while preserving its `rerun` history and releases any
-wait-timeout `stopKey` for the current head so running checks get a fresh wait window. Both task routes answer
+wait-timeout or no-checks `stopKey` for the current head so its checks get a fresh wait window. Both task routes answer
 `{ ok, overrides, automation, automationPaused }`.
 
 ### 9.9 Automation executor
@@ -1166,8 +1191,9 @@ the review feature and presses a task's recommended button when its setting is o
 `by: "automation"` and a `cause`, at rest, with a setting on: read `projectStatus` (the copy's head; the
 pull request must be open, the cause's number, with no refused merge and no conflicts in the copy), then
 `taskPullRequestEvidence` (one `gh pr view` with the checks, asked for this call), and pass both to
-`automaticStopIsOver`. On a no, read the row again and pass its `lastTurn` to `automaticStopIsSuperseded`: yes
-only for a `checks_failed` or `checks_timeout` stop whose `head` is not the copy's, when GitHub has the pull request at the
+`automaticStopIsOver`. A `no_checks` stop is over once any check shows at the head, or once the project's
+`mergeWithoutChecks` is `on`. On a no, read the row again and pass its `lastTurn` to `automaticStopIsSuperseded`: yes
+only for a `checks_failed`, `checks_timeout` or `no_checks` stop whose `head` is not the copy's, when GitHub has the pull request at the
 copy's head and the last turn finished after the stop, without the waiting line, on that very commit
 (`lastTurn.commit`). On a yes from either, read the row again and call `liftAutomaticStop(project, session, pause,
 line)`, which clears the pause only if it is still the one read (same `at`, same `cause`, still
@@ -1180,7 +1206,7 @@ the ordinary look below (which, while a merge waits, acts only for `resolve_conf
 not the remembered one cancels the request; otherwise `merge(..., ship)` reads the checks with
 `judgeChecks` for that head, waits with `recheckLater`, and merges through
 `openPr({ merge: true, beforeMerge })`, whose callback reads the row's request, the head and the pause
-again inside the merge lock. A stop with a saved cause (`checks_failed`, `checks_timeout`) keeps the request and `recover`
+again inside the merge lock. A stop with a saved cause (`checks_failed`, `checks_timeout`, `no_checks`) keeps the request and `recover`
 lifts it as for any task; a stop without one cancels the request.
 
 **One evaluation** (`evaluate`), one at a time per task: read the row (`automationTask`); stop if every
@@ -1214,17 +1240,19 @@ left, lifts that stop and says so.
 
 **The merge.** `chooseAutomaticAction` answers `merge` or, when the merge is left to a person (a hold,
 warnings still open under `blockers_and_warnings`, or `autoMerge` off with `autoReview` on), `ready`
-with one line that is added to the transcript once (`ready:<head>:<why>`). For `merge`, the executor:
+with one line that is added to the transcript once (`ready:<head>:<why>`). A project with no `origin` is
+such a hold (`ready:<head>:remote`); its tasks are read again once it has one. For `merge`, the executor:
 
 1. With no open pull request, claims `open-pr:<head>` and calls `openPr({ merge: false })`. The turn's end
    brings it back. When the branch already had a pull request made outside Meridian, `openPr` only
    adopts it and starts no turn, so the executor notifies itself and goes on to the checks at once.
 2. Reads the checks (`taskPullRequestChecks` → `pullRequestChecks`) and passes them to `judgeChecks` with
    how long this head has been waited for (`automationWait: { head, since }` on the row, started at the
-   first look). `go`: every check finished and passed for this head, or there are none and the head has
-   been waited on for `CHECKS_SETTLE_MS`. `wait`: pending, unreadable, or GitHub's head is another
-   commit; the task is read again after `CHECKS_RECHECK_MS` (`recheckLater`, one timer per task). `stop`:
-   a failed check, or a wait longer than `CHECKS_TIMEOUT_MS`. A failed check goes to the task first
+   first look) and the project's `mergeWithoutChecks`. `go`: every check finished and passed for this head,
+   or there are none, the project allows that and the head has been waited on for `CHECKS_SETTLE_MS`.
+   `wait`: pending, unreadable, none so far, or GitHub's head is another commit; the task is read again after `CHECKS_RECHECK_MS` (`recheckLater`, one timer per task). `stop`:
+   a failed check, a wait longer than `CHECKS_TIMEOUT_MS`, or still no checks after `NO_CHECKS_SETTLES`
+   settle times (three minutes) in a project that does not allow it, saved as the cause `no_checks`. A failed check goes to the task first
    when `autoSendFindings` is not `off` (below); the stop is what is left when it does not.
 3. Claims `merge:<head>`, adds its line, and calls `openPr({ merge: true, beforeMerge })`. Inside the
    merge lock, after the push and the sync with the base, `beforeMerge({ headMoved })` throws when the sync
@@ -1338,6 +1366,12 @@ draw [`AutomationControls`](../apps/ui/src/automation/AutomationControls.tsx), a
 state come from `automationLine` in
 [`automationText.ts`](../apps/ui/src/automation/automationText.ts)
 ([rules](../TECHNICAL-GUIDE.md#automation)).
+
+The facts beside the merge button ([`mergeFacts.tsx`](../apps/ui/src/chat/mergeFacts.tsx)) are made in the UI from
+the latest review, the pull request's `checks` and the screenshots the screen has already read; no route serves
+them. `checks.state` is `none` only when GitHub was asked about that commit and reported none, so a missing
+`checks` reads "Not known yet" and never "No checks ran"
+([rules](../TECHNICAL-GUIDE.md#what-was-really-checked)).
 
 ### 9.10 Drafts that start by themselves
 

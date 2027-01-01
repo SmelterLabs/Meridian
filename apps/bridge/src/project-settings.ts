@@ -114,7 +114,7 @@ function decode(raw: Record<string, unknown>, patch: Record<string, unknown> = {
   if (values.automation !== undefined) {
     // Per key, like the launch defaults: a patch changes the keys it names and null inherits again.
     const nested = merge(object(raw.automation ?? {}), object(patch.automation ?? {}));
-    const error = automationInputError(nested);
+    const error = automationInputError(nested, { project: true });
     check(!error, error ?? "");
     if (Object.keys(nested).length) result.automation = nested as AutomationOverrides;
   }

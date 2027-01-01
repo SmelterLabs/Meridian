@@ -1578,7 +1578,7 @@ a.project-chat-pill-btn { text-decoration: none; }
    step names carries `data-recommended` as a hook for the card and the phone's bar, and no look of its own. */
 .task-answer {
   flex: 0 1 auto;
-  max-height: 60%;
+  max-height: 72%;
   overflow-y: auto;
   margin: 0 10px 8px 0;
   padding: 4px 6px;
@@ -1615,6 +1615,21 @@ a.project-chat-pill-btn { text-decoration: none; }
 .task-answer-then > span { flex: none; }
 .task-answer-then > .task-answer-then-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .task-answer .task-review-deadlock { margin-top: 10px; }
+/* A button the card (or the phone's bar) already has stays in the page for the card to press, and is not drawn. A
+   row left with nothing in it takes no room. */
+:is(.project-chat-details, .plan-track) [hidden] { display: none !important; }
+.project-chat-details :is(.project-chat-pr-actions, .plan-recovery-actions, .task-review-action-row):not(:has(> :not([hidden]))) { display: none; }
+/* What was really checked: three facts, each on its own line, with a mark that also differs by shape. Green is
+   for a pass and nothing else. */
+.merge-facts { display: grid; gap: 4px; margin: 10px 0 0; font-size: 12.5px; line-height: 1.4; }
+.merge-fact { display: grid; grid-template-columns: 7.6em minmax(0, 1fr); gap: 8px; }
+.merge-facts :is(dt, dd) { margin: 0; }
+.merge-fact dt { color: color-mix(in srgb, var(--text) 72%, var(--text-dim)); }
+.merge-fact dd { display: grid; grid-template-columns: 1em minmax(0, 1fr); gap: 5px; color: var(--text); overflow-wrap: anywhere; }
+.merge-fact-mark { font-weight: 700; text-align: center; }
+.merge-fact[data-tone="good"] .merge-fact-mark { color: var(--ok-text); }
+.merge-fact[data-tone="bad"] .merge-fact-mark { color: var(--err-text); }
+.merge-fact[data-tone="open"] .merge-fact-mark { color: var(--warn-text); }
 .task-answer-actions { display: grid; justify-items: start; gap: 10px; margin-top: 13px; }
 /* The one highlighted button is filled, in every theme (the glass themes restyle every pill button). */
 :root .project-chat-details .project-chat-pill-btn.task-answer-primary {
@@ -1632,6 +1647,27 @@ a.project-chat-pill-btn { text-decoration: none; }
   backdrop-filter: none;
 }
 :root .project-chat-details .project-chat-pill-btn.task-answer-primary:hover:not(:disabled) { background: var(--glass-fill-hover); }
+/* The form that gives a project its GitHub repository, on the card or beside the pull request buttons. */
+.connect-github { display: grid; gap: 9px; margin-top: 12px; font-size: 12.5px; }
+.connect-github-choice { display: flex; align-items: center; gap: 7px; min-height: 24px; cursor: pointer; }
+.connect-github-choice input { flex: none; margin: 0; accent-color: var(--glass-fill); }
+.connect-github-field { display: grid; gap: 4px; font-weight: 600; }
+.connect-github-field input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+}
+.connect-github-field input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.connect-github .connect-github-note { margin: 0; color: color-mix(in srgb, var(--text) 72%, var(--text-dim)); font-size: 11.5px; }
+.connect-github-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 2px; }
 /* A second choice is words to press, underlined, with what it comes to on the line under it. */
 :root .project-chat-details .project-chat-pill-btn.task-answer-alt-btn {
   height: auto;
@@ -1676,6 +1712,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 .task-answer .task-answer-detail p { margin-top: 3px; }
 @media (pointer: coarse), (max-width: 600px) {
   .task-answer { font-size: 14px; }
+  .merge-facts { font-size: 13.5px; }
   .task-answer :is(.task-answer-consequence, .task-answer-detail) { font-size: 13px; }
   :root .project-chat-details .project-chat-pill-btn.task-answer-primary { min-height: 46px; font-size: 15px; }
   /* A finger's height, with the words at the foot of it so they stay next to what the choice comes to. */
@@ -3387,9 +3424,18 @@ a.project-chat-pill-btn { text-decoration: none; }
   border-left: 0;
 }
 
+/* A flex box does not draw an ellipsis of its own: the name inside it does. */
+.project-chat-project-badge > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
 .project-chat-project-badge {
   flex: 0 1 auto;
   max-width: 92px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3880,16 +3926,43 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--err-text);
 }
 
+/* The names (the project's and the model's) and the words of the task's state. Both on one line while they
+   fit there whole; otherwise the words go on to a line of their own, so neither is cut for the other. The dot
+   between the two hangs in the gap before the words: where they start a line it falls outside the clip. */
 .project-chat-row-line2 {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 0 13px;
   min-width: 0;
   padding: 0 8px 0 20px;
+  clip-path: inset(0 0 0 20px);
   box-sizing: border-box;
   font-size: 11px;
   line-height: 1.3;
   color: var(--text-dim);
+}
+
+.project-chat-row-names {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.project-chat-row-words {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.project-chat-row-words > .project-chat-row-sep {
+  position: absolute;
+  left: -13px;
+  width: 13px;
+  text-align: center;
 }
 
 .project-chat-row-line2 .project-chat-session-meta {
@@ -4123,21 +4196,13 @@ a.project-chat-pill-btn { text-decoration: none; }
   .project-chat-details-disclosure > svg { transition: none; }
 }
 
-/* The row's words come first: the badges beside them give way before a word of the state is lost. Words
-   that still do not fit go on to a second line, inside the row. */
-/* The factor is this large on purpose: a share of the shortfall of even a hundredth of a pixel would
-   leave the words one line too narrow, and they would break with room still beside them. */
-.project-chat-row-line2 > .project-chat-project-badge,
-.project-chat-row-line2 > .project-chat-session-meta { flex-shrink: 1000000; }
-
 .project-chat-task-stand {
   flex: 0 1 auto;
   max-width: 100%;
   min-width: 0;
   font-size: 11px;
   color: var(--text-dim);
-  /* Two lines at most. Its width is still that of its words on one line, so the badges shrink first and
-     it only breaks when they have nothing left to give. */
+  /* Two lines at most, and only for words longer than the row. */
   max-height: 2.6em;
   line-height: 1.3;
   overflow: hidden;

@@ -10,8 +10,9 @@
  * a finished review; that suggestion is used only while it cannot contradict the state (see
  * `reviewerRecommendationAllowed`), and the deterministic rule answers everywhere else.
  *
- * No imports and no model call.
+ * No model call, and no import but the names the automation settings go by.
  */
+import { AUTOMATION_SETTING_NAMES } from "./automation-settings.js";
 
 /** Rail buttons and manual decisions. */
 export const REVIEW_NEXT_ACTIONS = Object.freeze([
@@ -35,6 +36,9 @@ export const MAX_RECOMMENDATION_REASON_LENGTH = 200;
 export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
 
 export const REVIEW_SEND_BACK_PREFIX = "Please address the findings from the automated PR review";
+
+/** What the Resume button of an interrupted reply sends. */
+export const RESUME_INTERRUPTED_PROMPT = "Continue from where you were interrupted.";
 
 export function verdictLabel(verdict) {
   switch (verdict) {
@@ -312,6 +316,10 @@ function rec(action, reason, source = "rule", blocked = false) {
  */
 export function recommendNextAction(state) {
   const found = nextAction(state);
+  // The work is ready and there is nowhere to open its pull request: said here, before it is pressed.
+  if (found?.action === "ship_merge" && state.noRemote && state.pr?.state !== "open") {
+    return rec("ship_merge", "This work is ready to ship, but the project is not on GitHub yet, so there is nowhere to open a pull request.", "rule", true);
+  }
   // The person already asked for the merge and Meridian is waiting for the checks to make it: that is the
   // state of the task, whatever the rule would otherwise advise next (a review, findings to send). What
   // stands in the way of that merge keeps its own answer: a conflict, or work that cannot be judged.
@@ -667,6 +675,7 @@ export function recommendationStateForTask(input) {
     ...(typeof input.maxRounds === "number" ? { maxRounds: input.maxRounds } : {}),
     workUnknown: Boolean(input.workUnknown || input.evidence?.needsVerification),
     offBranch: Boolean(input.offBranch),
+    ...(input.noRemote ? { noRemote: true } : {}),
     sendAvailable: input.sendAvailable !== false,
     merged: Boolean(input.merged),
     taskRunning: Boolean(input.taskRunning),
@@ -744,6 +753,11 @@ export function recommendationStateForTask(input) {
  * ---------------------------------------------------------------------------------------------------- */
 
 export const RESUME_AUTOMATION_LABEL = "Resume automation";
+/** The step of a task no account could serve: it opens Settings → Accounts. */
+export const OPEN_ACCOUNTS_LABEL = "Open Accounts";
+export const TRY_AGAIN_LABEL = "Try again";
+/** The step of finished work in a project with no remote: it opens the form that gives it one. */
+export const CONNECT_GITHUB_LABEL = "Connect to GitHub";
 export const MERGE_ANYWAY_LABEL = "Merge anyway";
 export const NOTHING_NEEDED = "Nothing needed from you.";
 /** Sends a refused commit to the task: the button, and what automation presses. */
@@ -773,6 +787,14 @@ const LOCAL_CONFLICTS = Object.freeze({
   after: "The task gets a message asking it to finish resolving them and commit the result. The work can then be reviewed and merged.",
 });
 
+/** The start of the one message said when no account is left: the Bridge writes it, and a stop is known by it. */
+export const NO_ACCOUNT_LEFT = "No account is left for this request.";
+
+/** Whether a stop's reason is that no account could serve the task's last reply. @param {unknown} reason */
+export function isNoAccountStop(reason) {
+  return typeof reason === "string" && /^No account is left\b/i.test(reason.trim());
+}
+
 /** @param {unknown} text */
 function oneSentence(text) {
   const said = String(text ?? "").replace(/\s+/g, " ").trim();
@@ -786,6 +808,8 @@ function oneSentence(text) {
  *
  * - A stop for failed checks names its commit. It is stale once the task is on another commit, once the
  *   checks of that commit have passed, or once the pull request it named is no longer the open one.
+ * - A stop because no checks ran names its commit too. It is stale once the task is on another commit, or
+ *   once GitHub shows any check for that one.
  * - A stop for a conflict is about the pull request, whichever commit it is on: stale once it no longer
  *   conflicts.
  * - A stop with no saved cause cannot be held against a commit. It is stale when the task has worked
@@ -805,7 +829,7 @@ export function stopStanding(pause, about = {}) {
   const head = typeof about.headSha === "string" ? about.headSha : "";
   // What GitHub's checks say of the commit the task is on, when that is known.
   const checks = pr?.checks && (!head || !pr.checks.headSha || pr.checks.headSha === head) ? pr.checks.state ?? null : null;
-  if (!cause || (cause.kind !== "checks_failed" && cause.kind !== "checks_timeout" && cause.kind !== "conflict")) {
+  if (!cause || (cause.kind !== "checks_failed" && cause.kind !== "checks_timeout" && cause.kind !== "no_checks" && cause.kind !== "conflict")) {
     const aboutChecks = isChecksFailedReason(reason);
     return {
       by: "automation", reason, kind: null,
@@ -818,7 +842,8 @@ export function stopStanding(pause, about = {}) {
   if (kind === "conflict") return { by: "automation", reason, kind, stale: !pr.conflicted };
   const stoppedAt = typeof cause.head === "string" ? cause.head : "";
   const moved = Boolean(head && stoppedAt && head !== stoppedAt);
-  return { by: "automation", reason, kind, aboutChecks: true, stale: moved || checks === "passed", ...(stoppedAt ? { commit: stoppedAt } : {}) };
+  const over = kind === "no_checks" ? checks !== null && checks !== "none" : checks === "passed";
+  return { by: "automation", reason, kind, aboutChecks: true, stale: moved || over, ...(stoppedAt ? { commit: stoppedAt } : {}) };
 }
 
 /** "The check “build”" or "The checks “build” and “lint”", with whether it is more than one. @param {readonly string[] | undefined} names */
@@ -880,6 +905,14 @@ function recommendedAnswer(input) {
         after: "The findings are put in the task's message box for you to send. The task then works on a fix, which is reviewed before anything merges.",
       });
     case "ship_merge":
+      if (recommendation.blocked) {
+        return answer({
+          where: "connect", label: CONNECT_GITHUB_LABEL,
+          happened: reason,
+          needed: `Press ${CONNECT_GITHUB_LABEL} to create a repository for it or link one you have.`,
+          after: "The project is pushed to GitHub, and this task can then be shipped. Until then its work stays on its own branch on this computer.",
+        });
+      }
       return answer({
         happened: reason,
         after: prOpen
@@ -1210,8 +1243,12 @@ function pressable(answer) {
  * - A pause holds nothing back when nothing is automatic for the task: it then changes only the details.
  * - A stop that is about the present work keeps the recommendation's step when there is one: the same
  *   failed checks or conflict are what both are about, and pressing a task's own button resumes automation.
+ *   A stop because no checks ran says so first, and always offers the merge: nothing is coming that would
+ *   make it, so it is the person's.
  *   When there is nothing to press, the checks that failed are either running again (nothing needed, if
  *   automation can see them pass) or the step is Resume automation.
+ * - A stop because no account could serve the task is the exception: the step is Settings → Accounts, with
+ *   trying again beside it, whatever the recommendation is.
  * - A pause the person made keeps the recommendation too, with Resume automation as the alternative. When
  *   nothing else can be pressed it asks for nothing: the pause is their choice, and resuming is offered.
  * @param {import("./review-recommendation.js").NextStepInput} input
@@ -1274,19 +1311,36 @@ export function answerNextStep(input) {
     return { ...answer, detail, ...(input.block.fault ? {} : { happened: stop.reason }), after: `${answer.after}${carries ? " Automation carries on from there." : ""}` };
   }
   if (input.block) return { ...answer, detail };
+  if (stop.kind === null && isNoAccountStop(stop.reason) && !busy) {
+    // The task's reply was lost, and every other step would need an account as well: that is put right first.
+    // Lifting the pause alone brings nothing back, so trying again is a message that asks the task to go on.
+    return {
+      needsYou: true, step: "open_accounts", label: OPEN_ACCOUNTS_LABEL, where: "accounts", detail,
+      happened: stop.reason.replace(/\s*Fix one in Settings\b.*$/i, ""),
+      needed: `Press ${OPEN_ACCOUNTS_LABEL} and fix one, or change this task's model below the conversation. Then press ${TRY_AGAIN_LABEL}.`,
+      after: `The task goes on from where it stopped.${carries ? " Automation carries on from there." : ""}`,
+      alternatives: [alt("try_again", TRY_AGAIN_LABEL, "asks the task to go on")],
+    };
+  }
   if (pressable(answer)) {
     const happened = stop.kind === "conflict" ? `Meridian asked the task to settle the clash with newer work and it still clashes. ${answer.happened}`
       : stop.kind === "checks_failed" ? checksStopHappened(stop.reason, answer.happened)
-      : stop.kind === "checks_timeout" && answer.step === "ship_merge" ? `${stop.reason} ${answer.happened}`.trim()
+      : stop.kind === "no_checks" || (stop.kind === "checks_timeout" && answer.step === "ship_merge") ? `${stop.reason} ${answer.happened}`.trim()
       // Said once: the rule's own sentence may already be the stop's.
       : stop.kind === null && !stop.aboutChecks && !answer.happened.includes(firstSentence(stop.reason)) ? `${stop.reason} ${answer.happened}`.trim() : answer.happened;
     // A stop with a saved cause ends by itself when its cause does.
-    const after = !carries ? answer.after
+    const merges = stop.kind === "no_checks" && answer.step === "ship_merge";
+    if (stop.kind === "no_checks") detail.push(`To have Meridian merge without checks here, turn on “${AUTOMATION_SETTING_NAMES.mergeWithoutChecks}” in this project's automation settings.`);
+    const after = !carries || merges ? answer.after
       : stop.kind === "checks_failed" || (stop.kind === "checks_timeout" && answer.step !== "ship_merge")
         ? `${answer.where === "button" ? `${answer.after} ` : ""}When the checks pass, Meridian carries on by itself.`
       : stop.kind === "conflict" ? `${answer.after} Meridian carries on by itself once the clash is settled.`
       : answer.where === "button" ? `${answer.after} Automation carries on from there.` : answer.after;
-    return { ...answer, happened, detail, after: after.trim(), alternatives: carries && !stop.kind && answer.where !== "button" ? [...answer.alternatives, resume] : answer.alternatives };
+    const alternatives = carries && !stop.kind && answer.where !== "button" ? [...answer.alternatives, resume]
+      : stop.kind === "no_checks" && !merges && !answer.alternatives.some((choice) => choice.step === "merge_now" || choice.step === "ship_anyway")
+        ? [...answer.alternatives, alt("merge_now", "Merge PR", "merges although no checks ran")]
+      : answer.alternatives;
+    return { ...answer, happened, detail, after: after.trim(), alternatives };
   }
   if (busy || !carries) return { ...answer, detail };
   if (stop.kind === "checks_failed" && input.recommendation?.action === "wait_for_checks") {

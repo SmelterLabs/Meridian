@@ -401,6 +401,26 @@ describe("cloneGitHubRepo and GitHub feature routes", () => {
     })).rejects.toMatchObject({ status: 409 });
   });
 
+  it("takes the link back when the first push is refused, so that it can be tried again, and says what git said", async () => {
+    const root = await makeTempDir("meridian-gh-push-");
+    const repoDir = join(root, "local-app");
+    await initGitDir(repoDir);
+    let refused = true;
+    const runner: GitHubCommandRunner = async (file, args, opts) => {
+      if (file === "git" && args[0] === "push") {
+        return refused
+          ? { stdout: "", stderr: "To https://github.com/example/local-app.git\n ! [rejected]        HEAD -> main (fetch first)\nerror: failed to push some refs\n", exitCode: 1 }
+          : { stdout: "", stderr: "", exitCode: 0 };
+      }
+      return realGit([...args], opts?.cwd ?? repoDir);
+    };
+    const link = () => linkProjectRemote({ folder: repoDir, mode: "link", remoteUrl: "example/local-app", push: true, runner });
+    await expect(link()).rejects.toMatchObject({ code: "git_push_failed", message: expect.stringContaining("already has commits this project does not have") });
+    expect(await inspectProjectRemote(repoDir, runner)).toEqual({ hasOrigin: false });
+    refused = false;
+    await expect(link()).resolves.toMatchObject({ ok: true, nameWithOwner: "example/local-app" });
+  });
+
   it("passes --public to gh repo create when scaffoldProject sets githubVisibility: 'public'", async () => {
     const root = await makeTempDir("meridian-scaffold-vis-");
     const devRoot = join(root, "Projects");

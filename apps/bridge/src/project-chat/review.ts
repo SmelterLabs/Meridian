@@ -57,6 +57,7 @@ import { OFF_BRANCH_FIX, offBranchSentence } from "../../../../shared/task-branc
 import { lazyTranscriptSnapshot } from "../../../../shared/review-transcript.js";
 import { looseFilesSentence, OLD_REVIEWER_BLAME, reviewChangedDuringSentence } from "../../../../shared/review-coverage.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
+import { clipRequest, MAX_FIRST_REQUEST_CHARS, MAX_LATER_REQUEST_CHARS } from "./requests.js";
 import { antigravityLookHome, isCopyRead, isLookOnlyRequest } from "./tool-access.js";
 import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, MEDIA_EXTENSIONS, NO_MEDIA_PATHS } from "../look-only/tools.js";
 import { settleToolDuration, type TaskLastTurn } from "./store.js";
@@ -1190,6 +1191,10 @@ export interface ReviewPromptOptions {
   readonly title: string;
   /** What the user asked for in the task, oldest first, in their own words. */
   readonly requests?: readonly string[] | undefined;
+  /** The request the task began with is gone: `requests` begins with a later message. */
+  readonly originalRequestLost?: boolean | undefined;
+  /** How many later requests are missing from `requests`, to keep them within a size limit. */
+  readonly laterRequestsDropped?: number | undefined;
   /** The task author's latest assistant reply, for context on decisions, main-branch changes, or deferrals. */
   readonly latestAssistantReply?: string | undefined;
   /** Deterministic pre-review integrity warnings (deleted tests, modified CI/hooks/gates, skipped tests). */
@@ -1206,18 +1211,10 @@ export interface ReviewPromptOptions {
   readonly repoReviewRules?: string | undefined;
 }
 
-const MAX_FIRST_REQUEST_CHARS = 4_000;
-const MAX_LATER_REQUEST_CHARS = 800;
-const MAX_LATER_REQUESTS = 6;
 /** Maximum characters of the task's latest assistant reply included in the review prompt. */
 export const MAX_LATEST_ASSISTANT_REPLY_CHARS = 2_500;
 /** Nits the reviewer may report; more than a few bury the findings that matter. */
 export const MAX_REVIEW_NITS = 3;
-
-function clipRequest(text: string, max: number): string {
-  const trimmed = text.trim();
-  return trimmed.length > max ? `${trimmed.slice(0, max)} [cut]` : trimmed;
-}
 
 /** Keeps both the opening context (40%) and closing conclusion/deferral (60%) of a long reply. */
 function clipHeadAndTail(text: string, max: number): string {
@@ -1228,27 +1225,40 @@ function clipHeadAndTail(text: string, max: number): string {
   return `${trimmed.slice(0, headLen).trimEnd()}\n… [cut] …\n${trimmed.slice(trimmed.length - tailLen).trimStart()}`;
 }
 
-/** The task's requests as the reviewer sees them: the first in full, then the most recent later ones, shortened. */
-function requestSection(requests: readonly string[]): string[] {
-  const asked = requests.map((text) => text.trim()).filter(Boolean);
-  const first = asked[0];
-  if (first === undefined) return [];
-  const later = asked.slice(1).slice(-MAX_LATER_REQUESTS);
-  const lines = [
-    "",
-    "### What the task was asked to do",
+/** The task's requests as the reviewer sees them: the first in full, then the later ones, shortened. When the
+ *  first is gone the reviewer is told so, and the earliest one left is never called the original. */
+function requestSection(opts: Pick<ReviewPromptOptions, "requests" | "originalRequestLost" | "laterRequestsDropped">): string[] {
+  const [first, ...later] = (opts.requests ?? []).map((text) => text.trim()).filter(Boolean);
+  const lost = opts.originalRequestLost === true;
+  if (first === undefined && !lost) return [];
+  const lines = ["", "### What the task was asked to do"];
+  if (lost) {
+    lines.push(
+      `**The task's original request is no longer available.** Its conversation grew past what Meridian kept. ${first === undefined
+        ? "No other message from the user is held either."
+        : "What follows is the earliest message from the user that is still held, which is not the original request."}`,
+      "- Say in your summary that the original request could not be checked. Do not guess what it said.",
+      "- Do not report a change as unasked for only because no message here asks for it: the original request may have.",
+      "",
+    );
+  }
+  if (first === undefined) return lines;
+  lines.push(
     "These are the user's own words. Use them as the requirements to check the change against:",
-    "- Report as a finding any stated requirement the change does not meet, and any change in behaviour that nobody asked for.",
+    `- Report as a finding any stated requirement the change does not meet${lost ? "." : ", and any change in behaviour that nobody asked for."}`,
     "- Where the request says what done looks like (\"done when\" lines, acceptance criteria, a checklist), compare the change with each line in turn. A line the change does not meet is a failed requirement; name the line in the finding.",
+    "- Where a later request changes or withdraws an earlier one, the later one holds.",
     "- A request, commit message or code comment saying a behaviour is intended is not evidence that the code does it, or that it is correct. Verify it in the code.",
     "",
-    "#### Original request",
+    lost ? "#### Earliest message still held" : "#### Original request",
     fencedBlock(clipRequest(first, MAX_FIRST_REQUEST_CHARS), ""),
-  ];
-  if (later.length > 0) {
-    lines.push("", "#### Later requests in the same task (most recent last)");
-    later.forEach((text, idx) => lines.push(`${idx + 1}. ${clipRequest(text, MAX_LATER_REQUEST_CHARS).replace(/\s+/g, " ")}`));
+  );
+  const dropped = opts.laterRequestsDropped ?? 0;
+  if (later.length > 0 || dropped > 0) lines.push("", "#### Later requests in the same task (most recent last)");
+  if (dropped > 0) {
+    lines.push(`${dropped} older ${dropped === 1 ? "message" : "messages"} from the user ${dropped === 1 ? "is" : "are"} left out here to stay within a size limit, and may have changed what was asked.`);
   }
+  later.forEach((text, idx) => lines.push(`${idx + 1}. ${clipRequest(text, MAX_LATER_REQUEST_CHARS).replace(/\s+/g, " ")}`));
   return lines;
 }
 
@@ -1311,7 +1321,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     "5. **Verdict block:** your final reply MUST end with the fenced `meridian-review` JSON block specified under **Required Final Output** below — do not stop after prose findings or add text after the closing fence.",
   ];
 
-  if (opts.requests) sections.push(...requestSection(opts.requests));
+  sections.push(...requestSection(opts));
   if (opts.latestAssistantReply) {
     sections.push(...latestAssistantReplySection(opts.latestAssistantReply, baseName));
   }
@@ -2013,8 +2023,10 @@ export interface TaskReviewInfo {
   readonly lastTurnAt?: string | null | undefined;
   /** Explicit per-task review lane override, when set. */
   readonly reviewLane?: TaskReviewLane | undefined;
-  /** What the user asked for in the task, oldest first. Findings sent back from a review are not requests. */
+  /** What the user asked for in the task, oldest first. Nothing Meridian wrote is a request (`KeptRequests`). */
   readonly requests?: readonly string[] | undefined;
+  readonly originalRequestLost?: boolean | undefined;
+  readonly laterRequestsDropped?: number | undefined;
   /** The task author's latest assistant reply, for context on decisions, main-branch changes, or deferrals. */
   readonly latestAssistantReply?: string | undefined;
   /** Live while connected, otherwise the retained transcript. Never part of a review snapshot. */
@@ -4533,6 +4545,8 @@ export class TaskReviewRunner {
         branch: ctx.task.branch,
         title: ctx.task.title,
         requests: ctx.task.requests,
+        originalRequestLost: ctx.task.originalRequestLost,
+        laterRequestsDropped: ctx.task.laterRequestsDropped,
         latestAssistantReply: ctx.task.latestAssistantReply,
         tamperWarnings,
         verifyUi: ctx.shouldVerifyUi,

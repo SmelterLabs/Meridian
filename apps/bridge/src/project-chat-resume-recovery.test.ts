@@ -305,6 +305,7 @@ describe("conversationHandoff structured task brief", () => {
 
   it("prepends a structured Handoff Brief with git state, PR status, open review blockers, and recent decisions for tasks", () => {
     const out = conversationHandoff(baseMessages, {
+      requests: { opening: { id: "m1", text: "Implement the new retry limiter for API calls" }, later: [] },
       title: "Retry limiter",
       branch: "task/retry-limiter",
       base: "main",

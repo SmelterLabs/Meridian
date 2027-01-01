@@ -7,10 +7,13 @@
  *
  * Nothing here acts. This file only answers "what is this setting for this task, and who said so".
  *
- * Two rules hold everywhere:
- * - Nothing saved means nothing is automated: the five actions are off, the two holds are on.
+ * Three rules hold everywhere:
+ * - Nothing saved means nothing is automated: the five actions are off, the two holds are on, and a pull
+ *   request without checks is not merged.
  * - A saved value that cannot be read is the safe one, never an inherited one. A task whose
  *   override is damaged must not pick up "on" from its project.
+ * - `mergeWithoutChecks` is a fact about one repository, so only a project can turn it on. What the install
+ *   or a task says of it is not read (`PROJECT_ONLY_AUTOMATION_KEYS`).
  */
 
 /** Every setting, with its allowed values. The first value of each list is the safe one. */
@@ -23,11 +26,22 @@ export const AUTOMATION_VALUES = Object.freeze({
   // A hold stops an automatic merge, so the safe value of a hold is "on".
   holdUiChanges: Object.freeze(["on", "off"]),
   holdDeepLane: Object.freeze(["on", "off"]),
+  mergeWithoutChecks: Object.freeze(["off", "on"]),
 });
 
 export const AUTOMATION_KEYS = Object.freeze(
   /** @type {(keyof typeof AUTOMATION_VALUES)[]} */ (Object.keys(AUTOMATION_VALUES)),
 );
+
+/** The settings only a project can change. Everywhere else they are at their default. */
+export const PROJECT_ONLY_AUTOMATION_KEYS = Object.freeze(
+  /** @type {(keyof typeof AUTOMATION_VALUES)[]} */ (["mergeWithoutChecks"]),
+);
+
+/** @param {string} key */
+function isProjectOnly(key) {
+  return /** @type {readonly string[]} */ (PROJECT_ONLY_AUTOMATION_KEYS).includes(key);
+}
 
 /** What every setting is on an install that has saved nothing. Also the safe value of each. */
 export const AUTOMATION_DEFAULTS = Object.freeze({
@@ -38,6 +52,7 @@ export const AUTOMATION_DEFAULTS = Object.freeze({
   autoStartDrafts: "off",
   holdUiChanges: "on",
   holdDeepLane: "on",
+  mergeWithoutChecks: "off",
 });
 
 /** What each setting is called wherever a person reads it: Settings, a task's screen and the line the
@@ -50,6 +65,7 @@ export const AUTOMATION_SETTING_NAMES = Object.freeze({
   autoStartDrafts: "Start waiting drafts automatically",
   holdUiChanges: "Hold UI changes",
   holdDeepLane: "Hold Deep-lane tasks",
+  mergeWithoutChecks: "Merge when no checks run",
 });
 
 /** The choice offered first when a person turns sending findings on. It is never a default. */
@@ -76,8 +92,11 @@ function allowedValues(key) {
 
 /**
  * Strict check of overrides sent by a client. `null` for a key means "inherit again" and is allowed
- * only when `allowNull` is set. Returns an error sentence, or `null` when the input is acceptable.
- * @param {unknown} raw @param {{ allowNull?: boolean }} [options]
+ * only when `allowNull` is set. `project` says the overrides are a project's: only there may a setting of
+ * `PROJECT_ONLY_AUTOMATION_KEYS` be anything but its default. The default is let through elsewhere, because
+ * the install's settings are saved as one whole object. Returns an error sentence, or `null` when the input
+ * is acceptable.
+ * @param {unknown} raw @param {{ allowNull?: boolean, project?: boolean }} [options]
  * @returns {string | null}
  */
 export function automationInputError(raw, options = {}) {
@@ -87,6 +106,9 @@ export function automationInputError(raw, options = {}) {
     if (!allowed) return `Unknown automation setting "${key.slice(0, 64)}".`;
     if (value === null && options.allowNull) continue;
     if (!isAutomationValue(key, value)) return `${key} must be one of: ${allowed.join(", ")}.`;
+    if (!options.project && isProjectOnly(key) && value !== /** @type {Record<string, string>} */ (AUTOMATION_DEFAULTS)[key]) {
+      return `“${/** @type {Record<string, string>} */ (AUTOMATION_SETTING_NAMES)[key]}” can only be turned on for a project.`;
+    }
   }
   return null;
 }
@@ -112,22 +134,30 @@ export function readStoredAutomation(raw) {
   return out;
 }
 
+/** Overrides without the settings that only a project can change.
+ *  @template {Record<string, string>} T @param {T} overrides @returns {T} */
+export function withoutProjectOnly(overrides) {
+  return /** @type {T} */ (Object.fromEntries(Object.entries(overrides).filter(([key]) => !isProjectOnly(key))));
+}
+
 /**
- * The install-wide values: every key present, an absent or unreadable one at its default.
+ * The install-wide values: every key present, an absent or unreadable one at its default, and so is one
+ * that only a project can change.
  * @param {unknown} raw
  */
 export function readGlobalAutomation(raw) {
-  return { ...AUTOMATION_DEFAULTS, ...(raw === undefined || raw === null ? {} : readStoredAutomation(raw)) };
+  return { ...AUTOMATION_DEFAULTS, ...withoutProjectOnly(readStoredAutomation(raw)) };
 }
 
 /**
  * One value per setting and where it came from. The task's override wins, then the project's, then
  * the install's. Each level is read leniently first, so this never returns a value outside
- * `AUTOMATION_VALUES` and never turns an unreadable value into "on".
+ * `AUTOMATION_VALUES` and never turns an unreadable value into "on". A setting that only a project can
+ * change is read from the project alone.
  * @param {{ global?: unknown, project?: unknown, task?: unknown }} levels
  */
 export function resolveAutomation(levels) {
-  const task = readStoredAutomation(levels.task);
+  const task = withoutProjectOnly(readStoredAutomation(levels.task));
   const project = readStoredAutomation(levels.project);
   const global = readGlobalAutomation(levels.global);
   /** @type {Record<string, string>} */
@@ -175,7 +205,7 @@ export function readAutomationPauseCause(raw) {
   const { kind, pr, head, failed } = /** @type {Record<string, unknown>} */ (raw);
   if (typeof pr !== "number" || !Number.isInteger(pr) || pr <= 0) return undefined;
   if (typeof head !== "string" || !/^[0-9a-f]{7,64}$/i.test(head)) return undefined;
-  if (kind === "conflict" || kind === "checks_timeout") return { kind, pr, head };
+  if (kind === "conflict" || kind === "checks_timeout" || kind === "no_checks") return { kind, pr, head };
   if (kind !== "checks_failed" || !Array.isArray(failed) || failed.length === 0 || failed.length > MAX_PAUSE_CAUSE_CHECKS) return undefined;
   if (!failed.every((name) => typeof name === "string" && name.length > 0 && name.length <= MAX_PAUSE_CAUSE_CHECK_NAME)) return undefined;
   return { kind, pr, head, failed: [...failed] };
@@ -188,7 +218,8 @@ export function automationPauseReason(raw) {
 }
 
 /** Whether any setting is on that could make Meridian act for a task that has started. The holds do nothing by
- *  themselves, and `autoStartDrafts` ends where the task begins (`draft-start.js`).
+ *  themselves, `autoStartDrafts` ends where the task begins (`draft-start.js`), and `mergeWithoutChecks` only
+ *  says how a merge that something else asked for treats a pull request without checks.
  *  @param {{ autoReview?: string, autoSendFindings?: string, autoResolveConflicts?: string, autoMerge?: string }} settings */
 export function anyAutomationOn(settings) {
   return settings.autoReview === "on" || (settings.autoSendFindings !== undefined && settings.autoSendFindings !== "off") ||

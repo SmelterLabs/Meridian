@@ -217,8 +217,8 @@ describe("the card, the row and the phone's bar say the same thing", () => {
   const OLD = "c".repeat(40);
   const STOP = "Checks failed on pull request #12: unit tests.";
   const ON = {
-    values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off" },
-    sources: { autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", autoStartDrafts: "global", holdUiChanges: "global", holdDeepLane: "global" },
+    values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", mergeWithoutChecks: "off" },
+    sources: { autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global", autoStartDrafts: "global", holdUiChanges: "global", holdDeepLane: "global", mergeWithoutChecks: "global" },
   };
   const PAUSES = {
     none: null,
@@ -387,7 +387,7 @@ describe("whose turn a task is and its group in the sidebar", () => {
 
   it("agree for every combination of review, hand-off, commit, edits, pull request, conflict and plan", () => {
     const at = "2026-12-08T10:01:00Z";
-    const automation = { values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off" }, sources: {} };
+    const automation = { values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", mergeWithoutChecks: "off" }, sources: {} };
     const pauses = [
       {}, { automation }, { automation, automationPaused: { reason: "You stopped the task.", at } },
       { automation, automationPaused: { reason: "The review failed twice.", at, by: "automation" } },
@@ -405,7 +405,7 @@ describe("whose turn a task is and its group in the sidebar", () => {
     const facts: Facts = { review: "approved", sent: "not_sent", newCommit: false, uncommitted: false, pr: "open", localConflict: false, plan: "none", fast: false, commits: 2 };
     const at = "2026-12-08T10:20:00Z";
     const checks = (state: "pending" | "failed" | "passed", over: object = {}) => ({ pr: { ...PR, checks: { state, headSha: HEAD, failed: state === "failed" ? ["build"] : [], fixable: state === "failed" ? ["build"] : [], ...over } } });
-    const on = { automation: { values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" }, sources: {} } };
+    const on = { automation: { values: { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off" }, sources: {} } };
     const stop = (reason: string, over: object = {}) => ({ ...on, automationPaused: { reason, at, by: "automation", ...over } });
     const cases: Record<string, object> = {
       "checks running": checks("pending"), "checks failed": checks("failed"), "checks passed": checks("passed"), "checks overdue": checks("pending", { overdue: true }),
@@ -441,7 +441,7 @@ describe("whose turn a task is and its group in the sidebar", () => {
  * say, under every setting on its own and together, over every place a task's work can be.
  */
 describe("a task that automation handles", () => {
-  const OFF: AutomationSettings = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on" };
+  const OFF: AutomationSettings = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "on", mergeWithoutChecks: "off" };
   const SETTINGS: Record<string, AutomationSettings> = {
     everything: { ...OFF, autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", holdUiChanges: "off", holdDeepLane: "off" },
     "everything, with the holds": { ...OFF, autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "on", autoMerge: "on" },

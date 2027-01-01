@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -98,6 +98,19 @@ function rawRequest(method: string, path: string, extraHeaders: Record<string, s
     req.end(body === undefined ? undefined : JSON.stringify(body));
   });
 }
+
+describe("a commands file that is there and cannot be read", () => {
+  it("is an error when the commands are read or saved, never an empty list to save over it", async () => {
+    // A folder in the file's place cannot be read as one, on any system.
+    await mkdir(join(root, LOCAL_MODEL_COMMANDS_FILE));
+    const read = await fetch(`${base}/models/local/commands`, { headers });
+    expect(read.status).toBe(503);
+    expect(await read.json()).toMatchObject({ code: "commands_unreadable", error: expect.stringContaining("could not read") });
+    const saved = await save(ospreyCommand());
+    expect(saved.status).toBe(503);
+    expect((await stat(join(root, LOCAL_MODEL_COMMANDS_FILE))).isDirectory()).toBe(true);
+  });
+});
 
 describe("who may say what is run", () => {
   it("saves commands from a browser on this computer and says it may", async () => {

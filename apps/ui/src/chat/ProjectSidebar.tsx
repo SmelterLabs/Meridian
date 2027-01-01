@@ -955,23 +955,27 @@ export function ProjectSidebar({
                         </span>
                       )}
                       <span className="project-chat-row-line2">
-                        {showProjectBadge && (
-                          <span className="project-chat-project-badge" title={proj.name}>{proj.name}</span>
-                        )}
-                        {row.model && (
-                          <>
-                            {showProjectBadge && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
-                            <span className="project-chat-session-meta" title={shortModel(row.model)}>
-                              <ProviderIcon model={row.model} size={12} />
-                              <span>{shortModel(row.model)}</span>
-                            </span>
-                          </>
+                        {(showProjectBadge || row.model) && (
+                          <span className="project-chat-row-names">
+                            {showProjectBadge && (
+                              <span className="project-chat-project-badge" title={proj.name}><span>{proj.name}</span></span>
+                            )}
+                            {row.model && (
+                              <>
+                                {showProjectBadge && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
+                                <span className="project-chat-session-meta" title={shortModel(row.model)}>
+                                  <ProviderIcon model={row.model} size={12} />
+                                  <span>{shortModel(row.model)}</span>
+                                </span>
+                              </>
+                            )}
+                          </span>
                         )}
                         {standText && (
-                          <>
+                          <span className="project-chat-row-words">
                             {(showProjectBadge || row.model) && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
                             <span className="project-chat-task-stand" title={status.detail ?? standText} data-kind={status.kind} data-review={isMain ? undefined : status.review}>{/* The arrows already say it while Meridian has the next step. */}{!isMain && !checked && status.kind !== "next" && automationActive(row) && <span className="project-chat-auto-mark" data-testid="task-auto-mark" role="img" aria-label="Automation is on for this task" title="Automation is on for this task" />}{standText}</span>
-                          </>
+                          </span>
                         )}
                       </span>
                     </button>

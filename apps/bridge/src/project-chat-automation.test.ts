@@ -165,6 +165,8 @@ describe("a task's automation settings", () => {
       await expect(chat.setTaskAutomation("alpha", task.id, { autoMerge: "yes" })).rejects.toMatchObject({ status: 400 });
       await expect(chat.setTaskAutomation("alpha", task.id, { autoDeploy: "on" })).rejects.toMatchObject({ status: 400 });
       await expect(chat.setTaskAutomation("alpha", task.id, "on")).rejects.toMatchObject({ status: 400 });
+      // Only a project can allow a merge without checks.
+      await expect(chat.setTaskAutomation("alpha", task.id, { mergeWithoutChecks: "on" })).rejects.toMatchObject({ status: 400 });
       expect(saved(task.id).automation).toBeUndefined();
       await expect(chat.setTaskAutomation("alpha", "main", { autoMerge: "on" })).rejects.toMatchObject({ status: 404 });
       await expect(chat.setTaskAutomationPaused("alpha", "missing", {})).rejects.toMatchObject({ status: 404 });
@@ -421,6 +423,22 @@ describe("a stop automation made for a cause that can be seen to be over", () =>
       expect(second.chat.automationWaitSince("alpha", plain.id, HEAD, tResume)).toBe(tResume.toISOString());
     } finally {
       await second.chat.dispose();
+    }
+  });
+
+  it("lets a stop for want of an account be made again after it was ended, so a second lost reply is not silent", async () => {
+    const { chat, create } = setup();
+    try {
+      const task = await create("No account");
+      const reason = "No account is left for this request. Work reached its usage limit. Fix one in Settings → Accounts, or change the model.";
+      const key = automationStopKey(HEAD, reason);
+      expect(chat.claimAutomationAction("alpha", task.id, key)).toBe(true);
+      await chat.setTaskAutomationPaused("alpha", task.id, { reason, by: "automation" });
+      await chat.setTaskAutomationPaused("alpha", task.id, null);
+      expect(chat.automationTask("alpha", task.id)!.acted).not.toContain(key);
+      expect(chat.claimAutomationAction("alpha", task.id, key)).toBe(true);
+    } finally {
+      await chat.dispose();
     }
   });
 

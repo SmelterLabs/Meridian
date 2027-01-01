@@ -45,4 +45,5 @@ export function commitFaultSentence(failure: Pick<TaskCommitFailure, "step" | "f
 export function commitFailureSentence(failure: Pick<TaskCommitFailure, "step" | "files" | "checks" | "fault">): string;
 export function commitFailureOutput(failure: Pick<TaskCommitFailure, "reason" | "output">): string;
 export function commitFailureMessage(failure: Pick<TaskCommitFailure, "step" | "files" | "reason" | "output" | "checks" | "fault">): string;
+export function isCommitFailureMessage(text: string): boolean;
 export function commitChecksUndoMessage(failure: Pick<TaskCommitFailure, "reason" | "output">): string;

@@ -235,6 +235,7 @@ export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, in
           values={{ ...(globalAutomation ?? AUTOMATION_DEFAULTS), ...draft.automation } as AutomationSettings}
           overrides={draft.automation ?? {}}
           defaults={globalAutomation}
+          forProject
           countReady={() => countReadyDrafts(projectKey)}
           onChange={(key, value) => {
             const next: Record<string, string> = { ...draft.automation };

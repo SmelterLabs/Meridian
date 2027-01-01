@@ -2100,8 +2100,8 @@ describe("Merge confirmation during active review", () => {
     it("asks for nothing while automation is on it", async () => {
       vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus({ ...refused, output, automatic: true }));
       const automation = {
-        values: { autoReview: "off", autoSendFindings: "blockers", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off" },
-        sources: { autoReview: "default", autoSendFindings: "task", autoResolveConflicts: "default", autoMerge: "default", autoStartDrafts: "default", holdUiChanges: "default", holdDeepLane: "default" },
+        values: { autoReview: "off", autoSendFindings: "blockers", autoResolveConflicts: "off", autoMerge: "off", autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", mergeWithoutChecks: "off" },
+        sources: { autoReview: "default", autoSendFindings: "task", autoResolveConflicts: "default", autoMerge: "default", autoStartDrafts: "default", holdUiChanges: "default", holdDeepLane: "default", mergeWithoutChecks: "default" },
       } as never;
       const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: { ...refused, automatic: true }, automation, automationStatus: { state: "sending_commit" } }));
       const callout = byTestId(container, "pr-commit-blocked");

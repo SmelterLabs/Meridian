@@ -15,6 +15,7 @@ import {
 import { getFocusableElements } from "../components/useModalFocus";
 import type {
   AccountPolicyDocument,
+  ProviderPolicy,
   PublicAccount,
 } from "./harnessTypes";
 vi.mock("../transport/github", () => ({
@@ -611,6 +612,7 @@ describe("AccountSettings", () => {
     await choose("Claude Work", "fallback");
     await choose("Claude Work 2", "fallback");
     await click(byAttr(container, "aria-label", "Move Claude Work 2 up"));
+    expect(container.textContent).toContain("Rollover order for Claude is now Personal → Work 2 → Work.");
     expect(service.save).toHaveBeenLastCalledWith(expect.objectContaining({
       expectedRevision: 9, policy: expect.objectContaining({ policies: [
         initial.policy.policies[0],
@@ -701,6 +703,82 @@ describe("AccountSettings", () => {
     expect(container.textContent).toContain("Work 2 is now primary for Claude. Every project uses it from the next message.");
     expect(byTestId(container, "provider-in-use-claude").textContent).toBe("In use now: Work 2");
     expect(byTestId(container, "provider-rollover-claude").textContent).toBe("Rollover order: Work 2 → Personal → Work");
+  });
+
+  describe("whether accounts switch by themselves", () => {
+    /** Claude with Personal as primary and every account signed in, unless a row says otherwise. */
+    async function claude(row: Partial<ProviderPolicy>, patch: Partial<Record<string, Partial<PublicAccount>>> = {}) {
+      const base = truth();
+      base.policy.policies[1] = { provider: "claude", primary: "claude_personal", fallbackOrder: [], automaticFallback: false, ...row };
+      const service = services(vi.fn(async () => ({ ...base, accounts: accounts.map((account) =>
+        ({ ...account, state: "ready" as const, resetAt: null, identityVerified: true, ...patch[account.id] })) })));
+      const { container } = await mount({ services: service });
+      return {
+        choose: (label: string, role: string) => changeValue(byAttr(container, "aria-label", `Claude ${label} role`), role),
+        saved: () => vi.mocked(service.save).mock.lastCall![0].policy.policies.find((saved) => saved.provider === "claude"),
+        said: () => walk(container, (el) => el.getAttribute("role") === "status")[0]?.textContent,
+        rollover: () => byTestId(container, "provider-rollover-claude").textContent,
+      };
+    }
+    const PRIMARY = "Work is now primary for Claude. Every project uses it from the next message.";
+
+    it("off, another primary: stays off", async () => {
+      const page = await claude({});
+      await page.choose("Work", "primary");
+      expect(page.saved()).toEqual({ provider: "claude", primary: "claude_work", fallbackOrder: [], automaticFallback: false });
+      expect(page.said()).toBe(`${PRIMARY} Automatic rollover is still off.`);
+      expect(page.rollover()).toBe("Automatic rollover: off (no fallback chosen).");
+      // And back again: still off.
+      await page.choose("Personal", "primary");
+      expect(page.saved()).toEqual({ provider: "claude", primary: "claude_personal", fallbackOrder: [], automaticFallback: false });
+    });
+
+    it("on, another primary: stays on, and the old primary is the first fallback", async () => {
+      const page = await claude({ fallbackOrder: ["claude_work_2"], automaticFallback: true });
+      await page.choose("Work", "primary");
+      expect(page.saved()).toEqual({ provider: "claude", primary: "claude_work", fallbackOrder: ["claude_personal", "claude_work_2"], automaticFallback: true });
+      expect(page.said()).toBe(`${PRIMARY} Automatic rollover is still on, with Personal as the first fallback.`);
+    });
+
+    it("off, Use as fallback: turns on", async () => {
+      const page = await claude({});
+      await page.choose("Work", "fallback");
+      expect(page.saved()).toEqual({ provider: "claude", primary: "claude_personal", fallbackOrder: ["claude_work"], automaticFallback: true });
+      expect(page.said()).toBe("Work is now a fallback for Claude. Automatic rollover is now on.");
+    });
+
+    it("on, Use as fallback: stays on, with the account last in the order", async () => {
+      const page = await claude({ fallbackOrder: ["claude_work_2"], automaticFallback: true });
+      await page.choose("Work", "fallback");
+      expect(page.saved()).toEqual({ provider: "claude", primary: "claude_personal", fallbackOrder: ["claude_work_2", "claude_work"], automaticFallback: true });
+      expect(page.said()).toBe("Work is now a fallback for Claude.");
+    });
+
+    it("on, the only fallback made primary over one that is signed out: stays on and says no fallback is left to use", async () => {
+      const page = await claude({ fallbackOrder: ["claude_work"], automaticFallback: true },
+        { claude_personal: { state: "login_required", identityVerified: false } });
+      await page.choose("Work", "primary");
+      expect(page.saved()).toEqual({ provider: "claude", primary: "claude_work", fallbackOrder: [], automaticFallback: true });
+      expect(page.said()).toBe(`${PRIMARY} Personal is not verified, so it was not added as a fallback. Automatic rollover is still on, but no fallback is chosen.`);
+      expect(page.rollover()).toBe("Automatic rollover: on, but no fallback is chosen.");
+    });
+
+    it("off with an order kept from before: another primary leaves that order, unused, and Use as fallback does not bring it back", async () => {
+      const page = await claude({ fallbackOrder: ["claude_work", "claude_work_2"] });
+      await page.choose("Work", "primary");
+      expect(page.saved()).toEqual({ provider: "claude", primary: "claude_work", fallbackOrder: ["claude_work_2"], automaticFallback: false });
+      await page.choose("Personal", "fallback");
+      expect(page.saved()).toEqual({ provider: "claude", primary: "claude_work", fallbackOrder: ["claude_personal"], automaticFallback: true });
+    });
+
+    it("says what Manual only and the arrows did", async () => {
+      const page = await claude({ fallbackOrder: ["claude_work", "claude_work_2"], automaticFallback: true });
+      await page.choose("Work 2", "manual");
+      expect(page.said()).toBe("Work 2 is now manual only for Claude.");
+      await page.choose("Work", "manual");
+      expect(page.saved()).toMatchObject({ fallbackOrder: [], automaticFallback: false });
+      expect(page.said()).toBe("Work is now manual only for Claude. Automatic rollover is now off, because no fallback is left.");
+    });
   });
 
   it("says when automatic rollover has no fallback chosen", async () => {

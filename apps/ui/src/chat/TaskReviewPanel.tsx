@@ -66,10 +66,10 @@ import {
   groupTranscript,
 } from "./TranscriptView";
 import { useConfirmDialog } from "../components/ConfirmDialog";
-import type { PlanActions } from "./PlanActions";
+import { MERGE_STEPS, onCard, REVIEW_STEPS, SEND_STEPS, type CardSteps } from "./cardSteps";
 import { commitBeingFixed } from "./commitRefusal";
 import { meridianStep } from "./taskAnswer";
-import { PlanRecovery, planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
+import { planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
 import { nothingCommitted } from "./commitBlocked";
 import { OFF_BRANCH_FIX, offBranchSentence } from "./taskBranch";
 import { VisualProofStrip, type TaskVisualProof } from "./VisualProof";
@@ -923,7 +923,6 @@ export interface LiveReview {
 }
 
 export interface TaskReviewPanelProps {
-  readonly planActions?: PlanActions;
   readonly advisoryShip?: { label: string; onClick: () => void; baseUpdate?: string } | undefined;
   readonly statusHead?: string | null;
   readonly refreshTick?: number;
@@ -945,6 +944,9 @@ export interface TaskReviewPanelProps {
    *  It is said once, on the card at the top of Details: here it only marks the button it names
    *  (`data-recommended`), which the card and the phone's bar press. No button here is highlighted. */
   readonly recommendation?: ShownRecommendation | null | undefined;
+  /** What the answer card above has a button for. This panel's own button for it stays in the page for the card
+   *  to press, and is not drawn a second time. */
+  readonly card?: CardSteps | undefined;
   /** The task's screenshots, read by the drawer. Shown first, above every review control. */
   readonly visualProof?: TaskVisualProof | null | undefined;
   readonly availableModels?: readonly ProjectChatModel[];
@@ -952,7 +954,6 @@ export interface TaskReviewPanelProps {
 }
 
 export function TaskReviewPanel({
-  planActions,
   project,
   session,
   task,
@@ -962,6 +963,7 @@ export function TaskReviewPanel({
   offBranch: offBranchProp,
   advisoryShip,
   recommendation,
+  card,
   visualProof,
   availableModels = [],
   onSendFindings,
@@ -1562,6 +1564,8 @@ export function TaskReviewPanel({
     !recommendation?.blocked && (recommendation?.action === "run_review" || recommendation?.action === "re_review"),
   );
   const recommendsSend = Boolean(!recommendation?.blocked && recommendation?.action === "send_findings");
+  const reviewOnCard = onCard(card, REVIEW_STEPS);
+  const sendOnCard = onCard(card, SEND_STEPS);
   const bannerShowsSend = Boolean(
     lifecycle?.showSendBack && canSendLatestFindings && latestRun && (!latestRun.sentBackAt || resendable),
   );
@@ -1577,7 +1581,6 @@ export function TaskReviewPanel({
         {planStalled && !isRunning && (
           <div className="task-review-banner task-review-banner-warn plan-recovery" data-testid="review-plan-incomplete" role="status">
             <span className="task-review-banner-text">{planGapSentence(planStalled, "review")}</span>
-            {planActions && <PlanRecovery actions={planActions} />}
           </div>
         )}
         <div className="task-review-field">
@@ -1769,6 +1772,7 @@ export function TaskReviewPanel({
                 ? "project-chat-pill-btn task-review-run-btn"
                 : "project-chat-pill-btn task-review-run-btn task-review-run-btn-secondary"}
               data-testid="review-run-btn"
+              hidden={reviewOnCard}
               data-prominence={isRunBtnPrimary ? "primary" : "secondary"}
               data-recommended={recommendsReview && !lifecycle?.showRerun && canStart ? "true" : undefined}
               // Where an arrival in Details brings the eye, also while the button cannot be pressed yet.
@@ -1779,6 +1783,9 @@ export function TaskReviewPanel({
             >
               {starting ? "Starting…" : history.length > 0 ? (lifecycle?.rerunLabel ?? "Re-review") : "Run Review"}
             </button>
+          )}
+          {!isRunning && reviewOnCard && canStart && (
+            <p className="task-review-guard" data-testid="review-run-above">The button at the top of Details uses these choices.</p>
           )}
         </div>
         {!isRunning && disabledReason && !offBranchText && !reasonInBanner && (
@@ -1886,6 +1893,7 @@ export function TaskReviewPanel({
                 type="button"
                 className={`project-chat-pill-btn task-review-lifecycle-btn${meridian ? " task-review-run-btn-secondary" : ""}`}
                 data-testid="review-stale-rerun-btn"
+                hidden={reviewOnCard}
                 data-prominence={meridian ? "secondary" : "primary"}
                 data-recommended={recommendsReview && canStart ? "true" : undefined}
                 data-step-target={recommendsReview ? "true" : undefined}
@@ -1905,7 +1913,7 @@ export function TaskReviewPanel({
                 </ul>
                 <div className="task-review-advisory-actions">
                   {advisoryShip && (
-                    <button type="button" className="project-chat-pill-btn" data-testid="review-advisory-ship" data-next-step="true" onClick={advisoryShip.onClick}>
+                    <button type="button" className="project-chat-pill-btn" data-testid="review-advisory-ship" data-next-step="true" hidden={onCard(card, MERGE_STEPS)} onClick={advisoryShip.onClick}>
                       {advisoryShip.label}
                     </button>
                   )}
@@ -1925,6 +1933,7 @@ export function TaskReviewPanel({
                   ? "project-chat-pill-btn task-review-lifecycle-btn task-review-run-btn-secondary"
                   : "project-chat-pill-btn task-review-lifecycle-btn"}
                 data-testid="review-lifecycle-send-back-btn"
+                hidden={sendOnCard}
                 data-prominence={demoteSend ? "secondary" : "primary"}
                 data-recommended={recommendsSend ? "true" : undefined}
                 disabled={sendUnavailable} onClick={() => void handleSendBack(latestRun)}
@@ -2099,10 +2108,11 @@ export function TaskReviewPanel({
                 ) : selectedRun.status === "completed" ? (
                   <span
                     className="task-review-integrity-pill"
-                    data-tone="ok"
+                    data-tone="none"
                     data-testid="review-integrity-pill"
+                    title="The reviewer saw no test removed, skipped or loosened in this change. It does not say that any test ran."
                   >
-                    Tests &amp; gates intact
+                    No weakened tests seen
                   </span>
                 ) : null}
               </div>
@@ -2280,6 +2290,7 @@ export function TaskReviewPanel({
                       type="button"
                       className={sendBtnClass}
                       data-testid="review-send-findings-btn"
+                      hidden={sendOnCard && isViewingLatest && !alreadySent && !sendSuperseded}
                       data-prominence={sendDemoted ? "secondary" : "primary"}
                       data-recommended={recommendsSend && !bannerShowsSend && isViewingLatest && !alreadySent && !sendSuperseded ? "true" : undefined}
                       data-sent-back={alreadySent ? "true" : undefined}
