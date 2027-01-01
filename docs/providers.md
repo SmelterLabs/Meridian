@@ -663,8 +663,9 @@ model of that CLI. A Sonnet chat therefore never moves to Opus because its versi
 
 **Claude has no Fast switch.** `fastMode` passed at launch changes nothing for the models offered: Opus 5.6 has
 no fast mode on the Anthropic API, and Fable 5.2 needs `/fast` typed in the session. The Runtime and the policy
-file keep the flag, so the switch returns by adding `claude` to `FAST_CAPABLE_HARNESSES`
-([`fastMode.ts`](../apps/ui/src/mc/fastMode.ts)).
+file keep the flag, but the Bridge forwards `fast` for Codex only, so no request can switch it on. The switch
+returns by adding `claude` to `FAST_CAPABLE_HARNESSES` ([`fastMode.ts`](../apps/ui/src/mc/fastMode.ts)) and to
+`FAST_LANE_PROGRAMS` ([`pty-start.ts`](../apps/bridge/src/pty-start.ts)).
 
 **Supersession.** For a live harness, an id not seen before that is the highest version of its family
 (`parseModelFamily` in [`model-family.ts`](../apps/bridge/src/model-family.ts): the first all-numeric token
