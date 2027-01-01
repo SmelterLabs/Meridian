@@ -1373,8 +1373,11 @@ fn a_viewer_that_never_acks_holds_the_reader_for_the_stall_waits_and_no_longer()
     // viewer has stopped, and 200 more reads cost no more waits.
     let sink = ViewerSink::new(&Arc::new(AtomicU64::new(0)));
     let time = SteppedTime::new(&|_| false);
-    read_on_stepped_time(&mut a_window_and(200), &sink, &time);
-    assert_eq!(sink.chunks(), 202, "a stalled viewer slows the reader, it never stops it");
+    // The program always has a full read ready, so the size of each read is the reader's own choice.
+    let mut reader = a_window_and(0);
+    reader.chunks.extend((0..50).map(|_| vec![b'x'; READ_CHUNK_BYTES]));
+    read_on_stepped_time(&mut reader, &sink, &time);
+    assert_eq!(sink.chunks(), 2 + 50 * READ_CHUNK_BYTES / MIN_READ_BYTES, "a stalled viewer slows the reader, it never stops it");
     assert_eq!(time.elapsed.get(), ACK_WAIT_MAX * ACK_STALL_WAITS, "the reader waited for exactly the stall waits");
     // What the broadcast queue holds for a stalled viewer is bounded by the size of these reads.
     let sizes = sink.sizes.lock().unwrap();

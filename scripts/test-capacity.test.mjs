@@ -775,3 +775,60 @@ test('a whole Vitest suite started by hand goes to the test computer; anything n
   ]) assert.equal(plan(args), null, args.join(' '));
   assert.equal(planElsewhere(['watch'], bridge, 'win32'), null);
 });
+
+test('only a run of one named test file, and nothing beside it, goes without a slot', async () => {
+  const { namesOneFile } = await import('./vitest-capacity.ts');
+  for (const args of [
+    ['run', 'one.test.ts'], ['--run', 'src/one.spec.tsx'], ['run', 'one.test.ts', '-t', 'a name'], ['run', '--project', 'bridge', 'one.test.ts'],
+    ['run', '--silent', 'one.test.ts'], ['run', '--reporter=dot', 'one.test.ts', '--bail', '1'],
+  ]) assert.equal(namesOneFile(args), true, args.join(' '));
+  for (const args of [
+    ['run'], ['run', 'src/project-chat'], ['run', 'one.test.ts', 'some/directory'], ['run', 'some/directory', 'one.test.ts'],
+    ['run', 'one.test.ts', 'two.test.ts'], ['run', 'one.test.ts', '--silent', 'some/directory'], ['run', '-t', 'one.test.ts'],
+    ['run', '--exclude', 'one.test.ts'],
+  ]) assert.equal(namesOneFile(args), false, args.join(' '));
+});
+
+test('a divided run covers every file once, wherever each of its parts runs', async () => {
+  const { planElsewhere } = await import('./vitest-capacity.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'shards-'));
+  const vitest = fileURLToPath(new URL('../apps/bridge/node_modules/vitest/vitest.mjs', import.meta.url));
+  const files = ['a', 'b', 'c', 'd', 'e'].flatMap(name => [`${name}.test.js`, `${name}.win.test.js`]).sort();
+  for (const file of files) writeFileSync(join(dir, file), 'it("runs", () => {});\n');
+  writeFileSync(join(dir, 'vitest.config.mjs'), `
+    import { BaseSequencer } from ${JSON.stringify(new URL('../apps/bridge/node_modules/vitest/dist/node.js', import.meta.url).href)};
+    import { dividedLikeElsewhere, testCapacity } from ${JSON.stringify(new URL('./vitest-capacity.ts', import.meta.url).href)};
+    const project = (name, include, exclude = []) => ({ test: { name, globals: true, include, exclude } });
+    export default { plugins: [testCapacity(1, ['portable'])], test: { sequence: dividedLikeElsewhere(BaseSequencer), projects: [
+      project('portable', ['*.test.js'], ['*.win.test.js']), project('windows', ['*.win.test.js']),
+    ] } };`);
+  /** The files one Vitest command runs. */
+  const ran = args => new Promise((done, failed) => {
+    const child = spawn(process.execPath, [vitest, ...args, '--reporter=json', '--root', dir], {
+      // No slot and no test computer: only what is run is looked at here.
+      cwd: dir, env: { ...process.env, MERIDIAN_IN_REMOTE_CONTAINER: '1' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    });
+    let out = '', err = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    child.stderr.on('data', chunk => { err += chunk; });
+    child.on('close', code => {
+      if (code !== 0) return failed(new Error(`${args.join(' ')} ended with ${code}: ${err}${out}`));
+      done(JSON.parse(out).testResults.map(result => result.name.split(/[\\/]/).at(-1)));
+    });
+  });
+  try {
+    const parts = await Promise.all(['1/2', '2/2'].map(async shard => {
+      const args = ['run', `--shard=${shard}`];
+      const { elsewhere, here } = planElsewhere(args, ['portable'], 'win32');
+      const [local, sent, kept] = await Promise.all([ran(args), ran(elsewhere.slice(3)), here ? ran(here) : []]);
+      return { local, away: [...sent, ...kept] };
+    }));
+    for (const first of ['local', 'away']) {
+      for (const second of ['local', 'away']) {
+        assert.deepEqual([...parts[0][first], ...parts[1][second]].sort(), files, `part 1 ${first}, part 2 ${second}`);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

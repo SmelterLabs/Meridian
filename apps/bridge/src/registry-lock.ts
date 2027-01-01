@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { link, readFile, unlink, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -58,20 +58,31 @@ async function ownerIsGone(seen: SeenRecord): Promise<boolean> {
 }
 
 /**
- * Remove a lock whose writer is gone. Two writers that both saw the dead record must not both
- * remove "it": the second would remove the lock the first has just taken. So the removal is done
- * holding `<lock>.reclaim`, published the same atomic way, and only if the lock still holds the
- * record that was judged. Older Runtime builds reclaimed through the same file.
+ * Remove the record `raw` from `path`, whose writer is gone. Two writers that both saw the dead record must
+ * not both remove "it": the second would remove the lock the first has just taken. So the removal is done
+ * holding `coordinator`, published the same atomic way, and only if `path` still holds the record that was
+ * judged. Older Runtime builds reclaimed the lock through the same file, `<lock>.reclaim`.
+ *
+ * A process can be killed while it holds the coordinator. What it left is a dead record like any other and is
+ * removed by the same rule, holding a file named after that record: only the holder of that name can remove
+ * it, so here too nobody removes a coordinator that another writer has just taken. True when something dead
+ * was removed and the lock is worth trying again.
  */
-async function removeDeadLock(lockPath: string, raw: string, staged: string): Promise<boolean> {
-  const coordinator = `${lockPath}.reclaim`;
-  try { await link(staged, coordinator); } catch { return false; }
+async function removeDead(
+  path: string, raw: string, coordinator: string, own: { lockPath: string; staged: string; gone: (path: string) => Promise<string | undefined> },
+): Promise<boolean> {
+  try { await link(own.staged, coordinator); } catch {
+    const left = await own.gone(coordinator);
+    if (left === undefined) return false;
+    const name = createHash("sha256").update(left).digest("hex").slice(0, 32);
+    return removeDead(coordinator, left, `${own.lockPath}.reclaim-${name}`, own);
+  }
   try {
-    if (await readFile(lockPath, "utf8") !== raw) return false;
-    await unlink(lockPath);
+    if (await readFile(path, "utf8") !== raw) return false;
+    await unlink(path);
     // The dead writer's own staging file, which it would have removed on release.
     const nonce: unknown = (JSON.parse(raw) as Record<string, unknown>).nonce;
-    if (typeof nonce === "string" && /^[\w-]+$/.test(nonce)) await unlink(`${lockPath}.owner-${nonce}`).catch(() => {});
+    if (typeof nonce === "string" && /^[\w-]+$/.test(nonce)) await unlink(`${own.lockPath}.owner-${nonce}`).catch(() => {});
     return true;
   } catch {
     return false;
@@ -101,18 +112,23 @@ export async function withRegistryLock<T>(
   try {
     await writeFile(staged, metadata, { flag: "wx" });
     const deadline = Date.now() + waitMs;
-    let seen: SeenRecord | undefined;
+    const seen = new Map<string, SeenRecord>();
+    /** The record at `path` when its writer is certainly gone. */
+    const gone = async (path: string): Promise<string | undefined> => {
+      const raw = await readFile(path, "utf8").catch(() => undefined);
+      if (raw === undefined) return undefined;
+      let record = seen.get(path);
+      if (record?.raw !== raw) seen.set(path, record = { raw, since: Date.now(), startChecked: false });
+      return await ownerIsGone(record) ? raw : undefined;
+    };
     while (!owned) {
       try { await link(staged, lockPath); owned = true; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         // A writer that stopped while it held the lock (the Bridge is stopped at every update)
         // left it behind. It is taken over only when that writer is certainly gone.
-        const raw = await readFile(lockPath, "utf8").catch(() => undefined);
-        if (raw !== undefined) {
-          if (seen?.raw !== raw) seen = { raw, since: Date.now(), startChecked: false };
-          if (await ownerIsGone(seen) && await removeDeadLock(lockPath, raw, staged)) continue;
-        }
+        const raw = await gone(lockPath);
+        if (raw !== undefined && await removeDead(lockPath, raw, `${lockPath}.reclaim`, { lockPath, staged, gone })) continue;
         // Preserve a live or ambiguous owner's lock, including during a rolling upgrade.
         if (Date.now() >= deadline) throw new Error("Project registry is busy; retry after its current writer finishes.");
         await delay(25);

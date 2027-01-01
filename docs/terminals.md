@@ -242,6 +242,7 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Area | Source |
 |---|---|
 | Subscriptions, replay, gaps, resync, acks, frame joining, truncation, body limits, health, single instance | [`termhost/tests.rs`](../apps/runtime/src/termhost/tests.rs) |
+| A second Runtime refused by the lock of a live one, with the built program in its own process | [`tests/single_instance.rs`](../apps/runtime/tests/single_instance.rs) |
 | Routes, auth, ownership over HTTP, freeform start | [`fleet_bus/tests.rs`](../apps/runtime/src/fleet_bus/tests.rs) |
 | Spawn, argv, env policy, reservations, factory faults | [`pty/tests/spawn.rs`](../apps/runtime/src/pty/tests/spawn.rs) |
 | Close outcomes, retries, manifest pruning | [`pty/tests/close.rs`](../apps/runtime/src/pty/tests/close.rs) |
@@ -251,7 +252,7 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Ownership and fenced input | [`pty/tests/input.rs`](../apps/runtime/src/pty/tests/input.rs) |
 | Harness adapters, queries, history and launcher | Tests alongside the corresponding Rust modules |
 
-A loopback test drives `serve_ws` with both a delayed subscription and a silent legacy client. The first scoped replay must carry the generation and flow version even when the subscription arrives after the legacy grace. Rust tests do not cover `run_blocking`.
+A loopback test drives `serve_ws` with both a delayed subscription and a silent legacy client. The first scoped replay must carry the generation and flow version even when the subscription arrives after the legacy grace. Of `run_blocking`, Rust tests cover only the refusal by the lock file.
 
 The order of typed keys is covered on both sides: [`terminalWriteOrder.test.ts`](../apps/ui/src/mc/terminal/terminalWriteOrder.test.ts) (numbering, the six, joining, a failed and an unanswered write, a paste, take-over and tear-down), [`pty-write-order.test.ts`](../apps/bridge/src/pty-write-order.test.ts) (holding, one at a time, the 2 s wait, `order_base`, a restart, a write that arrives twice, waiting copies of a failed write, limits) and a case in [`server.test.ts`](../apps/bridge/src/server.test.ts) that sends two writes to the Bridge in the wrong order.
 

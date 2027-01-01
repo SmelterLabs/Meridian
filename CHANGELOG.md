@@ -57,6 +57,8 @@ All notable user-facing changes to Meridian are documented here, newest first.
 - **A pull request closed on GitHub is shown as closed.** If you closed one while its checks were running, its task said they were running for good. The task now records the close and says so in its conversation, and a merge that waited for those checks ends. Automation does not open another pull request for the same commit.
 - **Fast is never chosen for a review unless you chose it.** With no reviewers ranked, a review, or the second try after a failed one, could run on a model's **Fast** version, which uses your allowance faster. And a task written on a Fast version could be reviewed by the same model at normal speed. They now count as one model.
 - **The update glow stays quiet in an older browser tab.** Going back to a tab left open since an earlier update made **Update available** glow again for old news, and then once more for the newer update.
+- **Projects can be saved again after an unlucky stop.** If Meridian was stopped at the very moment it was clearing up after an earlier stop, adding or changing a project could fail with "Project registry is busy" until a leftover file was deleted by hand. It now clears that file itself.
+- **An interrupted update no longer leaves Meridian without a build while the next one runs.** If a build was stopped just as it was being put in place, the earlier one came back only after the next build had finished. It is now put back first. Two builds started together also no longer put their files in place at the same time.
 
 ## [0.5.0] - 2026-12-29
 

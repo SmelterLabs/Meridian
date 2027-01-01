@@ -96,6 +96,41 @@ function lockAbandoned(lock) {
   return !alive(holder) || age > 120_000;
 }
 
+/** Which lock file this is: one made later under the same name is another. */
+function lockIdentity(lock) {
+  const { ino, mtimeNs } = statSync(lock, { bigint: true });
+  return `${ino}-${mtimeNs}`;
+}
+
+/**
+ * Removes the lock file when it is abandoned. True when it did. Two builds can both find it abandoned, and the
+ * slower one would then remove the lock the faster has just made. So it is removed only by the build that
+ * holds a file named after that very lock file, and only while that is still the file there. One a killed
+ * build left in the middle of this is abandoned itself, and removed the same way.
+ */
+function takeOver(lock) {
+  try {
+    const identity = lockIdentity(lock);
+    if (!lockAbandoned(lock)) return false;
+    const claim = path.join(path.dirname(lock), `${LOCK}.${identity}`);
+    try {
+      writeFileSync(claim, String(process.pid), { flag: 'wx' });
+    } catch {
+      return takeOver(claim);
+    }
+    try {
+      if (lockIdentity(lock) !== identity) return false;
+      unlinkSync(lock);
+      return true;
+    } finally {
+      unlinkSync(claim);
+    }
+  } catch {
+    // Being written or just removed, by its owner or by the build that took it over: look again.
+    return false;
+  }
+}
+
 /** One build at a time renames. The lock names its process, so one a killed build left is taken over. */
 async function lockSwap(packageDir) {
   const lock = path.join(packageDir, LOCK);
@@ -113,23 +148,9 @@ async function lockSwap(packageDir) {
     } catch (error) {
       if (error?.code !== 'EEXIST' && error?.code !== 'EPERM') throw error;
     }
-    let abandoned = false;
-    try {
-      abandoned = lockAbandoned(lock);
-    } catch {
-      // Being written or just removed: look again.
-    }
-    if (abandoned) {
-      try {
-        unlinkSync(lock);
-      } catch {
-        // Another build took it over first.
-      }
-    } else if (Date.now() >= until) {
-      throw new Error('another build has been putting its files in place for over a minute');
-    } else {
-      await sleep(25);
-    }
+    if (takeOver(lock)) continue;
+    if (Date.now() >= until) throw new Error('another build has been putting its files in place for over a minute');
+    await sleep(25);
   }
 }
 
@@ -174,13 +195,10 @@ export async function stagedBuild({ packageDir, build, out = (text) => process.s
   for (const name of readdirSync(packageDir)) {
     const owner = OWNED.exec(name);
     if (owner && (Number(owner[1]) === process.pid || !alive(Number(owner[1])))) remove(path.join(packageDir, name));
+    if (name === LOCK || name.startsWith(`${LOCK}.`)) takeOver(path.join(packageDir, name));
   }
-  try {
-    const lock = path.join(packageDir, LOCK);
-    if (lockAbandoned(lock)) unlinkSync(lock);
-  } catch {
-    // No lock, or one being written.
-  }
+  // Before the first step: a build takes a while, and until its end there would be nothing to start from.
+  await restoreWhenNoSwapRuns(packageDir);
 
   let code;
   try {
@@ -190,7 +208,7 @@ export async function stagedBuild({ packageDir, build, out = (text) => process.s
     out(`build: ${error instanceof Error ? error.message : String(error)}\n`);
   }
   if (code !== 0) {
-    // A failed build must still leave a `dist` to start from when an earlier swap was stopped halfway.
+    // Again, for another build that was stopped halfway through its swap while this one ran.
     await restoreWhenNoSwapRuns(packageDir);
     return fail(typeof code === 'number' ? code : 1, 'failed; dist is unchanged');
   }

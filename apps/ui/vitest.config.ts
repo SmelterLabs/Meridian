@@ -1,4 +1,6 @@
 import { configDefaults, defineConfig, mergeConfig } from "vitest/config";
+import { BaseSequencer } from "vitest/node";
+import { dividedLikeElsewhere } from "../../scripts/vitest-capacity";
 import viteConfig from "./vite.config";
 
 const windowsTests = ["src/styles.behavior.test.ts"];
@@ -7,6 +9,7 @@ export default mergeConfig(
   viteConfig,
   defineConfig({
     test: {
+      sequence: dividedLikeElsewhere(BaseSequencer),
       projects: [
         {
           extends: true,
