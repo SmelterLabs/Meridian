@@ -13,7 +13,7 @@ export const SOCKET_OPEN_TIMEOUT_MS = 8_000;
 /** Firefox can hold simultaneous reconnects for over 30 seconds after a restart. Give the final
  *  retry on a previously working connection time to open before falling back on all six connections. */
 export const SOCKET_RECONNECT_TIMEOUT_MS = 35_000;
-/** With unchanged credentials, trust a previously working socket through this many failed opens. */
+/** Trust a previously working socket through this many failed opens. */
 export const SOCKET_FAILURES_BEFORE_DOUBT = 2;
 /**
  * While a stream is being fetched in place of a socket, the socket is tried again in the background after
@@ -33,8 +33,8 @@ export interface LiveStreamSocketEnv {
   readonly WebSocket: typeof WebSocket | undefined;
   /** True when this page reaches the Bridge over HTTP/1.x, where the browser caps connections per host. */
   onHttp1(): boolean;
-  /** Whether the Bridge answers an ordinary request right now. */
-  bridgeAnswers(signal: AbortSignal): Promise<boolean>;
+  /** A one-time ticket for one socket. It rejects when the Bridge is away, or refuses this browser. */
+  requestTicket(signal: AbortSignal): string | Promise<string>;
   isVisible(): boolean;
 }
 
@@ -55,25 +55,10 @@ function pageIsOnHttp1(): boolean {
   return globalThis.location?.protocol === "http:";
 }
 
-/** A browser hides the upgrade's HTTP status. With a token, /health checks it through normal 401 handling. */
-async function bridgeAnswers(signal: AbortSignal): Promise<boolean> {
-  try {
-    await http.requestBridge(
-      meridianPath("/health", globalThis.location?.pathname),
-      { signal, cache: "no-store" },
-      { timeoutMs: http.PERIODIC_READ_TIMEOUT_MS },
-    );
-    return true;
-  } catch (error) {
-    if (error instanceof HttpTransportError && error.status === 401) throw error;
-    return false;
-  }
-}
-
 const browserEnv: LiveStreamSocketEnv = {
   get WebSocket() { return globalThis.WebSocket; },
   onHttp1: pageIsOnHttp1,
-  bridgeAnswers,
+  requestTicket: (signal) => http.requestWsTicket({ signal }),
   isVisible: isDocumentVisible,
 };
 
@@ -111,7 +96,11 @@ export function yieldFallbackOnStall(ms: number): (() => void) | undefined {
       end();
     }, 1_000);
     // Any answer (even a refusal) proves a connection was available.
-    void bridgeAnswers(probe.signal).then(stop, stop);
+    void http.requestBridge(
+      meridianPath("/health", globalThis.location?.pathname),
+      { signal: probe.signal, cache: "no-store" },
+      { timeoutMs: http.PERIODIC_READ_TIMEOUT_MS },
+    ).then(stop, stop);
   }, ms);
   return stop;
 }
@@ -127,20 +116,17 @@ export function resetLiveStreamSocket(): void {
   recheckIndex = 0;
 }
 
-/** The address of the Bridge's stream socket with the page's token, or null when there is no token. */
-function socketBase(): { address: string; token: string } | null {
-  const location = globalThis.location;
-  const token = http.resolveDaemonToken();
-  if (!location?.host || !token) return null;
-  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  return { address: `${scheme}//${location.host}${meridianPath(LIVE_STREAM_WS_PATH, location.pathname)}`, token };
+/** The address of the Bridge's stream socket, opened with one ticket for what `query` asks. */
+function socketAddress(ticket: string, query: Record<string, string>): string {
+  const { protocol, host, pathname } = globalThis.location;
+  const scheme = protocol === "https:" ? "wss:" : "ws:";
+  return `${scheme}//${host}${meridianPath(LIVE_STREAM_WS_PATH, pathname)}?${new URLSearchParams({ ticket, ...query })}`;
 }
 
-/** The WebSocket address for a same-origin stream URL, or null when the stream has to be fetched. */
-function socketUrl(url: string): string | null {
+/** The Bridge's own route for a same-origin stream URL, or null when the stream has to be fetched. */
+function streamRoute(url: string): string | null {
   const location = globalThis.location;
-  const base = socketBase();
-  if (!base) return null;
+  if (!location?.host) return null;
   let target: URL;
   try {
     target = new URL(url, location.href);
@@ -151,7 +137,7 @@ function socketUrl(url: string): string | null {
   // The Bridge is asked for its own route: the page's mount prefix is the proxy's, not the Bridge's.
   const mount = resolveMeridianBasePath(location.pathname);
   const route = mount && target.pathname.startsWith(`${mount}/`) ? target.pathname.slice(mount.length) : target.pathname;
-  return `${base.address}?${new URLSearchParams({ token: base.token, path: `${route}${target.search}` })}`;
+  return `${route}${target.search}`;
 }
 
 type SocketOutcome =
@@ -163,6 +149,30 @@ type SocketOutcome =
 
 function aborted(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+}
+
+/** What a failed connection is to a stream reader: opened again by its timer, with no sentence to show. */
+const unreachable = () => new TypeError("Failed to fetch");
+
+/**
+ * Opens a stream's socket with a ticket of its own. Without a ticket there is no socket: the Bridge is away, or
+ * this browser is signed out. Neither says anything about whether the way to the Bridge carries a WebSocket.
+ */
+function openWithTicket(
+  route: string, signal: AbortSignal, env: LiveStreamSocketEnv, timeoutMs?: number,
+): Promise<SocketOutcome> {
+  const open = (ticket: string) => openOverSocket(socketAddress(ticket, { path: route }), signal, env, timeoutMs);
+  let ticket: string | Promise<string>;
+  try {
+    ticket = env.requestTicket(signal);
+  } catch (error) {
+    ticket = Promise.reject(error);
+  }
+  if (typeof ticket === "string") return open(ticket);
+  return ticket.then(open, (error: unknown) => {
+    signal.throwIfAborted();
+    throw error instanceof HttpTransportError && error.status === 401 ? error : unreachable();
+  });
 }
 
 function openOverSocket(
@@ -246,7 +256,7 @@ function openOverSocket(
       }
       settle();
       closeSocket();
-      // A token the Bridge no longer takes is renewed by the fetch path, which owns that.
+      // The fetch path finds out whether this browser is signed out.
       if (status < 400 || status > 599 || status === 401) {
         resolve("dropped");
         return;
@@ -263,8 +273,11 @@ function openOverSocket(
         return;
       }
       try {
-        // An orderly end is the stream finishing; anything else is the connection failing under a read.
-        if (event.wasClean) controller?.close();
+        // An orderly end is the stream finishing; anything else is the connection failing under a read. So is an
+        // orderly close because this browser's session ended: the stream itself goes on.
+        const ended = event.code === http.WS_SESSION_ENDED;
+        if (ended) void http.checkSession();
+        if (event.wasClean && !ended) controller?.close();
         else controller?.error(new TypeError("network error"));
       } catch { /* already closed */ }
     };
@@ -275,16 +288,19 @@ function openOverSocket(
  * Asks the Bridge's socket for nothing: it answers `{"status":204}` and closes. True when that arrived, so
  * the way to the Bridge carries a WebSocket right now. No stream is opened and no route is served.
  */
-function socketCarried(env: LiveStreamSocketEnv): Promise<boolean> {
+async function socketCarried(env: LiveStreamSocketEnv): Promise<boolean> {
+  const SocketClass = env.WebSocket;
+  if (!SocketClass) return false;
+  let ticket: string;
+  try {
+    ticket = await env.requestTicket(new AbortController().signal);
+  } catch {
+    return false;
+  }
   return new Promise<boolean>((resolve) => {
-    const base = socketBase();
-    if (!base || !env.WebSocket) {
-      resolve(false);
-      return;
-    }
     let ws: WebSocket;
     try {
-      ws = new env.WebSocket(`${base.address}?${new URLSearchParams({ token: base.token, probe: "1" })}`);
+      ws = new SocketClass(socketAddress(ticket, { probe: "1" }));
     } catch {
       resolve(false);
       return;
@@ -398,7 +414,7 @@ async function fetchInPlace(fetchStream: () => Promise<Response>, env: LiveStrea
  * bytes are the ones the fetched stream carries, in the same order, and a refusal is the same error.
  *
  * The fetch is still what happens whenever the WebSocket is not the better carrier or cannot be had: on
- * HTTP/2 or HTTP/3, for a stream on another origin, without a token, and when the socket cannot be opened
+ * HTTP/2 or HTTP/3, for a stream on another origin, and when the socket cannot be opened
  * although the Bridge is answering. A socket that fails because the Bridge is away is a failed open like any
  * other, and never a reason to stop using the socket: a page that fetched its streams after every Bridge
  * restart would be back at the connection limit. A stream that was fetched in place of a socket is moved
@@ -411,34 +427,23 @@ export function openLiveStream(
 ): Promise<LiveStreamResponse> {
   const init = { signal, headers: { Accept: "application/x-ndjson" } };
   // Where the stream is fetched as before, the fetch's own promise is returned: nothing is added around it.
-  const wsUrl = env.onHttp1() ? socketUrl(url) : null;
-  if (!wsUrl) return http.requestBridge(url, init);
+  const route = env.onHttp1() ? streamRoute(url) : null;
+  if (!route) return http.requestBridge(url, init);
   if (!env.WebSocket) return fetchInPlace(() => http.requestBridge(url, init), env);
   // Otherwise Firefox can queue a second window's identical GET behind a stream that never finishes.
   const fetchStream = () => http.requestBridge(url, { ...init, cache: "no-store" });
   if (socketBlocked) return fetchInPlace(fetchStream, env);
   if (signal.aborted) return Promise.reject(aborted(signal));
-  const unreachable = () => new TypeError("Failed to fetch");
-  return openOverSocket(wsUrl, signal, env).then(async (outcome) => {
+  return openWithTicket(route, signal, env).then(async (outcome) => {
     if (typeof outcome !== "string") return outcome;
-    // The socket is carried; the Bridge ended it before answering, or wants the token renewed.
+    // The socket is carried; the Bridge ended it before answering.
     if (outcome === "dropped") return fetchInPlace(fetchStream, env);
     socketFailures++;
-    if (!await env.bridgeAnswers(signal)) {
-      signal.throwIfAborted();
-      throw unreachable();
-    }
-    // Retry a renewed token immediately. A failed handshake with the old token says nothing about
-    // whether this connection carries WebSockets, even if the first try with the new one fails too.
-    const retryUrl = socketUrl(url);
-    if (!retryUrl) throw unreachable();
-    const renewed = retryUrl !== wsUrl;
-    if (renewed) socketFailures = 0;
-    else if (socketWorked && socketFailures <= SOCKET_FAILURES_BEFORE_DOUBT) throw unreachable();
-    const timeoutMs = socketWorked && !renewed ? SOCKET_RECONNECT_TIMEOUT_MS : SOCKET_OPEN_TIMEOUT_MS;
-    const again = await openOverSocket(retryUrl, signal, env, timeoutMs);
+    signal.throwIfAborted();
+    if (socketWorked && socketFailures <= SOCKET_FAILURES_BEFORE_DOUBT) throw unreachable();
+    // The next ticket also says whether the Bridge answers at all: without one this is a failed open like any other.
+    const again = await openWithTicket(route, signal, env, socketWorked ? SOCKET_RECONNECT_TIMEOUT_MS : SOCKET_OPEN_TIMEOUT_MS);
     if (typeof again !== "string") return again;
-    if (again === "unavailable" && (renewed || socketUrl(url) !== retryUrl)) throw unreachable();
     if (again === "unavailable") socketBlocked = true;
     return fetchInPlace(fetchStream, env);
   });

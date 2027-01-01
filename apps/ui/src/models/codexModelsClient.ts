@@ -1,4 +1,4 @@
-import { resolveDaemonToken } from "../transport/http";
+import { fetchBridge } from "../transport/http";
 import { resolveBridgeUrl, type BridgeLocation } from "../settings/bridgeClient";
 
 /**
@@ -52,7 +52,6 @@ export class CodexModelsClientError extends Error {
 export interface CodexModelsClientOptions {
   readonly baseUrl?: string;
   readonly location?: BridgeLocation;
-  readonly token?: string | null;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
 }
@@ -112,41 +111,20 @@ function requestUrl(options: CodexModelsClientOptions): string {
   return `${baseUrl}/models/codex`;
 }
 
-function requestHeaders(
-  options: CodexModelsClientOptions,
-): Record<string, string> {
-  const headers: Record<string, string> = {};
-  const token = resolveDaemonToken(options.token);
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-}
-
 /** Fetch the live Codex list. 503 (no cache readable) resolves to an empty list. */
 export async function fetchCodexModels(
   options: CodexModelsClientOptions = {},
 ): Promise<CodexModels> {
   const init: RequestInit = {
     method: "GET",
-    headers: requestHeaders(options),
+    headers: {},
     ...(options.signal ? { signal: options.signal } : {}),
   };
   let response: Response;
   try {
-    const fetchImpl =
-      options.fetchImpl ??
-      (typeof globalThis.fetch === "function"
-        ? globalThis.fetch.bind(globalThis)
-        : undefined);
-    if (!fetchImpl) {
-      throw new CodexModelsClientError(
-        CONNECTION_FAILED_MESSAGE,
-        "connection_failed",
-      );
-    }
-    response = await fetchImpl(requestUrl(options), init);
+    response = await fetchBridge(requestUrl(options), init, options.fetchImpl);
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    if (error instanceof CodexModelsClientError) throw error;
     throw new CodexModelsClientError(CONNECTION_FAILED_MESSAGE, "connection_failed");
   }
   if (response.status === 503) return { fetchedAt: null, models: [] };

@@ -22,7 +22,7 @@ afterEach(() => {
 describe("useModelCatalog", () => {
   it("revalidates the cached catalog on picker mount instead of trusting it forever", async () => {
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => catalog }));
-    await fetchCatalog({ fetchImpl: fetcher as unknown as typeof fetch, token: null });
+    await fetchCatalog({ fetchImpl: fetcher as unknown as typeof fetch });
     vi.stubGlobal("fetch", fetcher);
 
     expect(useModelCatalog()).toEqual(catalog);

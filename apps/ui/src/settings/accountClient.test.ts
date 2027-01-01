@@ -89,24 +89,19 @@ describe("accountClient", () => {
       loadAccountServiceTruth({
         fetchImpl: fetchSpy as unknown as typeof fetch,
         location: {
-          hostname: "127.0.0.1",
           origin: "http://127.0.0.1:8730",
         },
-        token: "daemon-token",
       }),
     ).resolves.toEqual({ policy: policy(), accounts });
 
     expect(fetchSpy).toHaveBeenCalledWith(
-      "http://127.0.0.1:8740/accounts",
-      {
-        method: "GET",
-        headers: { Authorization: "Bearer daemon-token" },
-      },
+      "http://127.0.0.1:8730/accounts",
+      { method: "GET", headers: {}, credentials: "same-origin" },
     );
     expect(storageSet).not.toHaveBeenCalled();
   });
 
-  it("uses the remote browser's same-origin /chat route without an absent token", async () => {
+  it("uses the page's own origin at its /chat mount", async () => {
     const fetchSpy = vi.fn(async () =>
       jsonResponse({ policy: policy(), accounts }),
     );
@@ -114,15 +109,14 @@ describe("accountClient", () => {
     await loadAccountServiceTruth({
       fetchImpl: fetchSpy as unknown as typeof fetch,
       location: {
-        hostname: "cockpit.example.ts.net",
         origin: "https://cockpit.example.ts.net/",
+        pathname: "/chat/",
       },
-      token: null,
     });
 
     expect(fetchSpy).toHaveBeenCalledWith(
       "https://cockpit.example.ts.net/chat/accounts",
-      { method: "GET", headers: {} },
+      { method: "GET", headers: {}, credentials: "same-origin" },
     );
     expect(storageSet).not.toHaveBeenCalled();
   });
@@ -137,10 +131,8 @@ describe("accountClient", () => {
       baseUrl: "https://bridge.example/custom/",
       fetchImpl: fetchSpy as unknown as typeof fetch,
       location: {
-        hostname: "cockpit.example.ts.net",
         origin: "https://cockpit.example.ts.net",
       },
-      token: null,
     });
 
     expect(fetchSpy.mock.calls[0]?.[0]).toBe(
@@ -165,7 +157,6 @@ describe("accountClient", () => {
         policy: proposed,
         baseUrl: "http://bridge.test",
         fetchImpl: fetchSpy as unknown as typeof fetch,
-        token: "test-token",
       }),
     ).resolves.toEqual({ policy: saved, applies: "next_turn" });
 
@@ -174,10 +165,8 @@ describe("accountClient", () => {
     expect(url).toBe("http://bridge.test/accounts/policy");
     expect(init).toEqual({
       method: "PUT",
-      headers: {
-        Authorization: "Bearer test-token",
-        "Content-Type": "application/json",
-      },
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ expectedRevision: 4, policy: policy(4) }),
     });
   });
@@ -200,7 +189,6 @@ describe("accountClient", () => {
         expectedRevision: 7,
         policy: policy(7),
         fetchImpl: fetchSpy as unknown as typeof fetch,
-        token: null,
       });
     } catch (error) {
       thrown = error;
@@ -225,7 +213,6 @@ describe("accountClient", () => {
         expectedRevision: 1,
         policy: policy(),
         fetchImpl: fetchSpy as unknown as typeof fetch,
-        token: null,
       }),
     ).rejects.toMatchObject({
       constructor: AccountClientError,
@@ -243,7 +230,6 @@ describe("accountClient", () => {
     try {
       await loadAccountServiceTruth({
         fetchImpl: fetchSpy as unknown as typeof fetch,
-        token: null,
       });
     } catch (error) {
       thrown = error;
@@ -267,7 +253,6 @@ describe("accountClient", () => {
     await expect(
       loadAccountServiceTruth({
         fetchImpl: fetchSpy as unknown as typeof fetch,
-        token: null,
       }),
     ).rejects.toMatchObject({
       constructor: AccountClientError,
@@ -285,7 +270,6 @@ describe("accountClient", () => {
     await expect(
       loadAccountServiceTruth({
         fetchImpl: fetchSpy as unknown as typeof fetch,
-        token: null,
       }),
     ).rejects.toMatchObject({ code: "invalid_response" });
   });
@@ -299,7 +283,6 @@ describe("accountClient", () => {
         expectedRevision: 1,
         policy: policy(),
         fetchImpl: saveFetch as unknown as typeof fetch,
-        token: null,
       }),
     ).rejects.toMatchObject({ code: "invalid_response" });
   });
@@ -312,7 +295,6 @@ describe("accountClient", () => {
     await expect(
       loadAccountServiceTruth({
         fetchImpl: fetchSpy as unknown as typeof fetch,
-        token: null,
       }),
     ).rejects.toMatchObject({ code: "connection_failed" });
   });
@@ -331,7 +313,6 @@ describe("accountClient", () => {
     );
     const request = loadAccountServiceTruth({
       fetchImpl: fetchSpy as unknown as typeof fetch,
-      token: null,
       signal: controller.signal,
     });
     const reason = new DOMException("test abort", "AbortError");
@@ -348,12 +329,12 @@ describe("accountClient", () => {
 describe("dynamic account actions", () => {
   const id = "codex_1234567890abcdef1234567890abcdef";
   const account = { ...accounts[0]!, id, label: "Additional" };
-  const auth = { token: "fixture", baseUrl: "http://bridge.test" };
+  const bridge = { baseUrl: "http://bridge.test" };
   it("keeps verified launch defaults separate from policy and never exposes single-login extras", async () => {
     const current = policy();
     current.policies[0]!.fallbackOrder = [id];
     const result = await loadAccountServiceTruth({
-      ...auth, fetchImpl: async () => jsonResponse({
+      ...bridge, fetchImpl: async () => jsonResponse({
         policy: { ...current, enabled: false }, accounts: [...accounts, account],
         launchAccounts: { codex: id, claude: "claude_personal_2" },
         singleLoginProviders: [{ provider: "grok", installed: true, authentication: "configured", private: "drop" }],
@@ -366,7 +347,7 @@ describe("dynamic account actions", () => {
 
   it("only exposes validated profile IDs for a refused removal", async () => {
     const remove = (profileIds: string[]) => editAccount({ action: "remove", id }, 7, {
-      ...auth, fetchImpl: async () => jsonResponse({ code: "account_in_use", error: "private", profileIds }, 400),
+      ...bridge, fetchImpl: async () => jsonResponse({ code: "account_in_use", error: "private", profileIds }, 400),
     });
     await expect(remove(["terminal-1"])).rejects.toMatchObject({ profileIds: ["terminal-1"], status: 400 });
     await expect(remove(["private/path"])).rejects.not.toBeInstanceOf(AccountInUseError);
@@ -375,14 +356,14 @@ describe("dynamic account actions", () => {
   it("sends bounded authenticated requests to all five actions", async () => {
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
       jsonResponse({ ok: true, id, policy: policy(8), account }));
-    const options = { ...auth, fetchImpl };
+    const options = { ...bridge, fetchImpl };
     await editAccount({ action: "add", provider: "codex", label: "Additional" }, 7, options);
     await editAccount({ action: "rename", id, label: "Renamed" }, 7, options);
     await checkAccount("sign-in", id, options);
     await checkAccount("verify", id, options);
     await editAccount({ action: "remove", id }, 7, options);
     expect(fetchImpl.mock.calls.map(([url, init]) => {
-      expect(init).toMatchObject({ method: "POST", headers: { Authorization: "Bearer fixture", "Content-Type": "application/json" } });
+      expect(init).toMatchObject({ method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" } });
       return [String(url).split("/").at(-1), JSON.parse(String(init?.body))];
     })).toEqual([
       ["add", { provider: "codex", label: "Additional", expectedRevision: 7 }],
@@ -392,7 +373,7 @@ describe("dynamic account actions", () => {
   });
 
   it("rejects an identity response for a different account", async () => {
-    await expect(checkAccount("verify", id, { ...auth, fetchImpl: async () =>
+    await expect(checkAccount("verify", id, { ...bridge, fetchImpl: async () =>
       jsonResponse({ ok: true, account: accounts[0] }) })).rejects.toMatchObject({ code: "invalid_response" });
   });
 });

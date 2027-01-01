@@ -46,18 +46,17 @@ describe("codexModelsClient", () => {
     vi.restoreAllMocks();
   });
 
-  it("fetches GET /models/codex with the daemon token and returns the parsed list", async () => {
+  it("fetches GET /models/codex with this browser's cookie and returns the parsed list", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(BODY));
     const result = await fetchCodexModels({
       fetchImpl: fetchImpl as unknown as typeof fetch,
-      token: "tok-1",
       baseUrl: "http://127.0.0.1:8740/",
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0];
     expect(url).toBe("http://127.0.0.1:8740/models/codex");
     expect(init?.method).toBe("GET");
-    expect(init?.headers).toEqual({ Authorization: "Bearer tok-1" });
+    expect(init).toMatchObject({ headers: {}, credentials: "same-origin" });
     expect(result).toEqual(BODY);
   });
 
@@ -65,7 +64,7 @@ describe("codexModelsClient", () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse({ error: "no models_cache.json readable" }, false, 503),
     );
-    await expect(fetchCodexModels({ fetchImpl, token: "t" })).resolves.toEqual({
+    await expect(fetchCodexModels({ fetchImpl })).resolves.toEqual({
       fetchedAt: null,
       models: [],
     });
@@ -75,7 +74,6 @@ describe("codexModelsClient", () => {
     await expect(
       fetchCodexModels({
         fetchImpl: vi.fn(async () => jsonResponse({}, false, 500)),
-        token: "t",
       }),
     ).rejects.toMatchObject({ code: "request_failed", status: 500 });
     await expect(
@@ -83,11 +81,10 @@ describe("codexModelsClient", () => {
         fetchImpl: vi.fn(async () =>
           jsonResponse({ fetchedAt: "x", models: [{ id: "a" }] }),
         ),
-        token: "t",
       }),
     ).rejects.toMatchObject({ code: "invalid_response" });
     await expect(
-      fetchCodexModels({ fetchImpl: failingFetch(), token: "t" }),
+      fetchCodexModels({ fetchImpl: failingFetch() }),
     ).rejects.toBeInstanceOf(CodexModelsClientError);
   });
 
@@ -116,8 +113,8 @@ describe("codexModelsClient", () => {
     expect(getLiveCodexModels()).toBeNull();
     const fetchImpl = vi.fn(async () => jsonResponse(BODY));
     await Promise.all([
-      primeCodexModels({ fetchImpl, token: "t" }),
-      primeCodexModels({ fetchImpl, token: "t" }),
+      primeCodexModels({ fetchImpl }),
+      primeCodexModels({ fetchImpl }),
     ]);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(getLiveCodexModels()?.map((m) => m.id)).toEqual([
@@ -130,12 +127,11 @@ describe("codexModelsClient", () => {
     await expect(
       primeCodexModels({
         fetchImpl: vi.fn(async () => jsonResponse({}, false, 503)),
-        token: "t",
       }),
     ).resolves.toBeUndefined();
     expect(getLiveCodexModels()).toBeNull();
     await expect(
-      primeCodexModels({ fetchImpl: failingFetch(), token: "t" }),
+      primeCodexModels({ fetchImpl: failingFetch() }),
     ).resolves.toBeUndefined();
     expect(getLiveCodexModels()).toBeNull();
   });

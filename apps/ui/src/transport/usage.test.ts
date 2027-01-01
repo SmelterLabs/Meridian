@@ -1,4 +1,4 @@
-import { expectBridgeRetry } from "./auth.fixture";
+import { expectCookieRequest } from "./auth.fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getUsageRoster, refreshUsageRoster, UsageClientError } from "./usage";
 import type { UsageRoster } from "./usage";
@@ -40,8 +40,7 @@ const fixture: UsageRoster = {
 };
 
 describe("usage transport client", () => {
-  const token = "test-token-123";
-  const location = { hostname: "127.0.0.1", origin: "http://127.0.0.1:8730" };
+  const location = { origin: "http://127.0.0.1:8730" };
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -51,44 +50,38 @@ describe("usage transport client", () => {
     vi.restoreAllMocks();
   });
 
-  it("GETs /usage with the same loopback base and Bearer auth as the other Bridge clients", async () => {
+  it("GETs /usage at the page's own origin, with its cookie", async () => {
     const fetchImpl: FetchMock = vi.fn(async () => jsonResponse(fixture));
 
     await expect(
       getUsageRoster({
         fetchImpl: fetchImpl as unknown as typeof fetch,
-        token,
         location,
       }),
     ).resolves.toEqual(fixture);
 
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0];
-    expect(url).toBe("http://127.0.0.1:8740/usage");
+    expect(url).toBe("http://127.0.0.1:8730/usage");
     expect(init?.method).toBe("GET");
-    expect((init?.headers as Record<string, string>).Authorization).toBe(
-      "Bearer test-token-123",
-    );
+    expect(init?.credentials).toBe("same-origin");
     expect(init?.body).toBeUndefined();
   });
 
-  it("POSTs /usage/refresh with auth to force a fetch", async () => {
+  it("POSTs /usage/refresh with the cookie to force a fetch", async () => {
     const fetchImpl: FetchMock = vi.fn(async () => jsonResponse(fixture));
 
     await expect(
       refreshUsageRoster({
         fetchImpl: fetchImpl as unknown as typeof fetch,
-        token,
         location,
       }),
     ).resolves.toEqual(fixture);
 
     const [url, init] = fetchImpl.mock.calls[0];
-    expect(url).toBe("http://127.0.0.1:8740/usage/refresh");
+    expect(url).toBe("http://127.0.0.1:8730/usage/refresh");
     expect(init?.method).toBe("POST");
-    expect((init?.headers as Record<string, string>).Authorization).toBe(
-      "Bearer test-token-123",
-    );
+    expect(init?.credentials).toBe("same-origin");
     expect((init?.headers as Record<string, string>)["Content-Type"]).toBe(
       "application/json",
     );
@@ -103,7 +96,6 @@ describe("usage transport client", () => {
     await expect(
       getUsageRoster({
         fetchImpl: fetchImpl as unknown as typeof fetch,
-        token,
         location,
       }),
     ).rejects.toMatchObject({
@@ -122,7 +114,6 @@ describe("usage transport client", () => {
     await expect(
       refreshUsageRoster({
         fetchImpl: fetchImpl as unknown as typeof fetch,
-        token,
         location,
       }),
     ).rejects.toMatchObject({ status: 400, message: "Bad request" });
@@ -130,5 +121,5 @@ describe("usage transport client", () => {
 });
 
 it("retries usage with the refreshed browser token", async () => {
-  await expectBridgeRetry(fixture, getUsageRoster);
+  await expectCookieRequest(fixture, getUsageRoster);
 });

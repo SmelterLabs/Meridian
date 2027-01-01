@@ -1,4 +1,4 @@
-import { resolveDaemonToken } from "../transport/http";
+import { fetchBridge } from "../transport/http";
 import { resolveBridgeUrl, type BridgeLocation } from "../settings/bridgeClient";
 
 /**
@@ -63,7 +63,6 @@ export class CatalogClientError extends Error {
 export interface CatalogClientOptions {
   readonly baseUrl?: string;
   readonly location?: BridgeLocation;
-  readonly token?: string | null;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
 }
@@ -200,15 +199,6 @@ function requestUrl(options: CatalogClientOptions, refresh: boolean): string {
   return `${baseUrl}/models/catalog${refresh ? "?refresh=1" : ""}`;
 }
 
-function requestHeaders(
-  options: CatalogClientOptions,
-): Record<string, string> {
-  const headers: Record<string, string> = {};
-  const token = resolveDaemonToken(options.token);
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-}
-
 /**
  * Fetch the catalog. Without `refresh`, a cached catalog is returned without
  * touching the network; concurrent callers share one in-flight request.
@@ -224,27 +214,15 @@ export async function fetchCatalog(
   const url = requestUrl(options, refresh);
   const init: RequestInit = {
     method: "GET",
-    headers: requestHeaders(options),
+    headers: {},
     ...(options.signal ? { signal: options.signal } : {}),
   };
   const run = (async () => {
     let response: Response;
     try {
-      const fetchImpl =
-        options.fetchImpl ??
-        (typeof globalThis.fetch === "function"
-          ? globalThis.fetch.bind(globalThis)
-          : undefined);
-      if (!fetchImpl) {
-        throw new CatalogClientError(
-          CONNECTION_FAILED_MESSAGE,
-          "connection_failed",
-        );
-      }
-      response = await fetchImpl(url, init);
+      response = await fetchBridge(url, init, options.fetchImpl);
     } catch (error) {
       if (options.signal?.aborted) throw error;
-      if (error instanceof CatalogClientError) throw error;
       throw new CatalogClientError(CONNECTION_FAILED_MESSAGE, "connection_failed");
     }
     if (!response.ok) {

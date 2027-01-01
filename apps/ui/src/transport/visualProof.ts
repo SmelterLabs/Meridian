@@ -20,8 +20,8 @@ export async function fetchVisualProof(project: string, session: string, signal?
 }
 
 /**
- * One screenshot, as bytes. The Bridge wants the bearer token on every request, which an `<img src>`
- * cannot send, so the image is fetched here and shown from an object URL.
+ * One screenshot, as bytes, shown from an object URL. An `<img src>` could not tell a browser that is
+ * signed out, or any other refusal, from a broken picture.
  */
 export async function fetchVisualProofImage(project: string, session: string, name: string, signal?: AbortSignal): Promise<Blob> {
   const params = new URLSearchParams({ project, session, name });

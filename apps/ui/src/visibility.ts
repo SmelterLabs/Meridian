@@ -19,6 +19,16 @@ export function onVisibilityChange(cb: () => void): () => void {
  *  browser reported that the network came back. */
 export type PageResume = { persisted: boolean; wasHidden: boolean; online?: boolean };
 
+const resumers = new Set<() => void>();
+
+/**
+ * Treats the page as just returned to, for everything {@link onPageResume} serves: the Bridge refused this
+ * browser for a while and takes it again, so what was live has been cut and its timers have backed off.
+ */
+export function resumePage(): void {
+  for (const resume of [...resumers]) resume();
+}
+
 /**
  * Calls back when a person is looking at the page again after it could have been suspended: the document
  * became visible, the page was shown (including a back/forward-cache restore), or the network came back.
@@ -44,10 +54,13 @@ export function onPageResume(cb: (resume: PageResume) => void): () => void {
   const onOnline = () => fire(false, true);
   const onShow = (event: Event) => fire(Boolean((event as PageTransitionEvent).persisted));
   const offVisibility = onVisibilityChange(onChange);
+  const onResumed = () => { wasHidden = true; fire(false); };
+  resumers.add(onResumed);
   window.addEventListener("pageshow", onShow);
   window.addEventListener("online", onOnline);
   return () => {
     offVisibility();
+    resumers.delete(onResumed);
     window.removeEventListener("pageshow", onShow);
     window.removeEventListener("online", onOnline);
   };

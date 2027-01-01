@@ -1,4 +1,4 @@
-import { expectBridgeRetry } from "./auth.fixture";
+import { expectCookieRequest } from "./auth.fixture";
 import { describe, expect, it, vi } from "vitest";
 import { CLI_IDS, cancelCliUpdates, getCliUpdates, parseCliUpdatesSnapshot, refreshCliUpdates, runCliUpdates, type CliUpdatesSnapshot } from "./cliUpdates";
 
@@ -8,14 +8,14 @@ function snapshot(): CliUpdatesSnapshot {
 }
 describe("CLI updates transport", () => {
   it.each([
-    [{ hostname: "meridian.example", origin: "https://meridian.example", pathname: "/chat/" }, "https://meridian.example/chat"],
-    [{ hostname: "meridian.example", origin: "https://meridian.example", pathname: "/" }, "https://meridian.example"],
-    [{ hostname: "localhost", origin: "http://localhost:5173", pathname: "/" }, "http://127.0.0.1:8740"],
-    [{ hostname: "127.0.0.1", origin: "http://127.0.0.1:5173", pathname: "/chat/" }, "http://127.0.0.1:8740/chat"],
-  ])("uses the Bridge mount and authenticated methods for %j", async (location, base) => {
+    [{ origin: "https://meridian.example", pathname: "/chat/" }, "https://meridian.example/chat"],
+    [{ origin: "https://meridian.example", pathname: "/" }, "https://meridian.example"],
+    [{ origin: "http://localhost:5173", pathname: "/" }, "http://localhost:5173"],
+    [{ origin: "http://127.0.0.1:5173", pathname: "/chat/" }, "http://127.0.0.1:5173/chat"],
+  ])("uses the Bridge mount and the right methods for %j", async (location, base) => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(snapshot())));
     const controller = new AbortController();
-    const options = { fetchImpl, token: "fixture-token", location, signal: controller.signal };
+    const options = { fetchImpl, location, signal: controller.signal };
     await getCliUpdates(options);
     await refreshCliUpdates(options);
     await runCliUpdates(options);
@@ -25,19 +25,19 @@ describe("CLI updates transport", () => {
       [`${base}/cli-updates/run`, "POST", "{}"], [`${base}/cli-updates/run`, "POST", '{"ids":["codex"]}'],
     ]);
     for (const [, init] of fetchImpl.mock.calls) {
-      expect(init?.headers).toMatchObject({ Authorization: "Bearer fixture-token" });
+      expect(init?.credentials).toBe("same-origin");
       expect(init?.signal).toBe(controller.signal);
     }
     expect(fetchImpl.mock.calls[1][1]?.headers).toMatchObject({ "Content-Type": "application/json" });
   });
-  it("respects explicit base and omits absent authentication", async () => {
+  it("respects explicit base and sends no credential of its own", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(snapshot())));
-    await getCliUpdates({ fetchImpl, baseUrl: "http://fixture:9999/chat/", token: "" });
+    await getCliUpdates({ fetchImpl, baseUrl: "http://fixture:9999/chat/" });
     expect(fetchImpl).toHaveBeenCalledWith("http://fixture:9999/chat/cli-updates", expect.objectContaining({ headers: {} }));
   });
   it("never retries an uncertain POST", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("network"));
-    await expect(runCliUpdates({ fetchImpl, token: "" })).rejects.toThrow("Reconcile");
+    await expect(runCliUpdates({ fetchImpl })).rejects.toThrow("Reconcile");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
   it.each([404, 409, 503])("reports actionable HTTP %i", async (status) => {
@@ -102,7 +102,7 @@ describe("CLI updates transport", () => {
   });
   it("posts a cancel for the named CLIs and refuses unsafe selections", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => new Response(JSON.stringify(snapshot())));
-    await cancelCliUpdates({ fetchImpl, baseUrl: "http://fixture", token: "" }, ["claude"]);
+    await cancelCliUpdates({ fetchImpl, baseUrl: "http://fixture" }, ["claude"]);
     const [url, init] = fetchImpl.mock.calls[0]!;
     expect([url, init?.method, init?.body]).toEqual(["http://fixture/cli-updates/cancel", "POST", JSON.stringify({ ids: ["claude"] })]);
     for (const ids of [[], ["codex", "codex"], ["evil"]]) expect(() => cancelCliUpdates({ fetchImpl }, ids as any)).toThrow();
@@ -116,5 +116,5 @@ describe("CLI updates transport", () => {
 });
 
 it("retries cliUpdates with the refreshed browser token", async () => {
-  await expectBridgeRetry(snapshot(), (options) => runCliUpdates(options));
+  await expectCookieRequest(snapshot(), (options) => runCliUpdates(options));
 });

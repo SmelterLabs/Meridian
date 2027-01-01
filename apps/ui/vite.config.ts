@@ -15,7 +15,8 @@ const LIVE_STREAM_WS_PATH = "/live-ws";
 
 // HTTP prefixes the Bridge serves (natively or proxied to the runtime). In dev
 // the vite server forwards them to the Bridge so the SPA is same-origin either
-// way.
+// way. Every route the page uses must be here: it asks its own origin only,
+// because the browser sends the cookie it is signed in with nowhere else.
 const BRIDGE_HTTP_PREFIXES = [
   "/pty",
   "/kanban",
@@ -38,11 +39,20 @@ const BRIDGE_HTTP_PREFIXES = [
   "/token-bootstrap",
   "/ws-ticket",
   "/sessions",
+  "/sign-in",
   "/sign-out",
   "/health",
   "/gpus",
   "/cli-updates",
   "/notifications",
+  "/app-update",
+  "/clock",
+  "/deploy",
+  "/diagnostics",
+  "/github",
+  "/project-chat",
+  "/review",
+  "/tools",
   // Fleet window. `/models` already proxies this prefix; these name the contract paths.
   "/models/inventory",
   "/models/defaults",

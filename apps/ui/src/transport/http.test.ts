@@ -4,9 +4,10 @@ import {
   type HttpTransportOptions,
   WS_PATH,
   browserEndpoints,
-  bootstrapDaemonToken,
-  resolveDaemonToken,
-  subscribeSessionExpired,
+  checkSession,
+  isSignedOut,
+  signInWithCode,
+  WS_SESSION_ENDED,
   trySkipUnsubscribedPtyData,
   MAX_OUTBOUND_ACKS,
   BACKOFF_STABLE_MS,
@@ -73,6 +74,7 @@ function makeFetch(handler: () => Response): FetchMock {
 function makeTransport(fetchImpl: FetchMock, reconnectMs = 10) {
   return new HttpTransport({
     fetchImpl: fetchImpl as unknown as typeof fetch,
+    requestTicket: () => "ticket",
     WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
     endpoints: { httpBase: "", wsUrl: `ws://localhost${WS_PATH}` },
     reconnectMs,
@@ -1146,682 +1148,113 @@ describe("browserEndpoints", () => {
   });
 });
 
-describe("HttpTransport — token auth & loopback", () => {
-  function expectRemoteSubscription(search: string) {
-    const raw = FakeWebSocket.instances[0].url;
-    const url = new URL(raw);
-    expect(url.protocol).toBe("ws:");
-    expect(url.host).toBe("remote.ts.net");
-    expect(url.pathname).toBe(WS_PATH);
-    expect(url.search).toBe(search);
-    // Also reject credentials, fragments and noncanonical spellings.
-    expect(raw).toBe(url.origin + WS_PATH + search);
+describe("HttpTransport — cookie requests and socket tickets", () => {
+  /** A Bridge that hands out tickets t1, t2, … while `signedIn`. */
+  function bridge() {
+    const state = { signedIn: true, tickets: 0, asked: [] as string[] };
+    const fetchImpl = vi.fn(async (url: string, _init: RequestInit) => {
+      state.asked.push(url);
+      if (url === "/sign-in") { state.signedIn = true; return Response.json({ ok: true }); }
+      if (!state.signedIn) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      return Response.json(url === "/ws-ticket" ? { ticket: `t${++state.tickets}`, expiresInMs: 30_000 } : []);
+    });
+    const make = () => new HttpTransport({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
+      endpoints: { httpBase: "", wsUrl: `ws://localhost${WS_PATH}` },
+      reconnectMs: 10,
+    });
+    return { state, fetchImpl, make };
   }
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(async () => {
+    vi.useRealTimers();
+    await checkSession((async () => Response.json({ sessions: [] })) as typeof fetch);
+  });
 
-  it("attaches token on HTTP and WS even when origin is loopback (Bridge requires auth)", async () => {
-    const fetchMock = makeFetch(() => jsonResponse([]));
-    const t = new HttpTransport({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
-      endpoints: { httpBase: "", wsUrl: `ws://localhost${WS_PATH}` },
-      isLoopback: true,
-      token: "secret-token-123",
-    });
-
+  it("sends the browser's cookie and no credential of its own", async () => {
+    const { fetchImpl, make } = bridge();
+    const t = make();
     await t.call("projects_list");
-    const [url, init] = fetchMock.mock.calls[0];
+    const [url, init] = fetchImpl.mock.calls[0]!;
     expect(url).toBe("/projects");
-    expect((init.headers as Record<string, string>)?.["Authorization"]).toBe("Bearer secret-token-123");
-
-    await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=secret-token-123&scoped=1`);
-  });
-
-  it("sends no auth when loopback and token is null", async () => {
-    const fetchMock = makeFetch(() => jsonResponse([]));
-    const t = new HttpTransport({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
-      endpoints: { httpBase: "", wsUrl: `ws://localhost${WS_PATH}` },
-      isLoopback: true,
-      token: null,
-    });
-
-    await t.call("projects_list");
-    const [, init] = fetchMock.mock.calls[0];
-    expect((init.headers as Record<string, string>)?.["Authorization"]).toBeUndefined();
-
-    await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?scoped=1`);
-  });
-
-  it("attaches Authorization header and WS ?token= when origin is non-loopback and token present", async () => {
-    const fetchMock = makeFetch(() => jsonResponse([]));
-    const t = new HttpTransport({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
-      endpoints: { httpBase: "", wsUrl: `ws://remote.ts.net${WS_PATH}` },
-      isLoopback: false,
-      token: "secret-token-123",
-    });
-
-    await t.call("projects_list");
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/projects");
-    expect((init.headers as Record<string, string>)?.["Authorization"]).toBe(
-      "Bearer secret-token-123",
-    );
-
-    await t.subscribe("pty:data:1", vi.fn());
-    expectRemoteSubscription("?token=secret-token-123&scoped=1");
-  });
-
-  it("uses the mount prefix for HTTP requests and WebSocket subscriptions", async () => {
-    const fetchMock = makeFetch(() => jsonResponse([]));
-    const t = new HttpTransport({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
-      endpoints: { httpBase: "/chat", wsUrl: `wss://remote.ts.net/chat${WS_PATH}` },
-      isLoopback: false,
-      token: "mount-token",
-    });
-
-    await t.call("projects_list");
-    expect(fetchMock.mock.calls[0]?.[0]).toBe("/chat/projects");
-    await t.subscribe("pty:data:tile-1", vi.fn());
-    expect(FakeWebSocket.instances[0]?.url).toBe(
-      `wss://remote.ts.net/chat${WS_PATH}?token=mount-token&scoped=1`,
-    );
+    expect(init.credentials).toBe("same-origin");
+    expect(new Headers(init.headers).has("authorization")).toBe(false);
     t.dispose();
   });
 
-  it("persists a URL token only after bootstrap confirms it, and strips it from the URL", async () => {
-    const originalLoc = (globalThis as { location?: unknown }).location;
-    const originalHistory = (globalThis as { history?: unknown }).history;
-    const originalStorage = (globalThis as { localStorage?: unknown }).localStorage;
-
-    const mockStorage: Record<string, string> = {};
-    const replaceStateMock = vi.fn();
-
-    (globalThis as { location?: unknown }).location = {
-      search: "?token=url-token-abc&foo=bar",
-      hostname: "localhost",
-      port: "8740",
-      pathname: "/cockpit",
-      hash: "#tab",
-    };
-    (globalThis as { history?: unknown }).history = {
-      replaceState: replaceStateMock,
-    };
-    (globalThis as { localStorage?: unknown }).localStorage = {
-      getItem: (k: string) => mockStorage[k] || null,
-      setItem: (k: string, v: string) => {
-        mockStorage[k] = v;
-      },
-    };
-
-    try {
-      const fetchMock = makeFetch(() => jsonResponse([]));
-      fetchMock.mockResolvedValueOnce(jsonResponse({ token: "url-token-abc" }));
-      const t = new HttpTransport({
-        fetchImpl: fetchMock as unknown as typeof fetch,
-        WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
-        endpoints: { httpBase: "", wsUrl: `ws://remote.ts.net${WS_PATH}` },
-        isLoopback: false,
-      });
-
-      expect(mockStorage["meridian.daemon.token"]).toBeUndefined();
-      expect(resolveDaemonToken()).toBeNull();
-      await expect(bootstrapDaemonToken(fetchMock as unknown as typeof fetch)).resolves.toBe("url-token-abc");
-      expect(mockStorage["meridian.daemon.token"]).toBe("url-token-abc");
-      expect(replaceStateMock).toHaveBeenCalledWith(null, "", "/cockpit?foo=bar#tab");
-      await t.call("projects_list");
-      const [, init] = fetchMock.mock.calls[1];
-      expect((init.headers as Record<string, string>)?.["Authorization"]).toBe(
-        "Bearer url-token-abc",
-      );
-    } finally {
-      (globalThis as { location?: unknown }).location = originalLoc;
-      (globalThis as { history?: unknown }).history = originalHistory;
-      (globalThis as { localStorage?: unknown }).localStorage = originalStorage;
-    }
-  });
-
-  it("picks up a token stored in localStorage before construction (M1b boot order)", async () => {
-    const originalStorage = (globalThis as { localStorage?: unknown }).localStorage;
-    const mockStore: Record<string, string> = { "meridian.daemon.token": "pre-stored-tok" };
-    Object.defineProperty(globalThis, "localStorage", {
-      value: {
-        getItem: (k: string) => mockStore[k] ?? null,
-        setItem: (k: string, v: string) => { mockStore[k] = v; },
-      },
-      writable: true,
-      configurable: true,
-    });
-
-    try {
-      const fetchMock = makeFetch(() => jsonResponse([]));
-      const t = new HttpTransport({
-        fetchImpl: fetchMock as unknown as typeof fetch,
-        WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
-        endpoints: { httpBase: "", wsUrl: `ws://localhost${WS_PATH}` },
-        isLoopback: true,
-      });
-
-      await t.call("projects_list");
-      const [, init] = fetchMock.mock.calls[0];
-      expect((init.headers as Record<string, string>)?.["Authorization"]).toBe("Bearer pre-stored-tok");
-
-      await t.subscribe("pty:data:1", vi.fn());
-      expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=pre-stored-tok&scoped=1`);
-    } finally {
-      Object.defineProperty(globalThis, "localStorage", {
-        value: originalStorage,
-        writable: true,
-        configurable: true,
-      });
-    }
-  });
-
-  it("issues request unauthenticated without crash when non-loopback and no token present", async () => {
-    const fetchMock = makeFetch(() => jsonResponse([]));
-    const t = new HttpTransport({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
-      endpoints: { httpBase: "", wsUrl: `ws://remote.ts.net${WS_PATH}` },
-      isLoopback: false,
-      token: null,
-    });
-
-    await expect(t.call("projects_list")).resolves.toEqual([]);
-    const [, init] = fetchMock.mock.calls[0];
-    expect((init.headers as Record<string, string>)?.["Authorization"]).toBeUndefined();
+  it("opens the socket with a ticket, and every reopen with a new one", async () => {
+    const { fetchImpl, make } = bridge();
+    const t = make();
     await t.subscribe("pty:data:1", vi.fn());
-    expectRemoteSubscription("?scoped=1");
-  });
-});
-
-describe("resolveDaemonToken credential isolation", () => {
-  let mockStore: Record<string, string> = {};
-
-  beforeEach(() => {
-    mockStore = {};
-    const storageImpl = {
-      getItem: (k: string) => mockStore[k] ?? null,
-      setItem: (k: string, v: string) => {
-        mockStore[k] = v;
-      },
-      removeItem: (k: string) => {
-        delete mockStore[k];
-      },
-    };
-    Object.defineProperty(globalThis, "localStorage", {
-      value: storageImpl,
-      writable: true,
-      configurable: true,
-    });
-    // Avoid URL-token path picking up a leftover location.search from other tests.
-    const loc = (globalThis as { location?: { search?: string } }).location;
-    if (loc && typeof loc === "object") {
-      try {
-        Object.defineProperty(loc, "search", {
-          value: "",
-          writable: true,
-          configurable: true,
-        });
-      } catch {
-        // location may be non-configurable in jsdom — fine if search is already empty
-      }
-    }
-  });
-
-  it("does not import another product credential", () => {
-    mockStore["homebase.phone.token"] = "phone-token-123";
-    expect(resolveDaemonToken()).toBeNull();
-    expect(mockStore["meridian.daemon.token"]).toBeUndefined();
-  });
-
-  it("prefers arbor.daemon.token over homebase.phone.token", () => {
-    mockStore["meridian.daemon.token"] = "cockpit-token";
-    mockStore["homebase.phone.token"] = "phone-token";
-    expect(resolveDaemonToken()).toBe("cockpit-token");
-    expect(mockStore["meridian.daemon.token"]).toBe("cockpit-token");
-  });
-});
-
-describe("bootstrapDaemonToken", () => {
-  let mockStore: Record<string, string> = {};
-  let savedLocation: unknown;
-  let savedStorage: unknown;
-
-  beforeEach(() => {
-    mockStore = {};
-    const storageImpl = {
-      getItem: (k: string) => mockStore[k] ?? null,
-      setItem: (k: string, v: string) => {
-        mockStore[k] = v;
-      },
-      removeItem: (k: string) => {
-        delete mockStore[k];
-      },
-    };
-    savedStorage = (globalThis as { localStorage?: unknown }).localStorage;
-    Object.defineProperty(globalThis, "localStorage", {
-      value: storageImpl,
-      writable: true,
-      configurable: true,
-    });
-    savedLocation = (globalThis as { location?: unknown }).location;
-  });
-
-  afterEach(() => {
-    if (savedStorage !== undefined) {
-      Object.defineProperty(globalThis, "localStorage", {
-        value: savedStorage,
-        writable: true,
-        configurable: true,
-      });
-    }
-    if (savedLocation !== undefined) {
-      Object.defineProperty(globalThis, "location", {
-        value: savedLocation,
-        writable: true,
-        configurable: true,
-      });
-    }
-  });
-
-  it("returns existing token if already present in storage", async () => {
-    mockStore["meridian.daemon.token"] = "existing-tok-123";
-    const token = await bootstrapDaemonToken();
-    expect(token).toBe("existing-tok-123");
-  });
-
-  it("discards a bad URL token and preserves the cached token", async () => {
-    mockStore["meridian.daemon.token"] = "cached";
-    vi.stubGlobal("location", { hostname: "localhost", port: "8740", pathname: "/", search: "?token=bad&view=jobs", hash: "#main" });
-    const replaceState = vi.fn();
-    vi.stubGlobal("history", { replaceState });
-    try {
-      const fetchMock = makeFetch(() => jsonResponse({ token: "confirmed-but-different" }));
-      await expect(bootstrapDaemonToken(fetchMock as unknown as typeof fetch)).resolves.toBe("cached");
-      expect(mockStore["meridian.daemon.token"]).toBe("cached");
-      expect(replaceState).toHaveBeenCalledWith(null, "", "/?view=jobs#main");
-      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/token-bootstrap"]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("fetches via absolute URL when not on Bridge port (vite dev on 1420)", async () => {
-    Object.defineProperty(globalThis, "location", {
-      value: { hostname: "127.0.0.1", port: "1420" },
-      writable: true,
-      configurable: true,
-    });
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ token: "dev-tok" }),
-    });
-
-    const token = await bootstrapDaemonToken(fetchMock as any);
-    expect(token).toBe("dev-tok");
-    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:8740/token-bootstrap", {
-      method: "GET",
-    });
-    expect(mockStore["meridian.daemon.token"]).toBe("dev-tok");
-  });
-
-  it("fetches via relative path when on Bridge port 8740 (same-origin)", async () => {
-    Object.defineProperty(globalThis, "location", {
-      value: { hostname: "127.0.0.1", port: "8740" },
-      writable: true,
-      configurable: true,
-    });
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ token: "bridge-tok" }),
-    });
-
-    const token = await bootstrapDaemonToken(fetchMock as any);
-    expect(token).toBe("bridge-tok");
-    expect(fetchMock).toHaveBeenCalledWith("/token-bootstrap", {
-      method: "GET",
-    });
-    expect(mockStore["meridian.daemon.token"]).toBe("bridge-tok");
-  });
-
-  it("prefixes token bootstrap when the Bridge page is mounted at `/chat/`", async () => {
-    Object.defineProperty(globalThis, "location", {
-      value: { hostname: "127.0.0.1", port: "8740", pathname: "/chat/" },
-      writable: true,
-      configurable: true,
-    });
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ token: "mounted-bridge-tok" }),
-    });
-
-    const token = await bootstrapDaemonToken(fetchMock as any);
-    expect(token).toBe("mounted-bridge-tok");
-    expect(fetchMock).toHaveBeenCalledWith("/chat/token-bootstrap", {
-      method: "GET",
-    });
-  });
-
-  it("fetches via absolute URL when on non-Bridge port 8730 (not 8740)", async () => {
-    Object.defineProperty(globalThis, "location", {
-      value: { hostname: "127.0.0.1", port: "8730" },
-      writable: true,
-      configurable: true,
-    });
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ token: "daemon-tok" }),
-    });
-
-    const token = await bootstrapDaemonToken(fetchMock as any);
-    expect(token).toBe("daemon-tok");
-    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:8740/token-bootstrap", {
-      method: "GET",
-    });
-  });
-
-  it("returns null silently on fetch failure", async () => {
-    Object.defineProperty(globalThis, "location", {
-      value: { hostname: "127.0.0.1", port: "1420" },
-      writable: true,
-      configurable: true,
-    });
-    const fetchMock = vi.fn().mockRejectedValue(new Error("Network Error"));
-    const token = await bootstrapDaemonToken(fetchMock as any);
-    expect(token).toBeNull();
-  });
-
-  it("asks its own origin wherever the page is served, and the Bridge there decides", async () => {
-    Object.defineProperty(globalThis, "location", {
-      value: { protocol: "https:", host: "example.invalid", hostname: "example.invalid", port: "", pathname: "/", search: "", hash: "" },
-      writable: true,
-      configurable: true,
-    });
-    const fetchMock = vi.fn(async () => ({ ok: false, status: 403, json: async () => ({ error: "Forbidden" }) }));
-    expect(await bootstrapDaemonToken(fetchMock as any)).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith("/token-bootstrap", { method: "GET" });
-  });
-
-  it("bootstraps from same-origin /chat/token-bootstrap on a Tailnet HTTPS mount", async () => {
-    Object.defineProperty(globalThis, "location", {
-      value: {
-        protocol: "https:",
-        host: "cockpit.example.ts.net",
-        hostname: "cockpit.example.ts.net",
-        port: "",
-        pathname: "/chat/",
-        search: "",
-        hash: "",
-      },
-      writable: true,
-      configurable: true,
-    });
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ token: "fake-tailnet-bootstrap-tok" }),
-    });
-
-    const token = await bootstrapDaemonToken(fetchMock as any);
-    expect(token).toBe("fake-tailnet-bootstrap-tok");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith("/chat/token-bootstrap", {
-      method: "GET",
-    });
-    expect(mockStore["meridian.daemon.token"]).toBe("fake-tailnet-bootstrap-tok");
-  });
-
-  it("uses the Tailnet-bootstrapped token for mounted HTTP and termhost WebSocket auth", async () => {
-    Object.defineProperty(globalThis, "location", {
-      value: {
-        protocol: "https:",
-        host: "cockpit.example.ts.net",
-        hostname: "cockpit.example.ts.net",
-        port: "",
-        pathname: "/chat/",
-        search: "",
-        hash: "",
-      },
-      writable: true,
-      configurable: true,
-    });
-    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
-      if (url === "/chat/token-bootstrap") {
-        return jsonResponse({ token: "fake-tailnet-bootstrap-tok" });
-      }
-      return jsonResponse([]);
-    }) as FetchMock;
-
-    await expect(bootstrapDaemonToken(fetchMock as any)).resolves.toBe(
-      "fake-tailnet-bootstrap-tok",
-    );
-    expect(mockStore["meridian.daemon.token"]).toBe("fake-tailnet-bootstrap-tok");
-
-    const t = new HttpTransport({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      WebSocketCtor: FakeWebSocket as unknown as NonNullable<
-        HttpTransportOptions["WebSocketCtor"]
-      >,
-    });
-
-    await t.call("projects_list");
-    const protectedCall = fetchMock.mock.calls.find(([url]) => url === "/chat/projects");
-    expect(protectedCall).toBeDefined();
-    expect((protectedCall?.[1]?.headers as Record<string, string>)?.Authorization).toBe(
-      "Bearer fake-tailnet-bootstrap-tok",
-    );
-
-    await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0]?.url).toBe(
-      `wss://cockpit.example.ts.net/chat${WS_PATH}?token=fake-tailnet-bootstrap-tok&scoped=1`,
-    );
-    t.dispose();
-  });
-});
-
-describe("HttpTransport — lazy Bridge token (M1e)", () => {
-  let mockStore: Record<string, string> = {};
-  let savedStorage: unknown;
-  let savedLocation: unknown;
-
-  beforeEach(() => {
-    mockStore = {};
-    savedStorage = (globalThis as { localStorage?: unknown }).localStorage;
-    Object.defineProperty(globalThis, "localStorage", {
-      value: {
-        getItem: (k: string) => mockStore[k] ?? null,
-        setItem: (k: string, v: string) => {
-          mockStore[k] = v;
-        },
-        removeItem: (k: string) => {
-          delete mockStore[k];
-        },
-      },
-      writable: true,
-      configurable: true,
-    });
-    savedLocation = (globalThis as { location?: unknown }).location;
-    // Neutral location: no ?token= in search, so only localStorage matters.
-    Object.defineProperty(globalThis, "location", {
-      value: { search: "", pathname: "/", hash: "" },
-      writable: true,
-      configurable: true,
-    });
-  });
-
-  afterEach(() => {
-    if (savedStorage !== undefined) {
-      Object.defineProperty(globalThis, "localStorage", {
-        value: savedStorage,
-        writable: true,
-        configurable: true,
-      });
-    }
-    if (savedLocation !== undefined) {
-      Object.defineProperty(globalThis, "location", {
-        value: savedLocation,
-        writable: true,
-        configurable: true,
-      });
-    }
-  });
-
-  it("call() picks up a token stored AFTER construction (no cached empty token)", async () => {
-    const fetchMock = makeFetch(() => jsonResponse([]));
-    const t = new HttpTransport({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
-      endpoints: { httpBase: "", wsUrl: `ws://localhost${WS_PATH}` },
-    });
-
-    // Token arrives after construction (e.g. bootstrapDaemonToken finishes).
-    mockStore["meridian.daemon.token"] = "late-token";
-
-    await t.call("projects_list");
-    const [, init] = fetchMock.mock.calls[0];
-    expect((init.headers as Record<string, string>)?.["Authorization"]).toBe(
-      "Bearer late-token",
-    );
+    await t.subscribe("pty:data:2", vi.fn());
+    await settle();
+    // One socket for both, opened once its ticket was there.
+    expect(fetchImpl.mock.calls.map(([url, init]) => [url, init.method, init.credentials])).toEqual([["/ws-ticket", "POST", "same-origin"]]);
+    expect(FakeWebSocket.instances.map((ws) => ws.url)).toEqual([`ws://localhost${WS_PATH}?ticket=t1&scoped=1`]);
+    FakeWebSocket.instances[0]!.open();
+    FakeWebSocket.instances[0]!.drop();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(FakeWebSocket.instances[1]!.url).toBe(`ws://localhost${WS_PATH}?ticket=t2&scoped=1`);
     t.dispose();
   });
 
-  it("clears a rejected token, bootstraps once, and retries with the fresh token", async () => {
-    mockStore["meridian.daemon.token"] = "stale";
-    const fetchMock = makeFetch(() => jsonResponse([]));
-    fetchMock.mockResolvedValueOnce(jsonResponse({}, false, 401));
-    fetchMock.mockImplementationOnce(async () => {
-      expect(mockStore["meridian.daemon.token"]).toBeUndefined();
-      return jsonResponse({ token: "fresh" });
-    });
-    const transport = new HttpTransport({ fetchImpl: fetchMock as unknown as typeof fetch });
-    await expect(transport.call("projects_list")).resolves.toEqual([]);
-    expect(fetchMock.mock.calls.map(([url, init]) =>
-      [url, (init.headers as Record<string, string> | undefined)?.Authorization],
-    )).toEqual([
-      ["/projects", "Bearer stale"],
-      ["http://127.0.0.1:8740/token-bootstrap", undefined],
-      ["/projects", "Bearer fresh"],
-    ]);
-    expect(mockStore["meridian.daemon.token"]).toBe("fresh");
-    transport.dispose();
-  });
-
-  it("surfaces final 401s with just one global expiration notice", async () => {
-    mockStore["meridian.daemon.token"] = "stale";
-    const fetchMock = vi.fn(async (url: string) => url.endsWith("/token-bootstrap")
-      ? jsonResponse({ token: "fresh" })
-      : jsonResponse({ error: "Unauthorized" }, false, 401));
-    const transport = new HttpTransport({ fetchImpl: fetchMock as unknown as typeof fetch });
-    const notice = vi.fn();
-    const unsubscribe = subscribeSessionExpired(notice);
-    try {
-      const requests = [transport.call("projects_list"), transport.call("projects_list")];
-      await Promise.all(requests.map((request) => expect(request).rejects.toMatchObject({ status: 401 })));
-      expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/token-bootstrap"))).toHaveLength(1);
-      expect(fetchMock).toHaveBeenCalledTimes(5);
-      expect(notice).toHaveBeenCalledTimes(1);
-    } finally {
-      unsubscribe();
-      transport.dispose();
-    }
-  });
-
-  it("does not retry a non-401 or refresh credentials for another origin", async () => {
-    mockStore["meridian.daemon.token"] = "cached";
-    for (const [status, base] of [[403, ""], [401, "https://other.test"]] as const) {
-      const fetchImpl = makeFetch(() => jsonResponse({ error: "Denied" }, false, status));
-      const transport = new HttpTransport({
-        fetchImpl: fetchImpl as unknown as typeof fetch,
-        endpoints: { httpBase: base, wsUrl: `ws://localhost${WS_PATH}` },
-      });
-      await expect(transport.call("projects_list")).rejects.toMatchObject({ status });
-      expect(fetchImpl).toHaveBeenCalledTimes(1);
-      expect(mockStore["meridian.daemon.token"]).toBe("cached");
-      transport.dispose();
-    }
-  });
-
-  it("shares one bootstrap across concurrent 401 responses", async () => {
-    mockStore["meridian.daemon.token"] = "stale";
-    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith("/token-bootstrap")) return jsonResponse({ token: "fresh" });
-      return (init.headers as Record<string, string>).Authorization === "Bearer stale"
-        ? jsonResponse({}, false, 401)
-        : jsonResponse([]);
-    });
-    const transport = new HttpTransport({ fetchImpl: fetchMock as unknown as typeof fetch });
-    await expect(Promise.all([transport.call("projects_list"), transport.call("projects_list")]))
-      .resolves.toEqual([[], []]);
-    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/token-bootstrap"))).toHaveLength(1);
-    expect(fetchMock).toHaveBeenCalledTimes(5);
-    transport.dispose();
-  });
-
-  it("WS reconnect uses the new token after an HTTP 401 refresh", async () => {
-    vi.useFakeTimers();
-    try {
-      mockStore["meridian.daemon.token"] = "stale";
-      const fetchMock = makeFetch(() => jsonResponse([]));
-      fetchMock.mockResolvedValueOnce(jsonResponse({}, false, 401));
-      fetchMock.mockResolvedValueOnce(jsonResponse({ token: "fresh" }));
-      const t = new HttpTransport({
-        fetchImpl: fetchMock as unknown as typeof fetch,
-        WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
-        endpoints: { httpBase: "", wsUrl: `ws://localhost${WS_PATH}` },
-        reconnectMs: 10,
-      });
-
-      await t.subscribe("pty:data:tile-1", vi.fn());
-      expect(FakeWebSocket.instances).toHaveLength(1);
-      expect(FakeWebSocket.instances[0].url).toBe(`ws://localhost${WS_PATH}?token=stale&scoped=1`);
-      FakeWebSocket.instances[0].open();
-
-      await t.call("projects_list");
-      FakeWebSocket.instances[0].drop();
-      await vi.advanceTimersByTimeAsync(10);
-      expect(FakeWebSocket.instances).toHaveLength(2);
-      expect(FakeWebSocket.instances[1].url).toBe(
-        `ws://localhost${WS_PATH}?token=fresh&scoped=1`,
-      );
-      t.dispose();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("injected opts.token still wins over storage", async () => {
-    mockStore["meridian.daemon.token"] = "storage-token";
-    const fetchMock = makeFetch(() => jsonResponse([]));
-    const t = new HttpTransport({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      WebSocketCtor: FakeWebSocket as unknown as NonNullable<HttpTransportOptions["WebSocketCtor"]>,
-      endpoints: { httpBase: "", wsUrl: `ws://localhost${WS_PATH}` },
-      token: "injected-tok",
-    });
-
-    await t.call("projects_list");
-    const [, init] = fetchMock.mock.calls[0];
-    expect((init.headers as Record<string, string>)?.["Authorization"]).toBe(
-      "Bearer injected-tok",
-    );
-
+  it("tries again on the backoff when no ticket could be had", async () => {
+    const { fetchImpl, make } = bridge();
+    fetchImpl.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const t = make();
     await t.subscribe("pty:data:1", vi.fn());
-    expect(FakeWebSocket.instances[0].url).toBe(
-      `ws://localhost${WS_PATH}?token=injected-tok&scoped=1`,
-    );
+    await settle();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(isSignedOut()).toBe(false);
     t.dispose();
   });
 
+  it("opens nothing when it was disposed while waiting for the ticket", async () => {
+    const t = bridge().make();
+    await t.subscribe("pty:data:1", vi.fn());
+    t.dispose();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
 
+  it("asks for a sign-in when the session behind the socket ends, and reopens after it", async () => {
+    const { state, fetchImpl, make } = bridge();
+    const t = make();
+    await t.subscribe("pty:data:1", vi.fn());
+    await settle();
+    const ws = FakeWebSocket.instances[0]!;
+    ws.open();
+    state.signedIn = false;
+    ws.readyState = 3;
+    ws.onclose?.({ code: WS_SESSION_ENDED });
+    await settle();
+    expect(isSignedOut()).toBe(true);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(await signInWithCode("ABCD-EFGH", fetchImpl as unknown as typeof fetch)).toBeNull();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    t.dispose();
+  });
+
+  it("goes on by itself when only the old session ended and this browser is signed in again", async () => {
+    const t = bridge().make();
+    await t.subscribe("pty:data:1", vi.fn());
+    await settle();
+    const ws = FakeWebSocket.instances[0]!;
+    ws.open();
+    ws.readyState = 3;
+    ws.onclose?.({ code: WS_SESSION_ENDED });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(isSignedOut()).toBe(false);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    t.dispose();
+  });
 });
-
 
 describe("retired Arbor routes", () => {
   it("rejects retired commands and subscriptions without requests", async () => {

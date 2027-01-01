@@ -1,8 +1,8 @@
 import { resolveMeridianBasePath, meridianPath } from "../appPath";
 import { type Transport, HttpTransportError, TransportUnavailableError } from "./types";
 import { VIEWER_PROTOCOL_VERSION, getViewerId } from "../mc/viewerOwnership";
-import { isDocumentVisible, onPageResume } from "../visibility";
-import { readDeadline } from "./readDeadline";
+import { isDocumentVisible, onPageResume, resumePage } from "../visibility";
+import { PERIODIC_READ_TIMEOUT_MS, readDeadline } from "./readDeadline";
 
 // ---------------------------------------------------------------------------
 // Config point — the ONE place base URLs are derived.
@@ -25,34 +25,19 @@ export interface TransportEndpoints {
   wsUrl: string;
 }
 
-/** The daemon's dedicated WS listener port (termhost `serve_ws`). */
-export const DAEMON_WS_PORT = 8850;
-
 /** Derive endpoints from the page origin; tolerant of a missing `location` (tests / non-browser). */
 export function browserEndpoints(): TransportEndpoints {
   const loc = (globalThis as {
     location?: {
       protocol?: string;
       host?: string;
-      hostname?: string;
-      port?: string;
       pathname?: string;
     };
   }).location;
   const host = loc && typeof loc.host === "string" && loc.host ? loc.host : "localhost";
   const wsProto = loc && loc.protocol === "https:" ? "wss:" : "ws:";
-  const basePath = resolveMeridianBasePath(loc?.pathname);
-  // Daemon-served page (ports 8750-8759): there is NO proxy in front of us, so
-  // WS_PATH on the page origin dials a port that never speaks WebSocket — the
-  // stream must target the daemon's dedicated WS listener directly. Any other
-  // origin (vite dev or the Bridge) uses the same-origin proxy path.
-  const port = loc?.port ?? "";
-  if (/^875\d$/.test(port)) {
-    const hostname = loc?.hostname || "127.0.0.1";
-    return { httpBase: basePath, wsUrl: `${wsProto}//${hostname}:${DAEMON_WS_PORT}` };
-  }
   return {
-    httpBase: basePath,
+    httpBase: resolveMeridianBasePath(loc?.pathname),
     wsUrl: `${wsProto}//${host}${meridianPath(WS_PATH, loc?.pathname)}`,
   };
 }
@@ -142,75 +127,107 @@ function warnNoRoute(name: string, detail: string): void {
   console.warn(`[transport] no daemon route for "${name}" (${detail}) — this control does nothing in the browser`);
 }
 
-export function isLoopbackHost(host?: string): boolean {
-  if (!host) return true;
-  const hostname = host.split(":")[0].replace(/^\[|\]$/, "").toLowerCase();
-  return (
-    hostname === "127.0.0.1" ||
-    hostname === "localhost" ||
-    hostname === "::1" ||
-    hostname === ""
-  );
-}
+// ---------------------------------------------------------------------------
+// Signing in. The Bridge keeps this browser signed in with an HttpOnly cookie, which the page can neither read
+// nor attach: the browser sends it with every same-origin request. So the page learns whether it is signed in
+// only from the Bridge's answers.
+// ---------------------------------------------------------------------------
 
-const DAEMON_TOKEN_KEY = "meridian.daemon.token";
+/** Where the page kept a credential before the cookie. It is never read, only removed. */
+const LEGACY_TOKEN_KEY = "meridian.daemon.token";
 
-export function resolveDaemonToken(tokenOverride?: string | null): string | null {
-  if (tokenOverride !== undefined) return tokenOverride || null;
+/** Removes a credential an earlier version left in this browser: in its storage, or in the address (`?token=`). */
+function dropLegacyToken(): void {
   try {
-    return globalThis.localStorage?.getItem(DAEMON_TOKEN_KEY) || null;
+    globalThis.localStorage?.removeItem(LEGACY_TOKEN_KEY);
   } catch {
-    return null;
+    // Storage is not available, so nothing is kept in it either.
   }
-}
-
-function storeDaemonToken(token: string | null): void {
-  try {
-    if (token) globalThis.localStorage?.setItem(DAEMON_TOKEN_KEY, token);
-    else globalThis.localStorage?.removeItem(DAEMON_TOKEN_KEY);
-  } catch {
-    // The current request can use a fresh token even if storage is unavailable.
-  }
-}
-
-function takeUrlToken(): string | null {
   try {
     const loc = globalThis.location;
     const params = new URLSearchParams(loc?.search);
-    if (!params.has("token")) return null;
-    const candidate = params.get("token");
+    if (!params.has("token")) return;
     params.delete("token");
     const rest = params.toString();
     globalThis.history?.replaceState(null, "", `${loc.pathname || ""}${rest ? `?${rest}` : ""}${loc.hash || ""}`);
-    return candidate;
   } catch {
-    return null;
+    // No address to clean.
   }
 }
 
-/** Where this page sends a question about signing in. */
-function signInUrl(path: "/token-bootstrap" | "/sign-in"): string {
-  const loc = globalThis.location;
-  return isLoopbackHost(loc?.hostname || "localhost") && loc?.port !== "8740"
-    ? `http://127.0.0.1:8740${path}` : meridianPath(path, loc?.pathname);
+/** The Bridge said that this browser is signed out. */
+let signedOut = false;
+const signedOutListeners = new Set<() => void>();
+export const isSignedOut = (): boolean => signedOut;
+
+export function subscribeSignedOut(listener: () => void): () => void {
+  signedOutListeners.add(listener);
+  return () => { signedOutListeners.delete(listener); };
 }
 
-/** The Bridge answered that this browser has to sign in. */
-let signInNeeded = false;
-export const needsSignIn = (): boolean => signInNeeded && !resolveDaemonToken();
+function setSignedOut(next: boolean): void {
+  if (signedOut === next) return;
+  signedOut = next;
+  for (const listener of [...signedOutListeners]) listener();
+  // Streams, sockets and polls stopped or slowed down while they were refused: they start again at once.
+  if (!next) resumePage();
+}
+
+/** Counts sign-ins, so that an answer to a question asked before one cannot undo it. */
+let signIns = 0;
+let sessionCheck: Promise<void> | undefined;
+
+/** Whether the Bridge takes this browser's cookie; null when it did not say. */
+async function askSignedIn(fetchImpl?: typeof fetch): Promise<boolean | null> {
+  const fn = fetchImpl ?? globalThis.fetch?.bind(globalThis);
+  if (!fn) return null;
+  const deadline = readDeadline(PERIODIC_READ_TIMEOUT_MS);
+  try {
+    const res = await fn(meridianPath("/sessions"), {
+      method: "GET", credentials: "same-origin", cache: "no-store", signal: deadline.signal,
+    });
+    void res.body?.cancel().catch(() => {});
+    return res.ok ? true : res.status === 401 ? false : null;
+  } catch {
+    return null;
+  } finally {
+    deadline.done();
+  }
+}
+
+/**
+ * Asks the Bridge whether this browser is signed in, and tells the page when that changed. A refused request or
+ * a socket ended with its session asks here rather than deciding by itself: another tab may have signed this
+ * browser in again meanwhile. Callers share one question; a Bridge that is away changes nothing.
+ */
+export function checkSession(fetchImpl?: typeof fetch): Promise<void> {
+  if (sessionCheck) return sessionCheck;
+  const asked = signIns;
+  const check = askSignedIn(fetchImpl).then((signedIn) => {
+    if (signedIn !== null && asked === signIns) setSignedOut(!signedIn);
+  }).finally(() => { if (sessionCheck === check) sessionCheck = undefined; });
+  sessionCheck = check;
+  return check;
+}
 
 /** Signs this browser in with the one-time code. Answers with what went wrong, or null. */
 export async function signInWithCode(code: string, fetchImpl?: typeof fetch): Promise<string | null> {
   const fn = fetchImpl ?? globalThis.fetch?.bind(globalThis);
+  dropLegacyToken();
   try {
-    const res = await fn(signInUrl("/sign-in"), {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }),
+    const res = await fn(meridianPath("/sign-in"), {
+      method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ code }),
     });
-    const body = (await res.json().catch(() => null)) as { token?: unknown; error?: unknown } | null;
-    if (res.ok && typeof body?.token === "string" && body.token) {
-      storeDaemonToken(body.token);
-      signInNeeded = false;
-      return resolveDaemonToken() ? null : "This browser did not keep the sign-in. Allow this site to store data, and try again.";
+    const body = (await res.json().catch(() => null)) as { ok?: unknown; error?: unknown } | null;
+    if (res.ok && body?.ok === true) {
+      signIns++;
+      // The page cannot see whether the browser kept the cookie, so it uses it once.
+      if (await askSignedIn(fn) === false) {
+        return "This browser did not keep the sign-in. Allow this site to store cookies, and try again.";
+      }
+      setSignedOut(false);
+      return null;
     }
     return typeof body?.error === "string" ? body.error : "Meridian did not accept that. Try again.";
   } catch {
@@ -231,93 +248,64 @@ function takeUrlCode(): string | null {
   }
 }
 
-async function fetchBootstrapToken(fetchImpl?: typeof fetch): Promise<string | null> {
-  const fn = fetchImpl ?? globalThis.fetch?.bind(globalThis);
-  if (!fn) return null;
-  try {
-    const res = await fn(signInUrl("/token-bootstrap"), { method: "GET" });
-    if (res.status === 401) signInNeeded = ((await res.json().catch(() => null)) as { signIn?: unknown } | null)?.signIn === true;
-    if (!res.ok) return null;
-    const body = (await res.json()) as { token?: unknown } | null;
-    return typeof body?.token === "string" ? body.token.trim() || null : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function bootstrapDaemonToken(fetchImpl?: typeof fetch): Promise<string | null> {
+/** Before the page is drawn: finds out whether this browser is signed in, and uses a code from the address if it is not. */
+export async function bootstrapSession(fetchImpl?: typeof fetch): Promise<void> {
   const code = takeUrlCode();
-  if (code && !resolveDaemonToken()) await signInWithCode(code, fetchImpl);
-  const candidate = takeUrlToken();
-  const existing = resolveDaemonToken();
-  if (existing && !candidate) return existing;
-
-  // The origin-checked bootstrap endpoint is authoritative. Never send the
-  // untrusted URL candidate to another endpoint or store it before verification.
-  const confirmed = await fetchBootstrapToken(fetchImpl);
-  const cached = resolveDaemonToken();
-  if (!confirmed || (candidate && candidate !== confirmed && cached)) return cached;
-  storeDaemonToken(confirmed);
-  return confirmed;
+  dropLegacyToken();
+  await checkSession(fetchImpl);
+  if (code && signedOut) await signInWithCode(code, fetchImpl);
 }
 
-let tokenRefresh: Promise<string | null> | undefined;
+/** A socket waits this long for its ticket. A ticket nobody collected expires by itself. */
+const WS_TICKET_TIMEOUT_MS = 8_000;
 
-function refreshRejectedDaemonToken(rejected: string | null, fetchImpl: typeof fetch): Promise<string | null> {
-  const current = resolveDaemonToken();
-  // A late 401 from an old request cannot evict a newer token.
-  if (current && current !== rejected) return Promise.resolve(current);
-  if (tokenRefresh) return tokenRefresh;
-  if (current) storeDaemonToken(null);
-  tokenRefresh = fetchBootstrapToken(fetchImpl).then((token) => {
-    const newer = resolveDaemonToken();
-    if (newer && newer !== rejected) return newer;
-    if (token) storeDaemonToken(token);
-    return token;
-  }).finally(() => { tokenRefresh = undefined; });
-  return tokenRefresh;
+/** The one-time ticket that opens one WebSocket. Every open, reopen and probe needs its own. */
+export async function requestWsTicket(
+  { fetchImpl, signal }: { readonly fetchImpl?: typeof fetch; readonly signal?: AbortSignal } = {},
+): Promise<string> {
+  const res = await requestBridge(
+    meridianPath("/ws-ticket"),
+    { method: "POST", cache: "no-store", ...(signal ? { signal } : {}) },
+    { ...(fetchImpl ? { fetchImpl } : {}), timeoutMs: WS_TICKET_TIMEOUT_MS },
+  );
+  const ticket = ((await res.json()) as { ticket?: unknown } | null)?.ticket;
+  if (typeof ticket !== "string" || !ticket) throw new Error("Meridian did not return a connection ticket.");
+  // Another tab may have signed this browser in while this one was asking for the code.
+  setSignedOut(false);
+  return ticket;
 }
 
-export const SESSION_EXPIRED_MESSAGE = "Your session with this PC has expired. Reload the page.";
-let sessionExpired = false;
-const sessionListeners = new Set<() => void>();
-export const getSessionExpired = (): boolean => sessionExpired;
-
-export function subscribeSessionExpired(listener: () => void): () => void {
-  sessionListeners.add(listener);
-  return () => { sessionListeners.delete(listener); };
-}
-
-function announceSessionExpired(): void {
-  if (sessionExpired) return;
-  sessionExpired = true;
-  for (const listener of sessionListeners) listener();
-}
+/** The Bridge closes a socket with this code when the session that opened it ends (`WS_SESSION_ENDED` in its `ws-access.ts`). */
+export const WS_SESSION_ENDED = 4401;
 
 interface BridgeRequestOptions {
   readonly fetchImpl?: typeof fetch;
-  readonly token?: string | null;
   /** Give the whole read up after this long, body included. For reads only: see {@link PERIODIC_READ_TIMEOUT_MS}. */
   readonly timeoutMs?: number;
 }
 
 export { PERIODIC_READ_TIMEOUT_MS, STATUS_READ_TIMEOUT_MS, readDeadline } from "./readDeadline";
 
-function canRefreshFor(url: string): boolean {
-  const location = globalThis.location;
+/** Whether an address is the Bridge this page came from: only its 401 says anything about this browser. */
+function isOwnBridge(url: string): boolean {
+  const own = globalThis.location?.origin || "http://127.0.0.1:8740";
   try {
-    const target = new URL(url, location?.origin || "http://127.0.0.1:8740");
-    // Bootstrap credentials belong to this cockpit or its loopback Bridge.
-    return target.origin === location?.origin || (
-      isLoopbackHost(location?.hostname || "localhost")
-      && isLoopbackHost(target.hostname) && target.protocol === "http:" && target.port === "8740"
-    );
+    return new URL(url, own).origin === own;
   } catch {
     return false;
   }
 }
 
-/** Send a Bridge request, renewing the browser token only after a 401. */
+/** One request to the Bridge with this browser's cookie. A 401 makes the page find out whether it is signed out. */
+export async function fetchBridge(url: string, init: RequestInit, fetchImpl?: typeof fetch): Promise<Response> {
+  const fn = fetchImpl ?? globalThis.fetch?.bind(globalThis);
+  if (!fn) throw new Error("No fetch implementation available");
+  const response = await fn(url, { ...init, headers: init.headers ?? {}, credentials: "same-origin" });
+  if (response.status === 401 && !signedOut && isOwnBridge(url)) void checkSession(fn);
+  return response;
+}
+
+/** Send a Bridge request and return its answer; a refusal rejects with the Bridge's own sentence. */
 export async function requestBridge(
   url: string,
   init: RequestInit,
@@ -337,31 +325,9 @@ export async function requestBridge(
       deadline.done();
     }
   }
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch?.bind(globalThis);
-  if (!fetchImpl) throw new Error("No fetch implementation available");
-  const headers: Record<string, string> = {};
-  if (init.headers instanceof Headers || Array.isArray(init.headers)) {
-    new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
-  } else {
-    Object.assign(headers, init.headers);
-  }
-  const send = (token: string | null) => fetchImpl(url, {
-    ...init,
-    headers: token ? { ...headers, Authorization: `Bearer ${token}` } : headers,
-  });
-  const token = resolveDaemonToken(options.token);
-  let response = await send(token);
-  if (response.status === 401 && options.token === undefined && canRefreshFor(url)) {
-    const fresh = await refreshRejectedDaemonToken(token, fetchImpl);
-    if (fresh) {
-      void response.body?.cancel().catch(() => {});
-      init.signal?.throwIfAborted();
-      response = await send(fresh);
-      if (response.status === 401) announceSessionExpired();
-    }
-  }
+  const response = await fetchBridge(url, init, options.fetchImpl);
   // "Not changed" is an answer, not a failure, to a request that named the copy it holds.
-  if (response.status === 304 && Object.keys(headers).some((name) => name.toLowerCase() === "if-none-match")) return response;
+  if (response.status === 304 && new Headers(init.headers).has("if-none-match")) return response;
   if (!response.ok) throw await errorFromResponse(response);
   return response;
 }
@@ -457,7 +423,7 @@ type Callback = (payload: unknown) => void;
 type WsLike = Pick<WebSocket, "send" | "close" | "readyState"> & {
   onopen: ((ev: unknown) => void) | null;
   onmessage: ((ev: { data: unknown }) => void) | null;
-  onclose: ((ev: unknown) => void) | null;
+  onclose: ((ev: { readonly code?: number }) => void) | null;
   onerror: ((ev: unknown) => void) | null;
 };
 type WsCtor = new (url: string) => WsLike;
@@ -551,15 +517,18 @@ export class WsHub {
   private hasOpened = false;
   /** The socket that has stayed open long enough to have reset the backoff: its close earns one quick reopen. */
   private provenSocket: WsLike | undefined;
-  private readonly urlProvider: () => string;
+  private readonly urlProvider: () => string | Promise<string>;
 
   constructor(
-    urlOrProvider: string | (() => string),
+    /** Asked on every open. A promise is waited for: the Bridge's socket needs a new ticket each time. */
+    urlOrProvider: string | (() => string | Promise<string>),
     private readonly makeSocket: () => WsCtor | undefined,
     private readonly baseReconnectMs: number,
     /** Nobody is waiting on a hidden page, and browsers slow its timers: it reopens by the backoff alone. */
     private readonly isVisible: () => boolean = isDocumentVisible,
     private readonly random: () => number = Math.random,
+    /** The far end closed the socket because this browser's session ended. */
+    private readonly onSessionEnded: () => void = () => {},
   ) {
     this.backoff = baseReconnectMs;
     this.urlProvider =
@@ -744,14 +713,29 @@ export class WsHub {
   private open(): void {
     const Ctor = this.makeSocket();
     if (!Ctor) return; // no WebSocket available (non-browser) — subscriptions stay inert
-    this.connectionIncarnation++;
     this.connecting = true;
-    let ws: WsLike;
-    try {
-      ws = new Ctor(this.urlProvider());
-    } catch {
+    const failed = () => {
       this.connecting = false;
       this.scheduleReconnect();
+    };
+    let url: string | Promise<string>;
+    try {
+      url = this.urlProvider();
+    } catch {
+      failed();
+      return;
+    }
+    if (typeof url === "string") this.connect(Ctor, url, failed);
+    else void url.then((ready) => { if (!this.disposed) this.connect(Ctor, ready, failed); }, failed);
+  }
+
+  private connect(Ctor: WsCtor, url: string, failed: () => void): void {
+    this.connectionIncarnation++;
+    let ws: WsLike;
+    try {
+      ws = new Ctor(url);
+    } catch {
+      failed();
       return;
     }
     this.ws = ws;
@@ -800,7 +784,7 @@ export class WsHub {
       this.hasOpened = true;
     };
     ws.onmessage = (ev) => this.dispatch(ev.data);
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       this.connecting = false;
       if (this.stableOpenTimer) {
         clearTimeout(this.stableOpenTimer);
@@ -813,6 +797,7 @@ export class WsHub {
       // One quick reopen per socket that had proved itself. If it fails, that socket never becomes proven, so
       // its close takes the backoff from the first step, exactly as the drop itself did before the quick reopen.
       const proven = this.provenSocket === ws;
+      if (ev?.code === WS_SESSION_ENDED && !this.disposed) this.onSessionEnded();
       if (proven) this.provenSocket = undefined;
       if (proven && this.isVisible()) {
         this.scheduleReconnect(QUICK_RECONNECT_MS + Math.floor(this.random() * QUICK_RECONNECT_JITTER_MS));
@@ -1073,10 +1058,8 @@ export interface HttpTransportOptions {
   endpoints?: TransportEndpoints;
   /** Initial reconnect backoff (ms); doubles up to a cap. */
   reconnectMs?: number;
-  /** Explicit token override for tests or manual injection. */
-  token?: string | null;
-  /** Explicit isLoopback override for tests. */
-  isLoopback?: boolean;
+  /** Where a socket's ticket comes from (tests). */
+  requestTicket?: () => string | Promise<string>;
 }
 
 export class HttpTransport implements Transport {
@@ -1085,8 +1068,6 @@ export class HttpTransport implements Transport {
   private readonly endpoints: TransportEndpoints;
   private readonly hub: WsHub;
   private readonly offResume: () => void;
-  /** Explicit override from opts — when undefined the Bridge token is resolved lazily. */
-  private readonly injectedToken: string | null | undefined;
 
   constructor(opts: HttpTransportOptions = {}) {
     const resolvedFetch =
@@ -1101,27 +1082,23 @@ export class HttpTransport implements Transport {
       opts.WebSocketCtor ??
       ((globalThis as { WebSocket?: WsCtor }).WebSocket as WsCtor | undefined);
 
-    this.injectedToken = opts.token;
-
     this.endpoints = opts.endpoints ?? browserEndpoints();
 
-    this.hub = new WsHub(() => this.wsUrlWithToken(), () => this.wsCtor, opts.reconnectMs ?? 1000);
+    const requestTicket = opts.requestTicket ?? (() => requestWsTicket({ fetchImpl: this.fetchImpl }));
+    const socketUrl = (ticket: string) =>
+      `${this.endpoints.wsUrl}?${new URLSearchParams({ ticket, scoped: "1" })}`;
+    this.hub = new WsHub(
+      () => {
+        const ticket = requestTicket();
+        return typeof ticket === "string" ? socketUrl(ticket) : ticket.then(socketUrl);
+      },
+      () => this.wsCtor,
+      opts.reconnectMs ?? 1000,
+      undefined,
+      undefined,
+      () => void checkSession(this.fetchImpl),
+    );
     this.offResume = onPageResume(() => this.hub.wake());
-  }
-
-  /** Token at CALL time: injected opts.token wins, else read storage. */
-  private currentToken(): string | null {
-    if (this.injectedToken !== undefined) return this.injectedToken || null;
-    return resolveDaemonToken();
-  }
-
-  /** WS URL with the current token — computed on every (re)connect. */
-  private wsUrlWithToken(): string {
-    const base = this.endpoints.wsUrl;
-    const token = this.currentToken();
-    const joinChar = base.includes("?") ? "&" : "?";
-    const auth = token ? "token=" + encodeURIComponent(token) + "&" : "";
-    return base + joinChar + auth + "scoped=1";
   }
 
   async call<T = unknown>(name: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -1197,7 +1174,7 @@ export class HttpTransport implements Transport {
 
     let res: Response;
     try {
-      res = await requestBridge(url, init, { fetchImpl: this.fetchImpl, token: this.injectedToken });
+      res = await requestBridge(url, init, { fetchImpl: this.fetchImpl });
     } catch (error) {
       if (error instanceof HttpTransportError && error.status === 404) {
         warnNoRoute(name, `daemon 404 on ${route.method} ${route.path}`);

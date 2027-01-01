@@ -17,6 +17,7 @@ import {
 import "../cliUpdates/cliUpdates.css";
 import { ModelOptions } from "../models/ModelOptions";
 import "./fleet.css";
+import { countLabel, timeAgo } from "../wording";
 
 export interface FleetControllerApi {
   getSnapshot: () => FleetViewState;
@@ -58,10 +59,6 @@ function withSavedEffort(choices: readonly EffortOption[], savedEffort: string):
   return [...choices, { id: savedEffort, label: effortLabel(savedEffort) }];
 }
 
-function countLabel(count: number, singular: string, plural: string): string {
-  return `${count} ${count === 1 ? singular : plural}`;
-}
-
 function changeSentence(change: ModelChangeReport): string {
   const fromLabel = formatModelDisplayName(change.from, { provider: change.harness, includeFamilyPrefix: false });
   const toLabel = formatModelDisplayName(change.to, { provider: change.harness, includeFamilyPrefix: false });
@@ -76,12 +73,7 @@ function LastRefreshed({ value }: { value: string }) {
   }, []);
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return <span>Last refreshed: unknown</span>;
-  const minutes = Math.floor((now - date.getTime()) / 60_000);
-  const relative = minutes < 1 ? "just now"
-    : minutes < 60 ? countLabel(minutes, "minute", "minutes") + " ago"
-    : minutes < 1440 ? countLabel(Math.floor(minutes / 60), "hour", "hours") + " ago"
-    : countLabel(Math.floor(minutes / 1440), "day", "days") + " ago";
-  return <time dateTime={value}>Last refreshed: {relative} ({date.toLocaleString()})</time>;
+  return <time dateTime={value}>Last refreshed: {timeAgo(date.getTime(), now)} ({date.toLocaleString()})</time>;
 }
 
 function harnessIds(data: ModelFleetSnapshot): ModelDefaultsHarness[] {

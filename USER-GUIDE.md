@@ -447,6 +447,8 @@ What a choice reaches is written under each tool: chats, tasks and terminals for
 
 **Browsers and phones.** **Show code** gives the one-time code a new browser asks for. See [Sign a browser in](#sign-a-browser-in).
 
+**Signed-in devices.** Lists every browser and phone that is signed in, with when it was last active; the one you are looking at is marked **This browser**. **Sign out** beside a device cuts it off at once, terminals and open conversations included, and it needs a new code to come back. Use it for a lost phone. **Sign out all other devices** does the same for every one but this. Signing out this browser asks first, because you then need a code yourself.
+
 If you updated from an earlier version, your settings start as that version behaved: automatic approval for every tool. A setting that concerns terminals takes full effect once the Runtime has been updated as well (see [Update Meridian itself](#update-meridian-itself)); until then terminals behave as the earlier version did.
 
 ## Accounts, models and usage
@@ -561,11 +563,13 @@ To stop a program that is running in the background, end its scheduled task in T
 
 ## Sign a browser in
 
-The first time a browser or phone opens Meridian it asks for a code. You do this once per browser; it stays signed in until you clear the site's data.
+The first time a browser or phone opens Meridian it asks for a code. You do this once per browser; it stays signed in until you sign it out under [Signed-in devices](#permissions-and-api-keys), clear the site's cookies, or 400 days have passed. If you updated from a version that had no **Signed-in devices** list, each browser asks for a code once more.
 
 - **From a browser that is signed in:** open **Settings → Permissions → Browsers and phones** and choose **Show code**.
 - **On the computer Meridian runs on:** press the Windows key and R, paste `%APPDATA%\com.smelterlabs.meridian\sign-in-code.txt` and press Enter. The code is on the first line.
 - **From a terminal in Meridian's folder:** `pnpm sign-in` opens your browser already signed in, and `pnpm sign-in --print` prints the code.
+
+If a browser is signed out while Meridian is open in it, the code is asked for over the page, and what you had typed is still there afterwards.
 
 A code works once, and there is a new one after every start of Meridian. After ten wrong codes in a minute, wait a minute. Wrong codes on another device do not make this computer wait, or the other way round.
 
