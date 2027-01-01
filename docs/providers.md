@@ -18,8 +18,8 @@ Written for `docs/`, so every link is relative to that folder.
 | CLI updates | [`cli-updates.ts`](../apps/bridge/src/cli-updates.ts), [`cli-update-providers.ts`](../apps/bridge/src/cli-update-providers.ts), [`cli-staged-update.ts`](../apps/bridge/src/cli-staged-update.ts), [`cli-swap.ts`](../apps/bridge/src/cli-swap.ts), [`cli-use.ts`](../apps/bridge/src/cli-use.ts) | `GET /cli-updates`, `POST /cli-updates/refresh`, `POST /cli-updates/run`, `POST /cli-updates/cancel` | Settings → Updates → Update CLIs ([`cliUpdates/CliUpdatesPanel.tsx`](../apps/ui/src/cliUpdates/CliUpdatesPanel.tsx)); the updates button in the Projects & Tasks sidebar foot ([`chat/UpdatesIndicator.tsx`](../apps/ui/src/chat/UpdatesIndicator.tsx)) |
 
 Every route is declared once in [`routes-table.ts`](../apps/bridge/src/routes-table.ts) and claimed by one
-feature in [`features/routing.ts`](../apps/bridge/src/features/routing.ts). All of them require the cockpit
-bearer token.
+feature in [`features/routing.ts`](../apps/bridge/src/features/routing.ts). All of them require a signed-in
+browser's cookie or the daemon token ([rules](../TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool)).
 
 ## Storage
 
@@ -453,8 +453,8 @@ out a plan, not a second engine: the same routes, plan and token, lock, budgets,
   presents) and none of the headers a proxy adds (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via`,
   `Tailscale-*`); anything else gets 403 `commands_local_only` (`fromThisComputer` in
   [`auth.ts`](../apps/bridge/src/auth.ts)). Reason: these are programs the Bridge runs on the computer with the
-  user's rights. A browser on another device holds the same bearer token, so the token cannot be what stops it
-  from choosing a program; where the request came from can. Another device may still plan and apply, which only
+  user's rights. A browser on another device is signed in like one on the computer, so the sign-in cannot be what stops
+  it from choosing a program; where the request came from can. Another device may still plan and apply, which only
   runs a command someone at the computer already chose. A local reverse proxy that adds none of those headers
   and passes a loopback `Host` is indistinguishable from a local browser; the supported remote access, the
   served origin, is not.

@@ -402,7 +402,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
         return;
       }
       if (path === "/token-bootstrap") {
-        // The page asks this first. Its headers are no proof of who it is, so the answer is how to sign in.
+        // Asked by pages from before browser sessions. Their headers are no proof of who they are, so the answer is to sign in.
         sendJson(res, 401, { error: "Sign in with the code from this computer.", signIn: true });
         return;
       }
