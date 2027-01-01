@@ -136,8 +136,14 @@ messages. Idle eviction keeps that live transcript in `evictedTranscripts` (boun
   of unreadable files keyed by `(mtimeMs, size)`, freshness, lane, comparison and head caches — each
   bounded at `MAX_PER_TASK_CACHE_ENTRIES` (50,000) so polls past 512 tasks never evict and re-read
   every file. Cold starts warm summaries asynchronously (`warmSummaries`) before building session rows.
-* A corrupt file is renamed to `<name>.corrupt-<ms>` before the first new write. An I/O read failure
-  skips that write. A later save can use the cached run instead of rereading the file; do not rely on the cache for recovery.
+* A corrupt file is renamed to `<name>.corrupt-<ms>` before the first new write. A file that
+  cannot be read for another reason (a locked file, usually) is not written over: the run is kept in
+  `unsavedRuns`, apart from the history cache, because one run is not the history. It is shown with
+  `historyUnavailable`, and the next read or save that reaches the file puts the two together, numbers
+  the run after the earlier rounds and writes them. A Bridge that stops before then loses that run, and
+  keeps the earlier rounds. The same holds for a corrupt file that could not be renamed, and, without the
+  `historyUnavailable` mark, for a write that failed. A look at the task tries the file again at most
+  every five seconds (`UNSAVED_RETRY_MS`). Only a file that is not there counts as no history.
 * On load, a run left `running` becomes `failed` ("Interrupted by Bridge restart.") or, when it already
   has a verdict, `completed` with an error; `followUpRunning` is cleared with an error.
 * Legacy `task-reviews.json` migrates per task and is removed only when every task migrated.
