@@ -8,6 +8,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 - **See whose setting kept a merge for you, and put it back in one press.** When an approved task is not merged automatically, its conversation and the card at the top of Details now say where the setting is: “Hold UI changes” is on **for this task only**, **for this project** or **in the general settings**. The same goes for **Hold Deep-lane tasks** and for **Merge automatically** being off. When only the task's own setting is in the way, the card has **Use the project’s setting** under **Ship & Merge**: one press puts that setting back, and Meridian carries on and merges under its usual conditions.
 
+### Fixed
+
+- **A plan started as soon as it is made begins with the right step.** A grouped plan created and started in one go always ran the first step in its list, even when that step was waiting for a later one, and never ran steps that could start together side by side. It now starts with every step that is ready, as a saved plan already did.
+
 ### Security
 
 - **Another device can no longer choose what Meridian runs for a preview.** A project's preview command is set, changed or cleared only in a browser on the computer Meridian runs on. A phone or another computer can still start a preview and change the project's other settings.
