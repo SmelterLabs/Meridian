@@ -41,7 +41,7 @@ import {
 } from "../../../../shared/review-recommendation.js";
 import type { AccountId } from "../account-types.js";
 import { accountFailureOfError, classifyAccountReply, isAccountFailureText, type AccountFailure } from "./account-failure.js";
-import { isTaskMerged, ProjectChatError, REVIEW_RUNNING, TASK_BUSY } from "../project-chat.js";
+import { atCapacity, isTaskMerged, ProjectChatError, REVIEW_RUNNING, TASK_BUSY } from "../project-chat.js";
 import {
   DEFAULT_UI_VERIFY_MODE,
   pickNextFallbackReviewerModel,
@@ -2165,7 +2165,12 @@ function reviewInstructions(global: string, project: ProjectSettings | undefined
   return instructions.mode === "override" ? instructions.text : [global.trim(), instructions.text.trim()].filter(Boolean).join("\n\n");
 }
 
+/** How many reviews, answers to questions about one included, may run at one time. */
+export const MAX_ACTIVE_REVIEWS = 8;
+
 export interface TaskReviewRunnerDeps {
+  /** How many reviews may run at once before another is refused (default `MAX_ACTIVE_REVIEWS`). */
+  readonly maxActiveReviews?: number | undefined;
   /** Loads a local model before a reviewer's turn on it. Absent: no model is treated as local. */
   readonly localTurnGate?: LocalTurnGate | undefined;
   readonly projectSettings?: (key: string) => Promise<ProjectSettings>;
@@ -2523,6 +2528,13 @@ export class TaskReviewRunner {
 
   get activeRuns(): number {
     return this.active.size;
+  }
+
+  /** Refuses a review or a follow-up while as many run as may run at once. Automation never meets it: it
+   *  starts no review of its own while `MAX_AUTOMATIC_REVIEWS` run. */
+  private requireReviewSlot(): void {
+    const limit = this.deps.maxActiveReviews ?? MAX_ACTIVE_REVIEWS;
+    if (this.active.size >= limit) throw atCapacity(limit, "reviews");
   }
 
   private get reviewsDir(): string {
@@ -3814,6 +3826,7 @@ export class TaskReviewRunner {
         throw new ProjectChatError(409, "Cannot start a review while posting a review to a pull request.");
       }
     }
+    this.requireReviewSlot();
 
     await this.deps.beforeStart?.(projectKey, sessionId);
     let started = false;
@@ -3851,6 +3864,8 @@ export class TaskReviewRunner {
       if (!latestTask || isTaskMerged(latestTask)) throw new ProjectChatError(409, "Task is no longer available for review.");
       if (latestTask.running) throw new ProjectChatError(409, "Cannot start a review while the task is actively running.", TASK_BUSY);
       if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.", REVIEW_RUNNING);
+      // Others may have started since it was asked above, and nothing is awaited before this one counts.
+      this.requireReviewSlot();
 
       const settings = this.settingsStore.load();
       const authorModel = latestTask.lastCommitModel ?? latestTask.model ?? null;
@@ -4123,6 +4138,7 @@ export class TaskReviewRunner {
           throw new ProjectChatError(409, "Cannot send a follow-up while posting a review to a pull request.");
         }
       }
+      this.requireReviewSlot();
 
       const existing = this.historyFor(key).find((entry) => entry.id === opts.reviewId);
       if (!existing) throw new ProjectChatError(404, "Unknown review run.");

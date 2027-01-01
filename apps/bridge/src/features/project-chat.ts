@@ -9,6 +9,7 @@ import { validPrerequisites } from "../project-chat/draft-dependencies.js";
 import { fields, limitedString } from "../project-chat/acp.js";
 import { PROJECT_CONTEXT_MAX_BYTES } from "../project-chat/context-brief.js";
 import { MAX_PLAN_STEPS, MIN_PLAN_STEPS, parsePlanStepsInput } from "../project-chat/plan-run.js";
+import { RequestRate } from "../request-rate.js";
 import { allowedMethodsFor } from "../routes-table.js";
 import { prepareTask } from "../sessions/prepare-task.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
@@ -80,6 +81,7 @@ export function createProjectChatFeature(
     quickPlanRunner: options.quickPlanRunner,
     quickPlanAcpSpawn: options.quickPlanAcpSpawn,
     findProcessesInFolder: options.findProcessesInFolder,
+    maxActiveTurns: options.workLimits?.activeTurns,
     snapshotProcesses,
     taskHome: config.taskHome,
     log,
@@ -119,6 +121,7 @@ export function createProjectChatFeature(
       return remote.waiting.some(inside) ? { ...row, waitingForTests: true } : row;
     });
   };
+  const rate = new RequestRate(options.workLimits?.requestsPerMinute);
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
     if (!requireAuth(req, res)) return true;
     const allowed = allowedMethodsFor(path);
@@ -127,6 +130,9 @@ export function createProjectChatFeature(
       sendJson(res, 405, { error: "Method not allowed." });
       return true;
     }
+
+    // Each of these can start a CLI. Asked before the body is read, which can be several megabytes.
+    if ((path === "/project-chat/send" || path === "/project-chat/session/create") && rate.refuses(res, path)) return true;
 
     let postProjectKey: string | undefined;
     try {
@@ -252,7 +258,7 @@ export function createProjectChatFeature(
         const draft = body?.draft === true;
         const after = body?.after;
         const condition = body?.condition;
-        let planSteps;
+        let planSteps: ReturnType<typeof parsePlanStepsInput>;
         if (body?.planSteps !== undefined) {
           if (projectChat) throw new ProjectChatError(400, "A project chat tab cannot hold a grouped plan.");
           planSteps = parsePlanStepsInput(body.planSteps);
@@ -273,7 +279,7 @@ export function createProjectChatFeature(
         if (!projectChat && !draft) {
           assertTaskHomeOutsideProjects(rows, key);
         }
-        const session = await chat.createSession(root, {
+        const create = () => chat.createSession(root, {
           title,
           model: body?.model as string | undefined,
           effort: body?.effort as string | undefined,
@@ -289,6 +295,7 @@ export function createProjectChatFeature(
           requestId: body?.requestId as string | undefined,
           ...(planSteps ? { planSteps } : {}),
         });
+        const session = body?.start === true ? await chat.withTurnSlot(create) : await create();
         sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, session) });
         return true;
       }
@@ -355,12 +362,12 @@ export function createProjectChatFeature(
             throw new ProjectChatError(400, "A model id is required.");
           }
           assertTaskHomeOutsideProjects(rows, key);
-          const started = await chat.startDraft(root, session, {
+          const started = await chat.withTurnSlot(() => chat.startDraft(root, session, {
             title: body.title as string | undefined,
             prompt: body.prompt as string | undefined,
             model: body.model as string | undefined,
             effort: body.effort as string | undefined,
-          });
+          }));
           sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, started) });
           return true;
         }
@@ -407,6 +414,7 @@ export function createProjectChatFeature(
             throw new ProjectChatError(400, "Send text or up to six attachments.");
           }
           const attachments = parseChatAttachments(body.attachments);
+          chat.requireTurnSlot(project);
           if (body.reviewId !== undefined) {
             if (!limitedString(body.reviewId, 128) || !body.reviewId || session === MAIN_SESSION) {
               throw new ProjectChatError(400, "A task review id is required.");
@@ -440,6 +448,7 @@ export function createProjectChatFeature(
           await chat.edit(project);
           break;
         case "/project-chat/plan/start": {
+          chat.requireTurnSlot(project);
           const updated = chat.startPlan(root, session);
           sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
@@ -458,6 +467,7 @@ export function createProjectChatFeature(
             }
             stepIndex = body.stepIndex;
           }
+          if (path === "/project-chat/plan/retry") chat.requireTurnSlot(project);
           const updated = path === "/project-chat/plan/done"
             ? chat.markPlanStepDone(root, session, stepIndex)
             : chat.retryPlanStep(root, session, stepIndex);
@@ -472,6 +482,8 @@ export function createProjectChatFeature(
         case "/project-chat/pr":
           // `overChecks`: the person was asked about failed or unfinished checks and chose to merge.
         {
+          // Merging an open pull request needs no turn; `openPr` asks for one itself when it has to open it.
+          if (body.resolveConflicts === true) chat.requireTurnSlot(project);
           const answer = await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true, overChecks: body.overChecks === true });
           void chat.resumeAutomationForAction(key, session);
           // `waitingForChecks`: nothing merged in this request. The merge is made when the checks pass.
@@ -483,6 +495,7 @@ export function createProjectChatFeature(
           return true;
         case "/project-chat/pr/checks/send": {
           // Verified against GitHub by the call itself; the body names only the task.
+          chat.requireTurnSlot(project);
           const sent = await chat.sendFailedChecks(project);
           // One of the task's own action buttons: the person is carrying it on.
           void chat.resumeAutomationForAction(key, session);
@@ -492,6 +505,7 @@ export function createProjectChatFeature(
         case "/project-chat/commit/send": {
           // `at` names the refusal on screen; the message is written here from the one that is kept.
           if (typeof body.at !== "string" || !body.at || body.at.length > 64) throw new ProjectChatError(400, "at is required.");
+          chat.requireTurnSlot(project);
           const sent = await chat.sendCommitFailure(project, { at: body.at });
           void chat.resumeAutomationForAction(key, session);
           sendJson(res, 200, { ok: true, ...sent });

@@ -15,6 +15,17 @@ import { isTerminalShell } from "./terminal-shells.js";
 
 export class ProjectSettingsError extends Error {}
 
+/** The answer (403) to another device that would change a project's preview command. */
+export const PREVIEW_COMMAND_LOCAL_ONLY = {
+  error: "The preview command can be changed only from a browser on the computer Meridian runs on. Nothing was saved.",
+  code: "preview_command_local_only",
+} as const;
+
+/** The patch would change the preview command, which the sender may not choose. */
+export class PreviewCommandLocalOnlyError extends ProjectSettingsError {
+  constructor() { super(PREVIEW_COMMAND_LOCAL_ONLY.error); }
+}
+
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new ProjectSettingsError(message);
 }
@@ -184,8 +195,9 @@ export async function readProjectSettings(path: string | undefined, key: string)
   return overrides(projectRow(await readProjectRegistryRows(path), key));
 }
 
+/** `mayChangePreview` false refuses a patch that would change the preview command: a program the Bridge runs. */
 export async function patchProjectSettings(
-  writer: RegistryWriter, key: string, body: unknown, modelFleet?: Pick<ModelFleet, "snapshot"> | null,
+  writer: RegistryWriter, key: string, body: unknown, modelFleet?: Pick<ModelFleet, "snapshot"> | null, mayChangePreview = true,
 ): Promise<ProjectSettings> {
   const { [RETIRED_KEY]: _retired, ...sent } = object(body);
   const patch = object(sent, keys);
@@ -195,7 +207,9 @@ export async function patchProjectSettings(
   const fleet = patch.task || patch.projectChat ? await modelFleet?.snapshot() : undefined;
   return writer.rmw(list => {
     const row = projectRow(list, key);
-    const result = decode({ ...overrides(row) }, patch, fleet);
+    const saved = overrides(row);
+    const result = decode({ ...saved }, patch, fleet);
+    if (!mayChangePreview && result.previewCommand !== saved.previewCommand) throw new PreviewCommandLocalOnlyError();
     // Keep the existing preview editor and runner on one source of truth.
     const { previewCommand, ...settings } = result;
     if (previewCommand) row[PREVIEW_COMMAND_FIELD] = previewCommand;

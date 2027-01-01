@@ -57,7 +57,7 @@ describe("catalogClient", () => {
 
   it("fetches from /models/catalog, validates, and caches", async () => {
     const fetchImpl = vi.fn(async () => jsonResponse(catalogFixture()));
-    const catalog = await fetchCatalog({ fetchImpl, token: "tok-1" });
+    const catalog = await fetchCatalog({ fetchImpl });
     expect(catalog.providers.map((p) => p.id)).toEqual([
       "opencode",
       "openrouter",
@@ -66,15 +66,13 @@ describe("catalogClient", () => {
     expect(peekCatalogCache()).toBe(catalog);
 
     // Second call without refresh: served from cache, no second request.
-    const again = await fetchCatalog({ fetchImpl, token: "tok-1" });
+    const again = await fetchCatalog({ fetchImpl });
     expect(again).toBe(catalog);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
 
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("http://127.0.0.1:8740/models/catalog");
-    expect((init.headers as Record<string, string>)["Authorization"]).toBe(
-      "Bearer tok-1",
-    );
+    expect(init.credentials).toBe("same-origin");
   });
 
   it("refresh always refetches and appends ?refresh=1", async () => {
@@ -84,8 +82,8 @@ describe("catalogClient", () => {
       .mockResolvedValueOnce(
         jsonResponse({ ...catalogFixture(), fetchedAt: "2026-09-16T11:00:00Z" }),
       );
-    await fetchCatalog({ fetchImpl, token: null });
-    const refreshed = await fetchCatalog({ fetchImpl, token: null, refresh: true });
+    await fetchCatalog({ fetchImpl });
+    const refreshed = await fetchCatalog({ fetchImpl, refresh: true });
     expect(refreshed.fetchedAt).toBe("2026-09-16T11:00:00Z");
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect((fetchImpl.mock.calls[1] as [string])[0]).toBe(
@@ -101,8 +99,8 @@ describe("catalogClient", () => {
           settle = resolve;
         }),
     );
-    const first = fetchCatalog({ fetchImpl, token: null });
-    const second = fetchCatalog({ fetchImpl, token: null });
+    const first = fetchCatalog({ fetchImpl });
+    const second = fetchCatalog({ fetchImpl });
     settle(jsonResponse(catalogFixture()));
     const [a, b] = await Promise.all([first, second]);
     expect(a).toBe(b);
@@ -120,15 +118,15 @@ describe("catalogClient", () => {
       );
     const listener = vi.fn();
     const unsubscribe = subscribeCatalog(listener);
-    await expect(fetchCatalog({ fetchImpl, token: null })).rejects.toMatchObject({
+    await expect(fetchCatalog({ fetchImpl })).rejects.toMatchObject({
       code: "invalid_response",
     });
     expect(listener).not.toHaveBeenCalled();
-    await fetchCatalog({ fetchImpl, token: null, refresh: true });
+    await fetchCatalog({ fetchImpl, refresh: true });
     expect(listener).toHaveBeenCalledTimes(1);
     expect(listener.mock.calls[0][0].fetchedAt).toBe("2026-09-16T10:00:00Z");
     unsubscribe();
-    await fetchCatalog({ fetchImpl, token: null, refresh: true });
+    await fetchCatalog({ fetchImpl, refresh: true });
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
@@ -186,7 +184,7 @@ describe("catalogClient", () => {
     ];
     for (const body of malformed) {
       const fetchImpl = vi.fn(async () => jsonResponse(body));
-      const error = await fetchCatalog({ fetchImpl, token: null }).catch(
+      const error = await fetchCatalog({ fetchImpl }).catch(
         (e) => e,
       );
       expect(error, JSON.stringify(body)).toBeInstanceOf(CatalogClientError);
@@ -201,11 +199,11 @@ describe("catalogClient", () => {
       .fn()
       .mockResolvedValueOnce(jsonResponse(good))
       .mockResolvedValueOnce(jsonResponse({ fetchedAt: "nope" }));
-    const first = await fetchCatalog({ fetchImpl, token: null });
+    const first = await fetchCatalog({ fetchImpl });
     const listener = vi.fn();
     subscribeCatalog(listener);
     await expect(
-      fetchCatalog({ fetchImpl, token: null, refresh: true }),
+      fetchCatalog({ fetchImpl, refresh: true }),
     ).rejects.toMatchObject({ code: "invalid_response" });
     const stale = peekCatalogCache();
     expect(stale?.providers.map(({ status }) => status)).toEqual(["stale", "stale", "unavailable"]);
@@ -217,7 +215,7 @@ describe("catalogClient", () => {
 
   it("maps HTTP and network failures to typed errors", async () => {
     const notFound = vi.fn(async () => jsonResponse({}, false, 404));
-    const error = await fetchCatalog({ fetchImpl: notFound, token: null }).catch(
+    const error = await fetchCatalog({ fetchImpl: notFound }).catch(
       (e) => e,
     );
     expect(error).toBeInstanceOf(CatalogClientError);
@@ -229,7 +227,6 @@ describe("catalogClient", () => {
     });
     const networkError = await fetchCatalog({
       fetchImpl: network,
-      token: null,
     }).catch((e) => e);
     expect(networkError.code).toBe("connection_failed");
   });
@@ -244,12 +241,12 @@ describe("catalogClient", () => {
       vi.spyOn(console, m as keyof Console).mockImplementation(() => {}),
     );
     try {
-      await expect(fetchCatalog({ fetchImpl, token: null })).resolves.toHaveProperty(
+      await expect(fetchCatalog({ fetchImpl })).resolves.toHaveProperty(
         "fetchedAt",
         "LOG-MARKER-9f3c",
       );
       await expect(
-        fetchCatalog({ fetchImpl, token: null, refresh: true }),
+        fetchCatalog({ fetchImpl, refresh: true }),
       ).rejects.toBeInstanceOf(CatalogClientError);
     } finally {
       logs.forEach((spy) => spy.mockRestore());

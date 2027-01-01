@@ -1150,7 +1150,6 @@ export function setCliUpdatesScene(scene) {
  */
 let settingsScene = false;
 export function setSettingsScene(on) { settingsScene = on; }
-export function settingsSceneOn() { return settingsScene; }
 function settingsAnswer(path, url) {
   const build = (sha) => ({ version: "0.4.1", sha, date: "2026-12-24", dirty: false, source: "stamped" });
   const health = (state, detail = null) => ({ state, checkedAt: ago(0), detail });
@@ -1345,7 +1344,6 @@ const stepScene = { reviewFinished: false, conflicted: false, mergeWaiting: fals
  * that state, as the Bridge would send it (the last reading at once, dated when it was taken).
  */
 const usageScene = { roster: null };
-export const usageSceneOn = () => usageScene.roster !== null;
 export function setUsageScene(name) {
   // The strip counts resets down from the clock of the browser it is drawn in, so these times are real ones.
   const now = Date.now();
@@ -1408,6 +1406,12 @@ export function answerRequest(method, url, postData) {
   if (method === "POST" && path === "/models/local/apply") {
     return { body: { endpointId: "default:11434", model: "heron:latest", action: "swap", loaded: ["heron:latest"] } };
   }
+  // This page is taken to be on another device, which may not change the servers.
+  if (method === "PUT" && path === "/models/local/endpoints") {
+    return { status: 403, body: {
+      error: "Model servers can be added, changed or removed only from a browser on the computer Meridian runs on.", code: "endpoints_local_only",
+    } };
+  }
   const sent = () => { try { return JSON.parse(postData ?? "{}"); } catch { return {}; } };
   // Saved for the page that sent it, as the Bridge answers; the accounts read again are the scene's own.
   if (method === "PUT" && path === "/accounts/policy") {
@@ -1461,6 +1465,9 @@ export function answerRequest(method, url, postData) {
     return { body: { ok: true, cancelled: true } };
   }
   if (method === "POST" && path === "/project-chat/send" && walkScene.refuseSend) return { status: 409, body: { error: walkScene.refuseSend } };
+  // A check for updates answers with the status; where no state is about updates, neither has an answer.
+  if (method === "POST" && path === "/app-update/check") return settingsScene ? settingsAnswer("/app-update/status", url) : null;
+  if (method === "POST" && path === "/ws-ticket") return { body: { ticket: "review-ui", expiresInMs: 30_000 } };
   if (method === "POST") {
     // Nothing else is changed by a capture run: every other write is accepted and forgotten.
     return { body: { ok: true } };
@@ -1470,7 +1477,11 @@ export function answerRequest(method, url, postData) {
     if (answer) return answer;
   }
   switch (path) {
-    case "/token-bootstrap": return { body: { token: "review-ui" } };
+    case "/sessions": return { body: { sessions: [
+      { id: "this", label: "Chrome on Windows (this computer)", createdAt: ago(60 * 24 * 40), lastSeenAt: ago(0), current: true },
+      { id: "phone", label: "Safari on iPhone (remote)", createdAt: ago(60 * 24 * 12), lastSeenAt: ago(125), current: false },
+      { id: "tablet", label: "Firefox on Android (remote)", createdAt: ago(60 * 24 * 90), lastSeenAt: ago(60 * 24 * 3), current: false },
+    ] } };
     case "/health": return { body: { service: "meridian-bridge", version: "0.0.0", ready: true, chatTurns: 0, ui: { served: true } } };
     case "/projects":
       if (phoneScene.projects === "down") return { status: 503, body: { error: "The project registry could not be read." } };
@@ -1563,7 +1574,6 @@ export function answerRequest(method, url, postData) {
 
 /** Saved choices the cockpit starts from: the fixture task selected with its Details open. */
 export const FIXTURE_STORAGE = {
-  "meridian.daemon.token": "review-ui",
   "meridian.theme": "celestial",
   "meridian.selectedTask": JSON.stringify({ projectKey: PROJECT, sessionId: TASK_UI }),
   "meridian.taskDetailsOpen": "1",
@@ -4979,6 +4989,23 @@ export const SHOTS = [
       await page.evaluate(`[...document.querySelectorAll(".settings-local-presets button")].find((el) => el.textContent === "LM Studio").click()`);
       const values = await page.evaluate(`[...document.querySelectorAll("[data-testid='local-endpoint-form'] input")].map((el) => el.value)`);
       if (values.join("|") !== "LM Studio|http://127.0.0.1:1234/v1|") throw new Error(`The preset filled ${values.join("|")}.`);
+    },
+  },
+  // The same form sent from another device: the reason stands in place of the form and its buttons.
+  {
+    file: "22-settings-local-other-device.png",
+    async prepare(page) {
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='local-models']");
+      await page.click("[data-testid='local-add']");
+      await page.waitFor("[data-testid='local-endpoint-form']");
+      await page.evaluate(`[...document.querySelectorAll(".settings-local-presets button")].find((el) => el.textContent === "LM Studio").click()`);
+      await page.evaluate(`document.querySelector("[data-testid='local-endpoint-form']").requestSubmit()`);
+      await page.waitFor("[data-testid='local-endpoints-readonly']");
+      const left = await page.evaluate(`document.querySelectorAll("[data-testid='local-endpoint-form'], [data-testid='local-add'], .settings-local-server-actions").length`);
+      if (left !== 0) throw new Error(`${left} controls that cannot work here are still shown.`);
     },
   },
   {

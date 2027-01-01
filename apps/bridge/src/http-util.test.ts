@@ -1,8 +1,8 @@
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
-import { sendRevalidatedJson } from "./http-util.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { readBodyBuffer, sendJson, sendRevalidatedJson } from "./http-util.js";
 
 let server: Server | undefined;
 let body: Record<string, unknown> = {};
@@ -29,6 +29,46 @@ function get(port: number, headers: Record<string, string>): Promise<{ status: n
     req.end();
   });
 }
+
+describe("reading a request body", () => {
+  /** A server that reads each body with a short patience, and a client that sends what it is told to. */
+  async function open(timeoutMs: number) {
+    const results: unknown[] = [];
+    server = createServer((req, res) => void readBodyBuffer(req, 64, timeoutMs).then((body) => {
+      results.push(Buffer.isBuffer(body) ? body.toString("utf8") : body);
+      if (Buffer.isBuffer(body)) sendJson(res, 200, { ok: true });
+      else sendJson(res, body.status, { error: body.message });
+    }));
+    await new Promise<void>((done) => server!.listen(0, "127.0.0.1", done));
+    const socket = connect((server.address() as AddressInfo).port, "127.0.0.1");
+    let reply = "";
+    socket.on("data", (chunk: Buffer) => { reply += chunk.toString("utf8"); });
+    socket.on("error", () => { /* The server closes a stalled connection. */ });
+    const closed = new Promise<void>((done) => socket.once("close", () => done()));
+    socket.write("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\n");
+    return { socket, results, closed, reply: () => reply };
+  }
+
+  it("answers 408 to a body that stops coming, and then closes the connection", async () => {
+    const client = await open(100);
+    client.socket.write("12345");
+    await client.closed;
+    expect(client.results).toEqual([{ status: 408, message: "Request body timed out." }]);
+    expect(client.reply()).toMatch(/^HTTP\/1\.1 408 /);
+    expect(client.reply()).toContain('{"error":"Request body timed out."}');
+  });
+
+  it("waits for a slow body as long as more of it keeps coming", async () => {
+    const client = await open(400);
+    for (const byte of "1234567890") {
+      await new Promise((done) => setTimeout(done, 80));
+      client.socket.write(byte);
+    }
+    await vi.waitFor(() => expect(client.reply()).toMatch(/^HTTP\/1\.1 200 /));
+    expect(client.results).toEqual(["1234567890"]);
+    client.socket.destroy();
+  });
+});
 
 describe("a JSON answer that is asked for again and again", () => {
   const large = { sessions: Array.from({ length: 200 }, (_, index) => ({ id: `task-${index}`, title: "the same words in every row" })) };

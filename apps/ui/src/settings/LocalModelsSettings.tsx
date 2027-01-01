@@ -16,6 +16,7 @@ import {
   useLocalModels,
 } from "../models/localModels";
 import {
+  LocalModelsError,
   fetchLocalModelCommands,
   saveLocalEndpoints,
   saveLocalModelCommand,
@@ -76,6 +77,8 @@ export function LocalModelsSection() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  /** Why this browser may not change the servers, once the Bridge has said so: it is on another device. */
+  const [readOnly, setReadOnly] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ serverId: string; message: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -135,6 +138,12 @@ export function LocalModelsSection() {
       publishLocalModels(await saveLocalEndpoints(next));
       return true;
     } catch (error) {
+      if (error instanceof LocalModelsError && error.code === "endpoints_local_only") {
+        // No other answer will come on this device: the form and its buttons make way for the reason.
+        setDraft(null);
+        setReadOnly(error.message);
+        return false;
+      }
       setFormError(error instanceof Error && error.message ? error.message : "The server could not be saved.");
       return false;
     } finally {
@@ -212,11 +221,19 @@ export function LocalModelsSection() {
           onClick={() => void loadLocalModels({ refresh: true })}>
           {local.loading ? "Looking…" : "Rescan"}
         </button>
-        <button type="button" className="settings-project-button" data-testid="local-add" disabled={draft !== null}
-          onClick={() => { setFormError(null); setDraft(EMPTY_DRAFT); }}>
-          Add endpoint
-        </button>
+        {!readOnly && (
+          <button type="button" className="settings-project-button" data-testid="local-add" disabled={draft !== null}
+            onClick={() => { setFormError(null); setDraft(EMPTY_DRAFT); }}>
+            Add endpoint
+          </button>
+        )}
       </div>
+
+      {readOnly && (
+        <p className="settings-local-error" role="alert" data-testid="local-endpoints-readonly">
+          {readOnly} From here you can still pick, load and unload models.
+        </p>
+      )}
 
       {local.error && <p className="settings-local-error" role="alert">{local.error}</p>}
 
@@ -245,9 +262,13 @@ export function LocalModelsSection() {
           </label>
           <label>
             <span>API key variable <small>(optional)</small></span>
-            <input value={draft.apiKeyEnv} autoComplete="off" spellCheck={false} placeholder="MY_SERVER_KEY"
+            <input value={draft.apiKeyEnv} autoComplete="off" spellCheck={false} placeholder="MERIDIAN_LOCAL_MODEL_KEY"
               onChange={(event) => setDraft({ ...draft, apiKeyEnv: event.currentTarget.value })} />
-            <small>The name of an environment variable that holds the key, not the key itself.</small>
+            <small>
+              The name of an environment variable that holds the key, not the key itself. It starts with{" "}
+              <code>MERIDIAN_LOCAL_MODEL_</code>, then capital letters, digits or underscores. Outside your own network,
+              the address must then start with <code>https://</code>.
+            </small>
           </label>
           {formError && <p className="settings-local-error" role="alert">{formError}</p>}
           <div className="settings-local-form-actions">
@@ -279,7 +300,7 @@ export function LocalModelsSection() {
                     {STATUS_LABELS[server.status]}
                   </span>
                 </div>
-                {endpoint && (
+                {endpoint && !readOnly && (
                   <div className="settings-local-server-actions">
                     <button type="button" className="settings-project-button" disabled={saving}
                       aria-label={`Edit ${endpoint.name}`}

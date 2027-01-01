@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { ProjectChatAttachment, ProjectChatMessage } from "../../../../shared/contracts/project-chat";
 import { draftStart } from "../../../../shared/draft-start.js";
+import { imageTypeOf } from "../../../../shared/image-type.js";
 import { DRAFT_READY } from "../../../../shared/task-preview.js";
 import type { ConfirmOptions } from "../components/ConfirmDialog";
 import { formatModelDisplayName } from "../mc/modelDisplayName";
@@ -567,7 +568,10 @@ export async function readAttachments(selectedFiles: File[]): Promise<ProjectCha
     }
     // The page that sends a picture shows its own copy of it and does not read it back from the Bridge.
     void keepSentImage(file, bytes);
-    return { name: file.name, mediaType: file.type || "application/octet-stream", base64: btoa(binary) };
+    // The browser goes by the file's extension, so a JPEG saved as .png is called a PNG. The Bridge refuses a
+    // picture that is not what it is sent as, so it is sent as what it is.
+    const mediaType = (file.type.startsWith("image/") && imageTypeOf(bytes)) || file.type || "application/octet-stream";
+    return { name: file.name, mediaType, base64: btoa(binary) };
   }));
 }
 

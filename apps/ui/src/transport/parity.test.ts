@@ -113,14 +113,11 @@ function parseSource(fileName: string, text: string): ts.SourceFile {
   return ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, kind);
 }
 
-// Bounded to this slice's ownership. The API callers outside transport/ need
-// to move onto requestBridge with their owners. The bundle probe reads public HTML.
+// Every request to the Bridge goes through http.ts, which sends the cookie and notices a 401.
+// The bundle probe reads public HTML.
 const FETCH_SITES = {
-  "models/catalogClient.ts": 1,
-  "models/codexModelsClient.ts": 1,
-  "settings/accountClient.ts": 1,
   "staleBundle.ts": 1,
-  "transport/http.ts": 3, // The two sign-in calls and requestBridge.
+  "transport/http.ts": 3, // The two sign-in questions and fetchBridge.
 };
 
 function directFetchSites(file: string, text: string): number {

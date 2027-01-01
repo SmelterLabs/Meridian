@@ -1,4 +1,4 @@
-import { expectBridgeRetry } from "./auth.fixture";
+import { expectCookieRequest } from "./auth.fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DiagnosticsClientError,
@@ -39,8 +39,7 @@ const fixture: DiagnosticsResponse = {
 };
 
 describe("diagnostics transport client", () => {
-  const token = "test-token-123";
-  const location = { hostname: "127.0.0.1", origin: "http://127.0.0.1:8730" };
+  const location = { origin: "http://127.0.0.1:8730" };
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -50,19 +49,18 @@ describe("diagnostics transport client", () => {
     vi.restoreAllMocks();
   });
 
-  it("GETs /diagnostics with the same loopback base and Bearer [REDACTED] as the other Bridge clients", async () => {
+  it("GETs /diagnostics at the page's own origin, with its cookie", async () => {
     const fetchImpl: FetchMock = vi.fn(async () => jsonResponse(fixture));
     const response = await getDiagnostics({
       fetchImpl: fetchImpl as unknown as typeof fetch,
-      token,
       location,
     });
     expect(response).toEqual(fixture);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("http://127.0.0.1:8740/diagnostics");
+    expect(url).toBe("http://127.0.0.1:8730/diagnostics");
     expect(init.method).toBe("GET");
-    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${token}`);
+    expect(init?.credentials).toBe("same-origin");
   });
 
   it("validates local activity and refuses it in a support bundle", async () => {
@@ -77,7 +75,7 @@ describe("diagnostics transport client", () => {
     expect(() => parseDiagnosticsResponse({ ...fixture, operations: { ...operations, terminals: false } })).toThrow();
     expect(() => parseDiagnosticsResponse({ ...fixture, operations: { ...operations, recentErrors: [null] } })).toThrow();
     const fetchImpl = vi.fn(async () => jsonResponse(local));
-    await expect(getDiagnostics({ token, location, fetchImpl, sanitized: true })).rejects.toMatchObject({ code: "invalid_response" });
+    await expect(getDiagnostics({ location, fetchImpl, sanitized: true })).rejects.toMatchObject({ code: "invalid_response" });
     expect(fetchImpl).toHaveBeenCalledWith(expect.stringMatching(/diagnostics\?export=1$/), expect.anything());
   });
 
@@ -87,7 +85,6 @@ describe("diagnostics transport client", () => {
     );
     const error = await getDiagnostics({
       fetchImpl: fetchImpl as unknown as typeof fetch,
-      token,
       location,
     }).then(
       () => null,
@@ -104,14 +101,14 @@ describe("diagnostics transport client", () => {
       throw new TypeError("fetch failed");
     });
     await expect(
-      getDiagnostics({ fetchImpl: fetchImpl as unknown as typeof fetch, token, location }),
+      getDiagnostics({ fetchImpl: fetchImpl as unknown as typeof fetch, location }),
     ).rejects.toMatchObject({ code: "connection_failed" });
   });
 
   it("rejects malformed bodies instead of guessing", async () => {
     const fetchImpl: FetchMock = vi.fn(async () => jsonResponse({ schema: "nope" }));
     await expect(
-      getDiagnostics({ fetchImpl: fetchImpl as unknown as typeof fetch, token, location }),
+      getDiagnostics({ fetchImpl: fetchImpl as unknown as typeof fetch, location }),
     ).rejects.toMatchObject({ code: "invalid_response" });
   });
 
@@ -178,5 +175,5 @@ describe("diagnostics transport client", () => {
 });
 
 it("retries diagnostics with the refreshed browser token", async () => {
-  await expectBridgeRetry(fixture, getDiagnostics);
+  await expectCookieRequest(fixture, getDiagnostics);
 });

@@ -33,6 +33,13 @@ BLOCKED_V4.addSubnet("240.0.0.0", 4, "ipv4"); // reserved, broadcast included
 const LOOPBACK_V4 = new BlockList();
 LOOPBACK_V4.addSubnet("127.0.0.0", 8, "ipv4");
 
+/** Networks a person runs themselves: the private ranges, and the shared range a tailnet gives its devices. */
+const PRIVATE_V4 = new BlockList();
+PRIVATE_V4.addSubnet("10.0.0.0", 8, "ipv4");
+PRIVATE_V4.addSubnet("172.16.0.0", 12, "ipv4");
+PRIVATE_V4.addSubnet("192.168.0.0", 16, "ipv4");
+PRIVATE_V4.addSubnet("100.64.0.0", 10, "ipv4");
+
 /** `[::1]` → `::1`; anything else unchanged. */
 function unbracket(host: string): string {
   return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
@@ -85,6 +92,26 @@ export function isLoopbackAddress(address: string): boolean {
 export function isLoopbackUrl(url: URL): boolean {
   const host = unbracket(url.hostname).toLowerCase();
   return host === "localhost" || isLoopbackAddress(host);
+}
+
+/** True for an address on a private network or a tailnet, in IPv4 or IPv6 (`fc00::/7`). */
+export function isPrivateAddress(address: string): boolean {
+  const host = unbracket(address);
+  if (isIP(host) === 4) return PRIVATE_V4.check(host, "ipv4");
+  const canonical = canonicalV6(host);
+  if (canonical === null) return false;
+  const v4 = mappedV4(canonical);
+  return v4 !== null ? PRIVATE_V4.check(v4, "ipv4") : /^f[cd][0-9a-f]{2}:/.test(canonical);
+}
+
+/**
+ * Whether an API key may be sent to this URL: over HTTPS anywhere, over plain
+ * HTTP only to this computer or to a literal private address. A host name says
+ * nothing about where it leads, and may lead elsewhere later, so one other than
+ * `localhost` needs HTTPS.
+ */
+export function mayCarryKey(url: URL): boolean {
+  return url.protocol === "https:" || isLoopbackUrl(url) || isPrivateAddress(url.hostname);
 }
 
 const INVALID_URL = "Enter an HTTP(S) base URL without credentials, query or fragment.";

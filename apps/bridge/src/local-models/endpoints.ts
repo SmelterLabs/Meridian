@@ -5,14 +5,16 @@
  * A row holds an id, a name, a base URL and, when the server wants a key, the
  * name of the environment variable that holds it. The key itself is never
  * written here, returned by a route or logged: the Bridge reads the variable
- * only at the moment it sends a request to that server.
+ * only at the moment it sends a request to that server. Only variables with
+ * Meridian's own prefix can be named, so a row can never point at another
+ * secret of this computer.
  */
 import { randomUUID } from "node:crypto";
 import { copyFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { replaceFileAtomic } from "../atomic-file.js";
-import { BlockedAddressError, EndpointUrlError, normalizeBaseUrl } from "./address.js";
+import { BlockedAddressError, EndpointUrlError, mayCarryKey, normalizeBaseUrl } from "./address.js";
 
 export const LOCAL_ENDPOINTS_FILE = "local-endpoints.json";
 export const MAX_LOCAL_ENDPOINTS = 32;
@@ -33,17 +35,43 @@ export class LocalEndpointsInputError extends Error {
 }
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+/** How the name of a variable that holds a model server's key begins. */
+export const LOCAL_MODEL_KEY_PREFIX = "MERIDIAN_LOCAL_MODEL_";
+const KEY_VARIABLE_PATTERN = new RegExp(`^${LOCAL_MODEL_KEY_PREFIX}[A-Z0-9_]{1,107}$`);
 const ROW_KEYS = new Set(["id", "name", "baseUrl", "apiKeyEnv"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** True for a variable a model server's key may be read from. Every place that reads or names one asks this. */
+export function isLocalModelKeyVariable(name: string): boolean {
+  return KEY_VARIABLE_PATTERN.test(name);
+}
+
 function parseName(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const name = value.trim();
   return name.length > 0 && name.length <= 128 && !/[\u0000-\u001f\u007f]/.test(name) ? name : null;
+}
+
+/** The variable that holds a server's key, checked, or null when the row names none. The value is never repeated: it may be a key. */
+function parseKeyVariable(value: unknown, baseUrl: string, where: string): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!isLocalModelKeyVariable(name)) {
+    throw new LocalEndpointsInputError(
+      `${where}: the API key is given as the name of an environment variable that starts with ${LOCAL_MODEL_KEY_PREFIX} ` +
+        "(then capital letters, digits and underscores), not the key itself.",
+    );
+  }
+  if (!mayCarryKey(new URL(baseUrl))) {
+    throw new LocalEndpointsInputError(
+      `${where}: a server with an API key needs an https:// address, unless it is this computer or a private network address such as 192.168.1.20. ` +
+        "Otherwise the key would be sent unencrypted.",
+    );
+  }
+  return name;
 }
 
 /** One row, checked. `where` names it in the message when it is refused. */
@@ -69,16 +97,7 @@ function parseRow(raw: unknown, where: string): { id: string | null; name: strin
     }
     throw error;
   }
-  let apiKeyEnv: string | null = null;
-  if (raw.apiKeyEnv !== undefined && raw.apiKeyEnv !== null && raw.apiKeyEnv !== "") {
-    if (typeof raw.apiKeyEnv !== "string" || !ENV_NAME_PATTERN.test(raw.apiKeyEnv.trim())) {
-      throw new LocalEndpointsInputError(
-        `${where}: the API key is given as the name of an environment variable (letters, digits and underscores), not the key itself.`,
-      );
-    }
-    apiKeyEnv = raw.apiKeyEnv.trim();
-  }
-  return { id, name, baseUrl, apiKeyEnv };
+  return { id, name, baseUrl, apiKeyEnv: parseKeyVariable(raw.apiKeyEnv, baseUrl, where) };
 }
 
 /** Checks a whole replacement list. Rows without an id get a new one. */
@@ -132,7 +151,9 @@ export class LocalEndpointStore {
   /**
    * The saved endpoints. A missing file is an empty list. A row that no longer
    * passes the checks is left out, and so is a file that cannot be read as a
-   * list: detection of the default ports must not depend on this file.
+   * list: detection of the default ports must not depend on this file. A row
+   * whose key variable is not one that may be used (an earlier version took any
+   * name) is kept without it: the server stays listed, and no key is sent.
    */
   async list(): Promise<StoredEndpoint[]> {
     let text: string;
@@ -162,16 +183,26 @@ export class LocalEndpointStore {
     const ids = new Set<string>();
     for (const raw of parsed.endpoints.slice(0, MAX_LOCAL_ENDPOINTS)) {
       try {
-        const row = parseRow(raw, "A saved endpoint");
+        const row = parseRow(isRecord(raw) ? { ...raw, apiKeyEnv: null } : raw, "A saved endpoint");
         if (row.id === null || ids.has(row.id)) throw new LocalEndpointsInputError("A saved endpoint has no usable id.");
         ids.add(row.id);
-        kept.push({ id: row.id, name: row.name, baseUrl: row.baseUrl, apiKeyEnv: row.apiKeyEnv });
+        kept.push({ id: row.id, name: row.name, baseUrl: row.baseUrl, apiKeyEnv: this.savedKeyVariable(raw, row.baseUrl) });
       } catch (error) {
         if (!(error instanceof LocalEndpointsInputError)) throw error;
         this.log("[bridge] a saved local endpoint was skipped because it is not valid");
       }
     }
     return kept;
+  }
+
+  private savedKeyVariable(raw: unknown, baseUrl: string): string | null {
+    try {
+      return parseKeyVariable((raw as Record<string, unknown>).apiKeyEnv, baseUrl, "A saved endpoint");
+    } catch (error) {
+      if (!(error instanceof LocalEndpointsInputError)) throw error;
+      this.log("[bridge] a saved local endpoint is used without its API key: the variable's name or the address is not allowed for one");
+      return null;
+    }
   }
 
   /** Replaces the whole list. */

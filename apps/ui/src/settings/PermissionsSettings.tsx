@@ -1,4 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useConfirmDialog } from "../components/ConfirmDialog";
+import { startVisiblePoll } from "../mc/visiblePoll";
+import { getBrowserSessions, revokeBrowserSessions, type BrowserSession } from "../transport/browserSessions";
 import {
   TOOL_IDS,
   getSignInCode,
@@ -9,6 +12,8 @@ import {
   type ToolSettings,
   type ToolSettingsUpdate,
 } from "../transport/toolSettings";
+import { isDocumentVisible, onVisibilityChange } from "../visibility";
+import { timeAgo } from "../wording";
 
 const TOOL_NAMES: Record<ToolId, string> = {
   claude: "Claude Code",
@@ -58,6 +63,110 @@ function SignInCode() {
         {shown && "code" in shown ? "Show the current code" : "Show code"}
       </button>
     </div>
+  );
+}
+
+/** A device that signs in with a code shown here appears in the list this soon. */
+const DEVICES_POLL_MS = 15_000;
+
+/** The browsers and phones that are signed in, each with the button that signs it out. */
+function SignedInDevices() {
+  const [devices, setDevices] = useState<readonly BrowserSession[] | null>(null);
+  const [unread, setUnread] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const { confirm, dialog } = useConfirmDialog();
+  const headingId = useId();
+  /** Counts what was asked, so that a list read before a sign-out cannot bring the device back. */
+  const asked = useRef(0);
+  const signingOut = useRef(false);
+
+  const show = useCallback((next: readonly BrowserSession[]) => {
+    setDevices(next);
+    setNow(Date.now());
+    setUnread(null);
+  }, []);
+  const read = useCallback(async () => {
+    if (signingOut.current) return;
+    const mine = ++asked.current;
+    try {
+      const next = await getBrowserSessions();
+      if (mine === asked.current) show(next);
+    } catch (error) {
+      if (mine === asked.current) setUnread(sentence(error, "the Bridge could not be reached."));
+    }
+  }, [show]);
+  useEffect(() => {
+    const stop = startVisiblePoll({ tick: () => void read(), isVisible: isDocumentVisible, onVisibilityChange, pollMs: DEVICES_POLL_MS });
+    return () => { asked.current++; stop(); };
+  }, [read]);
+
+  async function signOut(target: BrowserSession | "others") {
+    const self = target !== "others" && target.current;
+    if (self && !await confirm({
+      title: "Sign out this browser?",
+      detail: "To sign in again you need a one-time code, from another signed-in browser or from the computer Meridian runs on.",
+      confirmLabel: "Sign out",
+    })) return;
+    asked.current++;
+    signingOut.current = true;
+    setBusy(true);
+    setFailed(null);
+    try {
+      const left = await revokeBrowserSessions(target === "others" ? { allOther: true } : { id: target.id });
+      // The page starts again at the sign-in screen, with nothing of this session left on it.
+      if (self) window.location.reload();
+      else show(left);
+    } catch (error) {
+      setFailed(sentence(error, "The device could not be signed out."));
+      // It may be signed out all the same, with only the saving of it refused.
+      signingOut.current = false;
+      void read();
+    } finally {
+      signingOut.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby={headingId}>
+      <h3 className="settings-permissions-heading" id={headingId}>Signed-in devices</h3>
+      <p className="settings-note">
+        Every browser and phone that can use Meridian. One that you sign out is cut off at once and needs a new code to come back.
+      </p>
+      {devices === null && !unread && <p className="settings-note" role="status">Loading…</p>}
+      {devices && devices.length > 0 && (
+        <ul className="settings-devices">
+          {devices.map((device) => (
+            <li key={device.id} className="settings-permissions-tool" data-testid="settings-device">
+              <span className="settings-permissions-tool-text">
+                <span className="settings-switch-label">
+                  {device.label}
+                  {device.current && <span className="settings-device-current">This browser</span>}
+                </span>
+                <time className="settings-permissions-reach" dateTime={device.lastSeenAt} title={new Date(device.lastSeenAt).toLocaleString()}>
+                  Last active {timeAgo(Date.parse(device.lastSeenAt), now)}
+                </time>
+              </span>
+              <button type="button" className="settings-project-button" disabled={busy}
+                aria-label={`Sign out ${device.label}${device.current ? ", this browser" : ""}`} onClick={() => void signOut(device)}>
+                Sign out
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {devices === null && unread && <p className="settings-project-error" role="alert">The signed-in devices could not be read: {unread}</p>}
+      {failed && <p className="settings-project-error" role="alert">{failed}</p>}
+      {devices?.some((device) => !device.current) && (
+        <button type="button" className="settings-project-button" data-testid="settings-devices-sign-out-others"
+          disabled={busy} onClick={() => void signOut("others")}>
+          Sign out all other devices
+        </button>
+      )}
+      {dialog}
+    </section>
   );
 }
 
@@ -187,6 +296,8 @@ export function PermissionsSection() {
         </p>
         <SignInCode />
       </section>
+
+      <SignedInDevices />
 
       <p className={status?.tone === "error" ? "settings-project-error" : "settings-note settings-permissions-status"}
         role={status?.tone === "error" ? "alert" : "status"}>

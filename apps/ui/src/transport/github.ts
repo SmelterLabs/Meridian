@@ -10,7 +10,6 @@ import { browserEndpoints, requestBridge } from "./http";
 
 export interface GitHubClientOptions {
   readonly fetchImpl?: typeof fetch;
-  readonly token?: string | null;
   readonly signal?: AbortSignal;
 }
 
@@ -21,7 +20,6 @@ function githubUrl(path: string): string {
 function bridgeOpts(options: GitHubClientOptions) {
   return {
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    ...(options.token !== undefined ? { token: options.token } : {}),
   };
 }
 

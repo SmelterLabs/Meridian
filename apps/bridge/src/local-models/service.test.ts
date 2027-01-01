@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import {
   LLAMA_ROUTER, LLAMA_SERVER, LM_STUDIO, OLLAMA, VLLM,
   closeFakeServers, closedPort, fakeServer, type FakeAnswer,
 } from "../tests/local-model-servers.js";
+import { LOCAL_ENDPOINTS_FILE } from "./endpoints.js";
 import { LocalModelsService, type LocalModelsServiceOptions } from "./service.js";
 
 let dir: string;
@@ -261,13 +262,33 @@ describe("endpoints the user added", () => {
     const withoutKey = await service([{ label: "llama.cpp", port: server.port }]).snapshot();
     expect(withoutKey.runtimes[0]).toMatchObject({ status: "needs_key", error: { code: "needs_key" } });
 
-    const local = service([], { env: { DEMO_MODEL_KEY: secret } });
+    const local = service([], { env: { MERIDIAN_LOCAL_MODEL_DEMO: secret } });
     const snapshot = await local.replaceEndpoints({
-      endpoints: [{ name: "Keyed", baseUrl: server.base, apiKeyEnv: "DEMO_MODEL_KEY" }],
+      endpoints: [{ name: "Keyed", baseUrl: server.base, apiKeyEnv: "MERIDIAN_LOCAL_MODEL_DEMO" }],
     });
     expect(snapshot.runtimes[0]).toMatchObject({ status: "running", kind: "llamacpp" });
-    expect(snapshot.endpoints[0]).toMatchObject({ apiKeyEnv: "DEMO_MODEL_KEY", hasApiKey: true });
+    expect(snapshot.endpoints[0]).toMatchObject({ apiKeyEnv: "MERIDIAN_LOCAL_MODEL_DEMO", hasApiKey: true });
     expect(JSON.stringify(snapshot)).not.toContain(secret);
+  });
+
+  it("never reads, sends or reports on another variable of this computer, even one named in the saved file", async () => {
+    const server = await fakeServer(OLLAMA);
+    await writeFile(join(dir, LOCAL_ENDPOINTS_FILE), JSON.stringify({
+      version: 1, endpoints: [{ id: "ep-old", name: "Old", baseUrl: `${server.base}/v1`, apiKeyEnv: "OPENAI_API_KEY" }],
+    }));
+    const read: string[] = [];
+    const env = new Proxy({ OPENAI_API_KEY: "invented-secret" } as NodeJS.ProcessEnv, {
+      get: (target, name) => { read.push(String(name)); return target[String(name)]; },
+    });
+    const local = service([], { env });
+    const snapshot = await local.snapshot();
+    expect(snapshot.endpoints).toEqual([{ id: "ep-old", name: "Old", baseUrl: `${server.base}/v1`, apiKeyEnv: null, hasApiKey: false }]);
+    expect(snapshot.runtimes[0]).toMatchObject({ status: "running" });
+    expect(server.authorizations.every((value) => value === undefined)).toBe(true);
+    await expect(local.replaceEndpoints({ endpoints: [{ name: "New", baseUrl: server.base, apiKeyEnv: "OPENAI_API_KEY" }] })).rejects.toThrow("MERIDIAN_LOCAL_MODEL_");
+    // The name is checked where the key is read, whatever row asks for it.
+    expect((local as unknown as { apiKeyFor(name: string): string | undefined }).apiKeyFor("OPENAI_API_KEY")).toBeUndefined();
+    expect(read).toEqual([]);
   });
 
   it("pins a host name to the addresses it was checked against", async () => {

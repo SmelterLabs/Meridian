@@ -1,7 +1,7 @@
 import { it } from "vitest";
-import { expectBridgeRetry } from "./auth.fixture";
+import { expectCookieRequest } from "./auth.fixture";
 import { getProfiles } from "./profiles";
 
 it("retries the profile roster with a refreshed browser token", async () => {
-  await expectBridgeRetry({ profiles: [] }, getProfiles);
+  await expectCookieRequest({ profiles: [] }, getProfiles);
 });

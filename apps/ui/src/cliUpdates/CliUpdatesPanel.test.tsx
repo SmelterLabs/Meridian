@@ -397,7 +397,7 @@ describe("CLI updates panel", () => {
   it("renders an old Bridge error from fixture HTTP and retries through GET without an installer", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("Not found", { status: 404 }))
       .mockImplementation(async () => new Response(JSON.stringify(snapshot())));
-    const options = { fetchImpl, baseUrl: "http://fixture", token: "" };
+    const options = { fetchImpl, baseUrl: "http://fixture" };
     controller = new CliUpdatesController({ get: (signal) => getCliUpdates({ ...options, signal }), refresh: (signal) => refreshCliUpdates({ ...options, signal }), run: (ids, signal) => runCliUpdates({ ...options, signal }, ids) });
     await open(); expect(bodyText()).toContain("activate the updated Bridge"); expect(buttonNamed("Update all").disabled).toBe(true);
     await fire(buttonNamed("Reconcile status"), "click"); await settle(); expect(buttonNamed("Update all").disabled).toBe(false);

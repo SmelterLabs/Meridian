@@ -325,7 +325,182 @@ describe("Bridge server", () => {
     }
   });
 
-  it("gives the token only for the code, once, to a page of its own", async () => {
+  /** Signs a browser in as its page would, and returns the answer with the cookie the browser would send back. */
+  async function signInBrowser(headers: Record<string, string> = {}) {
+    const code = (await readFile(join(root, "app", "sign-in-code.txt"), "utf8")).split("\n")[0]!;
+    const res = await fetch(`${base}/sign-in`, {
+      method: "POST", body: JSON.stringify({ code }),
+      headers: { origin: "http://127.0.0.1:8740", "content-type": "application/json", ...headers },
+    });
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    return { res, setCookie, cookie: setCookie.split(";")[0]!, text: await res.text() };
+  }
+
+  it("signs a browser in with a cookie, and never gives it the daemon token", async () => {
+    const { res, setCookie, cookie, text } = await signInBrowser({ "user-agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/143.0 Safari/537.36" });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(text)).toEqual({ ok: true, session: {
+      id: expect.stringMatching(/^[0-9a-f-]{36}$/), label: "Chrome on Windows (this computer)", createdAt: expect.any(String),
+    } });
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain(cookie.split(".")[1]!);
+    expect(setCookie).toMatch(/^meridian_session=[^;]+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Strict$/);
+
+    // The cookie alone opens the Bridge's own routes, the build details in /health and the Runtime behind it.
+    for (const path of ["/profiles", "/sign-in/code", "/pty/list_sessions"]) {
+      expect((await fetch(base + path, { headers: { cookie } })).status, path).toBe(200);
+    }
+    expect(await (await fetch(`${base}/health`, { headers: { cookie } })).json()).toHaveProperty("buildSha");
+    const upstream = runtime.captured.at(-1)!;
+    expect(upstream.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(upstream.headers.cookie).toBeUndefined();
+    // So do the routes whose body is read before they are reached, and a write that the Bridge passes on.
+    expect((await fetch(`${base}/accounts/policy`, { method: "PUT", headers: { cookie, "content-type": "application/json" }, body: "{}" })).status).toBe(400);
+    expect((await fetch(`${base}/pty/write`, { method: "POST", headers: { cookie }, body: '{"id":"t1","data":"a"}' })).status).toBe(200);
+
+    // The same origin rules hold as for the token.
+    expect((await fetch(`${base}/profiles`, { headers: { cookie, origin: "https://evil.example" } })).status).toBe(403);
+    expect((await fetch(`${base}/profiles`, { headers: { cookie, "sec-fetch-site": "same-site" } })).status).toBe(403);
+  });
+
+  it("refuses an ended, unknown or altered cookie, and keeps taking the daemon token", async () => {
+    const { cookie, text } = await signInBrowser();
+    const other = (await signInBrowser()).cookie;
+    expect(await bridge.browserSessions.revoke(JSON.parse(text).session.id)).toBe(true);
+    for (const bad of [cookie, `${other.slice(0, -4)}AAAA`, "meridian_session=x", `meridian_session=${TOKEN}`]) {
+      for (const path of ["/profiles", "/pty/list_sessions", "/health"]) {
+        expect((await fetch(base + path, { headers: { cookie: bad } })).status, `${path} ${bad}`).toBe(401);
+      }
+      expect((await fetch(`${base}/profiles`, { headers: { cookie: bad, ...auth } })).status).toBe(200);
+    }
+    expect((await fetch(`${base}/profiles`, { headers: { cookie: other } })).status).toBe(200);
+    // The cockpit's files and the question whether the Bridge is up stay open to all.
+    expect((await fetch(`${base}/`, { headers: { cookie } })).status).toBe(200);
+  });
+
+  it("gives a WebSocket ticket to a signed-in browser or the daemon token, and to nobody else", async () => {
+    const { cookie } = await signInBrowser();
+    const ask = (headers: Record<string, string>, method = "POST") => fetch(`${base}/ws-ticket`, { method, headers });
+    const tickets = new Set<string>();
+    for (const headers of [{ cookie }, { cookie, origin: "http://127.0.0.1:8740" }, auth]) {
+      const res = await ask(headers as Record<string, string>);
+      expect(res.status).toBe(200);
+      const body = await res.json() as { ticket: string };
+      expect(body).toEqual({ ticket: expect.stringMatching(/^[\w-]{43}$/), expiresInMs: 30_000 });
+      tickets.add(body.ticket);
+    }
+    expect(tickets.size).toBe(3);
+    expect((await ask({})).status).toBe(401);
+    expect((await ask({ cookie: "meridian_session=x" })).status).toBe(401);
+    expect((await ask({ cookie, origin: "https://evil.example" })).status).toBe(403);
+    expect((await ask({ cookie, "sec-fetch-site": "same-site" })).status).toBe(403);
+    // Never by a GET, which a link can make a browser send.
+    expect((await ask({ cookie }, "GET")).status).toBe(404);
+    const preflight = await ask({ origin: "http://localhost:1420" }, "OPTIONS");
+    expect(preflight.headers.get("access-control-allow-methods")).toBe("POST");
+  });
+
+  describe("signed-in browsers", () => {
+    const CLEARED = "meridian_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict";
+    type Listed = { sessions: { id: string; label: string; current: boolean }[] };
+    async function browser(userAgent: string) {
+      const { cookie, text } = await signInBrowser({ "user-agent": userAgent });
+      return { cookie, id: (JSON.parse(text) as { session: { id: string } }).session.id };
+    }
+    const list = (headers: Record<string, string>) => fetch(`${base}/sessions`, { headers });
+    const revoke = (headers: Record<string, string>, body: unknown) => fetch(`${base}/sessions/revoke`, {
+      method: "POST", headers: { "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    const rows = async (res: Response) => Object.fromEntries(((await res.json()) as Listed).sessions.map(({ id, current }) => [id, current]));
+    const opens = async (cookie: string) => (await fetch(`${base}/profiles`, { headers: { cookie } })).status;
+
+    it("lists them, marks the one that asks, and shows no secret or hash", async () => {
+      const pc = await browser("Mozilla/5.0 (Windows NT 10.0) Chrome/143.0 Safari/537.36");
+      const phone = await browser("Mozilla/5.0 (iPhone) Version/18.5 Safari/604.1");
+      const res = await list({ cookie: pc.cookie });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const { sessions } = JSON.parse(text) as Listed;
+      expect(sessions).toHaveLength(2);
+      const time = expect.stringMatching(/^\d{4}-.*Z$/);
+      expect(sessions).toContainEqual({ id: pc.id, label: "Chrome on Windows (this computer)", createdAt: time, lastSeenAt: time, current: true });
+      expect(sessions).toContainEqual({ id: phone.id, label: "Safari on iPhone (this computer)", createdAt: time, lastSeenAt: time, current: false });
+      const stored = JSON.parse(await readFile(join(root, "app", "browser-sessions.json"), "utf8")) as { sessions: { secretHash: string }[] };
+      for (const secret of [...stored.sessions.map(({ secretHash }) => secretHash), pc.cookie.split(".")[1]!]) expect(text).not.toContain(secret);
+
+      // A script with the daemon token is no browser. A page that sends the token beside its cookie is still itself.
+      expect(await rows(await list(auth))).toEqual({ [pc.id]: false, [phone.id]: false });
+      expect(await rows(await list({ ...auth, cookie: phone.cookie }))).toEqual({ [pc.id]: false, [phone.id]: true });
+    });
+
+    it("signs one browser out at once from another", async () => {
+      const [pc, phone] = [await browser("Chrome/1"), await browser("Firefox/1")];
+      const res = await revoke({ cookie: pc.cookie }, { id: phone.id });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("set-cookie")).toBeNull();
+      expect(await rows(res)).toEqual({ [pc.id]: true });
+      expect(await opens(phone.cookie)).toBe(401);
+      expect(await opens(pc.cookie)).toBe(200);
+      // One that is already gone is no error.
+      expect(await rows(await revoke({ cookie: pc.cookie }, { id: phone.id }))).toEqual({ [pc.id]: true });
+      // Its own, by id: signed out like any other, and its cookie goes.
+      const own = await revoke({ cookie: pc.cookie }, { id: pc.id });
+      expect(own.headers.get("set-cookie")).toBe(CLEARED);
+      expect(await rows(own)).toEqual({});
+      expect(await opens(pc.cookie)).toBe(401);
+    });
+
+    it("signs out every browser but the one that asks", async () => {
+      const [pc, phone, tablet] = [await browser("Chrome/1"), await browser("Firefox/1"), await browser("Safari/1")];
+      // With the daemon token beside the cookie too: the page's own browser stays.
+      expect(await rows(await revoke({ ...auth, cookie: pc.cookie }, { allOther: true }))).toEqual({ [pc.id]: true });
+      expect([await opens(pc.cookie), await opens(phone.cookie), await opens(tablet.cookie)]).toEqual([200, 401, 401]);
+      // For a script, which has no browser of its own, every browser is another one.
+      expect(await rows(await revoke(auth, { allOther: true }))).toEqual({});
+      expect(await opens(pc.cookie)).toBe(401);
+    });
+
+    it("signs this browser out and takes its cookie away", async () => {
+      const [pc, phone] = [await browser("Chrome/1"), await browser("Firefox/1")];
+      const signOut = (headers: Record<string, string>) => fetch(`${base}/sign-out`, { method: "POST", headers });
+      const res = await signOut({ cookie: pc.cookie });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+      expect(res.headers.get("set-cookie")).toBe(CLEARED);
+      expect(await opens(pc.cookie)).toBe(401);
+      expect((await signOut({ cookie: pc.cookie })).status).toBe(401);
+      // The daemon token alone signs nobody out.
+      expect((await signOut(auth)).status).toBe(200);
+      expect(await rows(await list({ cookie: phone.cookie }))).toEqual({ [phone.id]: true });
+    });
+
+    it("refuses strangers, other origins and unclear requests, and ends nothing for them", async () => {
+      const { cookie, id } = await browser("Chrome/1");
+      const evil = { cookie, origin: "https://evil.example" };
+      for (const [path, method] of [["/sessions", "GET"], ["/sessions/revoke", "POST"], ["/sign-out", "POST"]] as const) {
+        expect((await fetch(base + path, { method })).status, path).toBe(401);
+        const foreign = await fetch(base + path, { method, headers: evil });
+        expect(foreign.status, path).toBe(403);
+        expect(foreign.headers.get("set-cookie")).toBeNull();
+        expect((await fetch(base + path, { method: method === "GET" ? "POST" : "GET", headers: { cookie } })).status, path).toBe(404);
+      }
+      for (const body of ["", "not json", "null", "[]", {}, { id: "" }, { id: 7 }, { allOther: false }, { allOther: "true" }, { id, allOther: true }]) {
+        expect((await revoke({ cookie }, body)).status, JSON.stringify(body)).toBe(400);
+      }
+      expect((await revoke({ cookie }, { id, padding: "x".repeat(2000) })).status).toBe(413);
+      expect(await rows(await list({ cookie }))).toEqual({ [id]: true });
+    });
+  });
+
+  it("lists a browser once when it signs in again", async () => {
+    const first = await signInBrowser();
+    const second = await signInBrowser({ cookie: first.cookie });
+    expect(bridge.browserSessions.list().map(({ id }) => id)).toEqual([JSON.parse(second.text).session.id]);
+    expect((await fetch(`${base}/profiles`, { headers: { cookie: first.cookie } })).status).toBe(401);
+    expect((await fetch(`${base}/profiles`, { headers: { cookie: second.cookie } })).status).toBe(200);
+  });
+
+  it("signs a browser in only for the code, once, from a page of its own", async () => {
     const page = { origin: "http://127.0.0.1:8740", "content-type": "application/json" };
     // What a browser would send is no proof: any program can send it.
     const asked = await fetch(`${base}/token-bootstrap`, { headers: page });
@@ -340,7 +515,7 @@ describe("Bridge server", () => {
     expect((await fetch(`${base}/sign-in`, { method: "POST", headers: page, body: "not json" })).status).toBe(403);
     const done = await signIn(code.toLowerCase());
     expect(done.status).toBe(200);
-    expect(await done.json()).toEqual({ token: TOKEN });
+    expect(await done.json()).toMatchObject({ ok: true });
     expect((await signIn(code)).status).toBe(403);
 
     // A browser that is signed in can show the next one.
@@ -348,6 +523,11 @@ describe("Bridge server", () => {
     const next = await (await fetch(`${base}/sign-in/code`, { headers: auth })).json() as { code: string };
     expect(next.code).not.toBe(code);
     expect((await signIn(next.code)).status).toBe(200);
+  });
+
+  it("waits 30 seconds for a request's headers, and never cuts a connection for being quiet", () => {
+    expect(bridge.server.headersTimeout).toBe(30_000);
+    expect(bridge.server.timeout).toBe(0);
   });
 
   it("requires the bearer token on every other route", async () => {
@@ -456,6 +636,54 @@ describe("Bridge server", () => {
     const response = await fetch(`${base}/projects/unknown`, { method: "POST", headers: auth });
     expect(response.status).toBe(404);
     expect(runtime.captured.some((row) => row.path === "/projects/unknown")).toBe(false);
+  });
+
+  describe("GET /projects/recent-sessions", () => {
+    const recent = (query: string, init: RequestInit = {}) =>
+      fetch(`${base}/projects/recent-sessions${query}`, { headers: auth, ...init });
+    const forwarded = () => runtime.captured.filter((row) => row.path.startsWith("/projects/recent-sessions"));
+    const registered = "/projects/recent-sessions?folder=C%3A%5Cdev%5CArbor";
+
+    it("passes a registered project's folder on to the Runtime", async () => {
+      const res = await recent("?folder=C%3A%5Cdev%5CArbor&limit=5");
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, echoed: `${registered}&limit=5` });
+    });
+
+    it.runIf(process.platform === "win32")("ignores letter case and the kind of slash on Windows", async () => {
+      const res = await recent(`?folder=${encodeURIComponent("c:/DEV/arbor/")}`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, echoed: registered });
+    });
+
+    it("refuses a request without a folder", async () => {
+      for (const query of ["", "?limit=5", "?folder=", "?folder"]) {
+        expect((await recent(query)).status, query).toBe(400);
+      }
+      expect(forwarded()).toEqual([]);
+    });
+
+    it("refuses a folder that is not a registered project", async () => {
+      for (const folder of ["C:\\dev", "C:\\dev\\Arbor\\src", "C:\\dev\\Arbor\\..\\Other", "C:\\dev\\Arbor2", "\\\\host\\share", "/etc"]) {
+        expect((await recent(`?folder=${encodeURIComponent(folder)}`)).status, folder).toBe(403);
+      }
+      expect(forwarded()).toEqual([]);
+    });
+
+    it("sends the Runtime only the folder it checked", async () => {
+      await recent("?folder=C%3A%5Cdev%5CArbor&folder=C%3A%5Cother&limit=5%26folder%3DC%3A%5Cother&x=1");
+      expect(forwarded().map((row) => row.path)).toEqual([`${registered}&limit=5%26folder%3DC%3A%5Cother`]);
+      expect((await recent("?folder=C%3A%5Cother&folder=C%3A%5Cdev%5CArbor")).status).toBe(403);
+    });
+
+    it("needs the token, is read only, and refuses when the project list cannot be read", async () => {
+      const query = "?folder=C%3A%5Cdev%5CArbor";
+      expect((await recent(query, { headers: {} })).status).toBe(401);
+      expect((await recent(query, { method: "POST" })).status).toBe(404);
+      await writeFile(join(root, "projects.json"), "not json", "utf8");
+      expect((await recent(query)).status).toBe(503);
+      expect(forwarded()).toEqual([]);
+    });
   });
 
   it("proxies runtime prefixes with the query intact and serves GET /projects itself", async () => {
@@ -690,7 +918,7 @@ describe("Bridge server", () => {
     expect(signedIn.status).toBe(200);
     expect(signedIn.headers.get("etag")).toBeNull();
     expect(signedIn.headers.get("content-encoding")).toBeNull();
-    expect(await signedIn.json()).toEqual({ token: "test-daemon-token-0123456789" });
+    expect(await signedIn.json()).toMatchObject({ ok: true });
 
     for (const plainPath of ["/health", "/project-chat/status?project=alpha"]) {
       const plain = await fetch(`${base}${plainPath}`, {

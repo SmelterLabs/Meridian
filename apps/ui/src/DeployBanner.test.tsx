@@ -155,7 +155,6 @@ describe("DeployBanner", () => {
       root.render(
         <DeployBanner
           fetchImpl={fetchMock as unknown as typeof fetch}
-          token="test-token"
           buildSha="abc1234"
           checkStale={async () => false}
           pollMs={60_000}
@@ -184,7 +183,6 @@ describe("DeployBanner", () => {
       root.render(
         <DeployBanner
           fetchImpl={fetchMock as unknown as typeof fetch}
-          token="test-token"
           buildSha="abc1234"
           checkStale={async () => false}
           pollMs={60_000}
@@ -217,7 +215,6 @@ describe("DeployBanner", () => {
       root.render(
         <DeployBanner
           fetchImpl={fetchMock as unknown as typeof fetch}
-          token="test-token"
           buildSha="deadbeef"
           checkStale={async () => false}
           pollMs={60_000}
@@ -248,7 +245,6 @@ describe("DeployBanner", () => {
       root.render(
         <DeployBanner
           fetchImpl={fetchMock as unknown as typeof fetch}
-          token="test-token"
           buildSha="abc1234"
           checkStale={async () => false}
           pollMs={60_000}
@@ -282,7 +278,6 @@ describe("DeployBanner", () => {
       root.render(
         <DeployBanner
           fetchImpl={fetchMock as unknown as typeof fetch}
-          token="test-token"
           buildSha="abc1234"
           checkStale={async () => false}
           pollMs={60_000}
@@ -338,7 +333,6 @@ describe("DeployBanner", () => {
       root.render(
         <DeployBanner
           fetchImpl={fetchMock as unknown as typeof fetch}
-          token="test-token"
           buildSha="abc1234"
           checkStale={async () => false}
           pollMs={60_000}
@@ -374,7 +368,6 @@ describe("DeployBanner", () => {
         root.render(
           <DeployBanner
             fetchImpl={fetchMock as unknown as typeof fetch}
-            token="test-token"
             buildSha="abc1234"
             checkStale={async () => false}
             pollMs={5_000}
@@ -432,7 +425,6 @@ describe("DeployBanner", () => {
         root.render(
           <DeployBanner
             fetchImpl={fetchMock as unknown as typeof fetch}
-            token="test-token"
             buildSha="abc1234"
             checkStale={async () => false}
             pollMs={5_000}
@@ -492,7 +484,6 @@ describe("DeployBanner", () => {
         root.render(
           <DeployBanner
             fetchImpl={fetchMock as unknown as typeof fetch}
-            token="test-token"
             buildSha="abc1234"
             checkStale={async () => false}
             pollMs={5_000}
@@ -549,7 +540,6 @@ describe("DeployBanner", () => {
         root.render(
           <DeployBanner
             fetchImpl={fetchMock as unknown as typeof fetch}
-            token="test-token"
             buildSha="abc1234"
             checkStale={async () => false}
             pollMs={5_000}
@@ -588,7 +578,6 @@ describe("DeployBanner", () => {
         root.render(
           <DeployBanner
             fetchImpl={fetchMock as unknown as typeof fetch}
-            token="test-token"
             buildSha="abc1234"
             checkStale={async () => false}
             pollMs={5_000}
@@ -644,7 +633,6 @@ describe("DeployBanner", () => {
         root.render(
           <DeployBanner
             fetchImpl={fetchMock as unknown as typeof fetch}
-            token="test-token"
             buildSha="abc1234"
             checkStale={async () => false}
             pollMs={5_000}
@@ -697,7 +685,6 @@ describe("DeployBanner", () => {
       root.render(
         <DeployBanner
           fetchImpl={fetchMock as unknown as typeof fetch}
-          token="test-token"
           buildSha="abc1234"
           checkStale={async () => false}
           pollMs={60_000}
@@ -730,7 +717,6 @@ describe("DeployBanner", () => {
         root.render(
           <DeployBanner
             fetchImpl={fetchMock as unknown as typeof fetch}
-            token="test-token"
             buildSha="abc1234"
             checkStale={async () => false}
             pollMs={5_000}

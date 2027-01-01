@@ -189,8 +189,9 @@ seconds and never end for a CLI that hangs.
 On both transports, `images=ref` applies from the first saved snapshot through the live reply. The image
 route can read the saved bytes while the CLI is starting. Other readers still receive inline images.
 
-Either stream can also be read over a WebSocket: `GET /live-ws?token=<bridge token>&path=<route and query>`
-([`live-stream-ws.ts`](../apps/bridge/src/live-stream-ws.ts)). The first frame is text, `{"status":200}` or
+Either stream can also be read over a WebSocket: `GET /live-ws?ticket=<one-time ticket>&path=<route and query>`
+([`live-stream-ws.ts`](../apps/bridge/src/live-stream-ws.ts)), with a ticket from `POST /ws-ticket`. Close code
+4401 means the browser's session has ended. The first frame is text, `{"status":200}` or
 `{"status":<n>,"body":"<the JSON body of the refusal>"}` followed by a close; after a 200 every chunk of the
 stream is one binary frame carrying the same bytes as the HTTP body, keep-alive lines included. The page
 uses it on HTTP/1.x, where each open stream would otherwise hold one of the browser's six connections per
@@ -1506,7 +1507,10 @@ the compiler's first error line with machine paths removed (`buildFailureLine`).
 
 1. Validation happens at the HTTP edge: project key must match exactly one registry row with an absolute
    folder; session ids ≤64 chars; bodies ≤8 KiB (draft/start 64 KiB, create/send 8 MiB, review reply
-   140 KiB); attachments ≤6, ≤4 MiB total, canonical base64, image types limited.
+   140 KiB); attachments ≤6, ≤4 MiB total, canonical base64, image types limited
+   and checked against the file's first bytes. `send`, `session/create` and `review/start` are each taken
+   60 times a minute, then 429 with `Retry-After`. New work is a 429 with `atCapacity` while 16 turns or
+   8 reviews run; a steer, a plan's next step, a resumed turn and automation are not held to it.
 2. One turn per session; a session's row moves in the list only when a turn starts or ends.
 3. Every task turn ends with the copy committed or with a notice saying why not.
 4. Only a finished, un-stopped, not-cut-short reply becomes a PR; Stop is refused once publishing starts.

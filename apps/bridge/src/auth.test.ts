@@ -7,10 +7,58 @@ import { describe, expect, it } from "vitest";
 import {
   authorizeApiOrigin,
   authorizeBearer,
+  authorizeRequest,
   authorizeTokenBootstrap,
+  isHttpsRequest,
   loadDaemonToken,
   safeEqualString,
 } from "./auth.js";
+
+describe("request admission", () => {
+  const seen: string[] = [];
+  const sessions = { find: (cookie: string | undefined) => (cookie === "good" ? "s1" : null), seen: (id: string) => { seen.push(id); } };
+  const request = {
+    peerAddress: "127.0.0.1", host: "127.0.0.1:8740", origin: undefined, headerNames: [],
+    allowedOrigins: ["http://127.0.0.1:8740"], servedOrigin: "https://cockpit.example", authorization: undefined, cookie: undefined,
+  };
+  const ask = (given: object) => {
+    const answer = authorizeRequest({ ...request, ...given }, "token", sessions);
+    return answer.ok ? answer.sessionId ?? "daemon" : answer.status;
+  };
+
+  it("takes a session cookie or the daemon token, then checks where the page comes from", () => {
+    expect(ask({})).toBe(401);
+    expect(ask({ cookie: "bad", authorization: "Bearer wrong" })).toBe(401);
+    expect(ask({ authorization: "Bearer token" })).toBe("daemon");
+    expect(seen).toEqual([]);
+    expect(ask({ cookie: "good" })).toBe("s1");
+    expect(ask({ cookie: "good", authorization: "Bearer wrong" })).toBe("s1");
+    expect(seen.splice(0)).toEqual(["s1", "s1"]);
+    for (const [who, credential] of [["s1", { cookie: "good" }], ["daemon", { authorization: "Bearer token" }]] as const) {
+      expect(ask({ ...credential, origin: "http://127.0.0.1:8740" })).toBe(who);
+      expect(ask({ ...credential, origin: "http://127.0.0.1:3000" })).toBe(403);
+      expect(ask({ ...credential, host: "evil.example" })).toBe(403);
+      expect(ask({ ...credential, host: "cockpit.example", origin: "https://cockpit.example" })).toBe(who);
+    }
+    // A refused request is no use of the session.
+    expect(seen.splice(0)).toEqual(["s1", "s1"]);
+  });
+
+  it("refuses a cookie that another page on this computer made the browser send", () => {
+    for (const secFetchSite of ["same-site", "cross-site"]) {
+      expect(ask({ cookie: "good", secFetchSite })).toBe(403);
+      expect(ask({ authorization: "Bearer token", secFetchSite })).toBe("daemon");
+    }
+    for (const secFetchSite of ["same-origin", "none", undefined]) expect(ask({ cookie: "good", secFetchSite })).toBe("s1");
+  });
+
+  it("calls only the served origin HTTPS", () => {
+    expect(isHttpsRequest({ ...request, host: "cockpit.example" })).toBe(true);
+    expect(isHttpsRequest({ ...request, headerNames: ["x-forwarded-proto"] })).toBe(false);
+    expect(isHttpsRequest({ ...request, host: "cockpit.example", servedOrigin: "http://cockpit.example" })).toBe(false);
+    expect(isHttpsRequest({ ...request, servedOrigin: undefined })).toBe(false);
+  });
+});
 
 describe("auth", () => {
   it("loads trimmed token from file", async () => {

@@ -18,8 +18,8 @@ Written for `docs/`, so every link is relative to that folder.
 | CLI updates | [`cli-updates.ts`](../apps/bridge/src/cli-updates.ts), [`cli-update-providers.ts`](../apps/bridge/src/cli-update-providers.ts), [`cli-staged-update.ts`](../apps/bridge/src/cli-staged-update.ts), [`cli-swap.ts`](../apps/bridge/src/cli-swap.ts), [`cli-use.ts`](../apps/bridge/src/cli-use.ts) | `GET /cli-updates`, `POST /cli-updates/refresh`, `POST /cli-updates/run`, `POST /cli-updates/cancel` | Settings → Updates → Update CLIs ([`cliUpdates/CliUpdatesPanel.tsx`](../apps/ui/src/cliUpdates/CliUpdatesPanel.tsx)); the updates button in the Projects & Tasks sidebar foot ([`chat/UpdatesIndicator.tsx`](../apps/ui/src/chat/UpdatesIndicator.tsx)) |
 
 Every route is declared once in [`routes-table.ts`](../apps/bridge/src/routes-table.ts) and claimed by one
-feature in [`features/routing.ts`](../apps/bridge/src/features/routing.ts). All of them require the cockpit
-bearer token.
+feature in [`features/routing.ts`](../apps/bridge/src/features/routing.ts). All of them require a signed-in
+browser's cookie or the daemon token ([rules](../TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool)).
 
 ## Storage
 
@@ -330,7 +330,11 @@ At most 32 rows, no two with the same address; any invalid row refuses the whole
 saved list is unchanged. The answer is a fresh `GET /models/local`. The list is `local-endpoints.json` in the
 Bridge's data folder, replaced through the shared atomic writer. A saved row that no longer passes the checks
 is skipped on read, and a file that is not a list is ignored (the default ports are still asked) and copied
-to `local-endpoints.json.bak` before the next save replaces it.
+to `local-endpoints.json.bak` before the next save replaces it. The list is changed only from a browser on the
+computer the Bridge runs on, by the same test as [start and stop commands](#local-models) (`fromThisComputer` in
+[`auth.ts`](../apps/bridge/src/auth.ts)); another device gets 403 `endpoints_local_only` and Settings puts the
+reason in place of the form and its buttons. Reason: a row says where the Bridge sends requests and which
+variable of the computer goes with them.
 
 **A key is named, never held.** `apiKeyEnv` is the name of an environment variable in the Bridge's
 environment. The Bridge reads it at the moment it sends a request to that endpoint, as `Authorization:
@@ -338,6 +342,19 @@ Bearer`, and to no other address. The key is not written to the file, returned b
 only whether the variable is set) or logged. Reason: Meridian has no secret store, and a key in a JSON file
 in the data folder would end up in backups and support bundles. A request that carries a field named
 `apiKey`, or a value that is not a variable name, is refused.
+
+- *Only Meridian's own variables.* The name is `MERIDIAN_LOCAL_MODEL_` and then capital letters, digits or
+  underscores. It is checked when a row is saved, when the key is read, and when OpenCode is given the
+  reference (`isLocalModelKeyVariable` in [`endpoints.ts`](../apps/bridge/src/local-models/endpoints.ts)).
+  Reason: with any name allowed, a row could send `OPENAI_API_KEY` or `GITHUB_TOKEN` to a server of someone's
+  choice, and `hasApiKey` would say which secrets the computer holds.
+- *Never unencrypted over the internet.* A row with a key needs `https://`, unless its address is this computer
+  or a literal private one (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `fc00::/7`; `mayCarryKey` in
+  [`address.ts`](../apps/bridge/src/local-models/address.ts)). A host name other than `localhost` needs `https://`
+  too: it can lead elsewhere later, and OpenCode resolves it again by itself.
+- *A row saved before these rules* stays listed and is used without a key, and the Bridge logs that it is. An
+  old reference in a folder's private OpenCode home is removed at the next OpenCode start there
+  (`cleanGeneratedModels`), because OpenCode merges its configuration sources and would go on sending it.
 
 **Cache and CLI updates.** An answer is reused for five seconds; `?refresh=1` asks again, and a save always
 does. Concurrent reads share one probe. While a CLI update run is active both routes answer 503
@@ -434,10 +451,10 @@ out a plan, not a second engine: the same routes, plan and token, lock, budgets,
   `{ endpointId, model, command }` (`command: null` removes). Saving or removing is accepted only from a browser on
   the computer the Bridge runs on: a loopback peer, a loopback `Host` (never the served origin a proxy
   presents) and none of the headers a proxy adds (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via`,
-  `Tailscale-*`); anything else gets 403 `commands_local_only` (`isThisComputerRequest` in
+  `Tailscale-*`); anything else gets 403 `commands_local_only` (`fromThisComputer` in
   [`auth.ts`](../apps/bridge/src/auth.ts)). Reason: these are programs the Bridge runs on the computer with the
-  user's rights. A browser on another device holds the same bearer token, so the token cannot be what stops it
-  from choosing a program; where the request came from can. Another device may still plan and apply, which only
+  user's rights. A browser on another device is signed in like one on the computer, so the sign-in cannot be what stops
+  it from choosing a program; where the request came from can. Another device may still plan and apply, which only
   runs a command someone at the computer already chose. A local reverse proxy that adds none of those headers
   and passes a loopback `Host` is indistinguishable from a local browser; the supported remote access, the
   served origin, is not.
@@ -646,8 +663,9 @@ model of that CLI. A Sonnet chat therefore never moves to Opus because its versi
 
 **Claude has no Fast switch.** `fastMode` passed at launch changes nothing for the models offered: Opus 5.6 has
 no fast mode on the Anthropic API, and Fable 5.2 needs `/fast` typed in the session. The Runtime and the policy
-file keep the flag, so the switch returns by adding `claude` to `FAST_CAPABLE_HARNESSES`
-([`fastMode.ts`](../apps/ui/src/mc/fastMode.ts)).
+file keep the flag, but the Bridge forwards `fast` for Codex only, so no request can switch it on. The switch
+returns by adding `claude` to `FAST_CAPABLE_HARNESSES` ([`fastMode.ts`](../apps/ui/src/mc/fastMode.ts)) and to
+`FAST_LANE_PROGRAMS` ([`pty-start.ts`](../apps/bridge/src/pty-start.ts)).
 
 **Supersession.** For a live harness, an id not seen before that is the highest version of its family
 (`parseModelFamily` in [`model-family.ts`](../apps/bridge/src/model-family.ts): the first all-numeric token

@@ -27,7 +27,6 @@ export function resolveUiVerifyMode(mode?: TaskReviewBrowserMode): TaskReviewBro
 
 export interface ReviewClientOptions {
   readonly fetchImpl?: typeof fetch;
-  readonly token?: string | null;
   readonly signal?: AbortSignal;
 }
 
@@ -41,7 +40,6 @@ function reviewUrl(path: string): string {
 function bridgeOpts(options: ReviewClientOptions) {
   return {
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    ...(options.token !== undefined ? { token: options.token } : {}),
   };
 }
 

@@ -14,7 +14,7 @@ import { LocalEndpointsInputError } from "../local-models/endpoints.js";
 import { LocalModelLifecycle, LocalModelLifecycleError } from "../local-models/lifecycle.js";
 import { LocalModelsService } from "../local-models/service.js";
 import { LocalModelSettingsInputError, LocalModelSettingsStore } from "../local-models/settings.js";
-import { isThisComputerRequest } from "../auth.js";
+import { fromThisComputer } from "../auth.js";
 import { isLoopbackUrl } from "../local-models/address.js";
 import { LocalModelCatalog } from "../local-models/catalog.js";
 import { LocalModelCommandInputError, LocalModelCommandsUnreadableError, parseCommandFields } from "../local-models/commands.js";
@@ -35,11 +35,6 @@ export function createLocalModelsFeature(
     commands: service.commands,
     ...options.localModelTiming,
     ...options.localModelProcesses,
-  });
-
-  /** Whether this request may set which programs the Bridge runs: only from a browser on this computer. */
-  const fromThisComputer = (req: IncomingMessage): boolean => isThisComputerRequest({
-    peerAddress: req.socket.remoteAddress, host: req.headers.host, headerNames: Object.keys(req.headers),
   });
 
   async function commandsView(req: IncomingMessage): Promise<LocalModelCommands> {
@@ -159,6 +154,16 @@ export function createLocalModelsFeature(
         if (!requireAuth(req, res)) return true;
         if (method !== "PUT") {
           methodNotAllowed(res, "PUT");
+          return true;
+        }
+        // Where the Bridge sends requests, and which variable of this computer goes with them, is set only from
+        // the computer it runs on.
+        if (!fromThisComputer(req)) {
+          req.resume();
+          sendJson(res, 403, {
+            error: "Model servers can be added, changed or removed only from a browser on the computer Meridian runs on.",
+            code: "endpoints_local_only",
+          });
           return true;
         }
         const parsed = await readJson(req, res);

@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { fromThisComputer } from "./auth.js";
+import { PREVIEW_COMMAND_LOCAL_ONLY } from "./project-settings.js";
 import { validatePreviewCommand } from "./project-chat/preview.js";
 import {
   type ProjectCommand, deleteProject, scaffoldProject, setProjectOrder, setProjectPinned, setProjectPreviewCommand, touchProject,
@@ -68,6 +70,12 @@ async function handleProjectMutation(
   if (route.method !== "POST") {
     res.setHeader("Allow", "POST");
     sendJson(res, 405, { error: "Method not allowed." });
+    return;
+  }
+  // The preview command is a program the Bridge runs: it is chosen only at the computer it runs on.
+  if (route.path === "/projects/preview-command" && !fromThisComputer(req)) {
+    req.resume();
+    sendJson(res, 403, PREVIEW_COMMAND_LOCAL_ONLY);
     return;
   }
   const raw = await readBodyBuffer(req, 1024 * 1024);

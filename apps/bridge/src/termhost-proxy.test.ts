@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 
+import type { AddressInfo } from "node:net";
+
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -8,6 +10,7 @@ import {
   TERMHOST_PICK_FOLDER_PATH,
   TERMHOST_PICK_FOLDER_TIMEOUT_MS,
   TERMHOST_PROXY_DENIED_PATHS,
+  TERMHOST_PROXY_MAX_BODY_BYTES,
   TERMHOST_PROXY_TIMEOUT_MS,
   createTermhostProxy,
   isTermhostProxyDenied,
@@ -225,6 +228,27 @@ describe("termhost-proxy: auth", () => {
     expect(receivedHeaders["cookie"]).toBeUndefined();
   });
 
+  it("serves whoever the Bridge's own rule admits, with the daemon token and never the browser's cookie", async () => {
+    const received: IncomingMessage["headers"][] = [];
+    upstream.close();
+    upstream = createServer((req, res) => { received.push(req.headers); res.end("ok"); });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    upstreamPort = (upstream.address() as AddressInfo).port;
+    const proxy = createTermhostProxy({
+      origin: `http://127.0.0.1:${upstreamPort}`, token: DAEMON_TOKEN, authorize: (req) => req.headers.cookie === "meridian_session=good",
+    });
+    const send = async (cookie: string) => {
+      const res = new FakeRes() as any;
+      await proxy(makeFakeReq(null, "GET", "", { cookie }), res, "/pty/list_sessions");
+      return res.status;
+    };
+    expect(await send("meridian_session=bad")).toBe(401);
+    expect(await send("meridian_session=good")).toBe(200);
+    expect(received).toHaveLength(1);
+    expect(received[0]!.authorization).toBe(`Bearer ${DAEMON_TOKEN}`);
+    expect(received[0]!.cookie).toBeUndefined();
+  });
+
   it("forwards method, query, and body", async () => {
     let receivedMethod = "";
     let receivedPath = "";
@@ -257,6 +281,33 @@ describe("termhost-proxy: auth", () => {
     expect(receivedMethod).toBe("POST");
     expect(receivedPath).toBe("/projects/add?folder=C:\\dev\\Test");
     expect(receivedBody).toBe('{"name":"test"}');
+  });
+
+  it("forwards a body of 1 MiB and refuses a larger one before the Runtime sees it", async () => {
+    expect(TERMHOST_PROXY_MAX_BODY_BYTES).toBe(1024 * 1024);
+    const received: number[] = [];
+    upstream.close();
+    upstream = createServer((req, res) => {
+      let size = 0;
+      req.on("data", (c: Buffer) => { size += c.length; });
+      req.on("end", () => { received.push(size); res.end("ok"); });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    upstreamPort = (upstream.address() as AddressInfo).port;
+    const proxy = createTermhostProxy({ origin: `http://127.0.0.1:${upstreamPort}`, token: DAEMON_TOKEN });
+    const send = async (size: number, headers: Record<string, string> = {}) => {
+      const res = new FakeRes() as any;
+      await proxy(makeFakeReq(DAEMON_TOKEN, "POST", "x".repeat(size), headers), res, "/pty/write");
+      return res;
+    };
+    expect((await send(1024 * 1024)).status).toBe(200);
+    // Refused by what arrives, and by the length it declares before anything is read.
+    for (const headers of [{}, { "content-length": String(1024 * 1024 + 1) }]) {
+      const refused = await send(1024 * 1024 + 1, headers);
+      expect(refused.status).toBe(413);
+      expect(JSON.parse(refused.body)).toEqual({ error: "Request body exceeds 1048576 bytes." });
+    }
+    expect(received).toEqual([1024 * 1024]);
   });
 
   it("returns upstream status and body unchanged", async () => {

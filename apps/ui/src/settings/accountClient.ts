@@ -1,4 +1,4 @@
-import { resolveDaemonToken } from "../transport/http";
+import { fetchBridge } from "../transport/http";
 import { readDeadline } from "../transport/readDeadline";
 import { resolveBridgeUrl, type BridgeLocation } from "./bridgeClient";
 import type {
@@ -50,7 +50,6 @@ export class AccountInUseError extends AccountClientError {
 export interface AccountClientOptions {
   readonly baseUrl?: string;
   readonly location?: BridgeLocation;
-  readonly token?: string | null;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
 }
@@ -217,34 +216,14 @@ function requestUrl(options: AccountClientOptions, path: string): string {
   return `${baseUrl}${path}`;
 }
 
-function requestHeaders(
-  options: AccountClientOptions,
-  hasJsonBody: boolean,
-): Record<string, string> {
-  const headers: Record<string, string> = {};
-  const token = resolveDaemonToken(options.token);
-  if (token) headers.Authorization = `Bearer ${token}`;
-  if (hasJsonBody) headers["Content-Type"] = "application/json";
-  return headers;
-}
-
 async function fetchAccountResponse(
   options: AccountClientOptions,
   url: string,
   init: RequestInit,
 ): Promise<Response> {
   if (options.signal?.aborted) throw abortReason(options.signal);
-  const fetchImpl =
-    options.fetchImpl ??
-    (typeof globalThis.fetch === "function"
-      ? globalThis.fetch.bind(globalThis)
-      : undefined);
-  if (!fetchImpl) {
-    throw new AccountClientError(CONNECTION_FAILED_MESSAGE, "connection_failed");
-  }
-
   try {
-    return await fetchImpl(url, init);
+    return await fetchBridge(url, init, options.fetchImpl);
   } catch (error) {
     if (options.signal?.aborted) throw abortReason(options.signal);
     if (isAbortError(error)) throw error;
@@ -275,7 +254,7 @@ function requestInit(
 ): RequestInit {
   return {
     method,
-    headers: requestHeaders(options, body !== undefined),
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body }),
     ...(options.signal ? { signal: options.signal } : {}),
   };
