@@ -4,6 +4,12 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Security
+
+- **Another device can no longer choose what Meridian runs for a preview.** A project's preview command is set, changed or cleared only in a browser on the computer Meridian runs on. A phone or another computer can still start a preview and change the project's other settings.
+- **Model servers are added, changed and removed only on the computer Meridian runs on.** From another device, **Settings → Local models** says so; you can still pick, load and unload models there.
+- **A model server's key can only come from a variable made for it.** The variable's name must start with `MERIDIAN_LOCAL_MODEL_`, so no other secret on your computer can be sent to a server. A server with a key also needs an `https://` address, unless it is on your computer or has a private network address. **If you already have a server with a key:** it stays listed but is used without its key. Put the key in a variable with the new name, restart Meridian, and enter that name under **Edit**.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

@@ -117,7 +117,7 @@ it("rescans on request", async () => {
 });
 
 it("adds a server from a preset suggestion, keeping the saved ones", async () => {
-  const added = { id: "ep-new", name: "Workshop", baseUrl: "http://192.168.1.30:1234/v1", apiKeyEnv: "WORKSHOP_KEY", hasApiKey: true };
+  const added = { id: "ep-new", name: "Workshop", baseUrl: "http://192.168.1.30:1234/v1", apiKeyEnv: "MERIDIAN_LOCAL_MODEL_WORKSHOP", hasApiKey: true };
   const save = vi.spyOn(transport, "saveLocalEndpoints").mockResolvedValue({ ...SNAPSHOT, endpoints: [...SNAPSHOT.endpoints, added] });
   await mount();
   click(byTestId("local-add"));
@@ -127,11 +127,11 @@ it("adds a server from a preset suggestion, keeping the saved ones", async () =>
   expect(fields().map((input) => input.value)).toEqual(["LM Studio", "http://127.0.0.1:1234/v1", ""]);
   type(fields()[0]!, "Workshop");
   type(fields()[1]!, " http://192.168.1.30:1234/v1 ");
-  type(fields()[2]!, "WORKSHOP_KEY");
+  type(fields()[2]!, "MERIDIAN_LOCAL_MODEL_WORKSHOP");
   await submit();
   expect(save).toHaveBeenCalledWith([
     { id: "ep-0a1b2c3d", name: "Shed server", baseUrl: "http://192.168.1.20:9000/v1", apiKeyEnv: null },
-    { name: "Workshop", baseUrl: "http://192.168.1.30:1234/v1", apiKeyEnv: "WORKSHOP_KEY" },
+    { name: "Workshop", baseUrl: "http://192.168.1.30:1234/v1", apiKeyEnv: "MERIDIAN_LOCAL_MODEL_WORKSHOP" },
   ]);
   expect(maybe("local-endpoint-form")).toBeUndefined();
 });
@@ -145,6 +145,38 @@ it("keeps the form open with the Bridge's reason when a server cannot be saved",
   await submit();
   expect(byTestId("local-endpoint-form").textContent).toContain("Endpoint 2: Endpoint address is not supported.");
   expect(fields()[1]!.value).toBe("http://169.254.169.254/v1");
+});
+
+const LOCAL_ONLY = "Model servers can be added, changed or removed only from a browser on the computer Meridian runs on.";
+
+it("names the variable a key is read from in the form", async () => {
+  await mount();
+  click(byTestId("local-add"));
+  expect(fields()[2]!.getAttribute("placeholder")).toBe("MERIDIAN_LOCAL_MODEL_KEY");
+  expect(byTestId("local-endpoint-form").textContent).toContain("It starts with MERIDIAN_LOCAL_MODEL_, then capital letters");
+});
+
+it.each(["add", "remove"])("puts the reason in place of the form and its buttons when another device may not %s a server", async (action) => {
+  vi.spyOn(transport, "saveLocalEndpoints").mockRejectedValue(new LocalModelsError(LOCAL_ONLY, 403, "endpoints_local_only"));
+  await mount();
+  if (action === "add") {
+    click(byTestId("local-add"));
+    type(fields()[0]!, "Workshop");
+    type(fields()[1]!, "http://192.168.1.30:1234/v1");
+    await submit();
+  } else {
+    click(button("Remove Shed server"));
+    click(button("Remove", findOne(doc.body, (node) => node.getAttribute("role") === "alertdialog")));
+    await flush();
+  }
+  expect(byTestId("local-endpoints-readonly").textContent).toContain(LOCAL_ONLY);
+  expect(text().split(LOCAL_ONLY)).toHaveLength(2);
+  expect(maybe("local-endpoint-form")).toBeUndefined();
+  expect(maybe("local-add")).toBeUndefined();
+  expect(findOptional(doc.body, (node) => node.getAttribute("aria-label") === "Edit Shed server")).toBeUndefined();
+  // The servers and what may still be done with them stay.
+  expect(byTestId("local-server-ep-0a1b2c3d").textContent).toContain("Shed server");
+  expect(button("Unload sparrow:7b")).toBeDefined();
 });
 
 it("edits a saved server in place", async () => {

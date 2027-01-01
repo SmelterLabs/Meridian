@@ -138,10 +138,10 @@ function makeRoute(
 
 describe("Bridge-owned project mutations", () => {
   const folder = SAMPLE_PROJECTS[0]!.folder;
-  const post = async (route: string, body: unknown, deps = makeDeps()) => {
+  const post = async (route: string, body: unknown, deps = makeDeps(), headers: Record<string, string> = {}) => {
     const path = `/projects/${route}`;
     const res = new FakeRes();
-    expect(await handleRegistryRoute(makeFakeReq("POST", JSON.stringify(body)), res as any,
+    expect(await handleRegistryRoute(makeFakeReq("POST", JSON.stringify(body), headers), res as any,
       makeRoute("POST", path), deps)).toBe(true);
     expect(isTermhostProxyDenied(path)).toBe(true);
     expect(allowedMethodsFor(path)).toBe("POST");
@@ -170,6 +170,26 @@ describe("Bridge-owned project mutations", () => {
     expect((await rows())[0]!.preview_command).toBe("pnpm dev --port {port}");
     expect((await post("preview-command", { folder, preview_command: "" })).jsonBody).toEqual({ ok: true });
     expect(Object.hasOwn((await rows())[0]!, "preview_command")).toBe(false);
+  });
+
+  it.each([
+    ["the served origin a proxy presents", { host: "meridian.example.test" }],
+    ["a forwarding header", { "x-forwarded-for": "192.168.1.44" }],
+    ["a proxy's identity header", { "tailscale-user-login": "someone@example.test" }],
+  ])("refuses to set or clear a preview command from another device (%s) and leaves the registry as it is", async (_label, headers) => {
+    expect((await post("preview-command", { folder, preview_command: "pnpm dev" })).status).toBe(200);
+    const before = await readFile(registryPath);
+    for (const preview_command of ["calc.exe", ""]) {
+      const res = await post("preview-command", { folder, preview_command }, makeDeps(), headers);
+      expect(res.status).toBe(403);
+      expect(res.jsonBody).toEqual({
+        error: "The preview command can be changed only from a browser on the computer Meridian runs on. Nothing was saved.",
+        code: "preview_command_local_only",
+      });
+    }
+    expect(await readFile(registryPath)).toEqual(before);
+    // The rest of the project list is still another device's to arrange.
+    expect((await post("pinned", { folder, pinned: true }, makeDeps(), headers)).status).toBe(200);
   });
 
   it("preserves registry bytes if atomic replacement fails", async () => {

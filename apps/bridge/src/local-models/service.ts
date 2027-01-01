@@ -23,7 +23,7 @@ import { lmstudioAdapter } from "./adapters/lmstudio.js";
 import { ollamaAdapter } from "./adapters/ollama.js";
 import { BlockedAddressError, endpointPaths, isLoopbackUrl } from "./address.js";
 import { LocalModelCommandStore } from "./commands.js";
-import { LocalEndpointStore, parseEndpointsUpdate, type StoredEndpoint } from "./endpoints.js";
+import { LocalEndpointStore, isLocalModelKeyVariable, parseEndpointsUpdate, type StoredEndpoint } from "./endpoints.js";
 import { assignProviderSlugs, rowProviderSlug, withoutConfigPlaceholders } from "./provider.js";
 import { PROBE_TIMEOUT_MS, pinAddresses, safeGet, safeRequest, type GetResult, type PinnedAddress, type ResolveHost } from "./http.js";
 
@@ -279,8 +279,9 @@ export class LocalModelsService {
     return { ...endpoint, hasApiKey: this.apiKeyFor(endpoint.apiKeyEnv) !== undefined };
   }
 
+  /** The one place a key is read. The name is checked again here, whatever the row it came from went through. */
   private apiKeyFor(name: string | null): string | undefined {
-    const value = name === null ? undefined : this.env[name]?.trim();
+    const value = name !== null && isLocalModelKeyVariable(name) ? this.env[name]?.trim() : undefined;
     return value ? value : undefined;
   }
 

@@ -1,6 +1,9 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
+import { fromThisComputer } from "../auth.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
-import { patchProjectSettings, ProjectSettingsError, readProjectSettings } from "../project-settings.js";
+import {
+  PREVIEW_COMMAND_LOCAL_ONLY, patchProjectSettings, PreviewCommandLocalOnlyError, ProjectSettingsError, readProjectSettings,
+} from "../project-settings.js";
 import { ProjectsFolderError, ProjectsFolderStore } from "../projects-folder.js";
 import { RegistryWriter } from "../registry-writer.js";
 import { StarterDocsError, StarterDocsStore } from "../starter-docs.js";
@@ -60,14 +63,15 @@ export function createProjects({ options, config, requireAuth, log }: FeatureCon
             let body: unknown;
             try { body = JSON.parse(raw.toString("utf8")); }
             catch { throw new ProjectSettingsError("Invalid JSON body."); }
-            sendJson(res, 200, { ...await patchProjectSettings(writer, key, body, options.modelFleet) });
+            sendJson(res, 200, { ...await patchProjectSettings(writer, key, body, options.modelFleet, fromThisComputer(req)) });
             try { settingsChanged?.(key); } catch { /* A listener never fails the save. */ }
           } else {
             res.setHeader("Allow", "GET, PATCH");
             sendJson(res, 405, { error: "Method not allowed." });
           }
         } catch (error) {
-          if (error instanceof ProjectSettingsError) sendJson(res, 400, { error: error.message });
+          if (error instanceof PreviewCommandLocalOnlyError) sendJson(res, 403, PREVIEW_COMMAND_LOCAL_ONLY);
+          else if (error instanceof ProjectSettingsError) sendJson(res, 400, { error: error.message });
           else {
             log("[projects] settings unavailable: " + String(error));
             sendJson(res, 503, { error: "Project settings are unavailable." });

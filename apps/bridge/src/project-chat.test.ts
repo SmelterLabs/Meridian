@@ -839,9 +839,9 @@ function sessionStream(session: string, project = "alpha") {
 }
 
 describe("project settings", () => {
-  function settings(patch?: unknown, project = "alpha") {
+  function settings(patch?: unknown, project = "alpha", extra: Record<string, string> = {}) {
     return fetch(new URL("/projects/settings?project=" + project, base), {
-      headers, ...(patch === undefined ? {} : { method: "PATCH", body: JSON.stringify(patch) }),
+      headers: { ...headers, ...extra }, ...(patch === undefined ? {} : { method: "PATCH", body: JSON.stringify(patch) }),
     });
   }
 
@@ -860,6 +860,28 @@ describe("project settings", () => {
       .toEqual({ task: { cli: "codex" }, ...second });
     expect(await (await settings({ gateCommand: null, previewCommand: null, terminalShell: null, task: null })).json()).toEqual({});
     expect(JSON.parse(await readFile(join(root, "registry.json"), "utf8"))[0]).toEqual({ key: "alpha", folder: alpha });
+  });
+
+  it("keeps the preview command to this computer, and lets another device change everything else", async () => {
+    const remote = { "X-Forwarded-For": "192.168.1.44" };
+    const patch = (body: unknown) => settings(body, "alpha", remote);
+    const registry = () => readFile(join(root, "registry.json"), "utf8");
+    const before = await registry();
+    const refused = await patch({ previewCommand: "calc.exe", reviewLane: "deep" });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({
+      error: "The preview command can be changed only from a browser on the computer Meridian runs on. Nothing was saved.",
+      code: "preview_command_local_only",
+    });
+    expect(await registry()).toBe(before);
+    // Reset names every field: with no preview command saved it changes none.
+    expect((await patch({ reviewLane: "deep" })).status).toBe(200);
+    expect((await patch({ reviewLane: null, previewCommand: null })).status).toBe(200);
+
+    expect((await settings({ previewCommand: "pnpm dev" })).status).toBe(200);
+    expect(await (await patch({ reviewLane: "deep", previewCommand: "pnpm dev" })).json()).toEqual({ reviewLane: "deep", previewCommand: "pnpm dev" });
+    expect((await patch({ previewCommand: null })).status).toBe(403);
+    expect(JSON.parse(await registry())[0]).toMatchObject({ preview_command: "pnpm dev" });
   });
 
   it("requires authorization and rejects invalid patches without applying any part", async () => {
