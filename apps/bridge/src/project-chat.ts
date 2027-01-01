@@ -8218,7 +8218,7 @@ export class ProjectChat {
     // The task exists from here on, whatever becomes of its opening turn.
     if (withheld) this.appendPlanNotice(key, withheld);
     if (opts.start && row.plan) {
-      this.dispatchPlanStep({ key: project.key, folder: place.folder, session: id }, key, 0, context);
+      this.dispatchPlanWave({ key: project.key, folder: place.folder, session: id }, key, context);
     } else if (opening || attachments.length) {
       this.send({ key: project.key, folder: place.folder, session: id }, planned ? plannedOpening(opening, planned.plan) : opening.trim(), attachments, { planned });
     }

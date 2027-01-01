@@ -297,6 +297,26 @@ describe("ProjectChat grouped plan runs", () => {
     ])).toBeNull();
   });
 
+  it("starts a plan at creation with the steps that are ready, not with the first one listed", async () => {
+    edits = false;
+    const project = { key: "alpha", folder: repo };
+    const chain = await chat.createSession(project, {
+      title: "Listed backwards",
+      start: true,
+      planSteps: [
+        { id: "ship", title: "ship", prompt: "Use what was built", dependsOn: ["build"] },
+        { id: "build", title: "build", prompt: "Build it", dependsOn: [] },
+      ],
+    });
+    expect(chain.plan?.steps.map((s) => s.status)).toEqual(["pending", "running"]);
+    expect((await waitForPlanState(chain.id, "completed")).plan?.steps.map((s) => s.status)).toEqual(["done", "done"]);
+
+    // Steps that wait for nothing start together, as they do when a saved plan is started.
+    const wave = await chat.createSession(project, { title: "Side by side", start: true, planSteps: parallelSteps });
+    expect(wave.plan?.steps.map((s) => s.status)).toEqual(["running", "running", "running"]);
+    await waitForPlanState(wave.id, "completed");
+  });
+
   it.each([true, false])("counts the combined branch after an early zero read (open chat: %s)", async (live) => {
     const project = { key: "alpha", folder: repo };
     const task = await chat.createSession(project, { title: "Parallel plan", planSteps: parallelSteps });

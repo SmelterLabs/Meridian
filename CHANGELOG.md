@@ -11,6 +11,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 ### Fixed
 
 - **Earlier review rounds are kept when their file cannot be read for a moment.** If another program held a task's review history just as a review ended, the next save could write that one review over the earlier rounds. Meridian now keeps the new review aside, shows it, and adds it to the others as soon as the file can be read again.
+- **A plan started as soon as it is made begins with the right step.** A grouped plan created and started in one go always ran the first step in its list, even when that step was waiting for a later one, and never ran steps that could start together side by side. It now starts with every step that is ready, as a saved plan already did.
 
 ### Security
 
