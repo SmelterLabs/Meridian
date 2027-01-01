@@ -8,7 +8,7 @@
  *
  * It does not read the row's own words: those are worked out from the answer, not the other way round.
  */
-import { anyAutomationOn } from "./automation-settings.js";
+import { anyAutomationOn, AUTOMATION_SETTING_NAMES, leavesMergeHereOnly } from "./automation-settings.js";
 import { automationActive, automationLine, automationStopRowLabel, readResolvedAutomation } from "./automation-text.js";
 import { ALLOW_COMMIT_LABEL, commitFailureSentence, isCommitHold, planCommitRefused, planCommitWait } from "./commit-failure.js";
 import { explainMergeRefusal } from "./merge-refusal.js";
@@ -41,6 +41,9 @@ export function waitForBaseLabel(base) {
 
 /** The send button of findings that were sent before, when the task stopped before it worked on them. */
 export const SEND_AGAIN_LABEL = "Send findings again";
+
+/** The button that clears the one setting of the task's own that leaves its merge to the person. */
+export const USE_PROJECT_SETTING_LABEL = "Use the project’s setting";
 
 /** The label of the button an action points at, in the state the rail is showing.
  *  @param {import("./review-recommendation.js").ReviewNextAction} action @param {import("./task-answer.js").ShownRecommendationInput} input */
@@ -238,18 +241,27 @@ export function taskAnswer(row, details) {
       happened: stalled.says, needed: `Press ${RESUME_AUTOMATION_LABEL}.`, after: "Meridian looks at the task again and carries on with what is automatic.",
     };
   }
-  if (!recommendation || answer.step !== recommendation.action || !answer.needsYou || !active) return answer;
+  if (!recommendation || answer.step !== recommendation.action || !answer.needsYou) return answer;
+  // Automation would have merged it, and a hold or a setting left the merge to the person. Where that is the
+  // task's own setting alone, the card can put it back. A task with nothing else automatic is told too.
+  const held = !row.automationPaused && row.automationStatus?.state === "held" ? row.automationStatus : null;
+  if (held && answer.step === "ship_merge" && !recommendation.blocked) {
+    const own = held.setting && leavesMergeHereOnly(resolved, held.setting) ? held.setting : null;
+    return {
+      ...answer, happened: `${answer.happened} Meridian left the merge to you: ${held.detail ?? "a hold is on"}.`,
+      ...(own ? { alternatives: [...answer.alternatives, {
+        step: /** @type {const} */ ("use_project_setting"), label: USE_PROJECT_SETTING_LABEL, setting: own,
+        consequence: `“${AUTOMATION_SETTING_NAMES[own]}” goes back to ${resolved?.inherited?.[own]}, and Meridian carries on by itself`,
+      }] } : {}),
+    };
+  }
+  if (!active) return answer;
   // Something is automatic and this step is not: the card says whose move it is, in the settings' own words.
   const line = automationLine({
     automation: row.automation, automationStatus: row.automationStatus, mergeWhenChecksPass: row.mergeWhenChecksPass,
     next: { action: recommendation.action, label: recommendation.label, blocked: Boolean(recommendation.blocked), unreviewed: !input.review },
   });
-  if (line.tone === "manual") return { ...answer, needed: `${line.text}.` };
-  // Automation would have merged it and a hold left the merge to the person.
-  if (line.tone === "held" && answer.step === "ship_merge" && !recommendation.blocked) {
-    return { ...answer, happened: `${answer.happened} Meridian left the merge to you: ${line.reason ?? "a hold is on"}.` };
-  }
-  return answer;
+  return line.tone === "manual" ? { ...answer, needed: `${line.text}.` } : answer;
 }
 
 /** The answer's three sentences as one line, for a tooltip.

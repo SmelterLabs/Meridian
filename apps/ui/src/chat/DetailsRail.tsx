@@ -23,7 +23,7 @@ import {
 } from "./DetailsDisclosureList";
 import {
   cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, sendChatFailedChecks, sendChatRefusedCommit, fetchChecksDiff, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskDone, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
-  revertChatPullRequest, setChatSessionModel, setTaskAutomationPaused, shipChatPullRequest, cancelChatMergeWhenChecksPass, taskProgress,
+  revertChatPullRequest, setChatSessionModel, setTaskAutomation, setTaskAutomationPaused, shipChatPullRequest, cancelChatMergeWhenChecksPass, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
 import {
@@ -253,7 +253,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
 }) {
   const [live, setLive] = useState<(LiveReview & { sessionKey: string }) | null>(null);
   const [focusRequest, setFocusRequest] = useState<RightRailFocusRequest | null>(null);
-  const [resuming, setResuming] = useState(false);
+  /** What the card says while a change to the task's automation is on its way, or null. */
+  const [changingAutomation, setChangingAutomation] = useState<string | null>(null);
   const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
   const { confirm: confirmPr, choose: choosePr, dialog: prConfirmDialog } = useConfirmDialog();
   const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, prefersReducedMotion);
@@ -984,18 +985,23 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
   // How the card's buttons act. Each presses what the task's own screen already offers: the button the step
   // names, a link, the conversation, or the same calls the Pull Request section makes.
   const focusSection = (id: string) => setFocusRequest((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }));
-  const resumeAutomation = () => {
-    if (!task || resuming) return;
+  const changeAutomation = (busy: string, change: (id: string) => Promise<unknown>, fallback: string) => {
+    if (!task || changingAutomation) return;
     const key = sessionKey;
-    setResuming(true);
+    setChangingAutomation(busy);
     setAnswerErrors((prev) => { const { [key]: _gone, ...rest } = prev; return rest; });
-    void setTaskAutomationPaused(project.key, task.id, false)
+    void change(task.id)
       .then(() => onAutomationChanged?.())
       .catch((failure: unknown) => {
-        setAnswerErrors((prev) => ({ ...prev, [key]: failure instanceof Error && failure.message ? failure.message : "Couldn’t resume automation." }));
+        setAnswerErrors((prev) => ({ ...prev, [key]: failure instanceof Error && failure.message ? failure.message : fallback }));
       })
-      .finally(() => setResuming(false));
+      .finally(() => setChangingAutomation(null));
   };
+  const resumeAutomation = () => changeAutomation("Resuming automation…", (id) => setTaskAutomationPaused(project.key, id, false), "Couldn’t resume automation.");
+  // The task's own setting is what leaves its merge to the person: cleared, as Use default under Change does.
+  const ownSetting = answer?.alternatives.find((choice) => choice.step === "use_project_setting")?.setting;
+  const useProjectSetting = (setting: NonNullable<typeof ownSetting>) => changeAutomation("Going back to the project’s setting…",
+    (id) => setTaskAutomation(project.key, id, { [setting]: null }), "Couldn’t change automation for this task.");
   const answerError = asking.error ?? answerErrors[sessionKey] ?? null;
   const openPrUrl = pr?.state === "open" && pr.url ? pr.url : null;
   const canMergeHere = canShip && progress?.action === "merge";
@@ -1028,7 +1034,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
         answerPrimary = { onPress: () => focusSection("review") };
         break;
       case "resume":
-        answerPrimary = { onPress: resumeAutomation, disabled: resuming };
+        answerPrimary = { onPress: resumeAutomation, disabled: Boolean(changingAutomation) };
         break;
       case "connect":
         answerPrimary = { onPress: () => setConnecting(sessionKey) };
@@ -1056,6 +1062,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
     ...(decisionActions?.onShipAnyway ? { ship_anyway: { onPress: decisionActions.onShipAnyway, disabled: decisionOff } } : {}),
     ...(decisionActions?.onStopAndRethink ? { stop_rethink: { onPress: decisionActions.onStopAndRethink, disabled: decisionOff } } : {}),
     ...(commitFailure && onInsertComposerText ? { undo_commit_change: { onPress: () => onInsertComposerText(commitChecksUndoMessage(commitFailure)) } } : {}),
+    ...(ownSetting ? { use_project_setting: { onPress: () => useProjectSetting(ownSetting) } } : {}),
     ...(task && !isTaskDone(task) && onMarkTaskDone ? { mark_done: { onPress: onMarkTaskDone, disabled: !canAct || taskActionBusy } } : {}),
     ...(task && onCloseTask ? { close_task: { onPress: onCloseTask, disabled: !canAct || taskActionBusy } } : {}),
   };
@@ -1870,7 +1877,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], follo
             answer={answer}
             primary={answerPrimary}
             alternatives={answerAlternatives}
-            busy={actingLabel ?? planActions.busyLabel ?? (resuming ? "Resuming automation…" : null)}
+            busy={actingLabel ?? planActions.busyLabel ?? changingAutomation}
             rule={marks && !advisory ? { action: marks.action, source: marks.source, blocked: Boolean(marks.blocked), severity: marks.severity, label: marks.label, reason: marks.reason } : null}
             detail={answerDetail}
             evidence={answer.where === "decision" && recommendation

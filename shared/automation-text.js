@@ -4,7 +4,7 @@
  * the cockpit and by the Bridge, whose notifications say what the task's card says. Plain JavaScript with a
  * hand-written `automation-text.d.ts` beside it, like `task-turn.js`.
  */
-import { AUTOMATION_DEFAULTS, AUTOMATION_KEYS, anyAutomationOn, isAutomationValue } from "./automation-settings.js";
+import { AUTOMATION_DEFAULTS, AUTOMATION_KEYS, AUTOMATION_SETTING_NAMES, anyAutomationOn, isAutomationValue, leavesMergeHereOnly } from "./automation-settings.js";
 import { isNoAccountStop } from "./review-recommendation.js";
 
 /** The four things automation can do, in the order they happen to a task.
@@ -22,6 +22,19 @@ export function readResolvedAutomation(raw) {
     if (!isAutomationValue(key, values[key])) return null;
   }
   return raw;
+}
+
+/**
+ * “Hold UI changes” is on for this task only: which setting leaves a merge to the person, and where it was
+ * set. "Only" is said where it is true: a task whose own choice is what it would follow anyway is not told so.
+ * @param {import("./contracts/automation.js").ResolvedAutomation} resolved
+ * @param {import("./contracts/automation.js").MergeHoldingSetting} setting
+ */
+export function mergeLeftBySetting(resolved, setting) {
+  const from = resolved.sources[setting];
+  const where = from === "task" ? ` for this task${leavesMergeHereOnly(resolved, setting) ? " only" : ""}`
+    : from === "project" ? " for this project" : " in the general settings";
+  return `“${AUTOMATION_SETTING_NAMES[setting]}” is ${resolved.values[setting]}${where}`;
 }
 
 const STATUS_WORDS = {

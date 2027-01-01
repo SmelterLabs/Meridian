@@ -2695,6 +2695,60 @@ describe("a task no account could serve", () => {
   });
 });
 
+describe("a merge left to the person by a setting", () => {
+  const DETAIL = "UI files changed, and “Hold UI changes” is on";
+  const values = { autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on", autoStartDrafts: "off", holdUiChanges: "on", holdDeepLane: "off", mergeWithoutChecks: "off" };
+  const sources = Object.fromEntries(Object.keys(values).map((key) => [key, "project"]));
+  const heldTask = (where: string, automation: object, setting = "holdUiChanges", detail = DETAIL) => makeTask({
+    commits: 2, latestReview: summaryOf({ headSha: HEAD }), automation: { values, sources, ...automation },
+    automationStatus: { state: "held", detail: `${detail} ${where}`, setting },
+  } as never);
+  const ONLY_HERE = { sources: { ...sources, holdUiChanges: "task" }, inherited: { holdUiChanges: "off" } };
+  const show = (task: chatClient.ChatSessionSummary) => mountRail({ task, status: makeStatus({ headSha: HEAD }), snapshot: makeSnapshot(makeRun()) });
+  const press = (node: TestNode) => act(async () => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });
+
+  it("says it is on for this task only, and puts that one setting back in one press", async () => {
+    const change = vi.spyOn(chatClient, "setTaskAutomation").mockResolvedValue({ ok: true, overrides: {}, automation: { values, sources }, automationPaused: null } as never);
+    const rail = await show(heldTask("for this task only", ONLY_HERE));
+    expect(cardText("happened")).toContain("Meridian left the merge to you: UI files changed, and “Hold UI changes” is on for this task only.");
+    // Ship & Merge is still the one highlighted button, and the other one says what it comes to.
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Ship & Merge"]);
+    expect(cardChoice("use_project_setting")!.textContent).toBe("Use the project’s setting");
+    expect(card()!.textContent).toContain("“Hold UI changes” goes back to off, and Meridian carries on by itself");
+    await press(cardChoice("use_project_setting")!);
+    // The same call as Use default under Change, for that setting and no other.
+    expect(change.mock.calls).toEqual([["proj", "sess-1", { holdUiChanges: null }]]);
+    expect(rail.pressed()).toEqual([]);
+  });
+
+  it("says why on the card when the setting could not be changed, and keeps the button", async () => {
+    vi.spyOn(chatClient, "setTaskAutomation").mockRejectedValue(new Error("The task list could not be saved."));
+    await show(heldTask("for this task only", ONLY_HERE));
+    await press(cardChoice("use_project_setting")!);
+    expect(card()!.textContent).toContain("The task list could not be saved.");
+    expect(cardChoice("use_project_setting")).toBeDefined();
+  });
+
+  it("offers it for merging switched off on the task, also when nothing else is automatic", async () => {
+    const off = { ...values, autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off" };
+    const task = heldTask("for this task only", { values: off, sources: { ...sources, autoMerge: "task" }, inherited: { autoMerge: "on" } }, "autoMerge", "“Merge automatically” is off");
+    await show(task);
+    expect(cardText("happened")).toContain("Meridian left the merge to you: “Merge automatically” is off for this task only.");
+    expect(cardText("needed")).toBe("Press Ship & Merge.");
+    expect(cardChoice("use_project_setting")).toBeDefined();
+  });
+
+  it.each([
+    ["the project's setting", "for this project", {}],
+    ["a choice the project makes too", "for this task", { sources: { ...sources, holdUiChanges: "task" }, inherited: { holdUiChanges: "on" } }],
+  ])("has no such button for %s", async (_name, where, automation) => {
+    await show(heldTask(where, automation));
+    expect(cardText("happened")).toContain(`“Hold UI changes” is on ${where}.`);
+    expect(cardChoice("use_project_setting")).toBeUndefined();
+    expect(drawnAsPrimary().map((n) => n.textContent)).toEqual(["Ship & Merge"]);
+  });
+});
+
 describe("a step that is one message to the task", () => {
   const dirty = () => ({ task: makeTask({ hasUncommitted: true }), status: makeStatus({ headSha: HEAD, uncommitted: [" M src/a.ts"] }) });
   const press = (node = cardPrimary()!) => act(async () => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });

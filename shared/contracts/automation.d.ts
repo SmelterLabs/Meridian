@@ -36,7 +36,12 @@ export type AutomationSource = "task" | "project" | "global";
 export interface ResolvedAutomation {
   values: AutomationSettings;
   sources: { [K in keyof AutomationSettings]: AutomationSource };
+  /** For each setting the task chose itself: what it would follow without that choice. Absent when it chose none. */
+  inherited?: Partial<AutomationSettings>;
 }
+
+/** The settings that can leave an approved task's merge to a person. */
+export type MergeHoldingSetting = "autoMerge" | "holdUiChanges" | "holdDeepLane";
 
 /**
  * Why automation stopped itself, saved only for the stops GitHub can later show to be over, with the
@@ -85,13 +90,15 @@ export interface TaskAutomationStatus {
     /** Sending a review's findings, a pull request's failed checks, or a refused commit back to the task. */
     | "sending" | "sending_checks" | "sending_commit"
     | "resolving" | "opening_pr" | "waiting_checks" | "waiting_base" | "merging"
-    /** Ready to merge, and a hold leaves the merge to the person. */
+    /** Ready to merge, and a hold, or automatic merging being off, leaves the merge to the person. */
     | "held"
     /** Automation could not go on, or made no progress: the next step is the person's. `detail` says why. */
     | "stalled";
-  /** One short line for `waiting_checks` (what it waits for), `waiting_base` (the branch) and `held` (which
-   *  hold); a whole sentence for `stalled` (why it is the person's now). */
+  /** One short line for `waiting_checks` (what it waits for), `waiting_base` (the branch) and `held` (why,
+   *  with the setting and where it was set); a whole sentence for `stalled` (why it is the person's now). */
   detail?: string;
+  /** Only with `held`: the setting that leaves the merge to the person, when it is a setting. */
+  setting?: MergeHoldingSetting;
   /** Only with `stalled`: the same reason in the few words a task's row has room for. */
   brief?: string;
   /** Only with `review_queue`: the tasks in line before this one. 0 is next. */

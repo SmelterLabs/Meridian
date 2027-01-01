@@ -4,6 +4,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **See whose setting kept a merge for you, and put it back in one press.** When an approved task is not merged automatically, its conversation and the card at the top of Details now say where the setting is: “Hold UI changes” is on **for this task only**, **for this project** or **in the general settings**. The same goes for **Hold Deep-lane tasks** and for **Merge automatically** being off. When only the task's own setting is in the way, the card has **Use the project’s setting** under **Ship & Merge**: one press puts that setting back, and Meridian carries on and merges under its usual conditions.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

@@ -6,6 +6,8 @@
 // UI starts to depend on shows up here.
 
 import { deflateSync } from "node:zlib";
+import { resolveAutomation } from "../shared/automation-settings.js";
+import { mergeLeftBySetting } from "../shared/automation-text.js";
 import { lazyTranscriptSnapshot } from "../shared/review-transcript.js";
 
 const PROJECT = "orchard";
@@ -172,15 +174,7 @@ export function resetAutomation() {
 }
 /** A task's settings as the Bridge resolves them: its own, then the project's, then the install's. */
 function resolvedAutomation(id, base = {}) {
-  const levels = { global: { ...automationState.global, ...base }, project: automationState.project, task: automationState.tasks[id] ?? {} };
-  const values = {};
-  const sources = {};
-  for (const key of Object.keys(AUTOMATION_OFF)) {
-    const from = levels.task[key] !== undefined ? "task" : levels.project[key] !== undefined ? "project" : "global";
-    values[key] = levels[from][key];
-    sources[key] = from;
-  }
-  return { values, sources };
+  return resolveAutomation({ global: { ...automationState.global, ...base }, project: automationState.project, task: automationState.tasks[id] });
 }
 /** Applies a patch of overrides: a key set to null goes back to the level above. */
 function patched(current, patch) {
@@ -508,7 +502,6 @@ const SESSIONS = [
   }),
   session(TASK_AUTO_HELD, "Wishlist badge in the header", {
     commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(28), autoBase: AUTOMATION_ALL, latestReview: AUTO_APPROVED_SUMMARY,
-    automationStatus: { state: "held", detail: "UI files changed" },
   }),
   session(TASK_AUTO_MANUAL_REVIEW, "Recently viewed products", {
     commits: 2, lastCommitModel: MODELS[0].id, lastTurnAt: ago(6), autoBase: { autoSendFindings: "blockers_and_warnings" },
@@ -1013,7 +1006,11 @@ function listedSessions() {
               : listed;
     if (row.kind !== "task" || row.draft && !row.draftStart || row.landed) return row;
     const paused = row.id in automationState.paused ? automationState.paused[row.id] : autoPaused;
-    return { ...row, automation: row.automation ?? resolvedAutomation(row.id, autoBase), ...(paused ? { automationPaused: paused } : {}) };
+    const automation = row.automation ?? resolvedAutomation(row.id, autoBase);
+    // Approved, with UI files changed: the merge is the person's for as long as the hold is on.
+    const held = row.id !== TASK_AUTO_HELD ? {} : { automationStatus: automation.values.holdUiChanges === "on"
+      ? { state: "held", setting: "holdUiChanges", detail: `UI files changed, and ${mergeLeftBySetting(automation, "holdUiChanges")}` } : { state: "opening_pr" } };
+    return { ...row, ...held, automation, ...(paused ? { automationPaused: paused } : {}) };
   });
 }
 function automationAnswer(id) {
@@ -4117,7 +4114,7 @@ export const SHOTS = [
     ["31-automation-waiting-checks.png", "Loyalty tiers", "waiting", "Nothing needed from you. Built and approved. Waiting for checks. Then merge.", "", "Waiting for checks, then merges"],
     ["32-automation-paused.png", "Size guide on product pages", "paused", "You paused automation for this task. This task has finished work that nobody has reviewed yet. Press Run Review. A reviewer model checks the work as it is now and says what it found.", "Run Review", "Paused: you stopped the task"],
     ["33-automation-stopped.png", "Delivery slots", "stopped", "The check “unit tests” failed on this pull request. Press View failed checks to see why. Then ask the task for a fix, or run it again on GitHub. Once the checks pass here, the merge is yours to press.", "View failed checks", "PR #233 · checks failed"],
-    ["34-automation-held.png", "Wishlist badge in the header", "held", "The review approved and the branch is up to date with main. Meridian left the merge to you: UI files changed. Press Ship & Merge. Meridian opens a pull request and merges it into main once its checks pass.", "Ship & Merge", "Approved · ready to merge"],
+    ["34-automation-held.png", "Wishlist badge in the header", "held", "The review approved and the branch is up to date with main. Meridian left the merge to you: UI files changed, and “Hold UI changes” is on in the general settings. Press Ship & Merge. Meridian opens a pull request and merges it into main once its checks pass.", "Ship & Merge", "Approved · ready to merge"],
   ].map(([file, title, tone, said, highlighted, row]) => ({
     file,
     async prepare(page) {
@@ -4164,6 +4161,46 @@ export const SHOTS = [
       if (step.conflict) throw new Error("The Pull Request section speaks of a conflict.");
     },
   })),
+  // The same hold, set on the task alone and set for the project: the card says which, and only the task's own
+  // can be put back from here. One press does that, and the merge is Meridian's again.
+  ...[["task", "for this task only"], ["project", "for this project"]].flatMap(([level, where]) => [false, true].map((phone) => ({
+    file: `34-${phone ? "phone-" : ""}held-by-${level}.png`,
+    ...(phone ? { ...PHONE, storage: STEP_STORAGE } : {}),
+    async prepare(page) {
+      resetAutomation();
+      automationState.project = { holdUiChanges: level === "project" ? "on" : "off" };
+      if (level === "task") automationState.tasks[TASK_AUTO_HELD] = { holdUiChanges: "on" };
+      const look = async () => {
+        await page.waitFor(".project-chat-transcript");
+        await openTask(page, "Wishlist badge in the header");
+        if (phone) await phoneTab(page, "Details");
+        await page.waitFor("[data-testid='task-answer-primary']");
+        await page.settle();
+        return page.evaluate(`(() => {
+          const card = document.querySelector("[data-testid='task-answer']");
+          const own = card.querySelector("[data-step='use_project_setting']");
+          return { said: card.querySelector("[data-testid='task-answer-happened']").textContent, primary: card.querySelector("[data-testid='task-answer-primary']").textContent.trim(),
+            own: own?.textContent.trim() ?? "", comes: own?.parentElement.querySelector(".task-answer-consequence")?.textContent ?? "", tall: own?.getBoundingClientRect().height ?? 0 };
+        })()`);
+      };
+      const seen = await look();
+      if (!seen.said.endsWith(`Meridian left the merge to you: UI files changed, and “Hold UI changes” is on ${where}.`)) throw new Error(`The card says "${seen.said}".`);
+      if (seen.primary !== "Ship & Merge") throw new Error(`The main button reads "${seen.primary}".`);
+      if (seen.own !== (level === "task" ? "Use the project’s setting" : "")) throw new Error(`The card offers "${seen.own}".`);
+      if (level === "project") return;
+      if (seen.comes !== "“Hold UI changes” goes back to off, and Meridian carries on by itself") throw new Error(`The button says it "${seen.comes}".`);
+      if (phone && seen.tall < 44) throw new Error(`The button is ${seen.tall}px tall.`);
+      await page.evaluate(`document.querySelector("[data-testid='task-answer'] [data-step='use_project_setting']").click()`);
+      await page.waitFor("[data-testid='task-answer'][data-needs-you='false']:not([data-busy])");
+      const sent = JSON.stringify([automationState.project, automationState.tasks[TASK_AUTO_HELD]]);
+      if (sent !== JSON.stringify([{ holdUiChanges: "off" }, {}])) throw new Error(`The press left the settings as ${sent}.`);
+      // The picture is of the card before the press.
+      automationState.tasks[TASK_AUTO_HELD] = { holdUiChanges: "on" };
+      await page.evaluate("location.reload()");
+      await page.waitFor("[data-testid='task-answer'][data-needs-you='true'], .project-chat-session, .phone-pane-tab");
+      await look();
+    },
+  }))),
   {
     // Automation stopped itself for failed checks at an older commit, and the task has gone past it: the
     // pull request's checks are running on the new commit. The card does not say the old reason as the

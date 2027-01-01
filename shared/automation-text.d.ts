@@ -1,4 +1,4 @@
-import type { AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationStatus } from "./contracts/automation.js";
+import type { AutomationSettings, MergeHoldingSetting, ResolvedAutomation, TaskAutomationPause, TaskAutomationStatus } from "./contracts/automation.js";
 import type { ReviewNextAction } from "./review-recommendation.js";
 
 export declare const AUTOMATION_ACTIONS: readonly ["autoReview", "autoSendFindings", "autoResolveConflicts", "autoMerge"];
@@ -42,6 +42,7 @@ export interface AutomationFacts {
   next?: AutomationNextStep | null | undefined;
 }
 
+export declare function mergeLeftBySetting(resolved: ResolvedAutomation, setting: MergeHoldingSetting): string;
 export declare function afterColon(reason: string): string;
 export declare function automationLine(task: AutomationFacts): AutomationLine;
 export declare function automationStopRowLabel(reason: string): string;

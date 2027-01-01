@@ -1,6 +1,7 @@
 import type {
   AutomationOverrides,
   AutomationSettings,
+  MergeHoldingSetting,
   ResolvedAutomation,
   TaskAutomationPause,
   TaskAutomationPauseCause,
@@ -27,6 +28,8 @@ export declare function withoutProjectOnly(overrides: AutomationOverrides): Auto
 export declare function readGlobalAutomation(raw: unknown): AutomationSettings;
 /** Task, then project, then install. */
 export declare function resolveAutomation(levels: { global?: unknown; project?: unknown; task?: unknown }): ResolvedAutomation;
+/** Whether the task's own choice alone leaves its merge to the person. */
+export declare function leavesMergeHereOnly(resolved: ResolvedAutomation | null | undefined, setting: MergeHoldingSetting): boolean;
 export declare function readAutomationPause(raw: unknown): TaskAutomationPause | undefined;
 export declare const MAX_PAUSE_CAUSE_CHECKS: number;
 /** The saved cause of a stop automation made; `undefined` unless every part of it can be read. */
