@@ -30,6 +30,14 @@ only reporting it. Two limits: the product rules, gates and out-of-scope lists i
 and any change to existing user-facing behaviour that nobody asked for is called out explicitly in the
 final report and PR, which list every changed file, not just the large changes.
 
+## The guides move with the change
+
+When your change adds, changes or removes something a user can see or do, or how the app works, update the guides that describe it in the same pull request. `USER-GUIDE.md` covers what users do, `FEATURE-MAP.md` lists every feature, `TECHNICAL-GUIDE.md` and `docs/` cover how it works, `CHANGELOG.md` covers what users will notice. If no guide needs a change, say why in the pull request.
+
+A change that does not do this is not finished: it is a blocker in review ([REVIEW.md](REVIEW.md), which Meridian gives to its own reviewer).
+
+Search the guides for the words on the screen you changed, and correct what they say now rather than adding a second description. A feature you remove leaves the guides as well. The guides are read by strangers who use the product: describe what it does, not how the change came about.
+
 ## Which one are you?
 
 Nobody tells you; look at where you are running. There are two kinds of session. When in doubt, say which you think you are before doing anything.
@@ -69,4 +77,4 @@ State lives outside the repo: `~/.meridian/projects.json` (the project registry)
 
 - **Start from the latest.** Before changing anything, `git fetch` and bring your branch up to date with GitHub (`git pull --ff-only` on a clean branch). Cloud sessions and other local sessions merge work here; a stale folder silently undoes it.
 - **Every commit reaches GitHub.** Local commits auto-push their branch (a post-commit hook). `main` is locked on GitHub, so work on a branch and land it through a pull request.
-- **Leave the why where the next session finds it, not in the chat.** Each PR or commit message says what changed and why, in product terms. How it works, and each rule with its reason, goes in `TECHNICAL-GUIDE.md` in the same change, and a feature added, changed or removed is updated in `FEATURE-MAP.md`. What is owed, the plans and the dated record go in the working record, which is not committed ("What goes in this repository"). A cloud session sees only what is on GitHub, so the guide is what carries across to it.
+- **Leave the why where the next session finds it, not in the chat.** Each PR or commit message says what changed and why, in product terms. How it works, and each rule with its reason, goes in `TECHNICAL-GUIDE.md` in the same change, with the other guides the change touches ([above](#the-guides-move-with-the-change)). What is owed, the plans and the dated record go in the working record, which is not committed ("What goes in this repository"). A cloud session sees only what is on GitHub, so the guide is what carries across to it.
