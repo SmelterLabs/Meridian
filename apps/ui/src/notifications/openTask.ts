@@ -38,12 +38,14 @@ function readRequest(project: unknown, session: unknown): OpenRequest {
 export function takeOpenRequestFromAddress(
   page: { location: { href: string }; history: { state: unknown; replaceState(data: unknown, unused: string, url: string): void } } = window,
 ): void {
-  const url = new URL(page.location.href);
-  if (!url.searchParams.has("open")) return;
-  const request = readRequest(url.searchParams.get("project"), url.searchParams.get("task"));
-  for (const name of ["open", "project", "task"]) url.searchParams.delete(name);
-  page.history.replaceState(page.history.state, "", `${url.pathname}${url.search}${url.hash}`);
-  requestOpen(request);
+  // This runs before anything is drawn: an address that cannot be read or changed costs the request, not the page.
+  try {
+    const url = new URL(page.location.href);
+    if (!url.searchParams.has("open")) return;
+    requestOpen(readRequest(url.searchParams.get("project"), url.searchParams.get("task")));
+    for (const name of ["open", "project", "task"]) url.searchParams.delete(name);
+    page.history.replaceState(page.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  } catch { /* Meridian opens where it was. */ }
 }
 
 /** Listens from the first moment of the page: a press may come while it is still loading. */

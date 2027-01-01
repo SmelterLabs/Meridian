@@ -65,6 +65,7 @@ vi.mock("./buildTag", () => ({ initTabTitle: vi.fn() }));
 vi.mock("./theme/theme", () => ({ initializeTheme: vi.fn() }));
 vi.mock("./models/codexModelsClient", () => ({ primeCodexModels: vi.fn() }));
 vi.mock("./models/fleetInventoryClient", () => ({ primeFleetInventory: vi.fn() }));
+vi.mock("./notifications/deviceNotifications", () => ({ startDeviceNotifications: vi.fn() }));
 
 describe("main.tsx boot order", () => {
   beforeEach(() => {

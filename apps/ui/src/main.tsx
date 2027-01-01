@@ -38,7 +38,6 @@ if (needsSignIn()) await new Promise<void>((signedIn) => root.render(<SignIn onS
 // The live Codex model list; never rejects, and the static registry applies until it lands.
 void primeCodexModels();
 void primeFleetInventory();
-startDeviceNotifications();
 
 root.render(
   <React.StrictMode>
@@ -54,3 +53,5 @@ root.render(
     </ErrorBoundary>
   </React.StrictMode>,
 );
+// After the page is drawn: nothing on it waits for this.
+startDeviceNotifications();

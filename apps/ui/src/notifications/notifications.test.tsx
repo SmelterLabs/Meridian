@@ -13,7 +13,7 @@ import {
   turnOffNotifications, turnOnNotifications,
 } from "./deviceNotifications";
 import { OPEN_MESSAGE, getOpenRequest, listenForOpenRequests, openRequestDone, requestOpen, takeOpenRequestFromAddress } from "./openTask";
-import { deviceName, notificationHost, whyNoNotifications, type NotificationHost } from "./support";
+import { deviceName, whyNoNotifications, type NotificationHost } from "./support";
 
 const UA = {
   chrome: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
@@ -320,7 +320,9 @@ describe("a pressed notification", () => {
     openRequestDone(getOpenRequest()!);
     takeOpenRequestFromAddress(at("https://pc.example.test/chat/?project=shop&task=first"));
     expect(getOpenRequest()).toBeNull();
-    expect(notificationHost().secure).toBe(true);
+    // Read before the page is drawn, so it must not be able to stop it.
+    expect(() => takeOpenRequestFromAddress(at("not an address"))).not.toThrow();
+    expect(getOpenRequest()).toBeNull();
   });
 
   it("is heard from the worker, and nothing else is", () => {
