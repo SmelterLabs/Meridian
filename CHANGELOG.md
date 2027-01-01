@@ -53,6 +53,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 - **Connecting a project to GitHub pushes that project only.** With Git set to push submodules along, the first push sent those too.
 - **Old keys no longer arrive after you take a terminal back.** On a slow connection, keys still waiting to be sent when another device took the terminal could be sent once you had it again. They are now dropped.
 - **A key is not typed twice after a failed send.** When sending a key failed and the browser had sent it again more than once, each copy could reach the program.
+- **A stopped reply is not called finished.** When a task's last reply was stopped or failed before anything was committed, the card at the top of Details said **Finished without committing code changes** and offered **Mark done** and **Close task**. It now says the reply was stopped, or that it failed.
+- **A pull request closed on GitHub is shown as closed.** If you closed one while its checks were running, its task said they were running for good. The task now records the close and says so in its conversation, and a merge that waited for those checks ends. Automation does not open another pull request for the same commit.
+- **Fast is never chosen for a review unless you chose it.** With no reviewers ranked, a review, or the second try after a failed one, could run on a model's **Fast** version, which uses your allowance faster. And a task written on a Fast version could be reviewed by the same model at normal speed. They now count as one model.
+- **The update glow stays quiet in an older browser tab.** Going back to a tab left open since an earlier update made **Update available** glow again for old news, and then once more for the newer update.
 
 ## [0.5.0] - 2026-12-29
 

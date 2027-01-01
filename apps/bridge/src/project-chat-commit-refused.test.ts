@@ -128,6 +128,15 @@ it("keeps saying that work is unsaved inside a repository of the task's own unti
   expect(s.refusals()).toHaveLength(1);
   git(["checkout", "-q", "--", "n.txt"], inner);
   expect((await s.row()).commitFailure).toBeUndefined();
+  // The repository is recorded in the task's work by now. Edited again it is unsaved again, and committing
+  // the edit there, and then in the task, saves it.
+  writeFileSync(join(inner, "n.txt"), "edited again\n");
+  await s.say("[[write:b.txt]]");
+  for (let look = 0; look < 2; look++) expect((await s.row()).commitFailure).toMatchObject({ step: "other", files: 1 });
+  git(["commit", "-qam", "saved"], inner);
+  git(["add", "-A"], s.folder);
+  git(["commit", "-qm", "saved"], s.folder);
+  expect((await s.row()).commitFailure).toBeUndefined();
 }, 90_000);
 
 it("asks the person at once when the check itself could not run", async () => {

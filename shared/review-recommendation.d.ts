@@ -189,6 +189,8 @@ export interface RecommendationState {
   repliedAfterSendBack?: boolean;
   /** The task has received at least one assistant reply. */
   replied?: boolean;
+  /** The last reply did not finish: it was stopped, or it failed. */
+  lastReplyEnded?: "stopped" | "failed";
   /** The task is already marked done. */
   done?: boolean;
   /** The latest review round, or none. */
@@ -254,6 +256,7 @@ export interface TaskRecommendationInput {
   readonly hasUncommitted?: boolean | undefined;
   readonly repliedAfterSendBack?: boolean | undefined;
   readonly replied?: boolean | undefined;
+  readonly lastReplyEnded?: "stopped" | "failed" | undefined;
   readonly done?: boolean | undefined;
   readonly review?: import("./contracts/review.js").TaskReviewSummary | null | undefined;
 }

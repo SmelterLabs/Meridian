@@ -48,6 +48,35 @@ afterEach(() => {
 });
 
 describe("task worktree cleanup, process-in-use guard, and reconciliation sweep", () => {
+  it("records a pull request closed on GitHub without being merged, and keeps the task and its copy", async () => {
+    const url = "https://github.com/example/demo/pull/61";
+    const deps = {
+      taskHome, findProcessesInFolder: async () => ({ status: "ok" as const, processes: [] }),
+      gh: (async (args) => args[1] === "view"
+        ? { code: 0, stdout: JSON.stringify({ number: 61, url, state: "CLOSED", baseRefName: "main", mergeable: "UNKNOWN" }), stderr: "" }
+        : { code: 1, stdout: "", stderr: "unexpected gh" }) as GitRunner,
+    };
+    const project = { key: "demo", folder: projectRoot };
+    const first = new ProjectChat(dataDir, deps);
+    const task = await first.createSession(project, { title: "Closed on GitHub" });
+    await first.dispose();
+    const file = join(dataDir, "project-chat.json");
+    const rows = JSON.parse(readFileSync(file, "utf8")) as Record<string, Record<string, unknown>>;
+    rows[`demo\u0000${task.id}`]!.pr = { number: 61, url, state: "open", base: "main" };
+    writeFileSync(file, JSON.stringify(rows));
+    const chat = new ProjectChat(dataDir, deps);
+    const sweeper = new TaskWorktreeSweeper({ projectChat: chat, ...deps, listProjects: async () => [project] });
+    try {
+      await sweeper.sweepNow();
+      const row = (await chat.listSessions("demo")).find((item) => item.id === task.id);
+      expect(row).toMatchObject({ landed: false, pr: { number: 61, state: "closed" } });
+      expect(existsSync(task.folder!)).toBe(true);
+    } finally {
+      await sweeper.dispose();
+      await chat.dispose();
+    }
+  });
+
   it("cleans generated files on landing and retries old merged copies without closing their chat", async () => {
     writeFileSync(join(projectRoot, ".git", "info", "exclude"), ".impeccable/\noutput/\n");
     const project = { key: "demo", folder: projectRoot };

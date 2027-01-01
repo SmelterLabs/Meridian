@@ -949,7 +949,10 @@ the existing row. Standard task creation and conversation handoff use their exis
   removed (binary sections kept as is).
 * Model: the requested one (must be offered), else `pickReviewerModel` over `rankedModels` filtered to
   offered models; with `excludeAuthorProvider` it prefers another provider than the author
-  (`lastCommitModel ?? model`), then another exact id, then the top candidate.
+  (`lastCommitModel ?? model`), then another model, then the top candidate. A model and its `@fast` id are one
+  model here, so neither reviews the other's work. With no ranking, or none of it on offer, the offered models
+  are used in order without their `@fast` ids: Fast uses an allowance faster, so only a person's ranking or
+  pick chooses it. The fallback after a failed review (`pickNextFallbackReviewerModel`) follows the same rules.
 * Incremental round: when the newest completed review covers another commit and used the same model,
   `gatherReviewDiffContext` sends its findings and `git diff <reviewed> HEAD` if the reviewed commit is an
   ancestor with no merges in between; otherwise the whole task diff.

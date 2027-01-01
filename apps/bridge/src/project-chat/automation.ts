@@ -1032,7 +1032,7 @@ export class TaskAutomation {
   private async merge(
     projectKey: string, session: string,
     seen: {
-      root: { key: string; folder: string }; head: string; pr: { number: number; state: string } | null; key: string; source: string;
+      root: { key: string; folder: string }; head: string; pr: { number: number; state: string; headSha?: string } | null; key: string; source: string;
       checksFor: (pr: number) => FailedChecksContext;
       /** The merge is one a person asked for (`ship`): no review is asked of it, it says so in its own
        *  words, and what cannot go on ends it with a line instead of pausing automation. */
@@ -1050,6 +1050,12 @@ export class TaskAutomation {
     };
     const project = async () => ({ key: projectKey, folder: await this.chat.sessionFolder(seen.root, session), session });
     if (seen.pr?.state !== "open") {
+      // Somebody closed the pull request of this very work: opening and merging another would overrule them.
+      if (seen.pr?.state === "closed" && (seen.pr.headSha ?? head) === head) {
+        return this.giveBack(projectKey, session,
+          `Pull request #${seen.pr.number} was closed without being merged, so Meridian does not open another for the same work. Press Open PR if you want one.`,
+          "Pull request was closed");
+      }
       if (!this.chat.claimAutomationAction(projectKey, session, `open-pr:${head}`)) {
         return this.giveBack(projectKey, session, `Meridian already tried to open a pull request for ${short}, and none is open.`, "Pull request was not opened");
       }

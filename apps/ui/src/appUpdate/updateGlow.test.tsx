@@ -5,7 +5,7 @@ import { TestNode, findOptional, installTestDom } from "../chat/testDom";
 import { normalizeAppUpdateStatus, type AppUpdateStatus } from "../transport/appUpdate";
 import { AppUpdateController } from "./controller";
 import { AppUpdateTitlebarButton } from "./AppUpdatePanel";
-import { resetUpdateGlowForTests, UPDATE_GLOW_KEY } from "./updateGlow";
+import { announceUpdate, resetUpdateGlowForTests, updateIdentity, UPDATE_GLOW_KEY } from "./updateGlow";
 
 /* The glow that draws the eye to "Update available": once per update, never with reduced motion. */
 
@@ -103,6 +103,39 @@ describe("the update button's glow", () => {
     expect(glowing()).toBe(true);
     await glowEnds();
     await refresh(offer());
+    expect(glowing()).toBe(false);
+  });
+
+  it("does not replay an older update in a page left open since, nor forget the newer one", async () => {
+    await openPage();
+    await glowEnds();
+    // Another page of the same browser hears of the next update while this one still holds the last.
+    const next = offer({ mainSha: "bbbb2222", targetSha: "bbbb2222", commitsBehindMain: 2, checkedAt: "2026-01-01T01:00:00.000Z" });
+    resetUpdateGlowForTests();
+    expect(announceUpdate("main", updateIdentity(next), next.checkedAt)).toBe(true);
+    resetUpdateGlowForTests();
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(glowing()).toBe(false);
+    // The newer one is still known, here and after a reload.
+    await refresh(next);
+    expect(glowing()).toBe(false);
+    await openPage();
+    expect(glowing()).toBe(false);
+  });
+
+  it("does not announce an update that was already replaced when its page was first looked at", async () => {
+    hidden = true;
+    await openPage();
+    const next = offer({ mainSha: "bbbb2222", targetSha: "bbbb2222", checkedAt: "2026-01-01T01:00:00.000Z" });
+    expect(announceUpdate("main", updateIdentity(next), next.checkedAt)).toBe(true);
+    hidden = false;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(glowing()).toBe(false);
+  });
+
+  it("knows an update announced before the time of the check was kept", async () => {
+    storage.set(`${UPDATE_GLOW_KEY}.main`, "aaaa1111");
+    await openPage();
     expect(glowing()).toBe(false);
   });
 

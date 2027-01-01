@@ -2,6 +2,11 @@ import { legacyModelUpgrade } from "./model-defaults-policy.js";
 import { compareVersions, parseModelFamily } from "./model-family.js";
 import { parseProviderModel } from "./project-chat/cli-drivers.js";
 
+/** The model a Codex Fast id is the faster, costlier service of, or null for any other id. */
+export function fastModelOf(id: string): string | null {
+  return id.startsWith("codex:") && id.endsWith("@fast") ? id.slice(0, -"@fast".length) : null;
+}
+
 /**
  * The offered model a saved `provider:model` id continues on: itself, the id it was retired to, or the
  * newest later version of its family on the same CLI. Undefined when the family is gone.
@@ -9,7 +14,8 @@ import { parseProviderModel } from "./project-chat/cli-drivers.js";
 export function offeredModel(models: readonly { readonly id: string }[], saved: string | undefined): string | undefined {
   if (!saved || models.some(m => m.id === saved)) return saved || undefined;
   // Losing the priority tier must not lose the model or opt in on another model.
-  if (saved.startsWith("codex:") && saved.endsWith("@fast")) return offeredModel(models, saved.slice(0, -5));
+  const normal = fastModelOf(saved);
+  if (normal !== null) return offeredModel(models, normal);
   const parsed = parseProviderModel(saved);
   if (!parsed) return undefined;
   const upgraded = legacyModelUpgrade(parsed.provider, parsed.modelId);
@@ -19,7 +25,7 @@ export function offeredModel(models: readonly { readonly id: string }[], saved: 
   if (!family) return undefined;
   let best: { id: string; version: readonly number[] } | undefined;
   for (const { id } of models) {
-    if (id.startsWith("codex:") && id.endsWith("@fast")) continue;
+    if (fastModelOf(id) !== null) continue;
     const other = parseProviderModel(id);
     const candidate = other?.provider === parsed.provider ? parseModelFamily(other.modelId) : null;
     if (candidate?.family !== family.family) continue;

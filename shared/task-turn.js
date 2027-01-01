@@ -62,6 +62,7 @@ export function rowRecommendationInput(row) {
     offBranch: Boolean(row.offBranch), taskRunning: row.running, merging: Boolean(row.merging),
     repliedAfterSendBack: row.latestReview?.repliedAfterSendBack, mergeWaiting: mergeAwaitsChecks(row),
     replied: typeof row.lastAssistantMessageId === "string" && row.lastAssistantMessageId.trim().length > 0,
+    lastReplyEnded: row.lastReplyEnded,
     done: row.done === true || (Boolean(row.landed) && row.done !== false),
   };
 }

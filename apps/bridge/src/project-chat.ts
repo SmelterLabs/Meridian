@@ -315,6 +315,7 @@ export const SUMMARY_FIELD_EPOCH_SOURCES = {
   merging: "live-merging",
   needsAttention: "live-permission",
   waitingFor: "live-turn",
+  lastReplyEnded: "live-turn",
   runningTests: "capacity-ledger",
   waitingForTests: "capacity-ledger",
   testSlots: "capacity-ledger",
@@ -411,6 +412,13 @@ function checksNeedReread(
   }
   return state === "pending" ? "pending" : null;
 }
+
+/** What a row keeps of a pull request closed without being merged. Its head says which work it was closed for. */
+function closedPullRequest(seen: PullRequestSeen): TaskPullRequest {
+  return { number: seen.number, url: seen.url, state: "closed", base: seen.base, ...(seen.headSha ? { headSha: seen.headSha } : {}) };
+}
+
+const closedWithoutMerge = (number: number) => `Pull request #${number} was closed without being merged.`;
 
 /** Whether automation is waiting for the base branch on this task's behalf (`pr.checksOnBase.waiting`). */
 function waitsOnBase(row: PersistedProject | undefined): boolean {
@@ -4774,8 +4782,8 @@ export class ProjectChat {
                   };
                   mergedPr = opened;
                 } else if (seen?.state === "closed" && open) {
-                  opened = { number: seen.number, url: seen.url, state: "closed", base: seen.base };
-                  say(`Pull request #${seen.number} was closed without being merged.`);
+                  opened = closedPullRequest(seen);
+                  say(closedWithoutMerge(seen.number));
                 } else {
                   if (seen?.state === "open" && !open) {
                     opened = { number: seen.number, url: seen.url, state: "open", base: seen.base };
@@ -6071,6 +6079,9 @@ export class ProjectChat {
       ...(needsAttention ? { needsAttention: true } : {}),
       // What the last reply said it is waiting for. A running turn is the answer being worked on.
       ...(kind === "task" && row?.lastTurn?.waiting && !live?.turn ? { waitingFor: row.lastTurn.waiting } : {}),
+      // A reply whose only trouble is a commit that waits for the person's OK did finish.
+      ...(kind === "task" && row?.lastTurn && row.lastTurn.outcome !== "finished" && !row.lastTurn.commitHeld && !live?.turn
+        ? { lastReplyEnded: row.lastTurn.outcome } : {}),
       commits: row?.commits ?? 0,
       pr: row?.pr ?? null,
       landed: Boolean(row?.landed),
@@ -6788,8 +6799,9 @@ export class ProjectChat {
   }
 
   /** Asks GitHub for an open pull request's state and keeps its mergeability on the task's row, so the task
-   *  list shows it too. Answers with a close or merge made outside Meridian, which is reported to the open
-   *  inspector without initiating cleanup; null otherwise. UNKNOWN cannot certify a mergeable head. */
+   *  list shows it too. Answers with a close or merge made outside Meridian; null otherwise. A close is kept
+   *  on the row as well. A merge is reported to the open inspector without initiating cleanup. UNKNOWN cannot
+   *  certify a mergeable head. */
   private async readPullRequestState(key: string, row: PersistedProject & TaskPlace, backgroundRead?: { reading: boolean; at: number }): Promise<TaskPullRequest | null> {
     if (!row.pr) return null;
     const url = row.pr.url;
@@ -6806,10 +6818,28 @@ export class ProjectChat {
       this.markPullRequest(key, { conflicted: Boolean(row.pr.conflicted), mergeError: row.pr.mergeError });
     }
     this.recordPullRequestSeen(key, row, url, seen);
+    this.recordPullRequestClosed(key, url, seen);
     // An unanswered GitHub leaves what was last seen as it is.
     if (observed) this.prObserved.set(key, observed);
     else if (seen) this.prObserved.delete(key);
     return observed;
+  }
+
+  /** Keeps on the row that GitHub shows a task's open pull request closed without being merged, and says so in
+   *  the conversation, as the end of a turn does. A merge that waited for its checks ends with it. Nothing is
+   *  recorded under a turn, a merge or a close, which settle the pull request themselves. */
+  recordPullRequestClosed(key: string, url: string, seen: PullRequestSeen | null): void {
+    const row = this.loadStore().get(key);
+    if (this.disposed || !row || row.landed || row.pr?.state !== "open" || row.pr.url !== url) return;
+    if (seen?.state !== "closed" || seen.number !== row.pr.number) return;
+    if (this.projects.get(key)?.turn || this.merging.has(key) || this.closing.has(key) || this.hasParallelPlanWorkers(key)) return;
+    row.pr = closedPullRequest(seen);
+    this.pendingChecksSeen.delete(key);
+    this.trySave(key);
+    this.listChanged(key);
+    void this.note(key, closedWithoutMerge(seen.number))
+      .catch((error) => this.deps.log?.(`[project-chat] a closed pull request could not be noted: ${error instanceof Error ? error.message : String(error)}`));
+    if (row.project && row.session) this.cancelMergeWhenChecksPass(row.project, row.session, "its pull request was closed.", "failed");
   }
 
   /** Keeps what GitHub just said of a task's open pull request (mergeability, head, checks) on its row. */

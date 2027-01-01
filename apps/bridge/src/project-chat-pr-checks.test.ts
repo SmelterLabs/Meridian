@@ -63,6 +63,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     merges: 0,
     mergeArgs: [] as string[][],
     merged: false,
+    /** Closed on GitHub without being merged. */
+    closed: false,
     views: [] as string[],
     /** How many more reads still show `staleHead` as the pull request's head: a push GitHub has not taken in. */
     staleReads: 0,
@@ -96,7 +98,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const shown = github.staleReads > 0 ? github.staleHead : github.merged ? github.staleHead || head() : head();
       if (github.staleReads > 0) github.staleReads -= 1;
       return { code: 0, stdout: JSON.stringify({
-        number: 21, url: URL, state: github.merged ? "MERGED" : "OPEN", baseRefName: "main", mergeable: github.mergeable, headRefOid: shown,
+        number: 21, url: URL, state: github.merged ? "MERGED" : github.closed ? "CLOSED" : "OPEN", baseRefName: "main", mergeable: github.mergeable, headRefOid: shown,
         statusCheckRollup: github.rollupFor ? github.rollupFor(shown) : github.rollup,
       }), stderr: "" };
     }
@@ -242,6 +244,50 @@ describe("unfinished checks of a task nobody has open", () => {
       for (let i = 0; i < 3; i++) await row();
       await new Promise((r) => setTimeout(r, 100));
       expect(github.views.length).toBe(asked);
+    } finally {
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("end with the pull request when it is closed on GitHub, which is said once and survives a restart", async () => {
+    const { chat, github, row, status, head, start, notices, id } = await setUp({ deps: { pendingChecksRecheckMs: 0 } });
+    let restarted: ProjectChat | undefined;
+    const closed = { number: 21, url: URL, state: "closed", base: "main", headSha: head() };
+    const said = () => notices().filter((text) => text === "Pull request #21 was closed without being merged.");
+    try {
+      github.rollup = [run("unit tests", null)];
+      expect((await status()).pr?.checks?.state).toBe("pending");
+      github.closed = true;
+      await until("the list shows the pull request closed", async () => (await row())?.pr?.state === "closed");
+      expect((await row())?.pr).toEqual(closed);
+      expect((await status()).pr).toEqual(closed);
+      await until("the conversation says so", () => said().length > 0);
+      // Nothing is left to ask GitHub about it.
+      const asked = github.views.length;
+      for (let i = 0; i < 3; i++) await row();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(github.views.length).toBe(asked);
+      expect(said()).toHaveLength(1);
+      restarted = start();
+      expect((await restarted.listSessions("proj")).find((s) => s.id === id)?.pr).toEqual(closed);
+    } finally {
+      await restarted?.dispose();
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("end a merge that waited for them when the pull request is closed", async () => {
+    const { chat, github, target, row, status, notices } = await setUp();
+    try {
+      github.rollup = [run("unit tests", null)];
+      expect(await chat.openPr(target, { merge: true })).toMatchObject({ waitingForChecks: true });
+      github.closed = true;
+      await status();
+      const after = await row();
+      expect(after?.pr?.state).toBe("closed");
+      expect(after?.mergeWhenChecksPass).toBeUndefined();
+      await until("the conversation says so", () => notices().some((text) => text.startsWith(MERGE_WAIT_CANCELLED)));
+      expect(github.merges).toBe(0);
     } finally {
       await chat.dispose();
     }

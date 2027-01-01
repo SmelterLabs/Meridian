@@ -189,6 +189,14 @@ describe("ProjectChat: turns Claude starts by itself", () => {
     chat.cancel(project, live().turn!.id);
     await rest();
     expect(row().lastTurn).toMatchObject({ outcome: "stopped" });
+    // The task list says so too, until a reply finishes.
+    const listed = async () => (await chat.listSessions("alpha")).find((item) => item.id === project.session)!;
+    expect((await listed()).lastReplyEnded).toBe("stopped");
+    chat.send(project, "hello again", []);
+    expect((await listed()).lastReplyEnded).toBeUndefined();
+    await rest();
+    expect(row().lastTurn).toMatchObject({ outcome: "finished" });
+    expect((await listed()).lastReplyEnded).toBeUndefined();
   });
 
   it("does not hold up a plan: what Claude does between two steps is shown and committed with the next one", async () => {

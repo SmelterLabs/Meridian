@@ -199,6 +199,7 @@ export function taskAnswer(row, details) {
     state: recommendationStateForTask({
       ...input,
       replied: input.replied ?? rowRecommendationInput(row).replied,
+      lastReplyEnded: input.lastReplyEnded ?? rowRecommendationInput(row).lastReplyEnded,
       done: input.done ?? rowRecommendationInput(row).done,
       review: input.review ?? null,
     }),

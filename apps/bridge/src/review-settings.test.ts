@@ -197,6 +197,46 @@ describe("pickNextFallbackReviewerModel", () => {
   });
 });
 
+describe("a model's Fast version, which uses its allowance faster", () => {
+  const author = "claude:claude-opus-4-6";
+  const fleet = ["codex:gpt-5.4@fast", "codex:gpt-5.4", "claude:claude-opus-4-6"];
+
+  it("is never chosen when nobody ranked it", () => {
+    const pick = (availableModels: string[], rankedModels: string[] = [], authorModel: string | null = author) =>
+      pickReviewerModel({ rankedModels, availableModels, authorModel, excludeAuthorProvider: true });
+    expect(pick(fleet)).toBe("codex:gpt-5.4");
+    // A ranking with nothing on offer leaves the same open choice.
+    expect(pick(fleet, ["antigravity:gemini-2.5-pro"])).toBe("codex:gpt-5.4");
+    // Another provider's Fast version does not go before the author's own provider, and alone it is no choice.
+    expect(pick(["codex:gpt-5.4@fast", "claude:claude-sonnet-4-6"])).toBe("claude:claude-sonnet-4-6");
+    expect(pick(["codex:gpt-5.4@fast"])).toBeNull();
+    expect(pick(["codex:gpt-5.4@fast"], [], null)).toBeNull();
+  });
+
+  it("is never the fallback after a failed review when nobody ranked it", () => {
+    const next = (triedModels: string[], rankedModels: string[] = []) => pickNextFallbackReviewerModel({
+      rankedModels, availableModels: ["codex:gpt-5.4", "codex:gpt-5.4@fast"], authorModel: author, excludeAuthorProvider: true, triedModels,
+    });
+    expect(next([])).toBe("codex:gpt-5.4");
+    expect(next(["codex:gpt-5.4"])).toBeNull();
+    // Ranked, it is the person's choice, as a first pick and as a fallback.
+    expect(next(["codex:gpt-5.4"], ["codex:gpt-5.4", "codex:gpt-5.4@fast"])).toBe("codex:gpt-5.4@fast");
+    expect(pickReviewerModel({
+      rankedModels: ["codex:gpt-5.4@fast"], availableModels: fleet, authorModel: author, excludeAuthorProvider: true,
+    })).toBe("codex:gpt-5.4@fast");
+  });
+
+  it.each([true, false])("is the same model as its normal speed when avoiding the author (other provider first: %s)", (excludeAuthorProvider) => {
+    const availableModels = ["codex:gpt-5.4", "codex:gpt-5.4@fast", "codex:gpt-5.5"];
+    for (const [authorModel, same] of [["codex:gpt-5.4@fast", "codex:gpt-5.4"], ["codex:gpt-5.4", "codex:gpt-5.4@fast"]] as const) {
+      const input = { rankedModels: [same, "codex:gpt-5.5"], availableModels, authorModel, excludeAuthorProvider };
+      expect(pickReviewerModel(input)).toBe("codex:gpt-5.5");
+      expect(pickNextFallbackReviewerModel({ ...input, triedModels: [] })).toBe("codex:gpt-5.5");
+    }
+    expect(pickReviewerModel({ rankedModels: [], availableModels, authorModel: "codex:gpt-5.4@fast", excludeAuthorProvider })).toBe("codex:gpt-5.5");
+  });
+});
+
 describe("ReviewSettingsStore & validation", () => {
   it("returns defaults when no settings file exists", () => {
     const dir = makeTempDir();

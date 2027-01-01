@@ -316,6 +316,30 @@ describe("a pull request's failed checks, end to end", () => {
     throw new Error(`${what}: ${JSON.stringify(s.notices(id))}`);
   };
 
+  it("does not open another pull request for a commit whose own was closed without being merged", async () => {
+    const s = start(newWorld({ remote: true }), { autoReview: "on" });
+    try {
+      await s.configure();
+      s.github.control.rollup = () => [semgrep(null)];
+      const id = await s.task("Change line two. [[two:two from the task]]");
+      const folder = await s.chat.sessionFolder(s.project, id);
+      await s.chat.openPr({ key: s.project.key, folder, session: id }, { merge: false });
+      await until(s, id, async () => (await s.row(id)).pr?.state === "open", "no pull request was opened");
+      // The person closes it on GitHub, and later switches automatic merging on.
+      s.github.prs[0]!.state = "CLOSED";
+      await s.chat.setTaskAutomation(s.project.key, id, { autoMerge: "on" });
+      s.feature.automation.notifyAll();
+      await until(s, id, async () => (await s.row(id)).automationStatus?.state === "stalled", "the task was not given back");
+      expect((await s.row(id)).automationStatus?.detail).toBe(
+        "Pull request #101 was closed without being merged, so Meridian does not open another for the same work. Press Open PR if you want one.");
+      expect((await s.row(id)).pr?.state).toBe("closed");
+      expect(s.github.prs).toHaveLength(1);
+      expect(s.github.seen.merges).toEqual([]);
+    } finally {
+      await s.stop();
+    }
+  }, 120_000);
+
   it("approved, then a check fails on GitHub: the task is told, fixes it, the fix is reviewed, and it merges once the new commit passes", async () => {
     const world = newWorld({ remote: true });
     const s = start(world, SENT);
