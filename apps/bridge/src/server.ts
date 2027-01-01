@@ -191,7 +191,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   );
   const profiles = createProfiles(context, cliUpdatesManager);
   const localModels = createLocalModelsFeature(context, cliUpdatesManager);
-  const projects = createProjects(context);
+  const projects = createProjects(context, termhostProxy);
   const toolSettings = createToolSettingsFeature(context);
   const clockSettings = createClockSettingsFeature(context);
   const { launcherStart, exitForRestart } = options;

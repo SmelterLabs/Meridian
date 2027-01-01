@@ -5,7 +5,7 @@ import {
   PREVIEW_COMMAND_LOCAL_ONLY, patchProjectSettings, PreviewCommandLocalOnlyError, ProjectSettingsError, readProjectSettings,
 } from "../project-settings.js";
 import { ProjectsFolderError, ProjectsFolderStore } from "../projects-folder.js";
-import { RegistryWriter } from "../registry-writer.js";
+import { folderKey, RegistryWriter } from "../registry-writer.js";
 import { StarterDocsError, StarterDocsStore } from "../starter-docs.js";
 import {
   PROJECT_REGISTRY_ERROR_CODE,
@@ -14,16 +14,20 @@ import {
   toDaemonProjectRow,
 } from "../project-registry.js";
 import { handleRegistryRoute } from "../registry-routes.js";
+import type { TermhostProxyHandler } from "../termhost-proxy.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
 
-export function createProjects({ options, config, requireAuth, log }: FeatureContext) {
+export function createProjects(
+  { options, config, requireAuth, log }: FeatureContext,
+  termhostProxy: TermhostProxyHandler,
+) {
   const writer = options.registryRouteDeps?.writer ?? (options.registryPath && new RegistryWriter(options.registryPath));
   const projectsFolder = options.registryRouteDeps?.projectsFolder ?? new ProjectsFolderStore(config.appDataDir);
   const starterDocs = options.registryRouteDeps?.starterDocs ?? new StarterDocsStore(config.appDataDir);
-  async function handleProjectsList(res: ServerResponse, asReload = false): Promise<void> {
-    let rows;
+  /** The registered projects, or undefined once a 503 that says why they cannot be read has been sent. */
+  async function registryRows(res: ServerResponse) {
     try {
-      rows = await readProjectRegistryRows(options.registryPath);
+      return await readProjectRegistryRows(options.registryPath);
     } catch (error) {
       if (!(error instanceof ProjectRegistryUnavailableError)) throw error;
       sendJson(res, 503, {
@@ -32,14 +36,45 @@ export function createProjects({ options, config, requireAuth, log }: FeatureCon
         failure: error.failure,
         ...(error.registryPath !== undefined ? { registryPath: error.registryPath } : {}),
       });
-      return;
+      return undefined;
     }
+  }
+
+  async function handleProjectsList(res: ServerResponse, asReload = false): Promise<void> {
+    const rows = await registryRows(res);
+    if (!rows) return;
     const shaped = rows.map(toDaemonProjectRow);
     if (asReload) {
       sendJson(res, 200, { ok: true, projects: shaped });
       return;
     }
     sendJson(res, 200, shaped);
+  }
+
+  /**
+   * A project's recent Claude Code sessions. The Runtime lists them for any folder it is given, so only a
+   * registered project's folder reaches it.
+   */
+  async function handleRecentSessions(req: IncomingMessage, res: ServerResponse, search: URLSearchParams): Promise<void> {
+    const folder = search.get("folder");
+    if (!folder) {
+      sendJson(res, 400, { error: "missing folder" });
+      return;
+    }
+    const rows = await registryRows(res);
+    if (!rows) return;
+    const wanted = folderKey(folder);
+    const registered = rows.map((row) => row.folder)
+      .find((value): value is string => typeof value === "string" && folderKey(value) === wanted);
+    if (registered === undefined) {
+      sendJson(res, 403, { error: "That folder is not one of your projects." });
+      return;
+    }
+    // The query is written again from what was checked. Passed on as it came, a part the Runtime reads
+    // differently could name another folder.
+    const limit = search.get("limit");
+    await termhostProxy(req, res, `/projects/recent-sessions?folder=${encodeURIComponent(registered)}` +
+      (limit === null ? "" : `&limit=${encodeURIComponent(limit)}`));
   }
 
   /** Told after a project's settings are saved, so whatever reads them can look again. */
@@ -159,8 +194,12 @@ export function createProjects({ options, config, requireAuth, log }: FeatureCon
       return false;
     },
     async handleRuntime(req: IncomingMessage, res: ServerResponse, method: string, path: string, pathWithSearch: string) {
+      if (!path.startsWith("/projects/")) return false;
       // Only session history is owned by the Runtime. Never forward an unknown registry mutation.
-      if (!path.startsWith("/projects/") || path === "/projects/recent-sessions") return false;
+      if (method === "GET" && path === "/projects/recent-sessions") {
+        await handleRecentSessions(req, res, new URL(pathWithSearch, "http://localhost").searchParams);
+        return true;
+      }
       if (options.registryRouteDeps) {
         const handled = await handleRegistryRoute(
           req,

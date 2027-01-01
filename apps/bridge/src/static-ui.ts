@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliDecompress, gunzip } from "node:zlib";
@@ -149,14 +149,15 @@ interface StaticFile {
 }
 
 /**
- * True when a decoded path escapes or names the UI root by absolute means:
- * a `..` segment, a backslash anywhere, or a drive-letter segment.
+ * True when a decoded path escapes the UI root, names it by absolute means or asks for something
+ * hidden: a segment that starts with a dot (`..` and the build's own record included), a backslash
+ * anywhere, or a drive-letter segment.
  */
 function isUnsafeDecodedPath(decoded: string): boolean {
   const segments = decoded.split("/");
   return segments.some(
     (segment) =>
-      segment === ".." ||
+      segment.startsWith(".") ||
       segment.includes("\\") ||
       /^[a-zA-Z]:$/.test(segment),
   );
@@ -173,7 +174,8 @@ function isUnsafeDecodedPath(decoded: string): boolean {
  *   except a missing file under `/assets/`, which is a 404 that is never
  *   stored: a script or stylesheet answered with the page is broken either
  *   way, and beside a year-long cache rule the wrong answer must not be kept;
- * - `..`, backslash, and absolute paths are 404.
+ * - `..`, hidden (dot-prefixed), backslash, and absolute paths are 404, and so is
+ *   a path that leads out of the UI directory through a link.
  *
  * How a file is answered (the reasons are in TECHNICAL-GUIDE.md, Browser behavior, "Static files"):
  * - every answer carries an `ETag` made from the file's content, and a request
@@ -189,9 +191,22 @@ export function createStaticUiHandler(uiDir: string): StaticUiHandler {
   const root = resolve(uiDir);
   const rootWithSep = root.endsWith(sep) ? root : root + sep;
 
+  /**
+   * Where a path really is once links and Windows short names are followed, or null when that is outside
+   * the UI directory or hidden in it (`MERIDI~1` is the short name of `.meridian-static`). Throws when
+   * nothing is there. The directory itself may be a link: it is followed too.
+   */
+  const servedPath = async (path: string): Promise<string | null> => {
+    const [realRoot, real] = await Promise.all([realpath(root), realpath(path)]);
+    const inside = relative(realRoot, real);
+    if (isAbsolute(inside) || inside.split(sep).some((segment) => segment.startsWith("."))) return null;
+    return real;
+  };
+
   const readIndex = async (): Promise<Buffer | null> => {
     try {
-      return await readFile(join(root, "index.html"));
+      const index = await servedPath(join(root, "index.html"));
+      return index === null ? null : await readFile(index);
     } catch {
       return null;
     }
@@ -317,12 +332,17 @@ export function createStaticUiHandler(uiDir: string): StaticUiHandler {
 
     if (contained) {
       try {
-        const info = await stat(candidate);
+        const served = await servedPath(candidate);
+        if (served === null) {
+          sendJson(res, 404, JSON.stringify({ error: "Not found" }));
+          return true;
+        }
+        const info = await stat(served);
         if (info.isFile()) {
           // Read the current manifest alongside the asset so an update can revoke
           // immutable caching without adding a second disk wait to the request.
           const [buffer, listedHash] = await Promise.all([
-            readFile(candidate),
+            readFile(served),
             HASHED_ASSET_PATH.test(decoded) ? recordedHash(decoded) : undefined,
           ]);
           const ext = extname(candidate).toLowerCase();

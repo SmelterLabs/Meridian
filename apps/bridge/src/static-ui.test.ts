@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { strict as assert } from "node:assert";
@@ -73,6 +73,61 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.unstubAllEnvs();
   await rm(uiDir, { recursive: true, force: true });
+});
+
+describe("static-ui: what is never served", () => {
+  let outside: string;
+  beforeEach(async () => {
+    outside = await mkdtemp(join(tmpdir(), "meridian-outside-"));
+    await writeFile(join(outside, "secret.json"), '{"secret":true}', "utf8");
+    await writeFile(join(outside, "index.html"), "another page", "utf8");
+    await mkdir(join(uiDir, STATIC_RECORD_DIR));
+    await writeFile(join(uiDir, STATIC_RECORD_DIR, "manifest.json"), '{"immutable":{}}', "utf8");
+    await writeFile(join(uiDir, ".env"), "KEY=value", "utf8");
+  });
+  afterEach(() => rm(outside, { recursive: true, force: true }));
+
+  const get = async (path: string, dir = uiDir): Promise<FakeRes> => {
+    const res = new FakeRes();
+    await createStaticUiHandler(dir)(res, path);
+    return res;
+  };
+
+  it("answers 404 for the build's record and every hidden file", async () => {
+    for (const path of [
+      "/.meridian-static/manifest.json", "/%2Emeridian-static/manifest.json", "/.meridian-static",
+      "/.env", "/assets/.hidden", "/.not-there",
+    ]) {
+      const res = await get(path);
+      expect(res.status, path).toBe(404);
+      expect(res.body, path).toBe('{"error":"Not found"}');
+    }
+  });
+
+  // A junction needs no special rights on Windows; elsewhere the type is ignored.
+  it("answers 404 for a link that leads out of the UI directory", async () => {
+    await symlink(outside, join(uiDir, "linked"), "junction");
+    await symlink(outside, join(uiDir, "assets", "linked"), "junction");
+    for (const path of ["/linked/secret.json", "/assets/linked/secret.json", "/linked"]) {
+      const res = await get(path);
+      expect(res.status, path).toBe(404);
+      expect(res.body, path).toBe('{"error":"Not found"}');
+    }
+  });
+
+  it("answers 404 for hidden files reached under another name", async () => {
+    await symlink(join(uiDir, STATIC_RECORD_DIR), join(uiDir, "record"), "junction");
+    expect((await get("/record/manifest.json")).status).toBe(404);
+  });
+
+  it("still serves links that stay inside, and a UI directory that is itself a link", async () => {
+    await symlink(join(uiDir, "assets"), join(uiDir, "static"), "junction");
+    expect((await get("/static/app.js")).body).toBe("console.log('app');");
+    const linkedRoot = join(outside, "ui");
+    await symlink(uiDir, linkedRoot, "junction");
+    expect((await get("/assets/app.js", linkedRoot)).body).toBe("console.log('app');");
+    expect((await get("/", linkedRoot)).body).toBe(INDEX_HTML);
+  });
 });
 
 describe("static-ui: SPA serving", () => {

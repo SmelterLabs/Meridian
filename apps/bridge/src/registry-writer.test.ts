@@ -10,6 +10,7 @@ import { FileInUseError, RENAME_RETRY_DELAYS_MS } from "./atomic-file.js";
 import {
   type ProjectEntry,
   validateProjectEntries,
+  folderKey,
   normalizeFolder,
   RegistryWriter,
   readRegistryFile,
@@ -53,6 +54,14 @@ describe("normalizeFolder", () => {
 
   it("handles already lowercase", () => {
     expect(normalizeFolder("c:\\dev\\test")).toBe("c:\\dev\\test");
+  });
+});
+
+describe("folderKey", () => {
+  it("ignores letter case and the kind of slash on Windows only", () => {
+    expect(folderKey("C:/dev/MyProject/", "win32")).toBe(folderKey("c:\\DEV\\myproject", "win32"));
+    expect(folderKey("/srv/App/", "linux")).toBe("/srv/App");
+    expect(folderKey("/srv/App", "linux")).not.toBe(folderKey("/srv/app", "linux"));
   });
 });
 
