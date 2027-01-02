@@ -800,7 +800,7 @@ describe("a stop whose cause is over, end to end", () => {
   it("carries on by itself, after a restart too, once the failed check passes on a rerun of the same commit", async () => {
     const world = newWorld({ remote: true });
     let tests = "FAILURE";
-    const rollup = () => [check("tests", tests), check("docs", "SKIPPED")];
+    const rollup = () => [check("tests", tests), check("lint", "SUCCESS"), check("docs", "SKIPPED")];
     const first = start(world, ALL);
     await first.configure();
     first.github.control.rollup = rollup;

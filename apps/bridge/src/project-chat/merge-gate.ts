@@ -34,11 +34,13 @@ export function mergeChecksHold(input: {
   /** The checks GitHub reports now. They count only when they are of `head`. */
   now: PullRequestChecks | undefined;
 }): MergeChecksHold | null {
+  const isNone = (checks: Readable | null) =>
+    Boolean(checks && (checks.state === "none" || (checks.state === "passed" && Array.isArray(checks.succeeded) && checks.succeeded.length === 0)));
   const read = input.now && input.now.state !== "unreadable" ? input.now as Readable : null;
   const now = read && (!input.head || read.headSha === input.head) ? read : null;
   if (now?.state === "failed") return { why: "failed", failed: now.failed };
   if (now?.state === "pending") return { why: input.pushedNow ? "restarted" : "pending" };
-  if (now?.state === "passed") return null;
+  if (now?.state === "passed" && !isNone(now)) return null;
   // Nothing is known, or no check has reported, of a head GitHub has had for a while: there is nothing
   // to hold a person's merge for.
   if (!input.pushedNow) return null;
@@ -46,5 +48,5 @@ export function mergeChecksHold(input: {
   // repository runs them and they start again here. With no check on the head before it, or none that
   // could be read, nothing says there is anything to wait for.
   const before = input.before && input.before.state !== "unreadable" ? input.before as Readable : null;
-  return before && before.state !== "none" ? { why: "restarted" } : null;
+  return before && !isNone(before) ? { why: "restarted" } : null;
 }

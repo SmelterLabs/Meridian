@@ -3137,3 +3137,26 @@ describe("a requested merge (ship) holds when the reply after it did not end cle
     expect(automationNext({ ...base, lastTurn: { outcome: "failed", at: "2026-12-01T11:55:00.000Z" } })).toBe("merge");
   });
 });
+
+describe("judgeChecks: all-skipped or all-neutral checks count as no checks ran", () => {
+  it("never treats zero succeeded checks as passed when mergeWithoutChecks is off, and follows allowNone when on", () => {
+    const skippedOnly: PullRequestChecks = { state: "passed", headSha: HEAD, total: 2, failed: [], succeeded: [] };
+    expect(judgeChecks(skippedOnly, HEAD, 0, 7, 60_000, false)).toEqual({
+      go: false, wait: true, why: "its checks have not been reported yet",
+    });
+    expect(judgeChecks(skippedOnly, HEAD, 3 * 60_000, 7, 60_000, false)).toEqual({
+      go: false, wait: false, reason: "No checks ran on pull request #7, so Meridian did not merge it.", noChecks: true,
+    });
+    expect(judgeChecks(skippedOnly, HEAD, 60_000, 7, 60_000, true)).toEqual({ go: true, none: true });
+
+    const withOneSuccess: PullRequestChecks = { state: "passed", headSha: HEAD, total: 2, failed: [], succeeded: ["tests"] };
+    expect(judgeChecks(withOneSuccess, HEAD, 0, 7, 60_000, false)).toEqual({ go: true, none: false });
+    // All-skipped/neutral never lifts a no_checks or checks_timeout stop.
+    const prSeen = (c: PullRequestChecks): PullRequestSeen => ({
+      number: 7, url: "https://example.test/pull/7", state: "open", base: "main", headSha: HEAD, mergeable: "MERGEABLE", checks: c,
+    });
+    expect(automaticStopIsOver({ kind: "no_checks", pr: 7, head: HEAD }, prSeen(skippedOnly), HEAD)).toBe(false);
+    expect(automaticStopIsOver({ kind: "checks_timeout", pr: 7, head: HEAD }, prSeen(skippedOnly), HEAD)).toBe(false);
+    expect(automaticStopIsOver({ kind: "no_checks", pr: 7, head: HEAD }, prSeen(withOneSuccess), HEAD)).toBe(true);
+  });
+});

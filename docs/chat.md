@@ -1306,8 +1306,11 @@ such a hold (`ready:<head>:remote`); its tasks are read again once it has one. F
    adopts it and starts no turn, so the executor notifies itself and goes on to the checks at once.
 2. Reads the checks (`taskPullRequestChecks` → `pullRequestChecks`) and passes them to `judgeChecks` with
    how long this head has been waited for (`automationWait: { head, since }` on the row, started at the
-   first look) and the project's `mergeWithoutChecks`. `go`: every check finished and passed for this head,
-   or there are none, the project allows that and the head has been waited on for `CHECKS_SETTLE_MS`.
+   first look) and the project's `mergeWithoutChecks`. `readChecks` returns `state: "none"` (never `"passed"`)
+   when no check succeeded because all were `SKIPPED` or `NEUTRAL`, and `judgeChecks` treats zero succeeded
+   checks the same way; skipped or neutral checks beside at least one `SUCCESS` still count as `"passed"`.
+   `go`: every check finished and at least one succeeded for this head, or none ran, the project allows that
+   and the head has been waited on for `CHECKS_SETTLE_MS`.
    `wait`: pending, unreadable, none so far, or GitHub's head is another commit; the task is read again after `CHECKS_RECHECK_MS` (`recheckLater`, one timer per task). `stop`:
    a failed check, a wait longer than `CHECKS_TIMEOUT_MS`, or still no checks after `NO_CHECKS_SETTLES`
    settle times (three minutes) in a project that does not allow it, saved as the cause `no_checks`. A failed check goes to the task first
@@ -1315,8 +1318,10 @@ such a hold (`ready:<head>:remote`); its tasks are read again once it has one. F
 3. Claims `merge:<head>`, adds its line, and calls `openPr({ merge: true, beforeMerge })`. Inside the
    merge lock, after the push and the sync with the base, `beforeMerge({ headMoved })` throws when the sync
    added a commit, or when a fresh `read` of the task no longer answers `merge` for the same head, or the
-   checks no longer say go. A throw leaves the pull request open; the claim is released, because nothing
-   was attempted, and the task is read again.
+   checks no longer say go. Every `gh pr merge` (manual, automatic, Ship & Merge, and revert) passes
+   `--match-head-commit` for the commit whose checks were read (`mergePullRequest`), so a branch that moved on
+   GitHub in between is refused (`head_moved`) without merging. A throw leaves the pull request open; the
+   claim is released, because nothing was attempted, and the task is read again.
 4. On any other failure: when the pull request is now marked conflicted, a line says so and the task is
    read again (the rule recommends resolving); otherwise the task is paused with the reason and the claim
    stays, so that commit is not tried again.

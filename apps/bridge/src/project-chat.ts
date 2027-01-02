@@ -5291,12 +5291,17 @@ export class ProjectChat {
               pr: pr.number, head: mergeHead, base: baseBranch ?? undefined, failed: held.failed, synced: Boolean(synced.synced),
             }), { mergeHeld: held.why });
           }
+          // Every merge pins `--match-head-commit` to the commit whose checks were read, so a commit pushed
+          // elsewhere between the read and the merge cannot land unchecked.
+          const matchHead = opts.expectedHead || mergeHead || seenNow?.headSha || "";
+          if (!matchHead) {
+            throw new ProjectChatError(409, `Pull request #${pr.number} was not merged: Meridian could not read which commit would be merged. Press Merge PR again.`);
+          }
           // If we just synced cleanly with origin/<base>, attempt the merge directly (retrying a bounded number
           // of times while GitHub catches up) and only mark conflicted if GitHub confirms CONFLICTING.
           const mergeResult = !synced.synced && existing?.mergeable === "CONFLICTING"
             ? { refused: "The pull request has merge conflicts with its base.", conflicted: true }
-            : await this.mergePullRequestWithSyncRetry(
-              task.root, pr.url, Boolean(synced.synced), opts.expectedHead ?? (pushedNow && mergeHead ? mergeHead : undefined), pushedNow);
+            : await this.mergePullRequestWithSyncRetry(task.root, pr.url, Boolean(synced.synced), matchHead, pushedNow);
           if (mergeResult.refused) {
             this.markPullRequest(key, { conflicted: mergeResult.conflicted, mergeError: mergeResult.refused });
             const why = explainMergeRefusal(mergeResult.refused, { pr: pr.number, base: baseBranch ?? pr.base, conflicted: mergeResult.conflicted });
@@ -5446,7 +5451,12 @@ export class ProjectChat {
             await cleanupTemp(false);
             throw new ProjectChatError(409, `Could not open revert pull request: ${made.failed}`);
           }
-          const mergeResult = await this.mergePullRequestWithSyncRetry(root, made.url, true);
+          const revertHead = (await taskStand(place.folder, git)).head;
+          if (!revertHead) {
+            await cleanupTemp(false);
+            throw new ProjectChatError(409, `Revert pull request #${made.number} was opened (${made.url}), but Meridian could not read its commit to merge it.`);
+          }
+          const mergeResult = await this.mergePullRequestWithSyncRetry(root, made.url, true, revertHead, true);
           if (mergeResult.refused) {
             await cleanupTemp(false);
             throw new ProjectChatError(409, `Revert pull request #${made.number} was opened (${made.url}). ${explainMergeRefusal(mergeResult.refused, { pr: made.number, base: baseBranch }).text}`);
@@ -5603,7 +5613,7 @@ export class ProjectChat {
     root: string,
     url: string,
     synced: boolean,
-    head?: string,
+    head: string,
     pushed = synced,
   ): Promise<{ refused: string | null; conflicted: boolean }> {
     const delayMs = this.deps.mergeRetryDelayMs ?? 1500;

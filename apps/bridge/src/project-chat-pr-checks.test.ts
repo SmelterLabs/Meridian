@@ -460,13 +460,14 @@ describe("Merge PR, pressed by a person, and the pull request's checks", () => {
         message: `Waiting for checks: the checks of pull request #21 are still running on commit ${head().slice(0, 7)}. Meridian merges it when they pass; nothing is needed from you.`,
       });
       expect(github.merges).toBe(0);
-      expect((await row())?.pr?.checks).toMatchObject({ state: "pending", headSha: head() });
-      expect((await row())?.mergeWhenChecksPass).toMatchObject({ head: head() });
+      const checkedHead = head();
+      expect((await row())?.pr?.checks).toMatchObject({ state: "pending", headSha: checkedHead });
+      expect((await row())?.mergeWhenChecksPass).toMatchObject({ head: checkedHead });
       github.rollup = [run("semgrep", "SUCCESS"), run("unit tests", "SUCCESS")];
       await chat.openPr(target, { merge: true });
       expect(github.merges).toBe(1);
-      // Nothing was pushed, so the merge is not pinned to a commit Meridian made.
-      expect(github.mergeArgs[0]).toEqual(["--squash"]);
+      // Every merge is pinned to the commit whose checks were read, even when nothing was pushed.
+      expect(github.mergeArgs[0]).toEqual(["--squash", "--match-head-commit", checkedHead]);
     } finally {
       await chat.dispose();
     }
@@ -1624,6 +1625,79 @@ describe("a requested merge holds when a repair or conflict resolution did not e
       expect(notices().some((text) => text.startsWith(MERGE_WAIT_CANCELLED) && text.includes(partialHead.slice(0, 7)))).toBe(true);
     } finally {
       await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+});
+
+describe("merge gate: skipped/neutral checks and head-pinned manual merges", () => {
+  it("treats all-skipped or all-neutral checks as no checks ran, never says passed, and follows mergeWithoutChecks", async () => {
+    const first = await setUp({ open: false });
+    const automation = attach(first.chat, { settleMs: 10 });
+    try {
+      first.github.rollup = [run("docs", "SKIPPED"), run("lint", "NEUTRAL")];
+      await first.chat.openPr(first.target);
+      await until("the no-checks stop", async () => Boolean((await first.row())?.automationPaused));
+      const stopped = await first.row();
+      expect(first.github.merges).toBe(0);
+      expect(stopped?.automationPaused).toMatchObject({
+        by: "automation",
+        reason: "No checks ran on pull request #21, so Meridian did not merge it.",
+        cause: { kind: "no_checks", pr: 21, head: first.head() },
+      });
+      await first.status();
+      expect((await first.row())?.pr?.checks?.state).toBe("none");
+
+      // A real check succeeding beside skipped/neutral checks counts as passed and merges.
+      first.github.rollup = [run("docs", "SKIPPED"), run("lint", "NEUTRAL"), run("unit tests", "SUCCESS")];
+      await first.status();
+      expect((await first.row())?.pr?.checks?.state).toBe("passed");
+      await until("the merge after a real check passes", () => first.github.merges === 1);
+      await until("the task to land", async () => (await first.row())?.pr?.state === "merged");
+    } finally {
+      await automation.stop();
+      await first.chat.dispose();
+    }
+
+    // With mergeWithoutChecks on, all-skipped checks still follow that setting and merge after settle time.
+    const allowed = await setUp({ open: false, automation: { mergeWithoutChecks: "on" } });
+    const autoAllowed = attach(allowed.chat, { settleMs: 10 });
+    try {
+      allowed.github.rollup = [run("docs", "SKIPPED"), run("lint", "NEUTRAL")];
+      await allowed.chat.openPr(allowed.target);
+      await until("the merge when no checks are allowed", () => allowed.github.merges === 1);
+      await until("the task to land", async () => (await allowed.row())?.pr?.state === "merged");
+      expect(allowed.notices().some((text) => text.endsWith("as you asked: GitHub reports no checks for it, which this project allows."))).toBe(true);
+    } finally {
+      await autoAllowed.stop();
+      await allowed.chat.dispose();
+    }
+  }, 60_000);
+
+  it("pins a manual Merge PR to the commit whose checks were read, and refuses with plain words if GitHub moved on", async () => {
+    const { chat, github, target, row, head } = await setUp();
+    try {
+      const checkedHead = head();
+      github.rollup = [run("semgrep", "SUCCESS")];
+      github.refuse = "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)";
+
+      await expect(chat.openPr(target, { merge: true })).rejects.toMatchObject({
+        status: 409,
+        detail: { mergeRefusal: "head_moved" },
+        message: "Pull request #21 was not merged: its branch on GitHub was not at the commit Meridian was merging. Something pushed to it, or GitHub had not caught up. Look at the pull request's commits, then press Merge PR again.",
+      });
+      // Pinned to the checked commit, and not retried because Meridian did not push.
+      expect(github.merges).toBe(1);
+      expect(github.mergeArgs[0]).toEqual(["--squash", "--match-head-commit", checkedHead]);
+      expect((await row())?.pr?.state).toBe("open");
+
+      // Once GitHub matches the checked commit again, the next press merges with --match-head-commit.
+      github.refuse = "";
+      await chat.openPr(target, { merge: true });
+      expect(github.merges).toBe(2);
+      expect(github.mergeArgs[1]).toEqual(["--squash", "--match-head-commit", checkedHead]);
+      expect((await row())?.pr?.state).toBe("merged");
+    } finally {
       await chat.dispose();
     }
   }, 60_000);

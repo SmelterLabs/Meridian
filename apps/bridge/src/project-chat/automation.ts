@@ -386,11 +386,17 @@ export type ChecksVerdict =
       noChecks?: true;
     };
 
+/** Whether a readable check result had no check succeed (none reported, or every check skipped/neutral). */
+function checksHadNone(checks: Exclude<PullRequestChecks, { state: "unreadable" }>): boolean {
+  return checks.state === "none" || (checks.state === "passed" && Array.isArray(checks.succeeded) && checks.succeeded.length === 0);
+}
+
 /**
  * Whether a pull request's checks allow a merge of `head`. Fails closed: only checks that have all
- * finished and succeeded, on exactly this commit, are a yes. No checks at all are a yes only with
- * `allowNone`, the project's own `mergeWithoutChecks`: a project without tests and one whose checks failed
- * to start look the same from here. `waitedMs` is how long this commit has been waited for.
+ * finished and succeeded, on exactly this commit, are a yes. No checks at all (including when every check
+ * was skipped or neutral) are a yes only with `allowNone`, the project's own `mergeWithoutChecks`: a project
+ * without tests and one whose checks failed to start or were all skipped look the same from here. `waitedMs`
+ * is how long this commit has been waited for.
  */
 export function judgeChecks(
   checks: PullRequestChecks, head: string, waitedMs: number, pr: number, settleMs = CHECKS_SETTLE_MS, allowNone = false,
@@ -415,7 +421,7 @@ export function judgeChecks(
       ? { go: false, wait: false, reason: `The checks of pull request #${pr} had not finished after ${Math.round(CHECKS_TIMEOUT_MS / 60000)} minutes.`, timedOut: true }
       : { go: false, wait: true, why: "its checks are still running" };
   }
-  if (checks.state === "none") {
+  if (checksHadNone(checks)) {
     if (waitedMs < noChecksWaitMs(settleMs, allowNone)) return { go: false, wait: true, why: "its checks have not been reported yet" };
     if (!allowNone) return { go: false, wait: false, reason: `No checks ran on pull request #${pr}, so Meridian did not merge it.`, noChecks: true };
     return { go: true, none: true };
@@ -445,8 +451,8 @@ export function automaticStopIsOver(cause: TaskAutomationPauseCause, seen: PullR
   if (!seen || seen.state !== "open" || seen.number !== cause.pr || !head || seen.headSha !== head) return false;
   if (cause.kind === "conflict") return seen.mergeable === "MERGEABLE";
   const checks = seen.checks;
-  if (cause.kind === "no_checks") return Boolean(checks && checks.state !== "unreadable" && checks.state !== "none" && checks.headSha === head);
-  if (!checks || checks.state !== "passed" || checks.headSha !== head || checks.failed.length > 0) return false;
+  if (cause.kind === "no_checks") return Boolean(checks && checks.state !== "unreadable" && !checksHadNone(checks) && checks.headSha === head);
+  if (!checks || checks.state !== "passed" || checksHadNone(checks) || checks.headSha !== head || checks.failed.length > 0) return false;
   if (cause.kind === "checks_timeout") return true;
   const succeeded = new Set(checks.succeeded ?? []);
   return cause.failed.length > 0 && cause.failed.every((name) => succeeded.has(name));
