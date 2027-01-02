@@ -217,6 +217,9 @@ export function pickNextFallbackReviewerModel(input: PickNextFallbackReviewerInp
   return avoidingAuthor(candidates.filter((id) => !tried.has(id)), input);
 }
 
+/** The review settings file is there and could not be read or parsed. The message is shown to the user. */
+export class ReviewSettingsUnreadableError extends Error {}
+
 export class ReviewSettingsStore {
   private cached: StoredReviewSettings | undefined;
 
@@ -226,25 +229,74 @@ export class ReviewSettingsStore {
     return join(this.appDataDir, SETTINGS_FILE);
   }
 
+  private readStrict(): StoredReviewSettings {
+    const path = this.filePath();
+    let size: number;
+    try {
+      size = statSync(path).size;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return cloneDefaults();
+      throw new ReviewSettingsUnreadableError(
+        `Meridian could not read ${SETTINGS_FILE} in its data folder. Try again in a moment.`,
+      );
+    }
+    if (size > MAX_SETTINGS_BYTES) {
+      throw new ReviewSettingsUnreadableError(
+        `${SETTINGS_FILE} in Meridian's data folder is too large or damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
+    }
+    let text: string;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return cloneDefaults();
+      throw new ReviewSettingsUnreadableError(
+        `Meridian could not read ${SETTINGS_FILE} in its data folder. Try again in a moment.`,
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new ReviewSettingsUnreadableError(
+        `${SETTINGS_FILE} in Meridian's data folder is damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new ReviewSettingsUnreadableError(
+        `${SETTINGS_FILE} in Meridian's data folder is damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
+    }
+    return sanitizeSettings(parsed);
+  }
+
+  /** Runtime read: returns defaults on a missing, damaged or unreadable file without caching a failure. */
   load(): StoredReviewSettings {
     if (this.cached) return copy(this.cached);
-    const path = this.filePath();
     try {
-      if (statSync(path).size <= MAX_SETTINGS_BYTES) {
-        const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-        this.cached = sanitizeSettings(parsed);
-        return copy(this.cached);
-      }
-    } catch {
-      // Missing or malformed settings file: return defaults cleanly.
+      const settings = this.readStrict();
+      this.cached = settings;
+      return copy(settings);
+    } catch (error) {
+      if (!(error instanceof ReviewSettingsUnreadableError)) throw error;
+      return cloneDefaults();
     }
-    this.cached = cloneDefaults();
-    return copy(this.cached);
+  }
+
+  /** Settings read for editing and saving: throws on a damaged or unreadable file instead of returning defaults. */
+  readSaved(): StoredReviewSettings {
+    const settings = this.readStrict();
+    this.cached = settings;
+    return copy(settings);
   }
 
   /** Saves the whole object. Automation settings that `next` does not carry keep their saved values. */
   save(next: ReviewSettings): StoredReviewSettings {
-    const sanitized = sanitizeSettings(next.automation ? next : { ...next, automation: this.load().automation });
+    const existing = this.readSaved();
+    const sanitized = sanitizeSettings(next.automation ? next : { ...next, automation: existing.automation });
     const path = this.filePath();
     const temp = join(this.appDataDir, `review-settings-${randomUUID()}.tmp`);
     replaceFileAtomicSync(path, JSON.stringify(sanitized, null, 2), {

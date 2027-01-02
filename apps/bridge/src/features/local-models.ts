@@ -10,10 +10,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { FileInUseError } from "../atomic-file.js";
 import type { CliUpdatesManager } from "../cli-updates.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
-import { LocalEndpointsInputError } from "../local-models/endpoints.js";
+import { LocalEndpointsInputError, LocalEndpointsUnreadableError } from "../local-models/endpoints.js";
 import { LocalModelLifecycle, LocalModelLifecycleError } from "../local-models/lifecycle.js";
 import { LocalModelsService } from "../local-models/service.js";
-import { LocalModelSettingsInputError, LocalModelSettingsStore } from "../local-models/settings.js";
+import { LocalModelSettingsInputError, LocalModelSettingsStore, LocalModelSettingsUnreadableError } from "../local-models/settings.js";
 import { fromThisComputer } from "../auth.js";
 import { isLoopbackUrl } from "../local-models/address.js";
 import { LocalModelCatalog } from "../local-models/catalog.js";
@@ -104,6 +104,8 @@ export function createLocalModelsFeature(
         sendJson(res, 503, { error: error.message, code: "file_in_use" });
       } else if (error instanceof LocalModelCommandsUnreadableError) {
         sendJson(res, 503, { error: error.message, code: "commands_unreadable" });
+      } else if (error instanceof LocalModelSettingsUnreadableError) {
+        sendJson(res, 503, { error: error.message, code: "settings_unreadable" });
       } else {
         log(`[bridge] local model request failed: ${error instanceof Error ? error.message : String(error)}`);
         sendJson(res, 500, { error: "The model server could not be changed.", code: "local_models_error" });
@@ -176,6 +178,8 @@ export function createLocalModelsFeature(
         } catch (error) {
           if (error instanceof LocalEndpointsInputError) {
             sendJson(res, 400, { error: error.message, code: "bad_request" });
+          } else if (error instanceof LocalEndpointsUnreadableError) {
+            sendJson(res, 503, { error: error.message, code: "endpoints_unreadable" });
           } else if (error instanceof FileInUseError) {
             sendJson(res, 503, { error: error.message, code: "file_in_use" });
           } else {
@@ -200,7 +204,7 @@ export function createLocalModelsFeature(
       if (path === "/models/local/settings") {
         if (!requireAuth(req, res)) return true;
         if (method === "GET") {
-          await answer(res, () => lifecycle.settings());
+          await answer(res, () => lifecycle.savedSettings());
           return true;
         }
         if (method !== "PUT") {

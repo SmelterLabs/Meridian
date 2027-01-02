@@ -35,6 +35,9 @@ export function parseLocalModelSettings(body: unknown): LocalModelSettings {
   return { oneModelPerServer: body.oneModelPerServer };
 }
 
+/** The settings file is there and could not be read or parsed. The message is shown to the user. */
+export class LocalModelSettingsUnreadableError extends Error {}
+
 export class LocalModelSettingsStore {
   private readonly path: string;
   private current: LocalModelSettings | null = null;
@@ -43,23 +46,58 @@ export class LocalModelSettingsStore {
     this.path = join(appDataDir, LOCAL_MODEL_SETTINGS_FILE);
   }
 
-  /** The saved settings. A file that is missing or cannot be read means the defaults. */
+  private async readStrict(): Promise<LocalModelSettings> {
+    let text: string;
+    try {
+      text = await readFile(this.path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return DEFAULT_LOCAL_MODEL_SETTINGS;
+      throw new LocalModelSettingsUnreadableError(
+        `Meridian could not read ${LOCAL_MODEL_SETTINGS_FILE} in its data folder. Try again in a moment.`,
+      );
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new LocalModelSettingsUnreadableError(
+        `${LOCAL_MODEL_SETTINGS_FILE} in Meridian's data folder is damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
+    }
+    if (!isRecord(raw)) {
+      throw new LocalModelSettingsUnreadableError(
+        `${LOCAL_MODEL_SETTINGS_FILE} in Meridian's data folder is damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
+    }
+    return typeof raw.oneModelPerServer === "boolean"
+      ? { oneModelPerServer: raw.oneModelPerServer }
+      : DEFAULT_LOCAL_MODEL_SETTINGS;
+  }
+
+  /** The saved settings, for running swaps. A missing, damaged or unreadable file falls back to defaults without caching the failure. */
   async read(): Promise<LocalModelSettings> {
     if (this.current) return this.current;
-    let settings = DEFAULT_LOCAL_MODEL_SETTINGS;
     try {
-      const raw: unknown = JSON.parse(await readFile(this.path, "utf8"));
-      if (isRecord(raw) && typeof raw.oneModelPerServer === "boolean") {
-        settings = { oneModelPerServer: raw.oneModelPerServer };
-      }
-    } catch {
-      // Defaults.
+      const settings = await this.readStrict();
+      this.current = settings;
+      return settings;
+    } catch (error) {
+      if (!(error instanceof LocalModelSettingsUnreadableError)) throw error;
+      return DEFAULT_LOCAL_MODEL_SETTINGS;
     }
+  }
+
+  /** The saved settings, for showing and changing them. Throws on an unreadable or damaged file. */
+  async readSaved(): Promise<LocalModelSettings> {
+    const settings = await this.readStrict();
     this.current = settings;
     return settings;
   }
 
   async write(settings: LocalModelSettings): Promise<LocalModelSettings> {
+    await this.readSaved();
     await replaceFileAtomic(this.path, `${JSON.stringify({ version: 1, ...settings }, null, 2)}\n`, {
       ensureDir: true, description: "The local model settings file",
     });

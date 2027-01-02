@@ -88,6 +88,14 @@ describe("the starter documents setting", () => {
       expect(new StarterDocsStore(root).keepEarlierBehaviour(false)).toBe(false);
       expect(existsSync(file())).toBe(false);
     });
+
+    it("refuses to save over a damaged file", async () => {
+      await writeFile(file(), "{ not json", "utf8");
+      const store = new StarterDocsStore(root);
+      expect(store.existingFolders()).toBe(false);
+      expect(() => store.set({ existingFolders: true })).toThrow(/starter-docs\.json/);
+      expect(await readFile(file(), "utf8")).toBe("{ not json");
+    });
   });
 
   it("uses a person's own set when their folder holds any file, and the built-in one otherwise", async () => {

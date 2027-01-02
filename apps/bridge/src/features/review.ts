@@ -6,7 +6,12 @@ import { fields, limitedString } from "../project-chat/acp.js";
 import { TaskAutomation } from "../project-chat/automation.js";
 import { lazyTranscriptSnapshot } from "../../../../shared/review-transcript.js";
 import { isValidReviewEffort, isValidReviewLane, TaskReviewRunner } from "../project-chat/review.js";
-import { isValidUiVerifyMode, ReviewSettingsStore, validateReviewSettingsInput } from "../review-settings.js";
+import {
+  isValidUiVerifyMode,
+  ReviewSettingsStore,
+  ReviewSettingsUnreadableError,
+  validateReviewSettingsInput,
+} from "../review-settings.js";
 import { RequestRate } from "../request-rate.js";
 import { allowedMethodsFor } from "../routes-table.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
@@ -127,7 +132,7 @@ export function createReviewFeature(
         } catch {
           throw new ProjectChatError(400, "Invalid JSON body.");
         }
-        const validated = validateReviewSettingsInput(parsed, settingsStore.load());
+        const validated = validateReviewSettingsInput(parsed, settingsStore.readSaved());
         if (!validated.ok) {
           throw new ProjectChatError(400, validated.error);
         }
@@ -267,6 +272,8 @@ export function createReviewFeature(
     } catch (error) {
       if (error instanceof ProjectChatError) {
         sendJson(res, error.status, { ...error.detail, error: error.message });
+      } else if (error instanceof ReviewSettingsUnreadableError) {
+        sendJson(res, 503, { error: error.message });
       } else {
         sendJson(res, 500, { error: "Review request failed." });
       }

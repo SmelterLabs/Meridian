@@ -26,6 +26,9 @@ export interface StoredEndpoint {
   readonly apiKeyEnv: string | null;
 }
 
+/** The file is there and could not be read. The message is shown to the user. */
+export class LocalEndpointsUnreadableError extends Error {}
+
 /** A `PUT /models/local/endpoints` body that cannot be saved. The message is shown to the user. */
 export class LocalEndpointsInputError extends Error {
   constructor(message: string) {
@@ -135,17 +138,66 @@ export interface LocalEndpointStoreOptions {
   readonly log?: (message: string) => void;
 }
 
+type InspectedEndpoints =
+  | { readonly kind: "missing"; readonly endpoints: StoredEndpoint[] }
+  | { readonly kind: "unreadable"; readonly code: string; readonly endpoints: StoredEndpoint[] }
+  | { readonly kind: "damaged"; readonly endpoints: StoredEndpoint[] }
+  | { readonly kind: "ok"; readonly endpoints: StoredEndpoint[]; readonly skipped: number };
+
 export class LocalEndpointStore {
   readonly path: string;
   private readonly log: (message: string) => void;
   /** Writes run one after another, so two saves cannot interleave their temp files. */
   private queue: Promise<unknown> = Promise.resolve();
-  /** The live file could not be read as a list; the next save keeps a copy of it first. */
-  private unreadable = false;
 
   constructor(appDataDir: string, options: LocalEndpointStoreOptions = {}) {
     this.path = join(appDataDir, LOCAL_ENDPOINTS_FILE);
     this.log = options.log ?? ((message) => console.warn(message));
+  }
+
+  private async inspect(options: { readonly quiet?: boolean } = {}): Promise<InspectedEndpoints> {
+    let text: string;
+    try {
+      text = await readFile(this.path, "utf8");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "error";
+      if (code === "ENOENT") return { kind: "missing", endpoints: [] };
+      if (!options.quiet) this.log(`[bridge] local endpoints file could not be read (${code})`);
+      return { kind: "unreadable", code, endpoints: [] };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    if (!isRecord(parsed) || !Array.isArray(parsed.endpoints)) {
+      if (!options.quiet) {
+        this.log("[bridge] local endpoints file is not a list of endpoints; it is ignored until it is saved again");
+      }
+      return { kind: "damaged", endpoints: [] };
+    }
+    const kept: StoredEndpoint[] = [];
+    const ids = new Set<string>();
+    let skipped = 0;
+    for (const raw of parsed.endpoints) {
+      try {
+        const row = parseRow(isRecord(raw) ? { ...raw, apiKeyEnv: null } : raw, "A saved endpoint");
+        if (row.id === null || ids.has(row.id)) throw new LocalEndpointsInputError("A saved endpoint has no usable id.");
+        ids.add(row.id);
+        if (kept.length >= MAX_LOCAL_ENDPOINTS) {
+          skipped += 1;
+          if (!options.quiet) this.log("[bridge] a saved local endpoint was skipped because the list is full");
+          continue;
+        }
+        kept.push({ id: row.id, name: row.name, baseUrl: row.baseUrl, apiKeyEnv: this.savedKeyVariable(raw, row.baseUrl, options.quiet) });
+      } catch (error) {
+        if (!(error instanceof LocalEndpointsInputError)) throw error;
+        skipped += 1;
+        if (!options.quiet) this.log("[bridge] a saved local endpoint was skipped because it is not valid");
+      }
+    }
+    return { kind: "ok", endpoints: kept, skipped };
   }
 
   /**
@@ -156,62 +208,34 @@ export class LocalEndpointStore {
    * name) is kept without it: the server stays listed, and no key is sent.
    */
   async list(): Promise<StoredEndpoint[]> {
-    let text: string;
-    try {
-      text = await readFile(this.path, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        this.unreadable = false;
-        return [];
-      }
-      this.log(`[bridge] local endpoints file could not be read (${(error as NodeJS.ErrnoException).code ?? "error"})`);
-      return [];
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = null;
-    }
-    if (!isRecord(parsed) || !Array.isArray(parsed.endpoints)) {
-      this.unreadable = true;
-      this.log("[bridge] local endpoints file is not a list of endpoints; it is ignored until it is saved again");
-      return [];
-    }
-    this.unreadable = false;
-    const kept: StoredEndpoint[] = [];
-    const ids = new Set<string>();
-    for (const raw of parsed.endpoints.slice(0, MAX_LOCAL_ENDPOINTS)) {
-      try {
-        const row = parseRow(isRecord(raw) ? { ...raw, apiKeyEnv: null } : raw, "A saved endpoint");
-        if (row.id === null || ids.has(row.id)) throw new LocalEndpointsInputError("A saved endpoint has no usable id.");
-        ids.add(row.id);
-        kept.push({ id: row.id, name: row.name, baseUrl: row.baseUrl, apiKeyEnv: this.savedKeyVariable(raw, row.baseUrl) });
-      } catch (error) {
-        if (!(error instanceof LocalEndpointsInputError)) throw error;
-        this.log("[bridge] a saved local endpoint was skipped because it is not valid");
-      }
-    }
-    return kept;
+    return (await this.inspect()).endpoints;
   }
 
-  private savedKeyVariable(raw: unknown, baseUrl: string): string | null {
+  private savedKeyVariable(raw: unknown, baseUrl: string, quiet = false): string | null {
     try {
       return parseKeyVariable((raw as Record<string, unknown>).apiKeyEnv, baseUrl, "A saved endpoint");
     } catch (error) {
       if (!(error instanceof LocalEndpointsInputError)) throw error;
-      this.log("[bridge] a saved local endpoint is used without its API key: the variable's name or the address is not allowed for one");
+      if (!quiet) {
+        this.log("[bridge] a saved local endpoint is used without its API key: the variable's name or the address is not allowed for one");
+      }
       return null;
     }
   }
 
-  /** Replaces the whole list. */
+  /** Replaces the whole list. Refuses to overwrite an unreadable file; backs up a damaged or partial one first. */
   replace(endpoints: readonly StoredEndpoint[]): Promise<void> {
     const run = this.queue.then(async () => {
-      if (this.unreadable) {
-        // Keep what was there: it may be a hand-edited file with one typo in it.
-        await copyFile(this.path, `${this.path}.bak`).catch(() => undefined);
-        this.unreadable = false;
+      const existing = await this.inspect({ quiet: true });
+      if (existing.kind === "unreadable") {
+        throw new LocalEndpointsUnreadableError(
+          `Meridian could not read ${LOCAL_ENDPOINTS_FILE} in its data folder, so it did not save over it. Try again in a moment.`,
+        );
+      }
+      if (existing.kind === "damaged" || (existing.kind === "ok" && existing.skipped > 0)) {
+        // Keep what was there: it may be a hand-edited file with a typo or an entry that failed validation.
+        await copyFile(this.path, `${this.path}.bak`);
+        this.log(`[bridge] kept a copy of ${LOCAL_ENDPOINTS_FILE} at ${LOCAL_ENDPOINTS_FILE}.bak before saving`);
       }
       await replaceFileAtomic(this.path, `${JSON.stringify({ version: 1, endpoints }, null, 2)}\n`, {
         ensureDir: true,

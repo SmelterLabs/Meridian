@@ -12,10 +12,11 @@
  * own set puts those files in `starter-documents` in the Bridge's data folder: when that folder
  * holds any file, its files are the set, written under their own names.
  */
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { StarterDocsSetting } from "../../../shared/contracts/starter-docs.js";
 import { replaceFileAtomicSync } from "./atomic-file.js";
+import { mayExist } from "./earlier-install.js";
 
 export type { StarterDocsSetting };
 
@@ -37,6 +38,9 @@ const BUILT_IN: readonly (readonly [string, string])[] = [
 ];
 
 export class StarterDocsError extends Error {}
+
+/** The starter documents settings file is there and could not be read or parsed. The message is shown to the user. */
+export class StarterDocsUnreadableError extends Error {}
 
 /** The built-in starter documents, read from the repository's `docs/templates/`. */
 export function builtInStarterDocuments(): StarterDocument[] {
@@ -108,12 +112,40 @@ export class StarterDocsStore {
     };
   }
 
+  private assertWritable(): void {
+    let text: string;
+    try {
+      text = readFileSync(this.path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw new StarterDocsUnreadableError(
+        `Meridian could not read ${FILE_NAME} in its data folder. Try again in a moment.`,
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new StarterDocsUnreadableError(
+        `${FILE_NAME} in Meridian's data folder is damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new StarterDocsUnreadableError(
+        `${FILE_NAME} in Meridian's data folder is damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
+    }
+  }
+
   /** Remember the starting answer for existing folders. */
   set(value: unknown): StarterDocsSetting {
     const existingFolders = (value as { existingFolders?: unknown } | null)?.existingFolders;
     if (typeof existingFolders !== "boolean") {
       throw new StarterDocsError("Send { existingFolders } as true or false.");
     }
+    this.assertWritable();
     replaceFileAtomicSync(this.path, JSON.stringify({ existingFolders }, null, 2), { ensureDir: true });
     return this.get();
   }
@@ -125,7 +157,7 @@ export class StarterDocsStore {
    * already has the settings file, is left alone. Returns true when the earlier behaviour was saved.
    */
   keepEarlierBehaviour(existingInstall: boolean): boolean {
-    if (!existingInstall || existsSync(this.path)) return false;
+    if (!existingInstall || mayExist(this.path)) return false;
     replaceFileAtomicSync(this.path, JSON.stringify({ existingFolders: true }, null, 2), { ensureDir: true });
     return true;
   }

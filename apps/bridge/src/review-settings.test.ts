@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -283,11 +283,18 @@ describe("ReviewSettingsStore & validation", () => {
     expect(store.load().uiVerifyMode).toBe("visible");
   });
 
-  it("recovers cleanly from a corrupted settings file", () => {
+  it("recovers cleanly from a corrupted settings file without saving over it", () => {
     const dir = makeTempDir();
-    writeFileSync(join(dir, "review-settings.json"), "{not-valid-json", "utf8");
+    const path = join(dir, "review-settings.json");
+    writeFileSync(path, "{not-valid-json", "utf8");
     const store = new ReviewSettingsStore(dir);
     expect(store.load()).toEqual(DEFAULT_REVIEW_SETTINGS);
+    expect(() => store.save({ ...DEFAULT_REVIEW_SETTINGS, instructions: "Should not overwrite." })).toThrow(/review-settings\.json/);
+    expect(readFileSync(path, "utf8")).toBe("{not-valid-json");
+
+    // Once the file is fixed on disk, load() sees it without a restart.
+    writeFileSync(path, JSON.stringify({ ...DEFAULT_REVIEW_SETTINGS, instructions: "Recovered." }), "utf8");
+    expect(store.load().instructions).toBe("Recovered.");
   });
 
   it("validates settings payloads strictly", () => {

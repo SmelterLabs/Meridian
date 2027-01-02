@@ -311,7 +311,12 @@ export class LocalModelLifecycle {
     return this.settingsStore.read();
   }
 
-  /** Saves the settings. Throws `LocalModelSettingsInputError`. */
+  /** Saved settings for Settings reads: refuses an unreadable or damaged file instead of returning defaults. */
+  savedSettings(): Promise<LocalModelSettings> {
+    return this.settingsStore.readSaved();
+  }
+
+  /** Saves the settings. Throws `LocalModelSettingsInputError` or `LocalModelSettingsUnreadableError`. */
   saveSettings(body: unknown): Promise<LocalModelSettings> {
     return this.settingsStore.write(parseLocalModelSettings(body));
   }

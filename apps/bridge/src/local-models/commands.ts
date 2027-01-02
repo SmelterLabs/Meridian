@@ -118,6 +118,50 @@ export interface LocalModelCommandStoreOptions {
   readonly platform?: NodeJS.Platform;
 }
 
+interface ParsedCommandsFile {
+  readonly commands: LocalModelCommand[];
+  readonly invalidCount: number;
+  readonly duplicateCount: number;
+  readonly overflowCount: number;
+}
+
+const DAMAGED_COMMANDS_RECOVERY =
+  `Fix the file, or rename it to keep a copy and start fresh, then click Try again.`;
+
+function describeSkippedEntries({ invalidCount, duplicateCount, overflowCount }: ParsedCommandsFile): string | null {
+  const issues = (invalidCount > 0 ? 1 : 0) + (duplicateCount > 0 ? 1 : 0) + (overflowCount > 0 ? 1 : 0);
+  if (issues === 0) return null;
+  if (issues > 1) {
+    return (
+      `Some entries in ${LOCAL_MODEL_COMMANDS_FILE} are not valid or exceed the ${MAX_LOCAL_MODEL_COMMANDS}-entry limit, ` +
+      `so Meridian will not save over the file. Fix or remove them, or rename ${LOCAL_MODEL_COMMANDS_FILE} in Meridian's data folder ` +
+      "to keep a copy and start fresh, then click Try again."
+    );
+  }
+  if (invalidCount > 0) {
+    const noun = invalidCount === 1 ? "1 saved command" : `${invalidCount} saved commands`;
+    const verb = invalidCount === 1 ? "is" : "are";
+    const target = invalidCount === 1 ? "that entry" : "those entries";
+    return (
+      `${noun} in ${LOCAL_MODEL_COMMANDS_FILE} ${verb} not valid, so Meridian will not save over the file. ` +
+      `Fix or remove ${target}, or rename ${LOCAL_MODEL_COMMANDS_FILE} in Meridian's data folder to keep a copy and start fresh, then click Try again.`
+    );
+  }
+  if (duplicateCount > 0) {
+    const noun = duplicateCount === 1 ? "1 saved command" : `${duplicateCount} saved commands`;
+    const verb = duplicateCount === 1 ? "is" : "are";
+    const target = duplicateCount === 1 ? "the duplicate" : "the duplicates";
+    return (
+      `${noun} in ${LOCAL_MODEL_COMMANDS_FILE} ${verb} repeated, so Meridian will not save over the file. ` +
+      `Remove ${target}, or rename ${LOCAL_MODEL_COMMANDS_FILE} in Meridian's data folder to keep a copy and start fresh, then click Try again.`
+    );
+  }
+  return (
+    `${LOCAL_MODEL_COMMANDS_FILE} has more than ${MAX_LOCAL_MODEL_COMMANDS} entries, so Meridian will not save over the file. ` +
+    `Remove the extra entries, or rename ${LOCAL_MODEL_COMMANDS_FILE} in Meridian's data folder to keep a copy and start fresh, then click Try again.`
+  );
+}
+
 export class LocalModelCommandStore {
   readonly path: string;
   private readonly log: (message: string) => void;
@@ -130,50 +174,88 @@ export class LocalModelCommandStore {
     this.platform = options.platform ?? process.platform;
   }
 
-  /** Every saved entry, for running them: a file that cannot be read runs nothing. */
-  async list(): Promise<LocalModelCommand[]> {
-    return this.saved().catch((error: unknown) => {
-      if (!(error instanceof LocalModelCommandsUnreadableError)) throw error;
-      this.log("[bridge] the local model commands could not be read");
-      return [];
-    });
-  }
-
   /**
-   * Every saved entry, for showing and changing them. A missing file is none; an entry that no longer passes
-   * the checks is skipped. A file that is there and cannot be read is an error, never an empty list: an empty
-   * list would be shown as no commands, and the next save would write that over the ones in the file.
+   * Reads and parses the file once. Missing is an empty list. An unreadable, non-JSON or
+   * non-list file throws `LocalModelCommandsUnreadableError`; valid JSON lists keep valid
+   * entries and count any invalid, repeated or excess ones so callers can either skip them
+   * (when running) or refuse to save over them (when editing or pruning).
    */
-  async saved(): Promise<LocalModelCommand[]> {
+  private async readDocument(): Promise<ParsedCommandsFile> {
     let text: string;
     try {
       text = await readFile(this.path, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw new LocalModelCommandsUnreadableError("Meridian could not read the file they are kept in. Try again in a moment.");
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return { commands: [], invalidCount: 0, duplicateCount: 0, overflowCount: 0 };
+      }
+      throw new LocalModelCommandsUnreadableError(
+        `Meridian could not read ${LOCAL_MODEL_COMMANDS_FILE} in its data folder. Try again in a moment.`,
+      );
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch {
-      parsed = null;
+      throw new LocalModelCommandsUnreadableError(
+        `${LOCAL_MODEL_COMMANDS_FILE} in Meridian's data folder is damaged, so Meridian will not save over it. ${DAMAGED_COMMANDS_RECOVERY}`,
+      );
     }
     if (!isRecord(parsed) || !Array.isArray(parsed.commands)) {
-      this.log("[bridge] the local model commands file is not a list; no command runs until it is saved again");
-      return [];
+      throw new LocalModelCommandsUnreadableError(
+        `${LOCAL_MODEL_COMMANDS_FILE} in Meridian's data folder is damaged, so Meridian will not save over it. ${DAMAGED_COMMANDS_RECOVERY}`,
+      );
     }
     const seen = new Set<string>();
-    const out: LocalModelCommand[] = [];
-    for (const raw of parsed.commands.slice(0, MAX_LOCAL_MODEL_COMMANDS)) {
+    const commands: LocalModelCommand[] = [];
+    let invalidCount = 0;
+    let duplicateCount = 0;
+    let overflowCount = 0;
+    for (const raw of parsed.commands) {
       const entry = parseEntry(raw, this.platform);
-      if (entry === null || seen.has(key(entry.endpointId, entry.model))) {
-        this.log("[bridge] a saved local model command was skipped because it is not valid");
+      if (entry === null) {
+        invalidCount += 1;
         continue;
       }
-      seen.add(key(entry.endpointId, entry.model));
-      out.push(entry);
+      const entryKey = key(entry.endpointId, entry.model);
+      if (seen.has(entryKey)) {
+        duplicateCount += 1;
+        continue;
+      }
+      seen.add(entryKey);
+      if (commands.length >= MAX_LOCAL_MODEL_COMMANDS) {
+        overflowCount += 1;
+        continue;
+      }
+      commands.push(entry);
     }
-    return out;
+    return { commands, invalidCount, duplicateCount, overflowCount };
+  }
+
+  /** Every saved entry, for running them: a damaged or unreadable file runs nothing; a valid list skips bad rows. */
+  async list(): Promise<LocalModelCommand[]> {
+    try {
+      const doc = await this.readDocument();
+      if (doc.invalidCount > 0 || doc.duplicateCount > 0 || doc.overflowCount > 0) {
+        this.log("[bridge] a saved local model command was skipped because it is not valid");
+      }
+      return doc.commands;
+    } catch (error) {
+      if (!(error instanceof LocalModelCommandsUnreadableError)) throw error;
+      this.log("[bridge] the local model commands could not be read");
+      return [];
+    }
+  }
+
+  /**
+   * Every saved entry, for showing and changing them. A missing file is none. A file that is there
+   * and cannot be read, is damaged, or has an invalid, repeated or excess entry is an error, never
+   * a shortened or empty list: saving over it would drop what is in the file without a word.
+   */
+  async saved(): Promise<LocalModelCommand[]> {
+    const doc = await this.readDocument();
+    const problem = describeSkippedEntries(doc);
+    if (problem !== null) throw new LocalModelCommandsUnreadableError(problem);
+    return doc.commands;
   }
 
   /** The entry for one model on one server, or null. */
@@ -199,13 +281,24 @@ export class LocalModelCommandStore {
     return run;
   }
 
-  /** Drops the entries of server rows that no longer exist. */
+  /** Drops the entries of server rows that no longer exist. Leaves a damaged or partial file untouched. */
   async prune(rowIds: ReadonlySet<string>): Promise<void> {
     // Read and written in the queue, like `set`: a save that lands meanwhile is never written over.
     const run = this.queue.then(async () => {
-      const entries = await this.list();
-      const kept = entries.filter((entry) => rowIds.has(entry.endpointId));
-      if (kept.length === entries.length) return;
+      let doc: ParsedCommandsFile;
+      try {
+        doc = await this.readDocument();
+      } catch (error) {
+        if (!(error instanceof LocalModelCommandsUnreadableError)) throw error;
+        this.log("[bridge] the local model commands could not be read");
+        return;
+      }
+      if (doc.invalidCount > 0 || doc.duplicateCount > 0 || doc.overflowCount > 0) {
+        this.log("[bridge] the local model commands file has invalid entries; leaving it untouched");
+        return;
+      }
+      const kept = doc.commands.filter((entry) => rowIds.has(entry.endpointId));
+      if (kept.length === doc.commands.length) return;
       await replaceFileAtomic(this.path, `${JSON.stringify({ version: 1, commands: kept }, null, 2)}\n`, {
         ensureDir: true, description: "The local model commands file",
       });

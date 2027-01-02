@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -65,10 +65,17 @@ describe("the projects folder setting", () => {
     expect(homeless.set(join(root, "picked")).folder).toBe(resolve(join(root, "picked")));
   });
 
-  it("an unreadable settings file reads as the default", async () => {
+  it("an unreadable settings file reads as the default and is not overwritten on save or migration", async () => {
+    const path = join(root, "data", "projects-folder.json");
     store().set(join(root, "chosen"));
-    await writeFile(join(root, "data", "projects-folder.json"), "{ not json", "utf8");
+    await writeFile(path, "{ not json", "utf8");
     expect(store().get()).toMatchObject({ folder: join(home(), "Projects"), saved: false });
+    expect(() => store().set(join(root, "other"))).toThrow(/projects-folder\.json/);
+    expect(await readFile(path, "utf8")).toBe("{ not json");
+
+    await rm(path);
+    await mkdir(path);
+    expect(store().keepEarlierFolder(true)).toBe(false);
   });
 
   describe("an install from before the setting", () => {

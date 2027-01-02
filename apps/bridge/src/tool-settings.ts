@@ -35,6 +35,9 @@ export const EARLIER_TOOL_SETTINGS: ToolSettings = {
 
 export class ToolSettingsError extends Error {}
 
+/** The tool settings file is there and could not be read or parsed. The message is shown to the user. */
+export class ToolSettingsUnreadableError extends Error {}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -84,12 +87,32 @@ export class ToolSettingsStore {
     this.path = join(appDataDir, FILE_NAME);
   }
 
-  private read(): unknown {
+  private readStrict(): ToolSettings {
+    let text: string;
     try {
-      return JSON.parse(readFileSync(this.path, "utf8"));
-    } catch {
-      return undefined;
+      text = readFileSync(this.path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return NEW_INSTALL_TOOL_SETTINGS;
+      throw new ToolSettingsUnreadableError(
+        `Meridian could not read ${FILE_NAME} in its data folder. Try again in a moment.`,
+      );
     }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new ToolSettingsUnreadableError(
+        `${FILE_NAME} in Meridian's data folder is damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
+    }
+    if (!isRecord(parsed)) {
+      throw new ToolSettingsUnreadableError(
+        `${FILE_NAME} in Meridian's data folder is damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
+    }
+    return fromStored(parsed);
   }
 
   private write(settings: ToolSettings): ToolSettings {
@@ -98,10 +121,23 @@ export class ToolSettingsStore {
     return settings;
   }
 
-  /** The settings in force. Read once and kept: this is asked on every permission request and every start. */
+  /** The settings in force. Read once and kept when valid; a damaged or unreadable file falls back to safe defaults without caching the failure. */
   get(): ToolSettings {
-    this.cached ??= fromStored(this.read());
-    return this.cached;
+    if (this.cached) return this.cached;
+    try {
+      this.cached = this.readStrict();
+      return this.cached;
+    } catch (error) {
+      if (!(error instanceof ToolSettingsUnreadableError)) throw error;
+      return NEW_INSTALL_TOOL_SETTINGS;
+    }
+  }
+
+  /** Saved settings for Settings reads and saves: throws on a damaged or unreadable file instead of returning defaults. */
+  readSaved(): ToolSettings {
+    const settings = this.readStrict();
+    this.cached = settings;
+    return settings;
   }
 
   /** True when Meridian approves this tool's requests for the person. */
@@ -109,10 +145,10 @@ export class ToolSettingsStore {
     return this.get().approvals[tool] === "auto";
   }
 
-  /** Apply a change and save it. Throws `ToolSettingsError` with a sentence; nothing is saved then. */
+  /** Apply a change and save it. Throws `ToolSettingsError` or `ToolSettingsUnreadableError`; nothing is saved then. */
   set(value: unknown): ToolSettings {
     const update = checkUpdate(value);
-    const current = this.get();
+    const current = this.readSaved();
     return this.write({
       approvals: { ...current.approvals, ...update.approvals },
       passApiKeys: update.passApiKeys ?? current.passApiKeys,

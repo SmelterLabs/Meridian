@@ -522,7 +522,7 @@ A message sent to a model that is not in memory also loads it first, and the cha
 - **Group**: a name shared by the models that use the same graphics card. Only one model of a group runs at a time.
 - **Conflict port** (optional): a port another program uses on the same hardware. If something is listening there, Meridian asks before starting the model.
 
-Opening **Commands** again shows what is saved. If Meridian cannot read it, it says so and offers **Try again** rather than an empty form.
+Opening **Commands** again shows what is saved. If `local-model-commands.json` cannot be read, is damaged, or contains an invalid entry, Meridian says so, tells you to fix or rename the file in its data folder to keep a copy, and offers **Try again** rather than opening an empty form that would overwrite it.
 
 The model then appears in the pickers like any other. Picking it stops the model of its group that is running, waits until its server has really gone, starts yours and waits until the server reports exactly that model. Meridian runs the programs exactly as entered and never through a command shell. Commands can be saved only in a browser on the computer Meridian runs on; from a tablet or another computer you can pick the model, but not change what it runs.
 
