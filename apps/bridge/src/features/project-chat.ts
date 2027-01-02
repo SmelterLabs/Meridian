@@ -451,6 +451,7 @@ export function createProjectChatFeature(
           chat.requireTurnSlot(project);
           await chat.settleClearedCommitFailure(root.key, session);
           const updated = chat.startPlan(root, session);
+          await chat.resumeAutomationForAction(key, session);
           sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
@@ -473,12 +474,14 @@ export function createProjectChatFeature(
           const updated = path === "/project-chat/plan/done"
             ? chat.markPlanStepDone(root, session, stepIndex)
             : chat.retryPlanStep(root, session, stepIndex);
+          await chat.resumeAutomationForAction(key, session);
           sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
         case "/project-chat/plan/skip": {
           await chat.settleClearedCommitFailure(root.key, session);
           const updated = chat.skipPlanStep(root, session);
+          await chat.resumeAutomationForAction(key, session);
           sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
         }
@@ -516,10 +519,11 @@ export function createProjectChatFeature(
         }
         case "/project-chat/branch/return":
           await chat.returnToTaskBranch(project);
+          await chat.resumeAutomationForAction(key, session);
           break;
         case "/project-chat/checks/allow":
           if (typeof body.stamp !== "string" || !/^[0-9a-f]{64}$/.test(body.stamp)) throw new ProjectChatError(400, "stamp is required.");
-          await chat.allowChecks(project, body.stamp);
+          if (await chat.allowChecks(project, body.stamp)) await chat.resumeAutomationForAction(key, session);
           break;
         case "/project-chat/checks/diff":
           if (typeof body.file !== "string" || !body.file || body.file.length > 1024) throw new ProjectChatError(400, "file is required.");

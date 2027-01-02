@@ -1727,7 +1727,8 @@ export class ProjectChat {
   async answeredSession(projectKey: string, session: ChatSessionSummary): Promise<ChatSessionSummary> {
     if (session.kind !== "task") return session;
     const settings = await this.projectSettings(projectKey).catch(() => null);
-    return { ...session, ...this.shownAutomation(this.loadStore().get(storeKey(projectKey, session.id)), session, settings) };
+    const { automationPaused: _paused, automationStatus: _status, ...rest } = session;
+    return { ...rest, ...this.shownAutomation(this.loadStore().get(storeKey(projectKey, session.id)), rest, settings) };
   }
 
   /** What automation is doing for each task right now. In memory only: it describes this Bridge's own work.
@@ -2025,8 +2026,8 @@ export class ProjectChat {
     return released.length;
   }
 
-  /** A person pressed one of the task's own action buttons (review, send findings, pull request): that is
-   *  them carrying the task on, so a pause ends. */
+  /** A person pressed one of the task's own action buttons (review, send findings, pull request, plan,
+   *  allow commit checks, or return to branch): that is them carrying the task on, so a pause ends. */
   async resumeAutomationForAction(projectKey: string, session: string): Promise<void> {
     try {
       const key = storeKey(projectKey, session);
@@ -7836,8 +7837,9 @@ export class ProjectChat {
 
   /** The person allows the checks a task changed, exactly as they are now, and the waiting work is committed.
    *  When a finished plan step was waiting for just that, the step is done with the commit and the plan goes
-   *  on: the next step starts, or the plan completes. A commit that still fails leaves the step not done. */
-  async allowChecks(project: Project, stamp: string): Promise<void> {
+   *  on: the next step starts, or the plan completes. A commit that still fails leaves the step not done.
+   *  Returns true when the work was committed, and false when git still refused the commit. */
+  async allowChecks(project: Project, stamp: string): Promise<boolean> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
       throw new ProjectChatError(400, "Only a task has commit checks to allow.");
@@ -7867,9 +7869,9 @@ export class ProjectChat {
       const message = task.plan && waiting !== -1 ? planStepCommitMessage(title, task.plan, waiting) : `${title} (work in progress)`;
       const done = await commitTaskWork(task.folder, await taskStand(task.folder, this.deps.git), message, this.deps.git, broughtIn(task));
       const work = "failed" in done ? await workFingerprint(task.folder, this.deps.git ?? runGit) : undefined;
-      const row = this.taskRow(project.key, project.session);
-      if (held) row.allowedChecks = stamp;
       if ("failed" in done) {
+        const row = this.taskRow(project.key, project.session);
+        if (held) row.allowedChecks = stamp;
         // The question is answered, so what is left is why git did not commit, also when it said little.
         lookAgain = true;
         const { finished, repair } = row.lastCommitFailure ?? {};
@@ -7879,9 +7881,11 @@ export class ProjectChat {
         };
         matchPlanStepToCommit(row.plan, false, `You allowed the changed scripts, and its changes could still not be committed: ${done.failed}`);
         await this.note(key, `You allowed the changed scripts. This task's changes could still not be committed: ${done.failed}`, "failed");
-        return;
+        return false;
       }
       const now = await taskBranchTip(task, this.deps.git);
+      const row = this.taskRow(project.key, project.session);
+      if (held) row.allowedChecks = stamp;
       const moved = Boolean(now && now !== tip);
       const heldFailure = row.lastCommitFailure;
       // One write for the answer and the step it settles: a Bridge that stops here finds both or neither.
@@ -7923,6 +7927,7 @@ export class ProjectChat {
       }
       if (resumed) { said += " Automation resumed for this task."; lookAgain = true; }
       await this.note(key, said);
+      return true;
     } finally {
       state.editing = false;
       // In the same breath as letting go of the chat, so that nothing else can start in between.
