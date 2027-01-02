@@ -255,6 +255,59 @@ describe("a restart", () => {
     await second.begin();
     await second.one();
   });
+
+  it("sends after a restart when a device did not get the message yet, and never repeats to one that did", async () => {
+    const first = setup({
+      timing: { retryMs: [60_000] },
+      answer: ({ endpoint }) => endpoint.endsWith("phone") ? pushOutcome(503) : { result: "sent" },
+    });
+    await first.service.add({ name: "Phone", subscription: browser("phone").subscription });
+    await first.service.add({ name: "Laptop", subscription: browser("laptop").subscription });
+    first.lists.set("shop", [working("a")]);
+    await first.begin();
+    await first.shows("shop", [task("a")]);
+    await first.one(2);
+    // Let Laptop's delivery settle before restarting while Phone waits to retry.
+    await sleep(40);
+    first.service.stop();
+
+    const second = setup();
+    second.lists.set("shop", [task("a")]);
+    await second.begin();
+    await second.one(1);
+    await second.quiet();
+    expect(second.sent.map(({ endpoint }) => endpoint.split("/").pop())).toEqual(["phone"]);
+    second.service.stop();
+
+    // Once delivered, a further restart sends nothing to either device.
+    const third = setup();
+    third.lists.set("shop", [task("a")]);
+    await third.begin();
+    await third.quiet();
+    expect(third.sent).toEqual([]);
+  });
+
+  it("sends after a restart when stopped while waiting on presence, unless the task was dealt with", async () => {
+    const presence = new Presence(60_000);
+    const first = setup({ presence });
+    const phone = await first.service.add({ name: "Phone", subscription: browser("phone").subscription });
+    first.lists.set("shop", [working("a"), working("b")]);
+    await first.begin();
+    presence.says(phone, "page", true);
+    await first.shows("shop", [task("a"), task("b")]);
+    await sleep(80);
+    expect(first.sent).toEqual([]);
+    first.service.stop();
+
+    // Task a was dealt with while Meridian was off; only task b still needs the person.
+    const second = setup();
+    second.lists.set("shop", [working("a"), task("b")]);
+    await second.begin();
+    await second.one(1);
+    await second.quiet();
+    expect(second.sent[0]!.message).toMatchObject({ title: "Task b", open: { project: "shop", session: "b" } });
+    expect(second.sent[0]!.message.body).not.toContain("Task a");
+  });
 });
 
 describe("a device that is gone, slow or turned off", () => {
@@ -327,6 +380,55 @@ describe("a device that is gone, slow or turned off", () => {
     await t.service.remove((await t.service.state()).devices[0]!.id);
     await sleep(300);
     expect(t.sent).toHaveLength(2);
+  });
+
+  it("re-words a grouped message on retry so dealt-with tasks are no longer named", async () => {
+    const t = setup({
+      timing: { groupMs: 80, retryMs: [150] },
+      answer: (_sent, count) => count === 1 ? pushOutcome(503) : { result: "sent" },
+    });
+    await t.service.add({ name: "Phone", subscription: browser("phone").subscription });
+    t.lists.set("shop", [working("a"), working("b")]);
+    await t.begin();
+    await t.shows("shop", [task("a"), task("b")]);
+    await t.one(1);
+    expect(t.sent[0]!.message.title).toBe("2 tasks need you");
+
+    // Task a is dealt with before the retry fires.
+    await t.shows("shop", [working("a"), task("b")]);
+    await t.one(2);
+    expect(t.sent[1]!.message).toMatchObject({ title: "Task b", open: { project: "shop", session: "b" } });
+    expect(t.sent[1]!.message.body).not.toContain("Task a");
+  });
+
+  it("skips a retry when the device is now showing Meridian", async () => {
+    const presence = new Presence(5_000);
+    const t = setup({
+      presence,
+      timing: { retryMs: [120] },
+      answer: (_sent, count) => count === 1 ? pushOutcome(503) : { result: "sent" },
+    });
+    const phone = await t.service.add({ name: "Phone", subscription: browser("phone").subscription });
+    t.lists.set("shop", [working("a")]);
+    await t.begin();
+    await t.shows("shop", [task("a")]);
+    await t.one(1);
+
+    // Person opens Meridian on that device while the retry waits.
+    presence.says(phone, "page", true);
+    await sleep(160);
+    // Page keeps beating while visible so stillLooking confirms it is on screen.
+    presence.says(phone, "page", true);
+    await t.quiet();
+    expect(t.sent).toHaveLength(1);
+    t.service.stop();
+
+    // Skipped because the person was looking, so a restart does not send it either.
+    const after = setup();
+    after.lists.set("shop", [task("a")]);
+    await after.begin();
+    await after.quiet();
+    expect(after.sent).toEqual([]);
   });
 
   it("is never waited for: the next look and the other devices go on while one hangs", async () => {

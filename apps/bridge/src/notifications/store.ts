@@ -28,12 +28,17 @@ export interface PushKeys { readonly publicKey: string; readonly privateKey: str
 export interface PushSubscriptionKeys { readonly endpoint: string; readonly keys: { readonly p256dh: string; readonly auth: string } }
 export interface StoredDevice extends NotificationDevice, PushSubscriptionKeys {}
 
+/** Per device, then per project, the task ids whose notification has not been delivered or skipped yet. */
+export type PendingNotifications = Record<string, Record<string, string[]>>;
+
 interface Saved {
   keys: PushKeys | null;
   devices: StoredDevice[];
   /** Per project, each task and whether it needed the person. A task whose notification has not gone out is not
    *  saved as waiting, so a stop in between does not lose it. */
   tasks: Record<string, Record<string, boolean>>;
+  /** Per device, tasks that have started delivery and have not settled yet, so a restart retries only them. */
+  pending: PendingNotifications;
 }
 
 /** A request that cannot be accepted, with the sentence to answer. */
@@ -72,8 +77,24 @@ function deviceName(raw: unknown): string {
   return name || "A browser";
 }
 
+function normalizePending(raw: unknown, deviceIds: ReadonlySet<string>): PendingNotifications {
+  const out: PendingNotifications = {};
+  if (!record(raw)) return out;
+  for (const [device, projects] of Object.entries(raw)) {
+    if (!deviceIds.has(device) || !record(projects)) continue;
+    const keptProjects: Record<string, string[]> = {};
+    for (const [project, ids] of Object.entries(projects)) {
+      if (!project || !Array.isArray(ids)) continue;
+      const keptIds = [...new Set(ids.filter((id): id is string => typeof id === "string" && id.length > 0))];
+      if (keptIds.length) keptProjects[project] = keptIds;
+    }
+    if (Object.keys(keptProjects).length) out[device] = keptProjects;
+  }
+  return out;
+}
+
 function readSaved(raw: unknown): Saved {
-  const saved: Saved = { keys: null, devices: [], tasks: {} };
+  const saved: Saved = { keys: null, devices: [], tasks: {}, pending: {} };
   if (!record(raw)) return saved;
   // Without the keys they were made for, the subscriptions are of no use to anyone.
   if (!record(raw.keys) || !bytes(raw.keys.publicKey, 65) || !bytes(raw.keys.privateKey, 32)) return saved;
@@ -93,6 +114,7 @@ function readSaved(raw: unknown): Saved {
       if (record(rows)) saved.tasks[project] = Object.fromEntries(Object.entries(rows).map(([id, waiting]) => [id, waiting === true]));
     }
   }
+  saved.pending = normalizePending(raw.pending, new Set(saved.devices.map((device) => device.id)));
   return saved;
 }
 
@@ -133,6 +155,10 @@ export class NotificationStore {
     return this.saved?.tasks ?? {};
   }
 
+  pending(): Readonly<Record<string, Record<string, readonly string[]>>> {
+    return this.saved?.pending ?? {};
+  }
+
   /** The keys, made the first time somebody opens the setting. */
   async keys(): Promise<PushKeys> {
     const saved = await this.load();
@@ -164,8 +190,13 @@ export class NotificationStore {
     const others = saved.devices.filter((device) => device.id !== id && device.id !== input.replaces);
     if (others.length >= MAX_DEVICES) throw new NotificationError(409, `Meridian notifies at most ${MAX_DEVICES} devices. Remove one first.`);
     const before = saved.devices;
+    const beforePending = saved.pending;
     saved.devices = [...others, { id, name: deviceName(input.name), addedAt: new Date(this.now()).toISOString(), ...subscription }];
-    try { await this.write(); } catch (error) { saved.devices = before; throw error; }
+    if (typeof input.replaces === "string" && input.replaces !== id && input.replaces in saved.pending) {
+      const { [input.replaces]: _dropped, ...rest } = saved.pending;
+      saved.pending = rest;
+    }
+    try { await this.write(); } catch (error) { saved.devices = before; saved.pending = beforePending; throw error; }
     return id;
   }
 
@@ -176,6 +207,10 @@ export class NotificationStore {
     // Asked again after a failed write, it is the file that still has to be put right.
     if (left.length === saved.devices.length && !this.unsaved) return false;
     saved.devices = left;
+    if (id in saved.pending) {
+      const { [id]: _dropped, ...rest } = saved.pending;
+      saved.pending = rest;
+    }
     await this.write();
     return true;
   }
@@ -190,10 +225,14 @@ export class NotificationStore {
     await this.write();
   }
 
-  async saveTasks(tasks: Record<string, Record<string, boolean>>): Promise<void> {
+  async saveTasks(tasks: Record<string, Record<string, boolean>>, pending?: PendingNotifications): Promise<void> {
     const saved = await this.load();
-    if (JSON.stringify(saved.tasks) === JSON.stringify(tasks)) return;
+    const nextPending = pending === undefined
+      ? saved.pending
+      : normalizePending(pending, new Set(saved.devices.map((device) => device.id)));
+    if (JSON.stringify(saved.tasks) === JSON.stringify(tasks) && JSON.stringify(saved.pending) === JSON.stringify(nextPending)) return;
     saved.tasks = tasks;
+    saved.pending = nextPending;
     await this.write();
   }
 
@@ -201,7 +240,15 @@ export class NotificationStore {
   private write(): Promise<void> {
     this.unsaved = true;
     const next = this.writing.catch(() => undefined).then(async () => {
-      await replaceFileAtomic(this.path, JSON.stringify({ version: 1, ...this.saved }, null, 2), { ensureDir: true, mode: 0o600, description: "The notification settings file" });
+      const saved = this.saved!;
+      const body = {
+        version: 1,
+        keys: saved.keys,
+        devices: saved.devices,
+        tasks: saved.tasks,
+        ...(Object.keys(saved.pending).length ? { pending: saved.pending } : {}),
+      };
+      await replaceFileAtomic(this.path, JSON.stringify(body, null, 2), { ensureDir: true, mode: 0o600, description: "The notification settings file" });
       if (this.writing === next) this.unsaved = false;
     });
     this.writing = next;
