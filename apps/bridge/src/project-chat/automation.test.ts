@@ -7,7 +7,7 @@ import { MAX_AUTOMATIC_CHECK_SENDS, recommendationStateForTask, recommendNextAct
 import { ProjectChatError, REVIEW_RUNNING } from "../project-chat.js";
 import type { PullRequestChecks, PullRequestSeen } from "../sessions/worktree.js";
 import {
-  automaticStopIsOver, automaticStopIsSuperseded, automationRecommendationInput, CHECKS_TIMEOUT_MS, chooseAutomaticAction, judgeChecks, MAX_AUTOMATIC_RESOLVES,
+  automaticStopIsOver, automaticStopIsSuperseded, automationNext, automationRecommendationInput, CHECKS_TIMEOUT_MS, chooseAutomaticAction, judgeChecks, MAX_AUTOMATIC_RESOLVES,
   MAX_AUTOMATIC_REVIEWS, TaskAutomation,
 } from "./automation.js";
 import type { TaskLastTurn } from "./store.js";
@@ -367,6 +367,8 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
     pauses: 0,
     /** A merge the person asked for (Merge when checks pass). */
     ship: undefined as { since: string; head?: string } | undefined,
+    /** Refused or held commit waiting on the task. */
+    refusedCommit: undefined as { failure: Record<string, unknown>; next: "send" | "person" | "cap" | "same"; sent: number } | undefined,
     /** What Send failed checks to task answers with instead of sending: a refusal with its code, or a fault. */
     checksSendFails: undefined as Error | undefined,
   };
@@ -388,6 +390,7 @@ function world(settings: AutomationSettings, opts: { recheckMs?: number } = {}) 
       summary: { id: "task-1", commits: 2, running: task.running, latestReview: task.history[0] ?? null, pr: task.detail.pr } as never,
       overrides: undefined, paused: task.paused, lastTurn: task.lastTurn, acted: task.acted, resolves: task.resolves, planUnfinished: task.planUnfinished,
       ship: task.ship,
+      refusedCommit: task.refusedCommit,
       wait: task.wait,
     }),
     cancelMergeWhenChecksPass: (_p: string, _s: string, why: string) => {
@@ -3012,5 +3015,125 @@ describe("TaskAutomation: an unreliable test or a failing base branch needs no p
     expect(advice(w)).toMatchObject({ action: "wait_for_checks", waits: "base" });
     expect(w.notices).toHaveLength(said);
     expect(w.calls).toEqual([]);
+  });
+});
+
+describe("a requested merge (ship) holds when the reply after it did not end cleanly", () => {
+  const pr = { number: 7, url: "https://example.test/pull/7", state: "open" as const, base: "main" };
+  const passed = (headSha = HEAD): PullRequestChecks => ({ state: "passed", headSha, total: 2, failed: [], succeeded: ["tests", "lint"] });
+  const merges = (w: ReturnType<typeof world>) => w.calls.filter((c) => c.startsWith("merge "));
+
+  it("never merges after a reply that failed or was stopped, even when checks pass, and pauses without a liftable cause", async () => {
+    for (const [kind, lastTurn, expectedPart] of [
+      ["failed with reason", { outcome: "failed", at: "2026-12-01T12:05:00.000Z", failure: "Model crashed" }, "The task's last reply failed before it finished: Model crashed"],
+      ["failed without reason", { outcome: "failed", at: "2026-12-01T12:05:00.000Z" }, "The task's last reply failed before it finished"],
+      ["stopped", { outcome: "stopped", at: "2026-12-01T12:05:00.000Z" }, "The task's last reply was stopped before it finished"],
+    ] as [string, TaskLastTurn, string][]) {
+      const w = world(AUTOMATION_DEFAULTS);
+      w.task.detail = detailOf({ pr });
+      w.task.ship = { since: "2026-12-01T12:00:00.000Z", head: HEAD };
+      w.task.checks = passed();
+      w.task.lastTurn = lastTurn;
+      await w.settle();
+      expect(merges(w), kind).toEqual([]);
+      expect(w.paused(), kind).toMatchObject({ by: "automation" });
+      expect(w.paused()?.reason, kind).toContain(expectedPart);
+      expect(w.paused()?.cause, kind).toBeUndefined();
+      // The merge stays remembered while the person looks; checks passing never auto-lift this stop.
+      expect(w.task.ship, kind).toEqual({ since: "2026-12-01T12:00:00.000Z", head: HEAD });
+      await w.settle();
+      expect(merges(w), kind).toEqual([]);
+    }
+  });
+
+  it("never merges while a reply after the request is waiting for the person's answer, and leaves the Question card unpaused", async () => {
+    const w = world(AUTOMATION_DEFAULTS);
+    w.task.detail = detailOf({ pr });
+    w.task.ship = { since: "2026-12-01T12:00:00.000Z", head: HEAD };
+    w.task.checks = passed();
+    w.task.lastTurn = { outcome: "finished", at: "2026-12-01T12:05:00.000Z", waiting: "Should we keep the fallback?" };
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    expect(w.paused()).toBeUndefined();
+    expect(w.task.activity).toBeNull();
+    expect(w.task.ship).toEqual({ since: "2026-12-01T12:00:00.000Z", head: HEAD });
+
+    // Once the person answers and the reply finishes cleanly without changing the commit, the merge goes on.
+    w.task.lastTurn = { outcome: "finished", at: "2026-12-01T12:06:00.000Z" };
+    await w.settle();
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+  });
+
+  it("stops with the existing No account left card when a reply after the request ran out of accounts", async () => {
+    const w = world(AUTOMATION_DEFAULTS);
+    w.task.detail = detailOf({ pr });
+    w.task.ship = { since: "2026-12-01T12:00:00.000Z", head: HEAD };
+    w.task.checks = passed();
+    w.task.lastTurn = { outcome: "failed", at: "2026-12-01T12:05:00.000Z", usageLimit: "No account is left for this request. Fix one in Settings → Accounts." };
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    expect(w.paused()).toMatchObject({ by: "automation", reason: "No account is left for this request. Fix one in Settings → Accounts." });
+    expect(w.paused()?.cause).toBeUndefined();
+  });
+
+  it("never merges while a refused or held commit is waiting on the task", async () => {
+    const w = world(AUTOMATION_DEFAULTS);
+    w.task.detail = detailOf({ pr });
+    w.task.ship = { since: "2026-12-01T12:00:00.000Z", head: HEAD };
+    w.task.checks = passed();
+    w.task.refusedCommit = {
+      failure: { at: "2026-12-01T12:05:00.000Z", reason: "Changed commit check", step: "checks_changed", files: 1, changedChecks: { files: [".githooks/pre-commit"], stamp: "a".repeat(64) } },
+      next: "person",
+      sent: 0,
+    };
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    expect(w.paused()).toBeUndefined();
+    expect(w.task.activity).toBeNull();
+  });
+
+  it("still merges when a failed turn happened before the person asked for the merge", async () => {
+    const w = world(AUTOMATION_DEFAULTS);
+    w.task.detail = detailOf({ pr });
+    w.task.ship = { since: "2026-12-01T12:00:00.000Z", head: HEAD };
+    w.task.checks = passed();
+    w.task.lastTurn = { outcome: "failed", at: "2026-12-01T11:55:00.000Z", failure: "Earlier transient error" };
+    await w.settle();
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+  });
+
+  it("holds instead of starting another conflict resolution when the previous reply failed, was stopped, or asked a question", async () => {
+    const settings = on({ autoResolveConflicts: "on" });
+    const conflicted = { pr: { ...pr, conflicted: true } };
+    for (const lastTurn of [
+      { outcome: "failed", at: "2026-12-01T12:05:00.000Z", failure: "Conflict tool error" },
+      { outcome: "stopped", at: "2026-12-01T12:05:00.000Z" },
+      { outcome: "finished", at: "2026-12-01T12:05:00.000Z", waiting: "Keep base or task?" },
+    ] as TaskLastTurn[]) {
+      expect(choose({ settings, history: [run()], detail: conflicted, lastTurn }).choice).toBeNull();
+      const w = world(settings);
+      w.task.detail = detailOf(conflicted);
+      w.task.ship = { since: "2026-12-01T12:00:00.000Z", head: HEAD };
+      w.task.lastTurn = lastTurn;
+      await w.settle();
+      expect(w.calls).toEqual([]);
+    }
+  });
+
+  it("automationNext reports stop or null (never merge) when a reply after the request ended badly or asked a question", () => {
+    const baseRow = {
+      id: "task-1", title: "Task", model: "m", provider: "claude", kind: "task", branch: "task/a", folder: "/w",
+      running: false, commits: 2, pr: { ...pr, checks: { state: "passed", headSha: HEAD, total: 1, failed: [] } },
+      landed: false, messageCount: 2, lastAssistantMessageId: "a1", createdAt: null, updatedAt: null, lastTurnAt: null, completedAt: null,
+      mergeWhenChecksPass: { since: "2026-12-01T12:00:00.000Z", head: HEAD },
+    } as never;
+    const base = { row: baseRow, settings: AUTOMATION_DEFAULTS, resolves: 0, refusedCommit: undefined };
+    expect(automationNext({ ...base, lastTurn: { outcome: "failed", at: "2026-12-01T12:05:00.000Z" } })).toBe("stop");
+    expect(automationNext({ ...base, lastTurn: { outcome: "stopped", at: "2026-12-01T12:05:00.000Z" } })).toBe("stop");
+    expect(automationNext({ ...base, lastTurn: { outcome: "failed", at: "2026-12-01T12:05:00.000Z", usageLimit: "No account is left." } })).toBe("stop");
+    expect(automationNext({ ...base, lastTurn: { outcome: "finished", at: "2026-12-01T12:05:00.000Z", waiting: "Which one?" } })).toBeNull();
+    // Clean repair or failure before the request still shows merge.
+    expect(automationNext({ ...base, lastTurn: { outcome: "finished", at: "2026-12-01T12:05:00.000Z" } })).toBe("merge");
+    expect(automationNext({ ...base, lastTurn: { outcome: "failed", at: "2026-12-01T11:55:00.000Z" } })).toBe("merge");
   });
 });

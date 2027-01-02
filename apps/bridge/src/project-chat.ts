@@ -48,7 +48,7 @@ import { IMAGE_TYPE_BYTES, imageTypeOf } from "../../../shared/image-type.js";
 import { draftHold, draftKeptBy, DRAFT_EDIT_MS, MAX_DRAFT_START_REASON } from "../../../shared/draft-start.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
 import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, readStoredAutomation, resolveAutomation, withoutProjectOnly } from "../../../shared/automation-settings.js";
-import { automationNext, automationStopKey, settingSource } from "./project-chat/automation.js";
+import { automationNext, automationStopKey, isShipTurnStop, settingSource, shipTurnIssue } from "./project-chat/automation.js";
 import type {
   AutomationOverrides, AutomationPatch, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse,
   TaskAutomationStatus,
@@ -180,6 +180,26 @@ type Turn = {
  *  or repairs a pull request, which a second run could publish twice. */
 function resumableTurn(turn: Turn): boolean {
   return !turn.pr && !turn.merge && !turn.publishing && !turn.resolvingConflicts;
+}
+/** An ISO timestamp at least `Date.now()` and strictly later than every valid timestamp passed in. */
+function isoAfter(...previous: (string | undefined)[]): string {
+  let ms = Date.now();
+  for (const iso of previous) {
+    if (!iso) continue;
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed) && parsed >= ms) ms = parsed + 1;
+  }
+  return new Date(ms).toISOString();
+}
+/** An ISO timestamp at least `Date.now()` and at least every valid timestamp passed in. */
+function isoAtLeast(...previous: (string | undefined)[]): string {
+  let ms = Date.now();
+  for (const iso of previous) {
+    if (!iso) continue;
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed) && parsed > ms) ms = parsed;
+  }
+  return new Date(ms).toISOString();
 }
 /** A turn a CLI started by itself, from the moment it began until a turn of the chat shows it. `passed` is
  *  what the CLI has said, done and asked for meanwhile, in order. */
@@ -1818,13 +1838,14 @@ export class ProjectChat {
       automationPaused: row.automationPaused,
       automationWait: row.automationWait,
       automationActed: row.automationActed,
+      mergeWhenChecksPass: row.mergeWhenChecksPass,
       updatedAt: row.updatedAt,
     };
     const hadWaitReset = this.waitClockReset.has(key);
     if (pause && (!row.automationPaused || (pause.by !== "automation" && liftsItself(row.automationPaused)))) {
       const cause = pause.by === "automation" ? readAutomationPauseCause(pause.cause) : undefined;
       row.automationPaused = {
-        reason: automationPauseReason(pause.reason ?? "Paused by you."), at: new Date().toISOString(),
+        reason: automationPauseReason(pause.reason ?? "Paused by you."), at: isoAtLeast(row.lastTurnAt, row.lastTurn?.at),
         ...(pause.by === "automation" ? { by: "automation" as const } : {}),
         ...(cause ? { cause } : {}),
         ...(pause.by === "automation" && pause.commitRefused ? { commitRefused: true as const } : {}),
@@ -1833,6 +1854,13 @@ export class ProjectChat {
     } else if (!pause && row.automationPaused) {
       const prevPause = row.automationPaused;
       delete row.automationPaused;
+      // The person looked at a failed or stopped repair and chose to carry on: move the merge request's
+      // watermark past that reply so `ship()` does not stop on the same reply again. If the repair committed
+      // partial work, `ship()` then sees the head mismatch and plainly ends the merge request.
+      const shipIssue = shipTurnIssue(row.mergeWhenChecksPass, row.lastTurn);
+      if (row.mergeWhenChecksPass && shipIssue && (shipIssue.kind === "failed" || shipIssue.kind === "stopped") && !row.lastTurn?.commitHeld) {
+        row.mergeWhenChecksPass = { ...row.mergeWhenChecksPass, since: isoAfter(row.lastTurn!.at) };
+      }
       // Restart the checks wait clock on an explicit Resume while preserving rerun history for this commit
       // so rerun limits and unreliable-check tracking stay intact.
       if (row.automationWait) {
@@ -1858,8 +1886,9 @@ export class ProjectChat {
           if (second < 0) return true;
           const keyHead = item.slice(5, second);
           if (head && keyHead !== head) return true;
-          // So is a stop for want of an account: a reply that is lost the same way after this stops it again.
-          return !isWaitTimeoutReason(item.slice(second + 1)) && !isNoAccountStop(item.slice(second + 1));
+          // So is a stop for want of an account or a failed/stopped reply: another failure after this stops it again.
+          const stopReason = item.slice(second + 1);
+          return !isWaitTimeoutReason(stopReason) && !isNoAccountStop(stopReason) && !isShipTurnStop(stopReason);
         });
         if (filtered.length !== row.automationActed.length) {
           if (filtered.length) row.automationActed = filtered;
@@ -2006,7 +2035,7 @@ export class ProjectChat {
     const row = this.loadStore().get(key);
     if (!row || this.disposed) return false;
     const before = row.mergeWhenChecksPass;
-    row.mergeWhenChecksPass = { since: before?.since ?? new Date().toISOString(), ...(head ? { head } : {}) };
+    row.mergeWhenChecksPass = { since: before?.since ?? isoAfter(row.lastTurn?.at), ...(head ? { head } : {}) };
     if (this.trySave()) return true;
     if (before) row.mergeWhenChecksPass = before; else delete row.mergeWhenChecksPass;
     return false;
@@ -2399,6 +2428,7 @@ export class ProjectChat {
       automationPaused?: TaskAutomationPause | undefined;
       automationWait?: PersistedProject["automationWait"] | undefined;
       automationActed?: string[] | undefined;
+      mergeWhenChecksPass?: PersistedProject["mergeWhenChecksPass"] | undefined;
       updatedAt: string | undefined;
     },
   ): void {
@@ -2406,7 +2436,7 @@ export class ProjectChat {
     try {
       this.saveStoreOrThrow(row.project);
     } catch (error) {
-      for (const field of ["automation", "automationPaused", "automationWait", "automationActed", "updatedAt"] as const) {
+      for (const field of ["automation", "automationPaused", "automationWait", "automationActed", "mergeWhenChecksPass", "updatedAt"] as const) {
         if (!(field in before)) continue;
         if (before[field] === undefined) delete row[field]; else Object.assign(row, { [field]: before[field] });
       }
@@ -4684,9 +4714,10 @@ export class ProjectChat {
               }
             }
           }
-          // An ordinary task reply that ended without finishing the work says so with the same kind of line.
-          // It is read off a reply that ended by itself, and never off a turn that opens or merges a pull request.
-          if (before && turn.planStepIndex === undefined && !turn.merge && !turn.resolvingConflicts &&
+          // An ordinary task reply (including a repair or conflict resolution) that ended without finishing the
+          // work says so with the same kind of line. It is read off a reply that ended by itself, and never off
+          // a turn that opens or merges a pull request.
+          if (before && turn.planStepIndex === undefined && !turn.pr && !turn.merge &&
               terminal === "finished" && !cutShort && !turn.interrupting) {
             const reply = [...turn.replies.values()].at(-1);
             const shown = reply && conversation.messages.find((message) => message.id === reply.id);
@@ -4918,7 +4949,7 @@ export class ProjectChat {
               const waiting = taskWaiting ?? (turn.own ? row.lastTurn?.waiting : undefined);
               row.lastTurn = {
                 ...(standing ?? { outcome }),
-                at: new Date().toISOString(),
+                at: isoAfter(row.mergeWhenChecksPass?.since, row.automationPaused?.at),
                 ...(waiting ? { waiting } : {}),
                 ...(turn.accountsOut ? { usageLimit: turn.accountsOut.replace(/\s+/g, " ").slice(0, 1000) } : {}),
                 // Why it failed, for a screen that has to say what happened to the work that was asked for.
@@ -4931,8 +4962,9 @@ export class ProjectChat {
               changed = true;
             }
             // A merge that is waiting for checks is for what the person saw. The turn that opens its pull
-            // request settles which commit that is; a repair of its failed checks and a resolution of its
-            // conflicts move it along; any other reply that commits is new work, and ends it.
+            // request settles which commit that is; a repair of its failed checks or a resolution of its
+            // conflicts moves it along only when that reply ended cleanly; any other reply that commits is new
+            // work, and ends it.
             const ship = row?.mergeWhenChecksPass;
             if (row && ship) {
               if (turn.pr && turn.merge) {
@@ -4940,13 +4972,17 @@ export class ProjectChat {
                 else delete row.mergeWhenChecksPass;
                 changed = true;
               } else if (ship.head && commitShaAfter && commitShaAfter !== ship.head) {
-                if (turn.resolvingConflicts || turn.repair) row.mergeWhenChecksPass = { ...ship, head: commitShaAfter };
-                else {
+                if (turn.resolvingConflicts || turn.repair) {
+                  if (cleanEnd && !commitFailed && !turn.accountsOut) {
+                    row.mergeWhenChecksPass = { ...ship, head: commitShaAfter };
+                    changed = true;
+                  }
+                } else {
                   delete row.mergeWhenChecksPass;
                   this.putAutomationActivity(key, null);
                   say(`${MERGE_WAIT_CANCELLED} this reply committed new work (${commitShaAfter.slice(0, 7)}). Press Merge PR when you want it merged.`);
+                  changed = true;
                 }
-                changed = true;
               }
             }
             if (opened || pushedOpen) {
@@ -4999,7 +5035,8 @@ export class ProjectChat {
         const endRow = this.loadStore().get(key);
         if (!turnRecorded && endRow?.lastTurn && turn.planStepIndex === undefined) {
           endRow.lastTurn = {
-            outcome: turn.interrupting ? "stopped" : "failed", at: new Date().toISOString(),
+            outcome: turn.interrupting ? "stopped" : "failed",
+            at: isoAfter(endRow.mergeWhenChecksPass?.since, endRow.automationPaused?.at),
             ...(!turn.interrupting && turn.failure ? { failure: turn.failure.replace(/\s+/g, " ").trim().slice(0, 300) } : {}),
           };
         }
@@ -7623,6 +7660,7 @@ export class ProjectChat {
       }
       const now = await taskBranchTip(task, this.deps.git);
       const moved = Boolean(now && now !== tip);
+      const heldFailure = row.lastCommitFailure;
       // One write for the answer and the step it settles: a Bridge that stops here finds both or neither.
       delete row.lastCommitFailure;
       if (moved) delete row.commitSends;
@@ -7634,9 +7672,31 @@ export class ProjectChat {
       let said = `You allowed the changed scripts.${done.files ? ` Committed ${done.files} file${done.files === 1 ? "" : "s"}.` : ""}`;
       if (released !== -1) said += ` Step ${released + 1}/${row.plan!.steps.length} (${row.plan!.steps[released]!.title}) is done.`;
       // A commit the tool made itself may have waited with its push.
+      let pushRefused = "";
       if (row.pr?.state === "open" && now && (moved || held)) {
-        const refused = await pushTaskBranch(task, this.deps.git);
-        said += refused ? ` The branch could not be pushed to pull request #${row.pr.number}: ${refused}` : ` Pushed to pull request #${row.pr.number}.`;
+        pushRefused = await pushTaskBranch(task, this.deps.git) ?? "";
+        said += pushRefused ? ` The branch could not be pushed to pull request #${row.pr.number}: ${pushRefused}` : ` Pushed to pull request #${row.pr.number}.`;
+      }
+      if (!pushRefused && row.lastTurn?.commitHeld) {
+        const { commitHeld: _held, ...turn } = row.lastTurn;
+        row.lastTurn = { ...turn, outcome: "finished", ...(moved && now ? { commit: now } : {}) };
+        lookAgain = true;
+      }
+      if (!pushRefused && row.mergeWhenChecksPass) {
+        if (moved && now && row.mergeWhenChecksPass.head && row.mergeWhenChecksPass.head !== now) {
+          if (heldFailure?.repair && heldFailure.finished) {
+            row.mergeWhenChecksPass = { ...row.mergeWhenChecksPass, head: now };
+            lookAgain = true;
+          } else if (!heldFailure?.repair) {
+            delete row.mergeWhenChecksPass;
+            this.putAutomationActivity(key, null);
+            said += ` ${MERGE_WAIT_CANCELLED} this reply committed new work (${now.slice(0, 7)}). Press Merge PR when you want it merged.`;
+          } else {
+            lookAgain = true;
+          }
+        } else {
+          lookAgain = true;
+        }
       }
       if (resumed) { said += " Automation resumed for this task."; lookAgain = true; }
       await this.note(key, said);

@@ -1252,13 +1252,20 @@ automation's) and adds the line; then release the stop's `stop:<head>:<reason>` 
 there: the evaluation below runs as for any task. Any other pause ends the evaluation as before.
 
 **A merge a person asked for** (`ship`, first in `evaluate`, with any settings). For a row with
-`mergeWhenChecksPass`, at rest and not paused: read `projectStatus`; a conflicted pull request is left to
-the ordinary look below (which, while a merge waits, acts only for `resolve_conflicts`); a head that is
-not the remembered one cancels the request; otherwise `merge(..., ship)` reads the checks with
+`mergeWhenChecksPass`, at rest and not paused: read `projectStatus`; a refused or held commit (`refusedCommit`)
+leaves the task to the person; a reply recorded at or after `mergeWhenChecksPass.since` that asked a question
+(`lastTurn.waiting`) leaves the task on its Question card, one that ran out of accounts (`lastTurn.usageLimit`)
+or failed or was stopped pauses without a liftable cause (`stopOnce`), and only a clean repair or conflict
+resolution advances `mergeWhenChecksPass.head` (as does `allowChecks` for a held commit from a clean repair);
+a head that is not the remembered one cancels the request (including after Resume when a failed repair left a
+partial commit); a conflicted pull request is otherwise left to the ordinary look below (which, while a merge
+waits, acts only for `resolve_conflicts`, and `chooseAutomaticAction` skips `resolve_conflicts` when the last
+turn failed, was stopped or asked a question); otherwise `merge(..., ship)` reads the checks with
 `judgeChecks` for that head, waits with `recheckLater`, and merges through
-`openPr({ merge: true, beforeMerge })`, whose callback reads the row's request, the head and the pause
-again inside the merge lock. A stop with a saved cause (`checks_failed`, `checks_timeout`, `no_checks`) keeps the request and `recover`
-lifts it as for any task; a stop without one cancels the request.
+`openPr({ merge: true, beforeMerge })`, whose callback reads the row's request, the head, `refusedCommit`,
+`shipTurnIssue` and the pause again inside the merge lock. A stop with a saved cause (`checks_failed`,
+`checks_timeout`, `no_checks`) keeps the request and `recover` lifts it as for any task; a stop without one
+during `merge` cancels the request.
 
 **One evaluation** (`evaluate`), one at a time per task: read the row (`automationTask`); stop if every
 setting is off, the task is paused, running or merging; read `projectStatus` and the review `snapshot`;
@@ -1355,8 +1362,7 @@ flight holds a restart whoever started it.
 **A turn's outcome.** At the end of a task turn that is not a plan step, the row gets
 `lastTurn: { outcome, at, waiting?, usageLimit? }`: `finished` (ended by itself, committed), `stopped`
 (the person's Stop) or `failed`. `waiting` is the reason from a closing `MERIDIAN-TASK-WAITING:` line
-(`parseTaskWaiting`; the line is removed from the reply; never read from a pull request or
-conflict-resolution turn). `usageLimit` is the message of a turn that no account was left to serve (each account and why); a
+(`parseTaskWaiting`; the line is removed from the reply; never read from a turn that opens or merges a pull request). `usageLimit` is the message of a turn that no account was left to serve (each account and why); a
 turn that carried on with another account does not set it. A turn
 that never reached its commit overwrites an earlier `finished` with `failed`. The session list carries
 the waiting reason as `waitingFor` on a task's row while no turn is running, so a screen can ask the

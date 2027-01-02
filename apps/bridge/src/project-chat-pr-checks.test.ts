@@ -40,16 +40,53 @@ async function setUp(opts: { open?: boolean; automation?: Record<string, string>
   git(["push", "-q", "origin", "main"], repo);
 
   const script = join(root, "fake-cli.mjs");
+  const modeFile = join(root, "cli-mode.json");
   writeFileSync(script, `
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 const say = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const modePath = ${JSON.stringify(modeFile)};
 createInterface({ input: process.stdin }).on("line", (line) => {
-  if (JSON.parse(line).type !== "user") return;
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {
+    say({ type: "result", subtype: "error_during_execution", is_error: true, stop_reason: "interrupted", session_id: "sess-pr" });
+    return;
+  }
+  if (msg.type !== "user") return;
+  let mode = {};
+  if (existsSync(modePath)) {
+    try { mode = JSON.parse(readFileSync(modePath, "utf8")); } catch {}
+    if (mode.once) try { unlinkSync(modePath); } catch {}
+  }
+  if (mode.writeFile) writeFileSync(join(process.cwd(), mode.writeFile.name), mode.writeFile.content);
   say({ type: "system", subtype: "init", session_id: "sess-pr", cwd: process.cwd() });
-  say({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Cart totals\\n\\nAdds the totals." }] } });
-  say({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "sess-pr" });
+  const text = mode.text ?? "Cart totals\\n\\nAdds the totals.";
+  say({ type: "assistant", message: { id: "m1", content: [{ type: "text", text }] } });
+  const finish = () => {
+    if (mode.outcome === "failed") {
+      say({ type: "result", subtype: "error_during_execution", is_error: true, errors: [mode.error ?? "Repair turn crashed"], session_id: "sess-pr" });
+    } else if (mode.outcome === "interrupted") {
+      say({ type: "result", subtype: "error_during_execution", is_error: true, stop_reason: "interrupted", session_id: "sess-pr" });
+    } else {
+      say({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "sess-pr" });
+    }
+  };
+  if (mode.hangMs) setTimeout(finish, mode.hangMs);
+  else finish();
 });
 `, "utf8");
+  const setCliMode = (mode: {
+    outcome?: "success" | "failed" | "interrupted";
+    error?: string;
+    text?: string;
+    writeFile?: { name: string; content: string };
+    hangMs?: number;
+    once?: boolean;
+  } | null) => {
+    if (!mode) rmSync(modeFile, { force: true });
+    else writeFileSync(modeFile, JSON.stringify(mode), "utf8");
+  };
   const spawnCli: ChatSpawnFn = ({ cwd, env }) => spawn(process.execPath, [script], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
 
   /** What the stand-in GitHub answers, changed by each test as it goes. */
@@ -161,7 +198,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return (JSON.parse(readFileSync(file, "utf8")) as { role: string; text: string }[])
       .filter((message) => message.role === "notice").map((message) => message.text);
   };
-  return { chat, github, target, row, status, head, start, moveBase, notices, id: task.id };
+  return { chat, github, target, row, status, head, start, moveBase, notices, id: task.id, setCliMode };
 }
 
 const RECHECK_MS = 250;
@@ -1332,6 +1369,262 @@ describe("limits and records that outlast a Bridge restart", () => {
     } finally {
       await made.automation.stop();
       await made.chat.dispose();
+    }
+  }, 60_000);
+});
+
+describe("a requested merge holds when a repair or conflict resolution did not end cleanly", () => {
+  it("does not advance mergeWhenChecksPass or merge when a failed-checks repair fails after committing, and plainly ends on resume", async () => {
+    const { chat, github, target, row, head, notices, id, setCliMode } = await setUp({
+      automation: { autoSendFindings: "blockers" },
+    });
+    const automation = attach(chat);
+    try {
+      github.rollup = [run("semgrep", null)];
+      await chat.openPr(target, { merge: true });
+      const original = head();
+
+      // The repair commits a partial edit and fails; even when checks on that commit pass, nothing merges.
+      setCliMode({ outcome: "failed", error: "Repair crashed mid-way", writeFile: { name: "partial.txt", content: "half done\n" }, once: true });
+      github.rollupFor = (sha) => sha === original ? [run("semgrep", "FAILURE")] : [run("semgrep", "SUCCESS")];
+      await until("the failed repair to settle", async () => Boolean((await row())?.automationPaused));
+      await aRecheck();
+      await automation.idle();
+
+      const afterFail = await row();
+      const partialHead = head();
+      expect(partialHead).not.toBe(original);
+      expect(github.merges).toBe(0);
+      expect(afterFail?.mergeWhenChecksPass).toMatchObject({ head: original });
+      expect(afterFail?.automationPaused).toMatchObject({ by: "automation" });
+      expect(afterFail?.automationPaused?.reason).toContain("Repair crashed mid-way");
+      expect(afterFail?.automationPaused?.cause).toBeUndefined();
+
+      // Once the person resumes automation after inspecting it, the requested merge plainly ends because the branch moved.
+      await chat.setTaskAutomationPaused("proj", id, null);
+      await until("the merge wait to end", async () => !(await row())?.mergeWhenChecksPass);
+      await automation.idle();
+      expect(github.merges).toBe(0);
+      expect(notices().some((text) => text.startsWith(MERGE_WAIT_CANCELLED) && text.includes(partialHead.slice(0, 7)) && text.includes(original.slice(0, 7)))).toBe(true);
+    } finally {
+      await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("holds when a failed-checks repair asks a question, and merges the original commit once answered if unchanged", async () => {
+    const { chat, github, target, row, head, setCliMode } = await setUp({
+      automation: { autoSendFindings: "blockers" },
+    });
+    const automation = attach(chat);
+    try {
+      github.rollup = [run("semgrep", null)];
+      await chat.openPr(target, { merge: true });
+      const original = head();
+
+      setCliMode({
+        text: "I need clarification.\nMERIDIAN-TASK-WAITING: Should I drop the legacy flag?",
+        once: true,
+      });
+      github.rollup = [run("semgrep", "FAILURE")];
+      await until("the task to ask its question", async () => Boolean((await row())?.waitingFor));
+      // Checks pass on the original commit while the question is open: still nothing merges.
+      github.rollup = [run("semgrep", "SUCCESS")];
+      automation.notify("proj", target.session);
+      await aRecheck();
+      await automation.idle();
+      expect(github.merges).toBe(0);
+      expect((await row())?.waitingFor).toBe("Should I drop the legacy flag?");
+      expect((await row())?.automationPaused).toBeUndefined();
+      expect((await row())?.mergeWhenChecksPass).toMatchObject({ head: original });
+
+      // The person replies; no new commit is needed, so the requested merge goes on for the original commit.
+      chat.send(target, "Keep it as is, the check was flaky.", []);
+      await until("the merge", () => github.merges === 1);
+      expect(github.mergeArgs[0]).toEqual(["--squash", "--match-head-commit", original]);
+      await until("the task to land", async () => (await row())?.pr?.state === "merged");
+    } finally {
+      await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("holds when a conflict resolution asks a question after committing, and plainly ends once answered", async () => {
+    const { chat, github, target, row, head, notices, setCliMode } = await setUp();
+    const automation = attach(chat);
+    try {
+      github.rollup = [run("semgrep", null)];
+      await chat.openPr(target, { merge: true });
+      const original = head();
+
+      github.mergeable = "CONFLICTING";
+      setCliMode({
+        text: "Merged part of it.\nMERIDIAN-TASK-WAITING: Which timeout value should win?",
+        writeFile: { name: "resolved.txt", content: "partial\n" },
+        once: true,
+      });
+      await chat.openPr(target, { merge: true, resolveConflicts: true });
+      await until("the conflict turn to finish waiting", async () => Boolean((await row())?.waitingFor));
+
+      // Even if the PR is no longer conflicted and checks pass on the partial commit, nothing merges.
+      github.mergeable = "MERGEABLE";
+      github.rollup = [run("semgrep", "SUCCESS")];
+      automation.notify("proj", target.session);
+      await aRecheck();
+      await automation.idle();
+      const partialHead = head();
+      expect(partialHead).not.toBe(original);
+      expect(github.merges).toBe(0);
+      expect((await row())?.mergeWhenChecksPass).toMatchObject({ head: original });
+
+      // Answering in chat clears the question; because the branch moved off the original commit, the merge plainly ends.
+      chat.send(target, "Use 30s.", []);
+      await until("the merge wait to end", async () => !(await row())?.mergeWhenChecksPass);
+      await automation.idle();
+      expect(github.merges).toBe(0);
+      expect(notices().some((text) => text.startsWith(MERGE_WAIT_CANCELLED))).toBe(true);
+    } finally {
+      await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("still merges a clean conflict resolution once its checks pass", async () => {
+    const { chat, github, target, row, head, setCliMode } = await setUp();
+    const automation = attach(chat);
+    try {
+      github.rollup = [run("semgrep", null)];
+      await chat.openPr(target, { merge: true });
+      const original = head();
+
+      github.mergeable = "CONFLICTING";
+      setCliMode({ writeFile: { name: "resolved-clean.txt", content: "clean\n" }, once: true });
+      await chat.openPr(target, { merge: true, resolveConflicts: true });
+      await until("the conflict resolution commit", () => head() !== original);
+      await until("the turn to end", async () => !(await row())?.running);
+      const resolved = head();
+      expect((await row())?.mergeWhenChecksPass).toMatchObject({ head: resolved });
+
+      github.mergeable = "MERGEABLE";
+      github.rollup = [run("semgrep", "SUCCESS")];
+      automation.notify("proj", target.session);
+      await until("the merge", () => github.merges === 1);
+      expect(github.mergeArgs[0]).toEqual(["--squash", "--match-head-commit", resolved]);
+      await until("the task to land", async () => (await row())?.pr?.state === "merged");
+    } finally {
+      await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("holds when a failed-checks repair fails without committing, and merges the original commit once resumed", async () => {
+    const { chat, github, target, row, head, id, setCliMode } = await setUp({
+      automation: { autoSendFindings: "blockers" },
+    });
+    const automation = attach(chat);
+    try {
+      github.rollup = [run("semgrep", null)];
+      await chat.openPr(target, { merge: true });
+      const original = head();
+
+      setCliMode({ outcome: "failed", error: "Temporary outage", once: true });
+      github.rollup = [run("semgrep", "FAILURE")];
+      await until("the stop on the failed repair", async () => Boolean((await row())?.automationPaused));
+
+      // Checks pass on the original commit (for example after a flaky rerun): still nothing merges until the person resumes.
+      github.rollup = [run("semgrep", "SUCCESS")];
+      automation.notify("proj", target.session);
+      await aRecheck();
+      await automation.idle();
+      expect(head()).toBe(original);
+      expect(github.merges).toBe(0);
+      expect((await row())?.automationPaused?.reason).toContain("Temporary outage");
+      expect((await row())?.mergeWhenChecksPass).toMatchObject({ head: original });
+
+      // Resuming lets the requested merge go on for the original commit.
+      await chat.setTaskAutomationPaused("proj", id, null);
+      await until("the merge", () => github.merges === 1);
+      expect(github.mergeArgs[0]).toEqual(["--squash", "--match-head-commit", original]);
+      await until("the task to land", async () => (await row())?.pr?.state === "merged");
+    } finally {
+      await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("does not advance mergeWhenChecksPass or merge when a conflict resolution fails after committing, and plainly ends on resume", async () => {
+    const { chat, github, target, row, head, notices, id, setCliMode } = await setUp();
+    const automation = attach(chat);
+    try {
+      github.rollup = [run("semgrep", null)];
+      await chat.openPr(target, { merge: true });
+      const original = head();
+
+      github.mergeable = "CONFLICTING";
+      setCliMode({ outcome: "failed", error: "Conflict solver failed", writeFile: { name: "half-merge.txt", content: "partial\n" }, once: true });
+      await chat.openPr(target, { merge: true, resolveConflicts: true });
+      await until("the stop on failed conflict resolution", async () => Boolean((await row())?.automationPaused));
+
+      // Even if the PR becomes mergeable and checks pass on the partial commit, nothing merges.
+      github.mergeable = "MERGEABLE";
+      github.rollup = [run("semgrep", "SUCCESS")];
+      automation.notify("proj", target.session);
+      await aRecheck();
+      await automation.idle();
+      const partialHead = head();
+      expect(partialHead).not.toBe(original);
+      expect(github.merges).toBe(0);
+      expect((await row())?.mergeWhenChecksPass).toMatchObject({ head: original });
+      expect((await row())?.automationPaused?.reason).toContain("Conflict solver failed");
+
+      // Resuming plainly ends the merge request because HEAD moved off the requested commit.
+      await chat.setTaskAutomationPaused("proj", id, null);
+      await until("the merge wait to end", async () => !(await row())?.mergeWhenChecksPass);
+      await automation.idle();
+      expect(github.merges).toBe(0);
+      expect(notices().some((text) => text.startsWith(MERGE_WAIT_CANCELLED) && text.includes(partialHead.slice(0, 7)))).toBe(true);
+    } finally {
+      await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it("does not advance mergeWhenChecksPass or merge when a repair turn is stopped mid-flight after editing", async () => {
+    const { chat, github, target, row, head, notices, id, setCliMode } = await setUp({
+      automation: { autoSendFindings: "blockers" },
+    });
+    const automation = attach(chat);
+    try {
+      github.rollup = [run("semgrep", null)];
+      await chat.openPr(target, { merge: true });
+      const original = head();
+
+      // The repair edits a file and hangs until cancelled directly (without pauseAutomationForPerson cancelling ship).
+      setCliMode({ writeFile: { name: "stopped-partial.txt", content: "halfway\n" }, hangMs: 10_000, once: true });
+      github.rollupFor = (sha) => sha === original ? [run("semgrep", "FAILURE")] : [run("semgrep", "SUCCESS")];
+      await until("the repair turn to start", async () => Boolean((await row())?.running));
+      await until("the partial file to be written", () => existsSync(join(target.folder, "stopped-partial.txt")));
+      const turnId = (chat as unknown as { projects: Map<string, { turn?: { id: string } }> }).projects.get(`proj\u0000${id}`)?.turn?.id;
+      expect(turnId).toBeTruthy();
+      chat.cancel(target, turnId!);
+      await until("the stop on the interrupted repair", async () => Boolean((await row())?.automationPaused));
+
+      await aRecheck();
+      await automation.idle();
+      const partialHead = head();
+      expect(partialHead).not.toBe(original);
+      expect(github.merges).toBe(0);
+      expect((await row())?.mergeWhenChecksPass).toMatchObject({ head: original });
+      expect((await row())?.automationPaused?.reason).toContain("stopped before it finished");
+
+      await chat.setTaskAutomationPaused("proj", id, null);
+      await until("the merge wait to end", async () => !(await row())?.mergeWhenChecksPass);
+      await automation.idle();
+      expect(github.merges).toBe(0);
+      expect(notices().some((text) => text.startsWith(MERGE_WAIT_CANCELLED) && text.includes(partialHead.slice(0, 7)))).toBe(true);
+    } finally {
+      await automation.stop();
+      await chat.dispose();
     }
   }, 60_000);
 });
