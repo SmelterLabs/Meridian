@@ -13,6 +13,7 @@ export function createAppUpdateFeature(
   { config, options, requireAuth, log }: FeatureContext,
   activeWork: () => ActiveWorkCounts,
   onLanded: (event: LandedEvent) => void,
+  isBuilding?: () => boolean,
 ) {
   const respond = (status: AppUpdateStatus): AppUpdateStatusResponse => {
     const { chatTurns, reviews } = activeWork();
@@ -21,6 +22,7 @@ export function createAppUpdateFeature(
   const updater = options.appUpdater ?? new AppUpdater({
     settingsPath: join(config.appDataDir, "app-update-settings.json"),
     onLanded,
+    ...(isBuilding ? { isBuilding } : {}),
     log,
   });
 

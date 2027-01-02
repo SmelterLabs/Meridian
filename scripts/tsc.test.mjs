@@ -97,6 +97,26 @@ test('MERIDIAN_TSC=classic runs the classic compiler and does not look for the n
   assert.deepEqual(result, { code: 0, text: 'classic ran\n' });
 });
 
+test('MERIDIAN_TSC=native fails and does not fall back to the classic compiler when native cannot run', async (t) => {
+  const classicMustNotRun = () => assert.fail('classic compiler must not run when MERIDIAN_TSC=native');
+  const missing = await run(['--noEmit'], {
+    env: { MERIDIAN_TSC: 'native' },
+    find: async () => ({ reason: 'Unable to resolve the platform package' }),
+    findClassic: classicMustNotRun,
+  });
+  assert.equal(missing.code, 1);
+  assert.match(missing.text, /native TypeScript compiler did not run: Unable to resolve the platform package/);
+  assert.doesNotMatch(missing.text, /Running the classic compiler/);
+
+  const crashed = await run(['-e', 'process.exit(2)'], {
+    env: { MERIDIAN_TSC: 'native' },
+    find: nativeIsNode,
+    findClassic: classicMustNotRun,
+  });
+  assert.equal(crashed.code, 1);
+  assert.match(crashed.text, /native TypeScript compiler did not run/);
+});
+
 test('both compilers are found in an installed checkout, each in its own package', async () => {
   const native = await findNativeTsc();
   assert.ok(native.exe, native.reason);

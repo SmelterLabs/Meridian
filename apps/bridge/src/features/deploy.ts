@@ -70,6 +70,10 @@ export function createDeployFeature({ config, options, requireAuth, log }: Featu
           deploy.restartRuntime();
           sendJson(res, 202, { ok: true, started: true });
           return true;
+        case "/deploy/retry":
+          deploy.retryBuild();
+          sendJson(res, 202, { ok: true, started: true });
+          return true;
         case "/deploy/ui-loaded": {
           if (typeof body.sha !== "string" || body.sha.length > 64) {
             sendJson(res, 400, { error: "A build sha is required.", code: "invalid_request" });

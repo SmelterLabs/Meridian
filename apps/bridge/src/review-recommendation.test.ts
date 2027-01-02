@@ -836,8 +836,10 @@ describe("answerNextStep for 0-commit tasks", () => {
       alternatives: [],
     });
     expect(answerFor({ replied: true, hasUncommitted: true })).toMatchObject({
-      needsYou: false,
-      happened: "This task has not committed any work yet.",
+      needsYou: true,
+      step: "check_work",
+      label: ASK_TO_FINISH.label,
+      happened: "The task has edits it has not committed, and a review only checks committed work.",
       alternatives: [],
     });
     expect(answerFor({ replied: true, pr: { state: "open", number: 4 } })).toMatchObject({
@@ -856,6 +858,73 @@ describe("answerNextStep for 0-commit tasks", () => {
       step: "run_review",
       alternatives: [],
     });
+  });
+
+  it("does not promise a review before merge for a merge the person already asked for", () => {
+    const HEAD = "aaaaaaa1111111111111111111111111111111111";
+    const pr = {
+      state: "open" as const,
+      number: 9,
+      checks: { state: "failed" as const, headSha: HEAD, failed: ["unit tests"], fixable: ["unit tests"] },
+    };
+    const requestedState = recommendationStateForTask({ commits: 1, headSha: HEAD, pr, mergeWaiting: true });
+    const requestedRec = recommendNextAction(requestedState);
+    expect(requestedRec?.action).toBe("send_failed_checks");
+    expect(requestedRec?.reason).not.toContain("reviewed before");
+    expect(requestedRec?.reason).toContain("merges it once they pass");
+    const requestedAnswer = answerNextStep({
+      state: requestedState,
+      recommendation: requestedRec,
+      label: SEND_FAILED_CHECKS_LABEL,
+    });
+    expect(requestedAnswer.after).not.toContain("reviewed before");
+    expect(requestedAnswer.after).toContain("merges it once they pass");
+
+    const normalState = recommendationStateForTask({
+      commits: 1,
+      headSha: HEAD,
+      pr,
+      review: { id: "r1", commitSha: HEAD, headSha: HEAD, model: "m", status: "completed", verdict: "approve", findingCount: 0, stale: false, finishedAt: "2026-12-01T12:00:00.000Z" },
+    });
+    const normalRec = recommendNextAction(normalState);
+    expect(normalRec?.reason).toContain("reviewed before it merges");
+    const normalAnswer = answerNextStep({
+      state: normalState,
+      recommendation: normalRec,
+      label: SEND_FAILED_CHECKS_LABEL,
+    });
+    expect(normalAnswer.after).toContain("reviewed before it merges");
+
+    const conflictState = recommendationStateForTask({
+      commits: 1,
+      headSha: HEAD,
+      pr: { state: "open", number: 9, conflicted: true },
+      mergeWaiting: true,
+    });
+    const conflictAnswer = answerNextStep({
+      state: conflictState,
+      recommendation: recommendNextAction(conflictState),
+      label: "Resolve conflicts",
+    });
+    expect(conflictAnswer.after).not.toContain("checked before anything merges");
+    expect(conflictAnswer.after).toContain("merges it once the checks pass");
+  });
+
+  it("distinguishes refused commits on a task with earlier commits from one with none", () => {
+    const withCommits = answerNextStep({
+      state: recommendationStateForTask({ commits: 2 }),
+      recommendation: null,
+      block: { kind: "commit_refused", said: "pre-commit failed." },
+    });
+    expect(withCommits.after).not.toContain("nothing can be reviewed");
+    expect(withCommits.after).toContain("earlier commits can still be reviewed");
+
+    const withoutCommits = answerNextStep({
+      state: recommendationStateForTask({ commits: 0 }),
+      recommendation: null,
+      block: { kind: "commit_refused", said: "pre-commit failed." },
+    });
+    expect(withoutCommits.after).toContain("nothing can be reviewed or merged until then");
   });
 });
 

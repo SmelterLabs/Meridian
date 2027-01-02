@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,14 +65,25 @@ describe("the title bar clock setting", () => {
     expect(store.get()).toEqual({ zones: ["UTC"] });
   });
 
-  it("reads a damaged file as nothing saved, and drops entries that are not zones", async () => {
+  it("reads a damaged file as nothing saved, drops entries that are not zones, and refuses to save over it", async () => {
     const store = new ClockSettingsStore(root);
     await writeFile(file(), "{ not json");
     expect(store.get()).toEqual({ zones: [] });
     // A file is there, so the earlier zones are not written over it.
     expect(store.keepEarlierZones(true)).toBe(false);
-    await writeFile(file(), JSON.stringify({ zones: ["UTC", "Nowhere/Land", 4, "UTC"] }));
+    expect(() => store.set({ zones: ["UTC"] })).toThrow(/clock-settings\.json/);
+    expect(await readFile(file(), "utf8")).toBe("{ not json");
+
+    const withBadZone = JSON.stringify({ zones: ["UTC", "Nowhere/Land", 4, "UTC"] });
+    await writeFile(file(), withBadZone);
     expect(store.get()).toEqual({ zones: ["UTC"] });
+    expect(() => store.set({ zones: ["UTC", "Asia/Tokyo"] })).toThrow(/clock-settings\.json/);
+    expect(await readFile(file(), "utf8")).toBe(withBadZone);
+
+    // An unreadable path counts as there for keepEarlierZones too.
+    await rm(file());
+    await mkdir(file());
+    expect(store.keepEarlierZones(true)).toBe(false);
   });
 });
 
@@ -123,5 +134,15 @@ describe("GET and PUT /clock/settings", () => {
   it("says so when the Bridge was started without the setting", async () => {
     await start(false);
     expect((await fetch(base + "/clock/settings", { headers })).status).toBe(503);
+  });
+
+  it("answers 503 with recovery guidance when saving over a damaged clock-settings.json", async () => {
+    await start(true);
+    const file = join(root, "clock-settings.json");
+    await writeFile(file, "{ damaged", "utf8");
+    const res = await put({ zones: ["UTC"] });
+    expect(res.status).toBe(503);
+    expect((await res.json() as { error: string }).error).toContain("clock-settings.json");
+    expect(await readFile(file, "utf8")).toBe("{ damaged");
   });
 });

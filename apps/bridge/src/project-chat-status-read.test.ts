@@ -1,6 +1,8 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { taskAnswer } from "../../../shared/task-answer.js";
+import { taskTurn } from "../../../shared/task-turn.js";
 import { readBranchStatus } from "./project-chat.js";
 import { runGit, type GitRunner } from "./sessions/worktree.js";
 import {
@@ -546,4 +548,97 @@ describe("a review's read of the copy", () => {
       await s.chat.dispose();
     }
   }, 300_000);
+});
+
+describe("uncommitted edits in resting tasks with no commits", () => {
+  it("reports loose edits in the list and Details, and does not grow Git reads on an unchanged idle list", async () => {
+    const s = scene([{ session: "a" }, { session: "b" }, { session: "c" }, { session: "d" }]);
+    try {
+      // Put every task back on main so none has commits, a PR, a review or a commit failure.
+      for (const t of s.tasks) git(["reset", "-q", "--hard", "refs/remotes/origin/main"], t.folder);
+      const a = s.tasks[0]!;
+
+      // First pass establishes counts and clean idle copies.
+      const initial = await s.chat.listSessions("shop", s.chat.pollGit);
+      expect(initial.filter((r) => r.kind === "task").every((r) => r.commits === 0 && !r.hasUncommitted)).toBe(true);
+
+      // Repeated polls of the unchanged idle list must not spawn more Git reads (with or without pollGit).
+      s.mode.calls = [];
+      for (let i = 0; i < 4; i++) {
+        const pass = await s.chat.listSessions("shop", s.chat.pollGit);
+        expect(pass.filter((r) => r.kind === "task").every((r) => !r.hasUncommitted)).toBe(true);
+      }
+      await s.chat.listSessions("shop");
+      expect(s.mode.calls).toEqual([]);
+
+      // Loose edit in one 0-commit task: reported in the list and Details, with Git run only for that copy.
+      writeFileSync(join(a.folder, "loose.txt"), "unfinished work\n");
+      s.mode.calls = [];
+      const dirtyList = await s.chat.listSessions("shop", s.chat.pollGit);
+      const dirtyRow = dirtyList.find((r) => r.id === "a")!;
+      expect(dirtyRow.commits).toBe(0);
+      expect(dirtyRow.hasUncommitted).toBe(true);
+      expect(taskTurn(dirtyRow).who).toBe("person");
+      expect(taskAnswer(dirtyRow)).toMatchObject({ needsYou: true, label: "Ask the task to finish" });
+      // Only task a needed a Git status read; b, c and d stayed cached.
+      expect(s.mode.calls.filter((args) => args.includes("status"))).toHaveLength(1);
+
+      const details = (await s.chat.projectStatus(s.project, "a")).task!;
+      expect(details.uncommitted).toContain("?? loose.txt");
+
+      // Discarding the loose edit returns the task to clean Idle and stops further Git reads.
+      rmSync(join(a.folder, "loose.txt"));
+      const cleanedList = await s.chat.listSessions("shop", s.chat.pollGit);
+      expect(cleanedList.find((r) => r.id === "a")!.hasUncommitted).toBeFalsy();
+      s.mode.calls = [];
+      await s.chat.listSessions("shop", s.chat.pollGit);
+      expect(s.mode.calls).toEqual([]);
+
+      // Committing in one task must NOT evict the cached clean idle copies of the other tasks.
+      writeFileSync(join(a.folder, "commit-a.txt"), "committed work\n");
+      git(["add", "commit-a.txt"], a.folder);
+      git(["commit", "-q", "-m", "Commit in task a"], a.folder);
+      s.mode.calls = [];
+      const afterCommit = await s.chat.listSessions("shop", s.chat.pollGit);
+      expect(afterCommit.find((r) => r.id === "a")!.commits).toBe(1);
+      // Only task a was read by git status; idle tasks b, c and d stayed cached.
+      expect(s.mode.calls.filter((args) => args.includes("status"))).toHaveLength(1);
+    } finally {
+      await s.chat.dispose();
+    }
+  }, 120_000);
+
+  it("does not cache a clean result if a tracked file in a subfolder is edited during git status", async () => {
+    const s = scene([{ session: "a" }]);
+    try {
+      const a = s.tasks[0]!;
+      mkdirSync(join(a.folder, "nested"), { recursive: true });
+      writeFileSync(join(a.folder, "nested", "tracked.txt"), "v1\n");
+      git(["add", "nested/tracked.txt"], a.folder);
+      git(["commit", "-q", "-m", "Add nested file"], a.folder);
+      git(["push", "-q", "origin", `HEAD:refs/heads/main`], a.folder);
+      git(["fetch", "-q", "origin"], a.folder);
+      git(["reset", "-q", "--hard", "refs/remotes/origin/main"], a.folder);
+
+      // Intercept the first git status for task a: modify nested/tracked.txt AFTER git status runs
+      // but BEFORE listSessions finishes, simulating an edit during the status scan.
+      let injected = false;
+      s.mode.afterStatus = async (cwd) => {
+        if (!injected && cwd === a.folder) {
+          injected = true;
+          writeFileSync(join(a.folder, "nested", "tracked.txt"), "v2 edited mid-scan\n");
+          // Give the OS watcher a moment to observe the event before returning the stale clean status.
+          await new Promise((r) => setTimeout(r, 80));
+        }
+      };
+
+      await s.chat.listSessions("shop", s.chat.pollGit);
+      expect(injected).toBe(true);
+      // Because the watcher started before git status, the next poll must NOT serve the stale clean cache.
+      const next = await s.chat.listSessions("shop", s.chat.pollGit);
+      expect(next.find((r) => r.id === "a")!.hasUncommitted).toBe(true);
+    } finally {
+      await s.chat.dispose();
+    }
+  }, 120_000);
 });

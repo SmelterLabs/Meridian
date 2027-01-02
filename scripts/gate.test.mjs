@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { compareBridgeEmit } from './emit-parity.mjs';
+import { runTsc } from './tsc.mjs';
 import { detectRuntimeChanged, formatSummary, repoRoot, runClassicChecks, runSplitGate, runSteps, runTypecheck, selectSplitSteps, selectSteps, typecheckPackages } from './gate.mjs';
 
 function names(steps) {
@@ -280,6 +282,37 @@ test('the build comparison fails on one differing byte, a missing file, an extra
     const result = await compareBridgeEmit({ env: {}, compile: fakeCompiler(outputs) });
     assert.notEqual(result.code, 0);
     assert.match(result.text, message);
+  }
+});
+
+test('the build comparison fails instead of comparing classic with itself when the native compiler cannot run', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'meridian-gate-classic-'));
+  try {
+    const classicJs = path.join(dir, 'classic.js');
+    writeFileSync(
+      classicJs,
+      [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "const out = process.argv[process.argv.indexOf('--outDir') + 1];",
+        "fs.mkdirSync(out, { recursive: true });",
+        "fs.writeFileSync(path.join(out, 'a.js'), 'same');",
+      ].join('\n'),
+    );
+    const result = await compareBridgeEmit({
+      env: {},
+      compile: (args, opts) =>
+        runTsc(args, {
+          ...opts,
+          find: async () => ({ reason: 'native binary missing' }),
+          findClassic: () => ({ js: classicJs }),
+        }),
+    });
+    assert.notEqual(result.code, 0);
+    assert.match(result.text, /native binary missing/);
+    assert.match(result.text, /native compiler could not build the Bridge/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

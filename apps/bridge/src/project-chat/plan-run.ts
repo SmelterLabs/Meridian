@@ -410,6 +410,13 @@ export function formatPlanStepPrompt(
   ].join("\n");
 }
 
+/** The canonical brief for one plan step, in the same form `planStepRequest` extracts from a sequential
+ *  step message: `[Plan Step k/N: title]\nprompt`. */
+export function planStepBrief(plan: TaskPlanRun, stepIndex: number): string {
+  const step = plan.steps[stepIndex];
+  return step ? `[Plan Step ${stepIndex + 1}/${plan.steps.length}: ${step.title}]\n${step.prompt.trim()}` : "";
+}
+
 /** A step's message without the working rules `formatPlanStepPrompt` puts around it: the step's name and what
  *  it asks for. Any other text comes back as it is. */
 export function planStepRequest(text: string): string {

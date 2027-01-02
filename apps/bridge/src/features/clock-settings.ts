@@ -1,4 +1,4 @@
-import { ClockSettingsError } from "../clock-settings.js";
+import { ClockSettingsError, ClockSettingsUnreadableError } from "../clock-settings.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
@@ -32,6 +32,7 @@ export function createClockSettingsFeature({ options, config, requireAuth, log }
       }
     } catch (error) {
       if (error instanceof ClockSettingsError) sendJson(res, 400, { error: error.message });
+      else if (error instanceof ClockSettingsUnreadableError) sendJson(res, 503, { error: error.message });
       else {
         log("[clock] settings could not be saved: " + String(error));
         sendJson(res, 503, { error: "The settings could not be saved." });

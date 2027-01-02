@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -221,5 +221,27 @@ describe("endpoint store", () => {
     await store.replace([{ id: "ep-1", name: "New", baseUrl: "http://127.0.0.1:9000", apiKeyEnv: null }]);
     expect(await readFile(join(dir, `${LOCAL_ENDPOINTS_FILE}.bak`), "utf8")).toBe("{ endpoints: oops");
     expect((await store.list()).map((row) => row.name)).toEqual(["New"]);
+  });
+
+  it("keeps a backup even when saving over a damaged or partially invalid file without listing first", async () => {
+    await writeFile(join(dir, LOCAL_ENDPOINTS_FILE), "{ broken");
+    await store.replace([{ id: "ep-1", name: "Fresh", baseUrl: "http://127.0.0.1:9000", apiKeyEnv: null }]);
+    expect(await readFile(join(dir, `${LOCAL_ENDPOINTS_FILE}.bak`), "utf8")).toBe("{ broken");
+
+    const withBadRow = JSON.stringify({
+      version: 1,
+      endpoints: [
+        { id: "ep-1", name: "Good", baseUrl: "http://127.0.0.1:9000/v1", apiKeyEnv: null },
+        { id: "ep-2", name: "Bad", baseUrl: "http://169.254.169.254/v1", apiKeyEnv: null },
+      ],
+    });
+    await writeFile(join(dir, LOCAL_ENDPOINTS_FILE), withBadRow);
+    await store.replace([{ id: "ep-1", name: "Good", baseUrl: "http://127.0.0.1:9000/v1", apiKeyEnv: null }]);
+    expect(await readFile(join(dir, `${LOCAL_ENDPOINTS_FILE}.bak`), "utf8")).toBe(withBadRow);
+  });
+
+  it("refuses to save over an endpoints path that cannot be read as a file", async () => {
+    await mkdir(join(dir, LOCAL_ENDPOINTS_FILE));
+    await expect(store.replace([{ id: "ep-1", name: "New", baseUrl: "http://127.0.0.1:9000", apiKeyEnv: null }])).rejects.toThrow(/could not read/i);
   });
 });

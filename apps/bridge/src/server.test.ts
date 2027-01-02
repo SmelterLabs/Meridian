@@ -525,6 +525,27 @@ describe("Bridge server", () => {
     expect((await signIn(next.code)).status).toBe(200);
   });
 
+  it("keeps the sign-in code usable if saving the session fails, and gives one session on concurrent sign-ins", async () => {
+    const page = { origin: "http://127.0.0.1:8740", "content-type": "application/json" };
+    const signIn = (given: string) => fetch(`${base}/sign-in`, { method: "POST", headers: page, body: JSON.stringify({ code: given }) });
+    const code = (await readFile(join(root, "app", "sign-in-code.txt"), "utf8")).split("\n")[0]!;
+
+    // Block saving browser-sessions.json by placing a directory in its path.
+    const sessionsPath = join(root, "app", "browser-sessions.json");
+    await mkdir(sessionsPath, { recursive: true });
+    const failed = await signIn(code);
+    expect(failed.status).toBe(503);
+    expect(bridge.browserSessions.list()).toEqual([]);
+
+    // Once the file can be written again, the same code still works — and two concurrent requests yield one session.
+    await rm(sessionsPath, { recursive: true, force: true });
+    const [a, b] = await Promise.all([signIn(code), signIn(code)]);
+    expect([a.status, b.status].sort((x, y) => x - y)).toEqual([200, 403]);
+    expect(bridge.browserSessions.list()).toHaveLength(1);
+    // And the used code cannot be used again.
+    expect((await signIn(code)).status).toBe(403);
+  });
+
   it("waits 30 seconds for a request's headers, and never cuts a connection for being quiet", () => {
     expect(bridge.server.headersTimeout).toBe(30_000);
     expect(bridge.server.timeout).toBe(0);

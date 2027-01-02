@@ -23,6 +23,8 @@ export const BRIDGE_RESTART_OVERDUE_MS = 30_000;
 export const BRIDGE_RESTART_OVERDUE_MESSAGE =
   "The Bridge is still unreachable. Check bridge-restart.log and bridge.log for startup errors.";
 
+export type DeployErrorKind = "build" | "runtime" | "bridge-restart" | "notice";
+
 export interface DeployStatus {
   building: { ui: boolean; bridge: boolean; runtime: boolean };
   pending: { ui: number; bridge: number; runtime: number };
@@ -30,6 +32,8 @@ export interface DeployStatus {
   bridgeRestartPending: boolean;
   uiSha: string | null;
   lastError: string | null;
+  /** What `lastError` is about; null from a Bridge built before it reported error kinds. */
+  lastErrorKind: DeployErrorKind | null;
   /** Every chat, task and plan turn plus every review in flight. */
   chatTurns: number;
   /** What a Bridge restart waits for, by kind; null from a Bridge built before it reported them. */
@@ -61,6 +65,8 @@ export interface DeployBannerProps {
   onReload?: () => void;
   /** Override how long a restarting Bridge may stay unreachable before the banner says so (tests). */
   restartOverdueMs?: number;
+  /** Called when a UI or Bridge build finishes (succeeded or failed), so the updater indicator can refresh. */
+  onBuildSettled?: () => void;
 }
 
 function asNonNegativeInt(value: unknown): number {
@@ -78,6 +84,10 @@ function parseRestartBlockers(raw: unknown): RestartBlockers | null {
     shipping: asNonNegativeInt(obj.shipping),
     tasks: asNonNegativeInt(obj.tasks),
   };
+}
+
+function parseErrorKind(raw: unknown): DeployErrorKind | null {
+  return raw === "build" || raw === "runtime" || raw === "bridge-restart" || raw === "notice" ? raw : null;
 }
 
 function parseDeployStatus(raw: unknown): DeployStatus | null {
@@ -105,6 +115,7 @@ function parseDeployStatus(raw: unknown): DeployStatus | null {
     bridgeRestartPending: Boolean(obj.bridgeRestartPending),
     uiSha: typeof obj.uiSha === "string" && obj.uiSha.trim() ? obj.uiSha.trim() : null,
     lastError: typeof obj.lastError === "string" && obj.lastError.trim() ? obj.lastError.trim() : null,
+    lastErrorKind: parseErrorKind(obj.lastErrorKind),
     chatTurns: asNonNegativeInt(obj.chatTurns),
     restartBlockers: parseRestartBlockers(obj.restartBlockers),
   };
@@ -146,11 +157,12 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
     fetchImpl,
     onReload,
     restartOverdueMs = BRIDGE_RESTART_OVERDUE_MS,
+    onBuildSettled,
   } = props;
 
   const [status, setStatus] = useState<DeployStatus | null>(null);
   const [stale, setStale] = useState(false);
-  const [busyAction, setBusyAction] = useState<"bridge" | "runtime" | null>(null);
+  const [busyAction, setBusyAction] = useState<"build" | "bridge" | "runtime" | null>(null);
   const [bridgeRestarting, setBridgeRestarting] = useState(false);
   const [restartOverdue, setRestartOverdue] = useState(false);
   /** Mirrors `bridgeRestarting` for the poll: Restart Bridge was clicked here and nothing has cleared it. */
@@ -160,7 +172,14 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
   const restartExpectedRef = useRef(false);
   /** When the Bridge first failed to answer during an expected restart. */
   const unreachableSinceRef = useRef<number | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  /** Tracks whether a UI or Bridge build was running on the last poll so we notify once when it settles. */
+  const wasBuildingRef = useRef(false);
+  const onBuildSettledRef = useRef(onBuildSettled);
+  onBuildSettledRef.current = onBuildSettled;
+  const [actionError, setActionError] = useState<{
+    message: string;
+    kind: "build" | "bridge-restart" | "runtime";
+  } | null>(null);
   const [dismissedServerError, setDismissedServerError] = useState<string | null>(null);
 
   const { confirm, dialog } = useConfirmDialog();
@@ -185,6 +204,11 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
         unreachableSinceRef.current = null;
         setRestartOverdue(false);
         setStatus(parsed);
+        const nowBuilding = parsed.building.ui || parsed.building.bridge;
+        if (wasBuildingRef.current && !nowBuilding) {
+          onBuildSettledRef.current?.();
+        }
+        wasBuildingRef.current = nowBuilding;
         if (
           parsed.lastError !== null ||
           (parsed.pending.bridge === 0 && !parsed.bridgeStale && !parsed.building.bridge && !parsed.bridgeRestartPending)
@@ -280,6 +304,28 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
     else if (typeof window !== "undefined") window.location.reload();
   }, [onReload]);
 
+  const handleRetryBuild = useCallback(async () => {
+    if (busyAction) return;
+    setActionError(null);
+    setDismissedServerError(null);
+    setBusyAction("build");
+    try {
+      await requestBridge(
+        meridianPath("/deploy/retry"),
+        { method: "POST" },
+        reqOpts,
+      );
+      refreshRef.current?.();
+    } catch (error) {
+      setActionError({
+        message: error instanceof Error ? error.message : "Build retry failed.",
+        kind: "build",
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }, [busyAction, fetchImpl]);
+
   const handleRestartBridge = useCallback(async () => {
     if (busyAction) return;
     setActionError(null);
@@ -296,7 +342,10 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
       restartExpectedRef.current = true;
       refreshRef.current?.();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Bridge restart failed.");
+      setActionError({
+        message: error instanceof Error ? error.message : "Bridge restart failed.",
+        kind: "bridge-restart",
+      });
     } finally {
       setBusyAction(null);
     }
@@ -313,6 +362,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
     });
     if (!accepted) return;
     setActionError(null);
+    setDismissedServerError(null);
     setBusyAction("runtime");
     try {
       await requestBridge(
@@ -322,7 +372,10 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
       );
       refreshRef.current?.();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Runtime restart failed.");
+      setActionError({
+        message: error instanceof Error ? error.message : "Runtime restart failed.",
+        kind: "runtime",
+      });
     } finally {
       setBusyAction(null);
     }
@@ -331,7 +384,12 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
   const serverError = status?.lastError && status.lastError !== dismissedServerError
     ? status.lastError
     : null;
-  const visibleError = actionError ?? serverError;
+  const visibleError = actionError?.message ?? serverError;
+  const visibleErrorKind: DeployErrorKind | null = actionError
+    ? actionError.kind
+    : serverError
+      ? status?.lastErrorKind ?? null
+      : null;
 
   const buildingUi = Boolean(status?.building.ui);
   const buildingBridge = Boolean(status?.building.bridge);
@@ -515,13 +573,32 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
                 type="button"
                 className="deploy-banner-btn"
                 data-testid="deploy-error-retry"
+                disabled={
+                  busyAction !== null ||
+                  ((visibleErrorKind === "build" || visibleErrorKind === "runtime" || visibleErrorKind === "bridge-restart") &&
+                    (buildingUi || buildingBridge || buildingRuntime))
+                }
                 onClick={() => {
-                  setActionError(null);
-                  setDismissedServerError(null);
-                  refreshRef.current?.();
+                  if (visibleErrorKind === "build") {
+                    void handleRetryBuild();
+                  } else if (visibleErrorKind === "runtime") {
+                    void handleRestartRuntime();
+                  } else if (visibleErrorKind === "bridge-restart") {
+                    void handleRestartBridge();
+                  } else {
+                    setActionError(null);
+                    setDismissedServerError(null);
+                    refreshRef.current?.();
+                  }
                 }}
               >
-                Retry
+                {visibleErrorKind === "build"
+                  ? (busyAction === "build" ? "Retrying…" : "Retry")
+                  : visibleErrorKind === "runtime"
+                    ? (busyAction === "runtime" ? "Starting…" : "Retry")
+                    : visibleErrorKind === "bridge-restart"
+                      ? (busyAction === "bridge" ? "Starting…" : "Retry")
+                      : "Check status"}
               </button>
               <button
                 type="button"

@@ -8,7 +8,7 @@ import { carryClaudeSession } from "./project-chat/session-carry.js";
 import { killProcessTreeAndWait, type ProcessRunner } from "./bounded-spawn.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -19,7 +19,7 @@ import type {
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
   DraftStayedReason, ProjectChatContextUsage, ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskCommitFailure, TaskOffBranch, TaskOutsideMerge, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
 } from "../../../shared/contracts/project-chat.js";
-import { clipCommitOutput, commitFailureMessage, commitFailureSentence, COMMIT_WAITING, isCommitHold, waitingPlanStepIndex } from "../../../shared/commit-failure.js";
+import { clipCommitOutput, commitFailureMessage, commitFailureSentence, COMMIT_WAITING, isCommitHold, refusedPlanStepIndex, waitingPlanStepIndex } from "../../../shared/commit-failure.js";
 import { sandboxedWhenAutomatic } from "./project-chat/tool-access.js";
 import { copyPlace, OFF_BRANCH_FIX, offBranchSentence, outsideMergeSentence } from "../../../shared/task-branch.js";
 import { REVIEW_RUNNING_NOTICE } from "../../../shared/review-coverage.js";
@@ -48,7 +48,7 @@ import { IMAGE_TYPE_BYTES, imageTypeOf } from "../../../shared/image-type.js";
 import { draftHold, draftKeptBy, DRAFT_EDIT_MS, MAX_DRAFT_START_REASON } from "../../../shared/draft-start.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
 import { anyAutomationOn, automationInputError, automationPauseReason, readAutomationPauseCause, readStoredAutomation, resolveAutomation, withoutProjectOnly } from "../../../shared/automation-settings.js";
-import { automationNext, automationStopKey, settingSource } from "./project-chat/automation.js";
+import { automationNext, automationStopKey, isShipTurnStop, settingSource, shipTurnIssue } from "./project-chat/automation.js";
 import type {
   AutomationOverrides, AutomationPatch, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse,
   TaskAutomationStatus,
@@ -180,6 +180,26 @@ type Turn = {
  *  or repairs a pull request, which a second run could publish twice. */
 function resumableTurn(turn: Turn): boolean {
   return !turn.pr && !turn.merge && !turn.publishing && !turn.resolvingConflicts;
+}
+/** An ISO timestamp at least `Date.now()` and strictly later than every valid timestamp passed in. */
+function isoAfter(...previous: (string | undefined)[]): string {
+  let ms = Date.now();
+  for (const iso of previous) {
+    if (!iso) continue;
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed) && parsed >= ms) ms = parsed + 1;
+  }
+  return new Date(ms).toISOString();
+}
+/** An ISO timestamp at least `Date.now()` and at least every valid timestamp passed in. */
+function isoAtLeast(...previous: (string | undefined)[]): string {
+  let ms = Date.now();
+  for (const iso of previous) {
+    if (!iso) continue;
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed) && parsed > ms) ms = parsed;
+  }
+  return new Date(ms).toISOString();
 }
 /** A turn a CLI started by itself, from the moment it began until a turn of the chat shows it. `passed` is
  *  what the CLI has said, done and asked for meanwhile, in order. */
@@ -1492,6 +1512,60 @@ class CountedKeys extends Set<string> {
   }
 }
 
+const MAX_IDLE_WATCHES = 64;
+const IDLE_COPY_TTL_MS = 60_000;
+const MAX_IDLE_RECHECKS_PER_PASS = 4;
+
+interface CleanIdleCopy {
+  readonly folder: string;
+  readonly branch: string | null;
+  readonly turnAt: string | null;
+  readonly stamp: string;
+  readonly checkedAt: number;
+  readonly watched: boolean;
+  drop(): void;
+}
+
+interface IdleCopyProbe {
+  readonly stamp: string;
+  readonly watched: boolean;
+  readonly dirty: boolean;
+  attach(onDrop: () => void): void;
+  close(): void;
+}
+
+/** Resolves a task worktree's own git admin directory (`.git/worktrees/<name>`), or undefined if non-standard. */
+function worktreeGitDir(folder: string): string | undefined {
+  try {
+    const dot = join(folder, ".git");
+    const dotStat = lstatSync(dot);
+    if (!dotStat.isFile() || dotStat.size <= 0 || dotStat.size > 4096) return undefined;
+    const line = readFileSync(dot, "utf8").split(/\r?\n/, 1)[0] ?? "";
+    if (!line.startsWith("gitdir: ")) return undefined;
+    return resolve(folder, line.slice("gitdir: ".length).trim());
+  } catch {
+    return undefined;
+  }
+}
+
+/** Fast, process-free metadata stamp of a task copy and its worktree git admin files (HEAD/index).
+ *  Empty string when the folder cannot be statted, forcing a fresh Git read. */
+function idleWorkStamp(folder: string): string {
+  try {
+    const dir = lstatSync(folder);
+    if (!dir.isDirectory()) return "";
+    let gitMeta = "";
+    const gitdir = worktreeGitDir(folder);
+    if (gitdir) {
+      const statMtime = (p: string) => { try { return String(lstatSync(p).mtimeMs); } catch { return "-"; } };
+      gitMeta = `|${statMtime(join(gitdir, "HEAD"))}|${statMtime(join(gitdir, "index"))}`;
+    }
+    return `${dir.mtimeMs}:${dir.ctimeMs}${gitMeta}`;
+  } catch {
+    return "";
+  }
+}
+
 export class ProjectChat {
   private readonly projects = new Map<string, ProjectState>();
   private readonly operations = new Set<Promise<void>>();
@@ -1819,13 +1893,14 @@ export class ProjectChat {
       automationPaused: row.automationPaused,
       automationWait: row.automationWait,
       automationActed: row.automationActed,
+      mergeWhenChecksPass: row.mergeWhenChecksPass,
       updatedAt: row.updatedAt,
     };
     const hadWaitReset = this.waitClockReset.has(key);
     if (pause && (!row.automationPaused || (pause.by !== "automation" && liftsItself(row.automationPaused)))) {
       const cause = pause.by === "automation" ? readAutomationPauseCause(pause.cause) : undefined;
       row.automationPaused = {
-        reason: automationPauseReason(pause.reason ?? "Paused by you."), at: new Date().toISOString(),
+        reason: automationPauseReason(pause.reason ?? "Paused by you."), at: isoAtLeast(row.lastTurnAt, row.lastTurn?.at),
         ...(pause.by === "automation" ? { by: "automation" as const } : {}),
         ...(cause ? { cause } : {}),
         ...(pause.by === "automation" && pause.commitRefused ? { commitRefused: true as const } : {}),
@@ -1834,6 +1909,13 @@ export class ProjectChat {
     } else if (!pause && row.automationPaused) {
       const prevPause = row.automationPaused;
       delete row.automationPaused;
+      // The person looked at a failed or stopped repair and chose to carry on: move the merge request's
+      // watermark past that reply so `ship()` does not stop on the same reply again. If the repair committed
+      // partial work, `ship()` then sees the head mismatch and plainly ends the merge request.
+      const shipIssue = shipTurnIssue(row.mergeWhenChecksPass, row.lastTurn);
+      if (row.mergeWhenChecksPass && shipIssue && (shipIssue.kind === "failed" || shipIssue.kind === "stopped") && !row.lastTurn?.commitHeld) {
+        row.mergeWhenChecksPass = { ...row.mergeWhenChecksPass, since: isoAfter(row.lastTurn!.at) };
+      }
       // Restart the checks wait clock on an explicit Resume while preserving rerun history for this commit
       // so rerun limits and unreliable-check tracking stay intact.
       if (row.automationWait) {
@@ -1859,8 +1941,9 @@ export class ProjectChat {
           if (second < 0) return true;
           const keyHead = item.slice(5, second);
           if (head && keyHead !== head) return true;
-          // So is a stop for want of an account: a reply that is lost the same way after this stops it again.
-          return !isWaitTimeoutReason(item.slice(second + 1)) && !isNoAccountStop(item.slice(second + 1));
+          // So is a stop for want of an account or a failed/stopped reply: another failure after this stops it again.
+          const stopReason = item.slice(second + 1);
+          return !isWaitTimeoutReason(stopReason) && !isNoAccountStop(stopReason) && !isShipTurnStop(stopReason);
         });
         if (filtered.length !== row.automationActed.length) {
           if (filtered.length) row.automationActed = filtered;
@@ -2007,7 +2090,13 @@ export class ProjectChat {
     const row = this.loadStore().get(key);
     if (!row || this.disposed) return false;
     const before = row.mergeWhenChecksPass;
-    row.mergeWhenChecksPass = { since: before?.since ?? new Date().toISOString(), ...(head ? { head } : {}) };
+    const freshSince = isoAfter(row.lastTurn?.at);
+    const prevMs = before?.since ? Date.parse(before.since) : Number.NaN;
+    const turnMs = row.lastTurn?.at ? Date.parse(row.lastTurn.at) : Number.NaN;
+    // Keep an earlier press's start time only when no reply ended at or after it; otherwise a fresh
+    // Merge PR press supersedes that reply so shipTurnIssue does not hold the newly requested merge.
+    const keepSince = Number.isFinite(prevMs) && (!Number.isFinite(turnMs) || turnMs < prevMs);
+    row.mergeWhenChecksPass = { since: keepSince ? before!.since : freshSince, ...(head ? { head } : {}) };
     if (this.trySave()) return true;
     if (before) row.mergeWhenChecksPass = before; else delete row.mergeWhenChecksPass;
     return false;
@@ -2400,6 +2489,7 @@ export class ProjectChat {
       automationPaused?: TaskAutomationPause | undefined;
       automationWait?: PersistedProject["automationWait"] | undefined;
       automationActed?: string[] | undefined;
+      mergeWhenChecksPass?: PersistedProject["mergeWhenChecksPass"] | undefined;
       updatedAt: string | undefined;
     },
   ): void {
@@ -2407,7 +2497,7 @@ export class ProjectChat {
     try {
       this.saveStoreOrThrow(row.project);
     } catch (error) {
-      for (const field of ["automation", "automationPaused", "automationWait", "automationActed", "updatedAt"] as const) {
+      for (const field of ["automation", "automationPaused", "automationWait", "automationActed", "mergeWhenChecksPass", "updatedAt"] as const) {
         if (!(field in before)) continue;
         if (before[field] === undefined) delete row[field]; else Object.assign(row, { [field]: before[field] });
       }
@@ -4685,9 +4775,10 @@ export class ProjectChat {
               }
             }
           }
-          // An ordinary task reply that ended without finishing the work says so with the same kind of line.
-          // It is read off a reply that ended by itself, and never off a turn that opens or merges a pull request.
-          if (before && turn.planStepIndex === undefined && !turn.merge && !turn.resolvingConflicts &&
+          // An ordinary task reply (including a repair or conflict resolution) that ended without finishing the
+          // work says so with the same kind of line. It is read off a reply that ended by itself, and never off
+          // a turn that opens or merges a pull request.
+          if (before && turn.planStepIndex === undefined && !turn.pr && !turn.merge &&
               terminal === "finished" && !cutShort && !turn.interrupting) {
             const reply = [...turn.replies.values()].at(-1);
             const shown = reply && conversation.messages.find((message) => message.id === reply.id);
@@ -4919,7 +5010,7 @@ export class ProjectChat {
               const waiting = taskWaiting ?? (turn.own ? row.lastTurn?.waiting : undefined);
               row.lastTurn = {
                 ...(standing ?? { outcome }),
-                at: new Date().toISOString(),
+                at: isoAfter(row.mergeWhenChecksPass?.since, row.automationPaused?.at),
                 ...(waiting ? { waiting } : {}),
                 ...(turn.accountsOut ? { usageLimit: turn.accountsOut.replace(/\s+/g, " ").slice(0, 1000) } : {}),
                 // Why it failed, for a screen that has to say what happened to the work that was asked for.
@@ -4932,8 +5023,9 @@ export class ProjectChat {
               changed = true;
             }
             // A merge that is waiting for checks is for what the person saw. The turn that opens its pull
-            // request settles which commit that is; a repair of its failed checks and a resolution of its
-            // conflicts move it along; any other reply that commits is new work, and ends it.
+            // request settles which commit that is; a repair of its failed checks or a resolution of its
+            // conflicts moves it along only when that reply ended cleanly; any other reply that commits is new
+            // work, and ends it.
             const ship = row?.mergeWhenChecksPass;
             if (row && ship) {
               if (turn.pr && turn.merge) {
@@ -4941,13 +5033,17 @@ export class ProjectChat {
                 else delete row.mergeWhenChecksPass;
                 changed = true;
               } else if (ship.head && commitShaAfter && commitShaAfter !== ship.head) {
-                if (turn.resolvingConflicts || turn.repair) row.mergeWhenChecksPass = { ...ship, head: commitShaAfter };
-                else {
+                if (turn.resolvingConflicts || turn.repair) {
+                  if (cleanEnd && !commitFailed && !turn.accountsOut) {
+                    row.mergeWhenChecksPass = { ...ship, head: commitShaAfter };
+                    changed = true;
+                  }
+                } else {
                   delete row.mergeWhenChecksPass;
                   this.putAutomationActivity(key, null);
                   say(`${MERGE_WAIT_CANCELLED} this reply committed new work (${commitShaAfter.slice(0, 7)}). Press Merge PR when you want it merged.`);
+                  changed = true;
                 }
-                changed = true;
               }
             }
             if (opened || pushedOpen) {
@@ -5000,7 +5096,8 @@ export class ProjectChat {
         const endRow = this.loadStore().get(key);
         if (!turnRecorded && endRow?.lastTurn && turn.planStepIndex === undefined) {
           endRow.lastTurn = {
-            outcome: turn.interrupting ? "stopped" : "failed", at: new Date().toISOString(),
+            outcome: turn.interrupting ? "stopped" : "failed",
+            at: isoAfter(endRow.mergeWhenChecksPass?.since, endRow.automationPaused?.at),
             ...(!turn.interrupting && turn.failure ? { failure: turn.failure.replace(/\s+/g, " ").trim().slice(0, 300) } : {}),
           };
         }
@@ -5255,12 +5352,17 @@ export class ProjectChat {
               pr: pr.number, head: mergeHead, base: baseBranch ?? undefined, failed: held.failed, synced: Boolean(synced.synced),
             }), { mergeHeld: held.why });
           }
+          // Every merge pins `--match-head-commit` to the commit whose checks were read, so a commit pushed
+          // elsewhere between the read and the merge cannot land unchecked.
+          const matchHead = opts.expectedHead || mergeHead || seenNow?.headSha || "";
+          if (!matchHead) {
+            throw new ProjectChatError(409, `Pull request #${pr.number} was not merged: Meridian could not read which commit would be merged. Press Merge PR again.`);
+          }
           // If we just synced cleanly with origin/<base>, attempt the merge directly (retrying a bounded number
           // of times while GitHub catches up) and only mark conflicted if GitHub confirms CONFLICTING.
           const mergeResult = !synced.synced && existing?.mergeable === "CONFLICTING"
             ? { refused: "The pull request has merge conflicts with its base.", conflicted: true }
-            : await this.mergePullRequestWithSyncRetry(
-              task.root, pr.url, Boolean(synced.synced), opts.expectedHead ?? (pushedNow && mergeHead ? mergeHead : undefined), pushedNow);
+            : await this.mergePullRequestWithSyncRetry(task.root, pr.url, Boolean(synced.synced), matchHead, pushedNow);
           if (mergeResult.refused) {
             this.markPullRequest(key, { conflicted: mergeResult.conflicted, mergeError: mergeResult.refused });
             const why = explainMergeRefusal(mergeResult.refused, { pr: pr.number, base: baseBranch ?? pr.base, conflicted: mergeResult.conflicted });
@@ -5410,7 +5512,12 @@ export class ProjectChat {
             await cleanupTemp(false);
             throw new ProjectChatError(409, `Could not open revert pull request: ${made.failed}`);
           }
-          const mergeResult = await this.mergePullRequestWithSyncRetry(root, made.url, true);
+          const revertHead = (await taskStand(place.folder, git)).head;
+          if (!revertHead) {
+            await cleanupTemp(false);
+            throw new ProjectChatError(409, `Revert pull request #${made.number} was opened (${made.url}), but Meridian could not read its commit to merge it.`);
+          }
+          const mergeResult = await this.mergePullRequestWithSyncRetry(root, made.url, true, revertHead, true);
           if (mergeResult.refused) {
             await cleanupTemp(false);
             throw new ProjectChatError(409, `Revert pull request #${made.number} was opened (${made.url}). ${explainMergeRefusal(mergeResult.refused, { pr: made.number, base: baseBranch }).text}`);
@@ -5567,7 +5674,7 @@ export class ProjectChat {
     root: string,
     url: string,
     synced: boolean,
-    head?: string,
+    head: string,
     pushed = synced,
   ): Promise<{ refused: string | null; conflicted: boolean }> {
     const delayMs = this.deps.mergeRetryDelayMs ?? 1500;
@@ -6400,7 +6507,102 @@ export class ProjectChat {
     this.listWatcher = listener;
   }
   readonly pollGit = new PollGit();
+  private readonly cleanIdleCopies = new Map<string, CleanIdleCopy>();
+  private readonly dirtyIdleCopies = new Set<string>();
   private readonly listReads = new Map<string, { epoch: number; poll: PollGit | undefined; rows: Promise<ChatSessionSummary[]> }>();
+
+  private dropCleanIdleCopy(key: string): void {
+    const existing = this.cleanIdleCopies.get(key);
+    if (existing) existing.drop();
+  }
+
+  private invalidateIdleCopy(key: string): void {
+    this.dirtyIdleCopies.delete(key);
+    this.dropCleanIdleCopy(key);
+  }
+
+  /** Starts watching a resting copy's own folder and worktree gitdir (never the project's shared `.git`)
+   *  and takes its stamp BEFORE running `git status`, so any edit during the read invalidates the result
+   *  and commits in other tasks never evict this copy's cache. */
+  private beginIdleCopyProbe(folder: string): IdleCopyProbe {
+    const stamp = idleWorkStamp(folder);
+    let dirty = false;
+    let local: FSWatcher | undefined;
+    let gitdirWatcher: FSWatcher | undefined;
+    let watched = false;
+    let onDrop: (() => void) | undefined;
+    const close = () => {
+      local?.close();
+      local = undefined;
+      gitdirWatcher?.close();
+      gitdirWatcher = undefined;
+    };
+    const tripped = () => {
+      dirty = true;
+      close();
+      const cb = onDrop;
+      onDrop = undefined;
+      cb?.();
+    };
+    if (!this.disposed && stamp && this.cleanIdleCopies.size < MAX_IDLE_WATCHES) {
+      try {
+        local = watch(folder, { recursive: true, persistent: false });
+        local.on("change", tripped).on("error", tripped);
+        const gitdir = worktreeGitDir(folder);
+        if (gitdir) {
+          gitdirWatcher = watch(gitdir, { persistent: false });
+          gitdirWatcher.on("change", tripped).on("error", tripped);
+        }
+        watched = true;
+      } catch {
+        close();
+        watched = false;
+      }
+    }
+    return {
+      stamp,
+      get watched() { return watched; },
+      get dirty() { return dirty; },
+      attach(cb: () => void) {
+        if (dirty) { cb(); return; }
+        onDrop = cb;
+      },
+      close,
+    };
+  }
+
+  private commitCleanIdleCopy(
+    key: string,
+    folder: string,
+    branch: string | null,
+    turnAt: string | null,
+    probe: IdleCopyProbe,
+  ): void {
+    this.dropCleanIdleCopy(key);
+    if (this.disposed || !probe.stamp || probe.dirty || idleWorkStamp(folder) !== probe.stamp) {
+      probe.close();
+      return;
+    }
+    const entry: CleanIdleCopy = {
+      folder,
+      branch,
+      turnAt,
+      stamp: probe.stamp,
+      checkedAt: Date.now(),
+      watched: probe.watched,
+      drop: () => {
+        probe.close();
+        if (this.cleanIdleCopies.get(key) === entry) this.cleanIdleCopies.delete(key);
+      },
+    };
+    this.cleanIdleCopies.set(key, entry);
+    probe.attach(entry.drop);
+  }
+
+  private disposeIdleCopies(): void {
+    for (const entry of [...this.cleanIdleCopies.values()]) entry.drop();
+    this.dirtyIdleCopies.clear();
+  }
 
   /** A project's rows. Callers that ask while a read of the same project is running share that read (several
    *  tabs, or a poll that overlaps the last one, would otherwise each run the same git reads), unless a task
@@ -6464,67 +6666,125 @@ export class ProjectChat {
     if (counted) this.trySave(projectKey);
     // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
     // exact HEAD and dirty/conflict state together, including commits made outside a turn.
+    // Resting 0-commit copies are also checked so loose edits never hide in Idle, while clean
+    // unchanged copies stay cached (backed by a fast stat stamp and watcher) so repeated polls
+    // do not spawn a Git process per idle task.
     const prepare = this.prepareSessionReview;
     /** A task with work to act on: its copy is read whether or not a review service is attached. */
     const actionable = (row: ChatSessionSummary) => Boolean(row.commits || row.latestReview || row.pr?.state === "open");
     const reviewable = (row: ChatSessionSummary) => Boolean(prepare) && actionable(row);
     let recounted = false;
     {
-      const pending = tasks.filter((row) => row.folder && !row.landed && !row.draft && !row.running && !row.merging &&
-        row.pr?.state !== "merged" && (actionable(row) || row.commitFailure));
+      const pending: ChatSessionSummary[] = [];
+      const expiredIdle: { row: ChatSessionSummary; checkedAt: number }[] = [];
+      const now = Date.now();
+      for (const row of tasks) {
+        const rowKey = storeKey(projectKey, row.id);
+        const hasCopy = Boolean(row.folder && !row.landed && !row.draft && !row.running && !row.merging && row.pr?.state !== "merged");
+        if (!hasCopy) {
+          this.invalidateIdleCopy(rowKey);
+          continue;
+        }
+        if (actionable(row) || row.commitFailure || this.dirtyIdleCopies.has(rowKey)) {
+          this.dropCleanIdleCopy(rowKey);
+          pending.push(row);
+          continue;
+        }
+        const saved = store.get(rowKey);
+        const turnAt = saved?.lastTurn?.at ?? saved?.updatedAt ?? null;
+        const cached = this.cleanIdleCopies.get(rowKey);
+        const stamp = idleWorkStamp(row.folder!);
+        if (cached && cached.folder === row.folder && cached.branch === (row.branch ?? null) && cached.turnAt === turnAt && stamp && cached.stamp === stamp) {
+          if (now - cached.checkedAt < IDLE_COPY_TTL_MS) continue;
+          expiredIdle.push({ row, checkedAt: cached.checkedAt });
+          continue;
+        }
+        this.dropCleanIdleCopy(rowKey);
+        pending.push(row);
+      }
+      if (expiredIdle.length) {
+        expiredIdle.sort((a, b) => a.checkedAt - b.checkedAt);
+        for (const item of expiredIdle.slice(0, MAX_IDLE_RECHECKS_PER_PASS)) {
+          this.dropCleanIdleCopy(storeKey(projectKey, item.row.id));
+          pending.push(item.row);
+        }
+      }
       const readNext = async () => {
         for (let row = pending.pop(); row; row = pending.pop()) {
           const rowKey = storeKey(projectKey, row.id);
           const root = store.get(rowKey)?.root;
           const git = this.deps.git ?? runGit;
           // A clean answer can dismiss a commit failure. Only a fresh read may do that or update counts.
+          // Non-actionable 0-commit copies are already cached by `cleanIdleCopies` (with a fast stat stamp
+          // and watcher), so when one misses it always runs a fresh git read rather than a cached poll answer.
           let reused = false;
-          const read = poll && root && !row.commitFailure ? poll.runner(root, git, () => { reused = true; }) : git;
-          const status = await read(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], row.folder!);
-          const { head, ref, entries } = readStatus(status.stdout);
-          if (status.code !== 0 || !head) {
-            if (reviewable(row)) row.workUnknown = true;
-            continue;
-          }
-          // The copy is on another branch, or on none: said by name, and nothing below is read from a HEAD
-          // that is not the task's (its review would be judged against someone else's commit).
-          const onBranch = ref === `refs/heads/${row.branch}`;
-          if (!onBranch) row.offBranch = { on: ref ? ref.slice("refs/heads/".length) : null };
-          // The saved count is the branch's own. A tip that moved since it was taken (a commit made by
-          // hand, a reset) makes it stale, so it is taken again; the same tip is never counted twice.
-          const saved = store.get(rowKey);
-          if (!reused && this.isTask(rowKey, saved, projectKey)) {
-            const tip = onBranch ? head : await taskBranchTip(saved, this.deps.git).catch(() => "");
-            if (tip && !this.countTips.has(rowKey) && this.counted.has(rowKey)) {
-              // This Bridge has just counted the task itself (above, or when its last turn ended).
-              this.countTips.set(rowKey, tip);
-            } else if (tip && this.countTips.get(rowKey) !== tip) {
-              const count = await this.taskCommitCount(saved);
-              if (count !== undefined) {
+          const isIdleProbe = !actionable(row) && !row.commitFailure;
+          const probe = isIdleProbe ? this.beginIdleCopyProbe(row.folder!) : undefined;
+          let probeCommitted = false;
+          try {
+            const read = poll && root && actionable(row) && !row.commitFailure ? poll.runner(root, git, () => { reused = true; }) : git;
+            const status = await read(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], row.folder!);
+            const { head, ref, entries } = readStatus(status.stdout);
+            if (status.code !== 0 || !head) {
+              if (reviewable(row)) row.workUnknown = true;
+              continue;
+            }
+            // The copy is on another branch, or on none: said by name, and nothing below is read from a HEAD
+            // that is not the task's (its review would be judged against someone else's commit).
+            const onBranch = ref === `refs/heads/${row.branch}`;
+            if (!onBranch) row.offBranch = { on: ref ? ref.slice("refs/heads/".length) : null };
+            // The saved count is the branch's own. A tip that moved since it was taken (a commit made by
+            // hand, a reset) makes it stale, so it is taken again; the same tip is never counted twice.
+            const saved = store.get(rowKey);
+            if (!reused && this.isTask(rowKey, saved, projectKey) && this.counted.has(rowKey)) {
+              const tip = onBranch ? head : await taskBranchTip(saved, this.deps.git).catch(() => "");
+              if (tip && !this.countTips.has(rowKey)) {
+                // This Bridge has just counted the task itself (above, or when its last turn ended).
                 this.countTips.set(rowKey, tip);
-                if (store.get(rowKey) === saved && saved.commits !== count && !this.projects.get(rowKey)?.turn) {
-                  saved.commits = count;
-                  recounted = true;
+              } else if (tip && this.countTips.get(rowKey) !== tip) {
+                const count = await this.taskCommitCount(saved);
+                if (count !== undefined) {
+                  this.countTips.set(rowKey, tip);
+                  if (store.get(rowKey) === saved && saved.commits !== count && !this.projects.get(rowKey)?.turn) {
+                    saved.commits = count;
+                    recounted = true;
+                  }
+                  row.commits = saved.commits ?? count;
                 }
-                row.commits = saved.commits ?? count;
               }
             }
+            // A copy with nothing left to commit is not waiting behind a refused commit any more, however it
+            // got there (the changes were committed by hand, or thrown away).
+            if (!entries.length && row.commitFailure && await this.clearCommitFailure(rowKey, row.commitFailure.at, head)) {
+              delete row.commitFailure;
+              const plan = store.get(rowKey)?.plan;
+              if (plan) row.plan = clonePlanRun(plan);
+            }
+            if (entries.length) row.hasUncommitted = true;
+            if (entries.some((entry) => entry.startsWith("u "))) row.hasLocalConflicts = true;
+            if (!actionable(row) && !row.commitFailure) {
+              if (entries.length || !onBranch) {
+                this.dirtyIdleCopies.add(rowKey);
+                this.dropCleanIdleCopy(rowKey);
+              } else {
+                this.dirtyIdleCopies.delete(rowKey);
+                if (probe) {
+                  this.commitCleanIdleCopy(rowKey, row.folder!, row.branch ?? null, saved?.lastTurn?.at ?? saved?.updatedAt ?? null, probe);
+                  probeCommitted = true;
+                }
+              }
+            } else {
+              this.invalidateIdleCopy(rowKey);
+            }
+            if (!prepare || !reviewable(row)) continue;
+            if (!onBranch) continue;
+            const lane = await prepare(projectKey, row.id, head);
+            if (lane) row.suggestedLane = lane;
+            if (lane === null) row.workUnknown = true;
+            row.latestReview = this.latestReviewProvider?.(projectKey, row.id, head) ?? null;
+          } finally {
+            if (probe && !probeCommitted) probe.close();
           }
-          // A copy with nothing left to commit is not waiting behind a refused commit any more, however it
-          // got there (the changes were committed by hand, or thrown away).
-          if (!entries.length && row.commitFailure && await this.clearCommitFailure(rowKey, row.commitFailure.at, head)) {
-            delete row.commitFailure;
-            const plan = store.get(rowKey)?.plan;
-            if (plan) row.plan = clonePlanRun(plan);
-          }
-          if (!prepare || !reviewable(row)) continue;
-          if (entries.length) row.hasUncommitted = true;
-          if (entries.some((entry) => entry.startsWith("u "))) row.hasLocalConflicts = true;
-          if (!onBranch) continue;
-          const lane = await prepare(projectKey, row.id, head);
-          if (lane) row.suggestedLane = lane;
-          if (lane === null) row.workUnknown = true;
-          row.latestReview = this.latestReviewProvider?.(projectKey, row.id, head) ?? null;
         }
       };
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, readNext));
@@ -7627,6 +7887,7 @@ export class ProjectChat {
       const row = this.taskRow(project.key, project.session);
       if (held) row.allowedChecks = stamp;
       const moved = Boolean(now && now !== tip);
+      const heldFailure = row.lastCommitFailure;
       // One write for the answer and the step it settles: a Bridge that stops here finds both or neither.
       delete row.lastCommitFailure;
       if (moved) delete row.commitSends;
@@ -7638,9 +7899,31 @@ export class ProjectChat {
       let said = `You allowed the changed scripts.${done.files ? ` Committed ${done.files} file${done.files === 1 ? "" : "s"}.` : ""}`;
       if (released !== -1) said += ` Step ${released + 1}/${row.plan!.steps.length} (${row.plan!.steps[released]!.title}) is done.`;
       // A commit the tool made itself may have waited with its push.
+      let pushRefused = "";
       if (row.pr?.state === "open" && now && (moved || held)) {
-        const refused = await pushTaskBranch(task, this.deps.git);
-        said += refused ? ` The branch could not be pushed to pull request #${row.pr.number}: ${refused}` : ` Pushed to pull request #${row.pr.number}.`;
+        pushRefused = await pushTaskBranch(task, this.deps.git) ?? "";
+        said += pushRefused ? ` The branch could not be pushed to pull request #${row.pr.number}: ${pushRefused}` : ` Pushed to pull request #${row.pr.number}.`;
+      }
+      if (!pushRefused && row.lastTurn?.commitHeld) {
+        const { commitHeld: _held, ...turn } = row.lastTurn;
+        row.lastTurn = { ...turn, outcome: "finished", ...(moved && now ? { commit: now } : {}) };
+        lookAgain = true;
+      }
+      if (!pushRefused && row.mergeWhenChecksPass) {
+        if (moved && now && row.mergeWhenChecksPass.head && row.mergeWhenChecksPass.head !== now) {
+          if (heldFailure?.repair && heldFailure.finished) {
+            row.mergeWhenChecksPass = { ...row.mergeWhenChecksPass, head: now };
+            lookAgain = true;
+          } else if (!heldFailure?.repair) {
+            delete row.mergeWhenChecksPass;
+            this.putAutomationActivity(key, null);
+            said += ` ${MERGE_WAIT_CANCELLED} this reply committed new work (${now.slice(0, 7)}). Press Merge PR when you want it merged.`;
+          } else {
+            lookAgain = true;
+          }
+        } else {
+          lookAgain = true;
+        }
       }
       if (resumed) { said += " Automation resumed for this task."; lookAgain = true; }
       await this.note(key, said);
@@ -9598,14 +9881,39 @@ export class ProjectChat {
     }
   }
 
-  /** Refuses to run, skip or settle steps by hand while one waits for the person's OK to commit: its work is
-   *  done and lies uncommitted in the copy, so running it again would redo it and going past it would mix it
-   *  into the next step's commit. */
+  /** Refuses to run, skip or settle steps by hand while one waits for the person's OK to commit or still has a
+   *  refused commit's changes loose in the copy: its work lies uncommitted there, so running it again would redo it
+   *  and going past it would mix those changes into the next step's commit. */
   private assertNoStepWaits(plan: TaskPlanRun): void {
-    const index = waitingPlanStepIndex(plan);
-    if (index === -1) return;
-    throw new ProjectChatError(409,
-      `Step ${index + 1}/${plan.steps.length} (${plan.steps[index]!.title}) is finished and waits for your OK to commit. Press Allow and commit in Pull Request, or ask the task to undo its change to the scripts; the plan then goes on.`);
+    const waiting = waitingPlanStepIndex(plan);
+    if (waiting !== -1) {
+      throw new ProjectChatError(409,
+        `Step ${waiting + 1}/${plan.steps.length} (${plan.steps[waiting]!.title}) is finished and waits for your OK to commit. Press Allow and commit in Pull Request, or ask the task to undo its change to the scripts; the plan then goes on.`);
+    }
+    const refused = refusedPlanStepIndex(plan);
+    if (refused !== -1) {
+      throw new ProjectChatError(409,
+        `Step ${refused + 1}/${plan.steps.length} (${plan.steps[refused]!.title}) is finished, but its commit was refused and its changes are still uncommitted in the copy. Send the refusal to the task, or commit or discard those changes in the copy first.`);
+    }
+  }
+
+  /** Checks the copy once before a plan route acts, so a refused or held commit whose changes were just committed
+   *  or discarded outside Meridian is cleared before `assertNoStepWaits` runs. */
+  async settleClearedCommitFailure(projectKey: string, session: string): Promise<void> {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    const live = this.projects.get(key);
+    if (!row?.folder || !row.plan || uncommittedPlanStepIndex(row.plan) === -1 || live?.turn || live?.editing) return;
+    const git = this.deps.git ?? runGit;
+    const status = await git(["--no-optional-locks", "status", "--porcelain", "--ignore-submodules=dirty"], row.folder);
+    if (status.code !== 0 || status.stdout.trim()) return;
+    if (row.lastCommitFailure) {
+      await this.clearCommitFailure(key, row.lastCommitFailure.at);
+      return;
+    }
+    if ((await nestedLooseWork(row.folder, git))?.length !== 0) return;
+    const fresh = this.loadStore().get(key);
+    if (fresh?.plan && failUncommittedPlanStep(fresh.plan)) this.trySave(projectKey);
   }
 
   /** Starts or resumes a Grouped Plan Run from its next ready step(s) or failed step. */
@@ -10297,6 +10605,7 @@ export class ProjectChat {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.pollGit.dispose();
+    this.disposeIdleCopies();
     // Nothing waits for a CLI update across a stop: a waiting turn ends here, with its message saved.
     this.disposing.abort();
     this.rested.clear();

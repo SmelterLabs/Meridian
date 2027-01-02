@@ -83,7 +83,13 @@ it("does not finish the step when the commit still fails after the OK, and says 
   expect(after.plan!.steps[1]!.error).toBe("You allowed the changed scripts, and its changes could still not be committed: the new check says no");
   expect(await s.question()).toMatchObject({ step: "pre-commit", reason: "the new check says no" });
   expect(s.sent(3)).toBe(0);
-  // An ordinary failed step again, with its ordinary ways out.
+  // While the refused changes are still loose in the copy, Skip and Mark done refuse with 409.
+  expect(() => s.chat.markPlanStepDone(s.project, s.id, 1)).toThrow(/commit was refused/);
+  expect(() => s.chat.skipPlanStep(s.project, s.id)).toThrow(/commit was refused/);
+  // Once the loose changes are discarded, it becomes an ordinary failed step with its ordinary ways out.
+  git(["reset", "-q", "--hard"], s.folder);
+  git(["clean", "-fdq"], s.folder);
+  await s.chat.settleClearedCommitFailure("shop", s.id);
   expect(s.chat.markPlanStepDone(s.project, s.id, 1).plan!.state).toBe("paused");
 }, 90_000);
 

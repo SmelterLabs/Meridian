@@ -162,3 +162,33 @@ it("leaves a commit that waits for the person's OK to the person", async () => {
   expect(s.subjects()).toHaveLength(1);
   expect((await s.row()).automationPaused).toBeFalsy();
 }, 90_000);
+
+it("refuses Skip and Mark done with 409 while a refused commit's changes are loose, and allows them once settled", async () => {
+  const s = await scene(three, { hook: STRICT_HOOK });
+  const stopped = await s.run();
+  expect(stopped.plan!.steps[1]).toMatchObject({ status: "failed", commitRefused: true });
+
+  for (const act of ["skipPlanStep", "markPlanStepDone", "retryPlanStep", "startPlan"] as const) {
+    let caught: unknown;
+    try { s.chat[act](s.project, s.id); } catch (error) { caught = error; }
+    expect(caught, act).toMatchObject({
+      status: 409,
+      message: expect.stringContaining("Step 2/3 (Add a sample)"),
+    });
+  }
+  expect(statuses(await s.row())).toEqual(["done", "failed", "pending"]);
+
+  // Once the loose changes are discarded, Mark done works again.
+  git(["reset", "-q", "--hard"], s.folder);
+  git(["clean", "-fdq"], s.folder);
+  await s.chat.settleClearedCommitFailure("shop", s.id);
+  expect(s.chat.markPlanStepDone(s.project, s.id, 1).plan!.steps[1]!.status).toBe("done");
+
+  // Same for Skip after committing a refused step's loose changes by hand.
+  const s2 = await scene(three, { hook: STRICT_HOOK });
+  await s2.run();
+  expect(() => s2.chat.skipPlanStep(s2.project, s2.id)).toThrow(/commit was refused/);
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--no-verify", "-am", "by hand"], { cwd: s2.folder });
+  await s2.chat.settleClearedCommitFailure("shop", s2.id);
+  expect(s2.chat.skipPlanStep(s2.project, s2.id).plan!.steps[1]!.status).toBe("skipped");
+}, 90_000);

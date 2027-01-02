@@ -559,8 +559,9 @@ export async function pullRequestState(
 export type PullRequestChecks =
   | { state: "unreadable" }
   | {
-    /** `none`: no check has reported for this commit. `pending`: at least one has not finished.
-     *  `failed`: every check finished and at least one did not succeed (failed, cancelled, timed out). */
+    /** `none`: no check has reported for this commit, or every check was skipped or neutral with none
+     *  succeeding. `pending`: at least one has not finished. `failed`: every check finished and at least one
+     *  did not succeed (failed, cancelled, timed out). */
     state: "none" | "passed" | "pending" | "failed";
     /** The commit the checks are of: the pull request's head as GitHub has it. */
     headSha: string;
@@ -643,7 +644,9 @@ function readChecks(head: unknown, rollup: unknown): PullRequestChecks {
     }
   }
   const total = rollup.length;
-  return { state: total === 0 ? "none" : pending > 0 ? "pending" : failed.length > 0 ? "failed" : "passed", headSha, total, failed, succeeded, ...(details.length ? { details } : {}) };
+  // Skipped and neutral checks do not fail a commit, but when nothing succeeded no check ran on it.
+  const state = pending > 0 ? "pending" : failed.length > 0 ? "failed" : succeeded.length > 0 ? "passed" : "none";
+  return { state, headSha, total, failed, succeeded, ...(details.length ? { details } : {}) };
 }
 
 /** The repository a pull request belongs to, read from its own address; null for anything else. */
@@ -931,10 +934,13 @@ export async function syncBranchWithBase(
 
 /** Squash-merges a pull request without `--delete-branch`, because `gh` tries to delete the local branch
  *  while the task's worktree still has it checked out (Meridian deletes both the worktree and remote branch
- *  right after). With `head`, GitHub merges only while that is the pull request's commit. Null on success;
- *  otherwise the line that says why (`mergeRefusalLine`), never the flags `gh` suggests after it. */
+ *  right after). Always pins `--match-head-commit` to `head`, so GitHub merges only while that is the pull
+ *  request's commit. Null on success; otherwise the line that says why (`mergeRefusalLine`), never the flags
+ *  `gh` suggests after it. */
 export async function mergePullRequest(root: string, url: string, gh: GitRunner = runGh, head?: string): Promise<string | null> {
-  const merged = await gh(["pr", "merge", url, "--squash", ...(head ? ["--match-head-commit", head] : [])], root, 180_000);
+  const commit = head?.trim() ?? "";
+  if (!commit) return "Meridian could not read which commit would be merged.";
+  const merged = await gh(["pr", "merge", url, "--squash", "--match-head-commit", commit], root, 180_000);
   return merged.code === 0 ? null : mergeRefusalLine(merged.stderr);
 }
 

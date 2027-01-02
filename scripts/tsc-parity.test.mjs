@@ -22,7 +22,7 @@ async function compile(which, args, packageDir, cwd = packageDir) {
     cwd,
     findClassic: () => findClassicTsc(packageDir),
     out: (chunk) => (text += chunk),
-    env: which === 'classic' ? { MERIDIAN_TSC: 'classic' } : {},
+    env: { MERIDIAN_TSC: which },
   });
   assert.doesNotMatch(text, /did not run/, 'the native compiler must be the one that ran');
   return { code, text };

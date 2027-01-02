@@ -1209,8 +1209,12 @@ it("reads a pull request's checks, and never reads something it does not know as
   expect(await read([run("tests", "COMPLETED", "SUCCESS"), run("docs", "COMPLETED", "SKIPPED"), run("lint", "COMPLETED", "NEUTRAL"), status("deploy preview", "SUCCESS")]))
     .toEqual({ state: "passed", headSha: head, total: 4, failed: [], succeeded: ["tests", "deploy preview"] });
   expect(asked[0]).toEqual(["pr", "view", url, "--json", "headRefOid,statusCheckRollup"]);
-  // No check has reported for this commit.
+  // No check has reported for this commit, or every check was skipped or neutral without any succeeding.
   expect(await read([])).toEqual({ state: "none", headSha: head, total: 0, failed: [], succeeded: [] });
+  expect(await read([run("docs", "COMPLETED", "SKIPPED")])).toEqual({ state: "none", headSha: head, total: 1, failed: [], succeeded: [] });
+  expect(await read([run("docs", "COMPLETED", "NEUTRAL")])).toEqual({ state: "none", headSha: head, total: 1, failed: [], succeeded: [] });
+  expect(await read([run("docs", "COMPLETED", "SKIPPED"), run("lint", "COMPLETED", "NEUTRAL")]))
+    .toEqual({ state: "none", headSha: head, total: 2, failed: [], succeeded: [] });
   // One still running makes the whole pending, whatever else failed.
   expect(await read([run("tests", "IN_PROGRESS", null), run("lint", "COMPLETED", "FAILURE")])).toMatchObject({ state: "pending" });
   expect(await read([run("tests", "QUEUED", null)])).toMatchObject({ state: "pending" });
@@ -1381,9 +1385,10 @@ describe("what the checks say of a base branch", () => {
   it("reads the latest commit whose checks have finished, and names only the checks that failed the code there", async () => {
     const asked: string[][] = [];
     const found = await read(answer([
-      // Still running, and one no check reported on: neither is an answer, so the one before is read.
+      // Still running, none reported, or all skipped/neutral: none is a finished check answer, so the one before is read.
       { oid: "a".repeat(40), checks: [check("unit tests", null), check("lint", "SUCCESS")] },
       { oid: "b".repeat(40), checks: null },
+      { oid: "e".repeat(40), checks: [check("docs", "SKIPPED"), check("lint", "NEUTRAL")] },
       { oid: "c".repeat(40), checks: [check("unit tests", "FAILURE"), check("lint", "SUCCESS"), check("deploy", "CANCELLED"), { __typename: "StatusContext", context: "license", state: "FAILURE" }] },
       { oid: "d".repeat(40), checks: [check("unit tests", "SUCCESS")] },
     ]), asked);
@@ -1414,6 +1419,7 @@ describe("what the checks say of a base branch", () => {
 
   it("is unknown, never failing, when it cannot be read or nothing has finished", async () => {
     expect(await read(answer([{ oid: "a".repeat(40), checks: [check("unit tests", null)] }]))).toBeNull();
+    expect(await read(answer([{ oid: "a".repeat(40), checks: [check("docs", "SKIPPED"), check("lint", "NEUTRAL")] }]))).toBeNull();
     expect(await read(answer([]))).toBeNull();
     expect(await read("not json")).toBeNull();
     expect(await read(JSON.stringify({ data: { repository: { ref: null } } }))).toBeNull();

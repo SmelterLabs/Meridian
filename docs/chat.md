@@ -85,7 +85,12 @@ with 409 when `<task home>/<project>` would lie inside any registered project's 
     record is `openingLost`, and no later message ever becomes the opening one.
   * *What Meridian wrote is not a request:* findings (`reviewId`), failed checks, a refused commit and the
     pull request turn (`automatic`), and the Resume button's line. Messages from before the marks are known
-    by their fixed words. A plan step counts without the rules Meridian puts around it.
+    by their fixed words. A plan step counts without the rules Meridian puts around it, and retried steps are
+    deduplicated by `[Plan Step k/N: ...]`.
+  * *Grouped Plan Runs:* `ProjectChatStore.requests(key)` merges the saved `row.plan` through `planRequests`
+    so every step that ran (sequentially or in a parallel wave, including plans saved before this change) is
+    included once in step order ahead of any follow-up user messages, within the same 2 000 / 12 000 char
+    limits and `dropped` accounting.
   * Tasks only. Nothing reads a Project Chat's requests, and Clear chat must leave nothing behind.
 * All writes are temp-file-plus-rename. An empty transcript deletes its file.
 * `loadedCleanly` is true only when an existing index parsed with zero dropped rows; it is set once at
@@ -281,7 +286,9 @@ A step with `commitWaiting: true` is finished and waits only for the person's OK
 status `failed` for older pages, is shown as **Needs your OK**, and offers **Allow and commit** alone (plan
 start, retry, skip and done answer 409 meanwhile). A step with `commitRefused: true` is finished but for a
 commit that was refused: status `failed` too, shown as **Commit blocked** with **Send to task** alone, or as
-**Fixing the commit** while that is under way; the commit that goes through settles it. A failed or blocked step offers retry, mark done and skip. A paused plan offers resume and skip.
+**Fixing the commit** while that is under way; the commit that goes through settles it, and plan start, retry,
+skip and done also answer 409 with the next step while the refused commit's changes are still loose in the copy
+(each route checks the copy first so committing or discarding those changes outside Meridian lets it proceed). A failed or blocked step offers retry, mark done and skip. A paused plan offers resume and skip.
 Resume and Start plan both call `POST /project-chat/plan/start`. The other commands use
 `/project-chat/plan/pause`, `/project-chat/plan/retry`, `/project-chat/plan/done` and `/project-chat/plan/skip`.
 The returned session updates the task row. The phone bar invokes the recommended Pull Request control.
@@ -1253,13 +1260,20 @@ automation's) and adds the line; then release the stop's `stop:<head>:<reason>` 
 there: the evaluation below runs as for any task. Any other pause ends the evaluation as before.
 
 **A merge a person asked for** (`ship`, first in `evaluate`, with any settings). For a row with
-`mergeWhenChecksPass`, at rest and not paused: read `projectStatus`; a conflicted pull request is left to
-the ordinary look below (which, while a merge waits, acts only for `resolve_conflicts`); a head that is
-not the remembered one cancels the request; otherwise `merge(..., ship)` reads the checks with
+`mergeWhenChecksPass`, at rest and not paused: read `projectStatus`; a refused or held commit (`refusedCommit`)
+leaves the task to the person; a reply recorded at or after `mergeWhenChecksPass.since` that asked a question
+(`lastTurn.waiting`) leaves the task on its Question card, one that ran out of accounts (`lastTurn.usageLimit`)
+or failed or was stopped pauses without a liftable cause (`stopOnce`), and only a clean repair or conflict
+resolution advances `mergeWhenChecksPass.head` (as does `allowChecks` for a held commit from a clean repair);
+a head that is not the remembered one cancels the request (including after Resume when a failed repair left a
+partial commit); a conflicted pull request is otherwise left to the ordinary look below (which, while a merge
+waits, acts only for `resolve_conflicts`, and `chooseAutomaticAction` skips `resolve_conflicts` when the last
+turn failed, was stopped or asked a question); otherwise `merge(..., ship)` reads the checks with
 `judgeChecks` for that head, waits with `recheckLater`, and merges through
-`openPr({ merge: true, beforeMerge })`, whose callback reads the row's request, the head and the pause
-again inside the merge lock. A stop with a saved cause (`checks_failed`, `checks_timeout`, `no_checks`) keeps the request and `recover`
-lifts it as for any task; a stop without one cancels the request.
+`openPr({ merge: true, beforeMerge })`, whose callback reads the row's request, the head, `refusedCommit`,
+`shipTurnIssue` and the pause again inside the merge lock. A stop with a saved cause (`checks_failed`,
+`checks_timeout`, `no_checks`) keeps the request and `recover` lifts it as for any task; a stop without one
+during `merge` cancels the request.
 
 **One evaluation** (`evaluate`), one at a time per task: read the row (`automationTask`); stop if every
 setting is off, the task is paused, running or merging; read `projectStatus` and the review `snapshot`;
@@ -1300,8 +1314,11 @@ such a hold (`ready:<head>:remote`); its tasks are read again once it has one. F
    adopts it and starts no turn, so the executor notifies itself and goes on to the checks at once.
 2. Reads the checks (`taskPullRequestChecks` → `pullRequestChecks`) and passes them to `judgeChecks` with
    how long this head has been waited for (`automationWait: { head, since }` on the row, started at the
-   first look) and the project's `mergeWithoutChecks`. `go`: every check finished and passed for this head,
-   or there are none, the project allows that and the head has been waited on for `CHECKS_SETTLE_MS`.
+   first look) and the project's `mergeWithoutChecks`. `readChecks` returns `state: "none"` (never `"passed"`)
+   when no check succeeded because all were `SKIPPED` or `NEUTRAL`, and `judgeChecks` treats zero succeeded
+   checks the same way; skipped or neutral checks beside at least one `SUCCESS` still count as `"passed"`.
+   `go`: every check finished and at least one succeeded for this head, or none ran, the project allows that
+   and the head has been waited on for `CHECKS_SETTLE_MS`.
    `wait`: pending, unreadable, none so far, or GitHub's head is another commit; the task is read again after `CHECKS_RECHECK_MS` (`recheckLater`, one timer per task). `stop`:
    a failed check, a wait longer than `CHECKS_TIMEOUT_MS`, or still no checks after `NO_CHECKS_SETTLES`
    settle times (three minutes) in a project that does not allow it, saved as the cause `no_checks`. A failed check goes to the task first
@@ -1309,8 +1326,10 @@ such a hold (`ready:<head>:remote`); its tasks are read again once it has one. F
 3. Claims `merge:<head>`, adds its line, and calls `openPr({ merge: true, beforeMerge })`. Inside the
    merge lock, after the push and the sync with the base, `beforeMerge({ headMoved })` throws when the sync
    added a commit, or when a fresh `read` of the task no longer answers `merge` for the same head, or the
-   checks no longer say go. A throw leaves the pull request open; the claim is released, because nothing
-   was attempted, and the task is read again.
+   checks no longer say go. Every `gh pr merge` (manual, automatic, Ship & Merge, and revert) passes
+   `--match-head-commit` for the commit whose checks were read (`mergePullRequest`), so a branch that moved on
+   GitHub in between is refused (`head_moved`) without merging. A throw leaves the pull request open; the
+   claim is released, because nothing was attempted, and the task is read again.
 4. On any other failure: when the pull request is now marked conflicted, a line says so and the task is
    read again (the rule recommends resolving); otherwise the task is paused with the reason and the claim
    stays, so that commit is not tried again.
@@ -1356,8 +1375,7 @@ flight holds a restart whoever started it.
 **A turn's outcome.** At the end of a task turn that is not a plan step, the row gets
 `lastTurn: { outcome, at, waiting?, usageLimit? }`: `finished` (ended by itself, committed), `stopped`
 (the person's Stop) or `failed`. `waiting` is the reason from a closing `MERIDIAN-TASK-WAITING:` line
-(`parseTaskWaiting`; the line is removed from the reply; never read from a pull request or
-conflict-resolution turn). `usageLimit` is the message of a turn that no account was left to serve (each account and why); a
+(`parseTaskWaiting`; the line is removed from the reply; never read from a turn that opens or merges a pull request). `usageLimit` is the message of a turn that no account was left to serve (each account and why); a
 turn that carried on with another account does not set it. A turn
 that never reached its commit overwrites an earlier `finished` with `failed`. The session list carries
 the waiting reason as `waitingFor` on a task's row while no turn is running, so a screen can ask the

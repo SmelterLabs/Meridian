@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { createAccountBindingRegistry } from "../account-auth.js";
 import { AccountStore, DurableAccountManager } from "../account-store.js";
 import { isThisComputerRequest } from "../auth.js";
 import type { CliUpdatesManager } from "../cli-updates.js";
-import { LOCAL_MODEL_COMMANDS_FILE } from "../local-models/commands.js";
+import { LOCAL_MODEL_COMMANDS_FILE, MAX_LOCAL_MODEL_COMMANDS } from "../local-models/commands.js";
 import { LocalModelsService } from "../local-models/service.js";
 import { ModelsCatalog } from "../models-catalog.js";
 import { ProfilesStore } from "../profiles.js";
@@ -109,6 +109,99 @@ describe("a commands file that is there and cannot be read", () => {
     const saved = await save(ospreyCommand());
     expect(saved.status).toBe(503);
     expect((await stat(join(root, LOCAL_MODEL_COMMANDS_FILE))).isDirectory()).toBe(true);
+  });
+
+  it.each([
+    ["invalid JSON", "{ commands: oops"],
+    ["not an object", "[]"],
+    ["no commands list", JSON.stringify({ version: 1, commands: "none" })],
+  ])("reports a damaged file (%s), runs no command from it, and refuses to save over it", async (_label, content) => {
+    const file = join(root, LOCAL_MODEL_COMMANDS_FILE);
+    await writeFile(file, content, "utf8");
+
+    const read = await fetch(`${base}/models/local/commands`, { headers });
+    expect(read.status).toBe(503);
+    const readBody = await read.json() as { code?: string; error?: string };
+    expect(readBody.code).toBe("commands_unreadable");
+    expect(readBody.error).toContain(LOCAL_MODEL_COMMANDS_FILE);
+    expect(readBody.error).toMatch(/fix|rename/i);
+
+    const saved = await save(ospreyCommand());
+    expect(saved.status).toBe(503);
+    expect(await readFile(file, "utf8")).toBe(content);
+
+    // No command runs from a damaged file.
+    const planned = await fetch(`${base}/models/local/plan`, {
+      method: "POST", headers, body: JSON.stringify({ endpointId: "ep-osprey", model: "osprey-9b" }),
+    });
+    expect(planned.status).toBe(409);
+    expect(await planned.json()).toMatchObject({ code: "server_unavailable" });
+    expect(runner.calls).toEqual([]);
+  });
+
+  it("does not silently drop an invalid, duplicate, or excess entry on the next save or prune", async () => {
+    const file = join(root, LOCAL_MODEL_COMMANDS_FILE);
+    const good = { endpointId: "ep-osprey", model: "osprey-9b", start: START(), stop: STOP(), group: "gpu-0", conflictPort: null };
+    const cases: [string, unknown[]][] = [
+      ["one invalid entry", [good, { endpointId: "ep-osprey", model: "bad-model", start: { executable: "relative", args: [] }, stop: null, group: "gpu-0" }]],
+      ["a duplicate entry", [good, good]],
+      ["too many entries", Array.from({ length: MAX_LOCAL_MODEL_COMMANDS + 1 }, (_, n) => ({ ...good, model: `osprey-${n}` }))],
+    ];
+    for (const [label, commands] of cases) {
+      const content = JSON.stringify({ version: 1, commands }, null, 2);
+      await writeFile(file, content, "utf8");
+
+      const read = await fetch(`${base}/models/local/commands`, { headers });
+      expect(read.status, label).toBe(503);
+      expect(await read.json(), label).toMatchObject({ code: "commands_unreadable", error: expect.stringContaining(LOCAL_MODEL_COMMANDS_FILE) });
+
+      const saved = await save({ ...ospreyCommand(), model: "osprey-13b" });
+      expect(saved.status, label).toBe(503);
+      expect(await readFile(file, "utf8"), label).toBe(content);
+
+      // Pruning after an endpoint change also leaves the file intact rather than dropping the entry.
+      const pruned = await fetch(`${base}/models/local/endpoints`, {
+        method: "PUT", headers, body: JSON.stringify({ endpoints: [{ id: "ep-osprey", name: "Osprey box", baseUrl: osprey.base }] }),
+      });
+      expect(pruned.status, label).toBe(200);
+      expect(await readFile(file, "utf8"), label).toBe(content);
+    }
+
+    // Valid entries in an otherwise good file still work for running models.
+    await writeFile(file, JSON.stringify({ version: 1, commands: [good, { endpointId: "ep-osprey", model: "broken", start: null, stop: null, group: "gpu-0" }] }), "utf8");
+    const planned = await fetch(`${base}/models/local/plan`, {
+      method: "POST", headers, body: JSON.stringify({ endpointId: "ep-osprey", model: "osprey-9b" }),
+    });
+    expect(await planned.json()).toMatchObject({ action: "load", load: "osprey-9b" });
+  });
+
+  it("treats a missing file as no saved commands", async () => {
+    const read = await fetch(`${base}/models/local/commands`, { headers });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toEqual({ editable: true, commands: [] });
+  });
+
+  it("answers 503 on damaged local-model-settings.json and review-settings.json without overwriting them", async () => {
+    const localSettings = join(root, "local-model-settings.json");
+    await writeFile(localSettings, "{ broken", "utf8");
+    expect((await fetch(`${base}/models/local/settings`, { headers })).status).toBe(503);
+    const putLocal = await fetch(`${base}/models/local/settings`, {
+      method: "PUT", headers, body: JSON.stringify({ oneModelPerServer: false }),
+    });
+    expect(putLocal.status).toBe(503);
+    expect(await putLocal.json()).toMatchObject({ code: "settings_unreadable", error: expect.stringContaining("local-model-settings.json") });
+    expect(await readFile(localSettings, "utf8")).toBe("{ broken");
+
+    const reviewSettings = join(root, "review-settings.json");
+    await writeFile(reviewSettings, "{ broken", "utf8");
+    const getReview = await fetch(`${base}/review/settings`, { headers });
+    expect(getReview.status).toBe(503);
+    expect((await getReview.json() as { error: string }).error).toContain("review-settings.json");
+    const putReview = await fetch(`${base}/review/settings`, {
+      method: "PUT", headers, body: JSON.stringify({ rankedModels: [], excludeAuthorProvider: true, verifyUiByDefault: false, instructions: "" }),
+    });
+    expect(putReview.status).toBe(503);
+    expect(await readFile(reviewSettings, "utf8")).toBe("{ broken");
   });
 });
 

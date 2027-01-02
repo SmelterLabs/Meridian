@@ -67,6 +67,7 @@ function makeStatus(overrides: Partial<DeployStatus> = {}): DeployStatus {
     bridgeRestartPending: overrides.bridgeRestartPending ?? false,
     uiSha: overrides.uiSha ?? null,
     lastError: overrides.lastError ?? null,
+    lastErrorKind: overrides.lastErrorKind ?? null,
     chatTurns: overrides.chatTurns ?? 0,
     // Null is what a Bridge built before the breakdown answers: only the bare number.
     restartBlockers: overrides.restartBlockers ?? null,
@@ -350,6 +351,191 @@ describe("DeployBanner", () => {
 
     await click(banner.find(byTestId("deploy-error-dismiss"))!);
     expect(container.find(byTestId("deploy-error"))).toBeUndefined();
+  });
+
+  it("Retry on a failed build triggers a rebuild, keeps the error until the build succeeds, and notifies onBuildSettled", async () => {
+    vi.useFakeTimers();
+    try {
+      let currentStatus = makeStatus({
+        lastError: "UI build failed at abc12345: src/a.ts(1,1): error TS2322: broken",
+        lastErrorKind: "build",
+      });
+      const onBuildSettled = vi.fn();
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/deploy/status")) return jsonResponse(currentStatus);
+        if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+        if (url.endsWith("/deploy/retry")) {
+          currentStatus = makeStatus({
+            building: { ui: true, bridge: false, runtime: false },
+            lastError: "UI build failed at abc12345: src/a.ts(1,1): error TS2322: broken",
+            lastErrorKind: "build",
+          });
+          return jsonResponse({ ok: true, started: true }, 202);
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      });
+
+      await act(async () => {
+        root.render(
+          <DeployBanner
+            fetchImpl={fetchMock as unknown as typeof fetch}
+            buildSha="abc1234"
+            checkStale={async () => false}
+            pollMs={5_000}
+            stalePollMs={60_000}
+            onBuildSettled={onBuildSettled}
+          />,
+        );
+      });
+      await flushMicrotasks();
+
+      const retryBtn = container.find(byTestId("deploy-error-retry"))!;
+      expect(retryBtn.textContent).toBe("Retry");
+      await click(retryBtn);
+      await flushMicrotasks();
+
+      const retryCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/retry"));
+      expect(retryCalls).toHaveLength(1);
+      // Error stays visible while building, and Retry is disabled during the build.
+      expect(container.find(byTestId("deploy-ui-building"))).toBeDefined();
+      expect(container.find(byTestId("deploy-error"))?.textContent).toContain("UI build failed");
+      expect(container.find(byTestId("deploy-error-retry"))?.attributes.has("disabled")).toBe(true);
+      expect(onBuildSettled).not.toHaveBeenCalled();
+
+      // Build succeeds: error clears, pending UI appears, and onBuildSettled fires once.
+      currentStatus = makeStatus({ pending: { ui: 1, bridge: 0, runtime: 0 }, lastError: null, lastErrorKind: null });
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      await flushMicrotasks();
+      expect(container.find(byTestId("deploy-error"))).toBeUndefined();
+      expect(container.find(byTestId("deploy-ui-pending"))).toBeDefined();
+      expect(onBuildSettled).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("matches the error button label and action for non-build errors (bridge restart, runtime, notice, older Bridge)", async () => {
+    let currentStatus = makeStatus({
+      lastError: "Bridge restart failed: Win32_Process.Create returned 2.",
+      lastErrorKind: "bridge-restart",
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/deploy/status")) return jsonResponse(currentStatus);
+      if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+      if (url.endsWith("/deploy/restart-bridge")) return jsonResponse({ ok: true, chatTurns: 0 });
+      if (url.endsWith("/deploy/restart-runtime")) return jsonResponse({ ok: true, started: true }, 202);
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(
+        <DeployBanner
+          fetchImpl={fetchMock as unknown as typeof fetch}
+          buildSha="abc1234"
+          checkStale={async () => false}
+          pollMs={60_000}
+          stalePollMs={60_000}
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    // Bridge restart error: Retry triggers POST /deploy/restart-bridge.
+    const bridgeRetry = container.find(byTestId("deploy-error-retry"))!;
+    expect(bridgeRetry.textContent).toBe("Retry");
+    await click(bridgeRetry);
+    await flushMicrotasks();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/restart-bridge"))).toHaveLength(1);
+
+    // Notice error (e.g. earlier restart failed before new build started): button says Check status and re-reads status.
+    currentStatus = makeStatus({
+      lastError: "Bridge restart failed once before the new build started.",
+      lastErrorKind: "notice",
+    });
+    const statusBefore = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/status")).length;
+    await click(container.find(byTestId("deploy-error-retry"))!);
+    await flushMicrotasks();
+    const noticeBtn = container.find(byTestId("deploy-error-retry"))!;
+    expect(noticeBtn.textContent).toBe("Check status");
+    await click(noticeBtn);
+    await flushMicrotasks();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/status")).length).toBeGreaterThan(statusBefore);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/retry"))).toHaveLength(0);
+
+    // Runtime error: Retry opens confirm dialog and posts /deploy/restart-runtime on confirm.
+    currentStatus = makeStatus({
+      lastError: "Runtime build failed: exit 101",
+      lastErrorKind: "runtime",
+    });
+    await click(noticeBtn);
+    await flushMicrotasks();
+    const runtimeRetry = container.find(byTestId("deploy-error-retry"))!;
+    expect(runtimeRetry.textContent).toBe("Retry");
+    await click(runtimeRetry);
+    const dialog = doc.body.find((node) => node.attributes.get("role") === "alertdialog")!;
+    expect(dialog).toBeDefined();
+    await click(dialog.find(byClass("meridian-confirm-ok"))!);
+    await flushMicrotasks();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/restart-runtime"))).toHaveLength(1);
+  });
+
+  it("shows Check status for an older Bridge without lastErrorKind and retries failed client actions", async () => {
+    let restartBridgeOk = false;
+    const statusWithoutKind = {
+      building: { ui: false, bridge: false, runtime: false },
+      pending: { ui: 0, bridge: 1, runtime: 0 },
+      bridgeStale: false,
+      bridgeRestartPending: false,
+      uiSha: null,
+      lastError: "Older Bridge error",
+      chatTurns: 0,
+      restartBlockers: null,
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/deploy/status")) return jsonResponse(statusWithoutKind);
+      if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+      if (url.endsWith("/deploy/restart-bridge")) {
+        return restartBridgeOk
+          ? jsonResponse({ ok: true, chatTurns: 0 })
+          : jsonResponse({ ok: false, error: "Temporary restart error" }, 500);
+      }
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(
+        <DeployBanner
+          fetchImpl={fetchMock as unknown as typeof fetch}
+          buildSha="abc1234"
+          checkStale={async () => false}
+          pollMs={60_000}
+          stalePollMs={60_000}
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    // Older Bridge omits lastErrorKind: button reads Check status and re-reads /deploy/status.
+    const oldBtn = container.find(byTestId("deploy-error-retry"))!;
+    expect(oldBtn.textContent).toBe("Check status");
+    const pollsBefore = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/status")).length;
+    await click(oldBtn);
+    await flushMicrotasks();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/status")).length).toBeGreaterThan(pollsBefore);
+
+    // Failed Restart Bridge click sets a client actionError whose Retry button retries POST /deploy/restart-bridge.
+    await click(container.find(byTestId("deploy-bridge-restart"))!);
+    await flushMicrotasks();
+    expect(container.find(byTestId("deploy-error"))?.textContent).toContain("Temporary restart error");
+    const actionRetry = container.find(byTestId("deploy-error-retry"))!;
+    expect(actionRetry.textContent).toBe("Retry");
+    restartBridgeOk = true;
+    await click(actionRetry);
+    await flushMicrotasks();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/restart-bridge"))).toHaveLength(2);
   });
 
   it("shows Bridge restart fallback when bridgeStale is true with pending.bridge === 0 and clears once Bridge restarts", async () => {

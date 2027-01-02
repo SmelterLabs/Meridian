@@ -2394,9 +2394,11 @@ describe("one plain answer at the top of a task that needs you", () => {
     expect(cardChoice("mark_done")).toBeUndefined();
     expect(cardChoice("close_task")).toBeUndefined();
 
-    // Uncommitted edits in copy: does not claim finished without code changes or offer Mark done / Close task.
+    // Uncommitted edits in copy: says so with Ask the task to finish, and does not offer Mark done / Close task.
     await rail.show({ task: replied, status: makeStatus({ commits: [], uncommitted: [" M notes.md"] }) });
-    expect(cardText("happened")).toBe("This task has not committed any work yet.");
+    expect(card()!.getAttribute("data-needs-you")).toBe("true");
+    expect(cardText("happened")).toBe("The task has edits it has not committed, and a review only checks committed work.");
+    expect(cardPrimary()?.textContent).toBe("Ask the task to finish");
     expect(cardChoice("mark_done")).toBeUndefined();
     expect(cardChoice("close_task")).toBeUndefined();
 

@@ -1,5 +1,5 @@
 import { readBodyBuffer, sendJson } from "../http-util.js";
-import { ToolSettingsError } from "../tool-settings.js";
+import { ToolSettingsError, ToolSettingsUnreadableError } from "../tool-settings.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
 /**
@@ -18,7 +18,7 @@ export function createToolSettingsFeature({ options, config, requireAuth, log }:
     try {
       if (method === "GET") {
         req.resume();
-        sendJson(res, 200, { ...store.get() });
+        sendJson(res, 200, { ...store.readSaved() });
       } else if (method === "PUT") {
         const raw = await readBodyBuffer(req, Math.min(config.maxBodyBytes, 16 * 1024));
         if (!Buffer.isBuffer(raw)) {
@@ -35,6 +35,7 @@ export function createToolSettingsFeature({ options, config, requireAuth, log }:
       }
     } catch (error) {
       if (error instanceof ToolSettingsError) sendJson(res, 400, { error: error.message });
+      else if (error instanceof ToolSettingsUnreadableError) sendJson(res, 503, { error: error.message });
       else {
         log("[tools] settings could not be saved: " + String(error));
         sendJson(res, 503, { error: "The settings could not be saved." });
