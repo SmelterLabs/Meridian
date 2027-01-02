@@ -85,7 +85,12 @@ with 409 when `<task home>/<project>` would lie inside any registered project's 
     record is `openingLost`, and no later message ever becomes the opening one.
   * *What Meridian wrote is not a request:* findings (`reviewId`), failed checks, a refused commit and the
     pull request turn (`automatic`), and the Resume button's line. Messages from before the marks are known
-    by their fixed words. A plan step counts without the rules Meridian puts around it.
+    by their fixed words. A plan step counts without the rules Meridian puts around it, and retried steps are
+    deduplicated by `[Plan Step k/N: ...]`.
+  * *Grouped Plan Runs:* `ProjectChatStore.requests(key)` merges the saved `row.plan` through `planRequests`
+    so every step that ran (sequentially or in a parallel wave, including plans saved before this change) is
+    included once in step order ahead of any follow-up user messages, within the same 2 000 / 12 000 char
+    limits and `dropped` accounting.
   * Tasks only. Nothing reads a Project Chat's requests, and Clear chat must leave nothing behind.
 * All writes are temp-file-plus-rename. An empty transcript deletes its file.
 * `loadedCleanly` is true only when an existing index parsed with zero dropped rows; it is set once at

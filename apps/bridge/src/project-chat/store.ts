@@ -24,7 +24,7 @@ import { failUncommittedPlanStep, persistedPlanWasRunning, readPersistedPlanRun 
 import { fields, limitedString } from "./acp.js";
 import { clipCommitOutput, isCommitHold, waitingPlanStepIndex } from "../../../../shared/commit-failure.js";
 import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
-import { addRequests, readRequestsEntry, requestsEntry, type KeptRequests } from "./requests.js";
+import { addRequests, planRequests, readRequestsEntry, requestsEntry, type KeptRequests } from "./requests.js";
 import { parseContextUsage } from "../usage/context-usage.js";
 
 export type PersistedMessage = ProjectChatMessage & { imageOrder?: number };
@@ -905,10 +905,18 @@ export class ProjectChatStore {
   }
 
   /** What the person asked a task for: its opening request and the later ones, however long its conversation
-   *  has become since. */
+   *  has become since. For a Grouped Plan Run, includes the brief of every step that ran (sequentially or in
+   *  parallel, and for plans saved before this change) in step order ahead of any follow-up messages. */
   requests(key: string): KeptRequests {
     if (!this.requestsCache.has(key)) this.getMessages(key);
-    return this.requestsCache.get(key) ?? { later: [] };
+    const kept = this.requestsCache.get(key) ?? { later: [] };
+    const plan = this.load().get(key)?.plan;
+    if (!plan) return kept;
+    const logged = new Set<number>();
+    for (let i = 0; i < plan.steps.length; i++) {
+      if (existsSync(this.stepLogPath(key, i))) logged.add(i);
+    }
+    return planRequests(kept, plan, logged);
   }
 
   /** Lazily reads and caches a session's transcript messages. Missing or corrupt files fall back to `[]`. */

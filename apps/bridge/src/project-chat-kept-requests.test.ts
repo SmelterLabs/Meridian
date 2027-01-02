@@ -10,9 +10,9 @@ import { ProjectChat } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
 import { failedChecksMessage } from "./project-chat/failed-checks.js";
 import { formatPlanStepPrompt } from "./project-chat/plan-run.js";
-import { addRequests, MAX_LATER_REQUESTS_CHARS, type KeptRequests } from "./project-chat/requests.js";
+import { addRequests, MAX_LATER_REQUESTS_CHARS, planRequests, type KeptRequests } from "./project-chat/requests.js";
 import { TaskReviewRunner } from "./project-chat/review.js";
-import { MAX_PERSISTED_MESSAGES, parsePersistedMessages, ProjectChatStore, TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
+import { MAX_PERSISTED_MESSAGES, parsePersistedMessages, ProjectChatStore, STEP_LOGS_DIR_NAME, TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
 import { ReviewSettingsStore } from "./review-settings.js";
 
 // A saved conversation keeps its newest 200 messages. What the person asked the task for is kept beside them,
@@ -287,4 +287,220 @@ describe("the record of a task's requests", () => {
     expect(existsSync(fresh.transcriptPath("shop\u0000t1"))).toBe(false);
     expect(fresh.requests("shop\u0000t1")).toEqual({ later: [] });
   });
+
+  it("does not duplicate a retried sequential plan step in addRequests", () => {
+    const plan = {
+      state: "running",
+      currentStepIndex: 0,
+      steps: [
+        { id: "s1", title: "Price", prompt: "Show the unit price.", status: "running" },
+        { id: "s2", title: "Tax", prompt: "Show the tax line.", status: "pending" },
+      ],
+    } as Parameters<typeof formatPlanStepPrompt>[0];
+    const step1 = formatPlanStepPrompt(plan, 0);
+    const step2 = formatPlanStepPrompt(plan, 1);
+    const kept = addRequests(none, [
+      user("u1", step1),
+      user("u2", step1),
+      user("u3", step2),
+      user("u4", "Also round to cents."),
+    ]);
+    expect(kept.opening?.text).toBe("[Plan Step 1/2: Price]\nShow the unit price.");
+    expect(kept.later.map(({ text }) => text)).toEqual([
+      "[Plan Step 2/2: Tax]\nShow the tax line.",
+      "Also round to cents.",
+    ]);
+  });
+
+  it("orders ran plan steps by step index even when dependencies ran later steps first, and omits unrun steps", () => {
+    const plan = {
+      state: "paused",
+      currentStepIndex: 2,
+      steps: [
+        { id: "a", title: "Consumer", prompt: "Use the helper.", status: "done", dependsOn: ["b"] },
+        { id: "b", title: "Helper", prompt: "Add the helper.", status: "done", dependsOn: [] },
+        { id: "c", title: "Skipped", prompt: "Never ran.", status: "skipped", dependsOn: [] },
+        { id: "d", title: "Pending", prompt: "Not yet.", status: "pending", dependsOn: ["a"] },
+      ],
+    } as Parameters<typeof formatPlanStepPrompt>[0];
+    // Transcript has Step 2 before Step 1 (because Step 1 depended on Step 2), plus a follow-up.
+    const transcriptKept = addRequests(none, [
+      user("u1", formatPlanStepPrompt(plan, 1)),
+      user("u2", formatPlanStepPrompt(plan, 0)),
+      user("u3", "Keep the helper pure."),
+    ]);
+    const merged = planRequests(transcriptKept, plan);
+    expect(merged.opening?.text).toBe("[Plan Step 1/4: Consumer]\nUse the helper.");
+    expect(merged.later.map(({ text }) => text)).toEqual([
+      "[Plan Step 2/4: Helper]\nAdd the helper.",
+      "Keep the helper pure.",
+    ]);
+    expect(merged.dropped).toBeUndefined();
+  });
+});
+
+describe("a grouped plan's step briefs in review", () => {
+  it("includes every parallel and sequential step that ran in step order, never duplicates a retry, and recovers briefs from a saved plan", async () => {
+    const root = makeTempDir();
+    const dataDir = join(root, "data");
+    const repo = join(root, "repo");
+    const log = join(root, "prompts.jsonl");
+    const script = join(root, "cli.mjs");
+    for (const dir of [dataDir, repo]) mkdirSync(dir);
+    writeFileSync(script, CLI);
+    writeFileSync(log, "");
+    git(["init", "-q", "-b", "main"], repo);
+    git(["config", "user.name", "t"], repo);
+    git(["config", "user.email", "t@example.test"], repo);
+    writeFileSync(join(repo, "readme.txt"), "base\n");
+    git(["add", "-A"], repo);
+    git(["commit", "-q", "-m", "initial"], repo);
+
+    const spawnCli: ChatSpawnFn = ({ cwd, env }) => spawn(process.execPath, [script, log], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    const start = () => new ProjectChat(dataDir, { spawnCli, findProcessesInFolder: async () => ({ status: "ok" as const, processes: [] }), closeRetryDelayMs: 0 });
+    let chat = start();
+    const wait = async (done: () => boolean | Promise<boolean>, what: string) => {
+      for (let attempt = 0; !(await done()); attempt++) {
+        if (attempt > 800) throw new Error(`Timed out waiting for ${what}.`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+    const prompts = (review: boolean) => readFileSync(log, "utf8").split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line) as { review: boolean; text: string }).filter((prompt) => prompt.review === review).map(({ text }) => text);
+
+    const runReview = async (sessionId: string) => {
+      const settings = new ReviewSettingsStore(dataDir);
+      settings.save({ rankedModels: [REVIEWER], excludeAuthorProvider: false, verifyUiByDefault: false, instructions: "" });
+      const runner = new TaskReviewRunner(dataDir, settings, {
+        getTask: (projectKey, id) => chat.getTaskForReview(projectKey, id),
+        getAvailableModels: async () => [{ id: REVIEWER, label: "Claude" }],
+        resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+        spawnCli,
+      });
+      try {
+        await runner.start("shop", sessionId);
+        await wait(async () => (await runner.snapshot("shop", sessionId)).latest?.status === "completed", "the review to end");
+        return prompts(true).at(-1)!;
+      } finally {
+        await runner.dispose();
+      }
+    };
+
+    try {
+      // Steps 1 and 2 run side by side (no dependencies), Step 3 runs alone after both, Step 4 is skipped without running.
+      const task = await chat.createSession({ key: "shop", folder: repo }, {
+        title: "Parallel plan",
+        planSteps: [
+          { id: "api", title: "Build API", prompt: "Add GET /totals.\nDone when /totals returns JSON.", dependsOn: [] },
+          { id: "ui", title: "Build UI", prompt: "Render the totals card.\nDone when the card shows totals.", dependsOn: [] },
+          { id: "docs", title: "Update docs", prompt: "Document the totals card.", dependsOn: ["api", "ui"] },
+          { id: "extra", title: "Optional cleanup", prompt: "Only if needed.", dependsOn: ["docs"] },
+        ],
+      });
+      writeFileSync(join(task.folder!, "totals.txt"), "totals\n");
+      git(["add", "-A"], task.folder!);
+      git(["commit", "-q", "-m", "Totals"], task.folder!);
+
+      // Start the plan: Steps 1 and 2 run in parallel, then Step 3 runs sequentially, then Step 4 runs too;
+      // pause before Step 4 or skip Step 4 to check unrun steps are omitted.
+      chat.startPlan({ key: "shop", folder: repo }, task.id);
+      await wait(async () => {
+        const current = (await chat.listSessions("shop")).find((s) => s.id === task.id);
+        return current?.plan?.state === "completed";
+      }, "the parallel plan to finish");
+
+      // Retry Step 2 sequentially and send a follow-up user message after the plan.
+      chat.retryPlanStep({ key: "shop", folder: repo }, task.id, 1);
+      await wait(() => !chat.getTaskForReview("shop", task.id)!.running, "the retried step to finish");
+      chat.send({ key: "shop", folder: task.folder!, session: task.id }, "Also format currencies.", []);
+      await wait(() => !chat.getTaskForReview("shop", task.id)!.running, "the follow-up to finish");
+
+      const info = chat.getTaskForReview("shop", task.id)!;
+      expect(info.originalRequestLost).toBe(false);
+      expect(info.requests).toEqual([
+        "[Plan Step 1/4: Build API]\nAdd GET /totals.\nDone when /totals returns JSON.",
+        "[Plan Step 2/4: Build UI]\nRender the totals card.\nDone when the card shows totals.",
+        "[Plan Step 3/4: Update docs]\nDocument the totals card.",
+        "[Plan Step 4/4: Optional cleanup]\nOnly if needed.",
+        "Also format currencies.",
+      ]);
+
+      const asked = section(await runReview(task.id));
+      expect(asked).toContain("[Plan Step 1/4: Build API]");
+      expect(asked).toContain("Add GET /totals.");
+      expect(asked).toContain("[Plan Step 2/4: Build UI]");
+      expect(asked).toContain("Render the totals card.");
+      expect(asked).toContain("[Plan Step 3/4: Update docs]");
+      expect(asked).toContain("Also format currencies.");
+      // Step 2 was retried sequentially: its brief must appear only once.
+      expect(asked.match(/\[Plan Step 2\/4: Build UI\]/g)).toHaveLength(1);
+      expect(asked.indexOf("[Plan Step 1/4: Build API]")).toBeLessThan(asked.indexOf("[Plan Step 2/4: Build UI]"));
+      expect(asked.indexOf("[Plan Step 2/4: Build UI]")).toBeLessThan(asked.indexOf("[Plan Step 3/4: Update docs]"));
+      expect(asked.indexOf("[Plan Step 3/4: Update docs]")).toBeLessThan(asked.indexOf("Also format currencies."));
+
+      // A plan saved before this change: transcript holds only notices and Step 3 (no step logs, no requests entry),
+      // and Step 4 was skipped without ever running. Briefs for Steps 1, 2, 3 still come from the saved plan in step order.
+      const key = `shop\u0000${task.id}`;
+      const transcriptPath = join(dataDir, TRANSCRIPTS_DIR_NAME, transcriptFileName(key));
+      const indexPath = join(dataDir, "project-chat.json");
+      await chat.dispose();
+      writeFileSync(transcriptPath, JSON.stringify([
+        { id: "n1", role: "notice", text: "Starting parallel wave (2 steps): 1. Build API · 2. Build UI." },
+        { id: "n2", role: "notice", text: "Parallel Step 2/4 (Build UI) merged." },
+        { id: "n3", role: "notice", text: "Parallel Step 1/4 (Build API) merged." },
+        { id: "u3", role: "user", text: "[Plan Step 3/4: Update docs]\nWork on this step.\n\nDocument the totals card." },
+        { id: "a3", role: "assistant", text: "Updated." },
+      ]));
+      // Remove step log files to simulate a pre-change plan saved without step logs.
+      rmSync(join(dataDir, STEP_LOGS_DIR_NAME), { recursive: true, force: true });
+      const rows = JSON.parse(readFileSync(indexPath, "utf8")) as Record<string, { plan?: { steps: Array<{ status: string; commitSha?: string }> } }>;
+      rows[key]!.plan!.steps[3]!.status = "skipped";
+      delete rows[key]!.plan!.steps[3]!.commitSha;
+      writeFileSync(indexPath, JSON.stringify(rows));
+
+      chat = start();
+      const legacyInfo = chat.getTaskForReview("shop", task.id)!;
+      expect(legacyInfo.originalRequestLost).toBe(false);
+      expect(legacyInfo.requests).toEqual([
+        "[Plan Step 1/4: Build API]\nAdd GET /totals.\nDone when /totals returns JSON.",
+        "[Plan Step 2/4: Build UI]\nRender the totals card.\nDone when the card shows totals.",
+        "[Plan Step 3/4: Update docs]\nDocument the totals card.",
+      ]);
+      // Sibling check: a model handoff on that parallel plan also receives Step 1's brief as its Goal.
+      await chat.dispose();
+      const handoffRows = JSON.parse(readFileSync(indexPath, "utf8")) as Record<string, Record<string, unknown>>;
+      handoffRows[key]!.needsHandoff = true;
+      writeFileSync(indexPath, JSON.stringify(handoffRows));
+      chat = start();
+      chat.send({ key: "shop", folder: task.folder!, session: task.id }, "Verify the totals.", []);
+      await wait(() => !chat.getTaskForReview("shop", task.id)!.running, "the handoff turn to end");
+      expect(prompts(false).at(-1)).toContain("- Goal: [Plan Step 1/4: Build API] Add GET /totals.");
+
+      // Size limits: a large plan whose later step briefs exceed MAX_LATER_REQUESTS_CHARS stays within the limit
+      // and reports how many briefs were left out.
+      const bigSteps = Array.from({ length: 12 }, (_, i) => ({
+        id: `s${i + 1}`,
+        title: `Step ${i + 1}`,
+        prompt: `Requirement ${i + 1}: ${"x".repeat(1800)}`,
+        status: "done",
+        dependsOn: [],
+      }));
+      await chat.dispose();
+      const bigRows = JSON.parse(readFileSync(indexPath, "utf8")) as Record<string, { plan?: unknown }>;
+      bigRows[key]!.plan = { state: "completed", currentStepIndex: 12, steps: bigSteps };
+      writeFileSync(transcriptPath, JSON.stringify([{ id: "n1", role: "notice", text: "Plan complete." }]));
+      writeFileSync(indexPath, JSON.stringify(bigRows));
+
+      chat = start();
+      const bigInfo = chat.getTaskForReview("shop", task.id)!;
+      expect(bigInfo.originalRequestLost).toBe(false);
+      expect(bigInfo.requests[0]).toContain("[Plan Step 1/12: Step 1]");
+      expect(bigInfo.laterRequestsDropped).toBeGreaterThan(0);
+      expect(bigInfo.requests.slice(1).reduce((total, text) => total + text.length, 0)).toBeLessThanOrEqual(MAX_LATER_REQUESTS_CHARS);
+      const bigAsked = section(await runReview(task.id));
+      expect(bigAsked).toContain("left out here to stay within a size limit");
+    } finally {
+      await chat.dispose();
+    }
+  }, 120_000);
 });
