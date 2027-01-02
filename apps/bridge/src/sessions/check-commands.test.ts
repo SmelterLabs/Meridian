@@ -93,6 +93,13 @@ describe("the package scripts a command line runs", () => {
     expect(runs("pnpm run `cat name`")).toEqual(["top: *"]);
     expect(runs("pnpm run build`echo x`")).toEqual(["top: *"]);
     expect(runs("pnpm run $(cat name)")).toEqual(["top: *"]);
+    // Commands already inside backticks end at the closing backtick instead of turning dynamic.
+    expect(runs("out=`npm ci`")).toEqual([INSTALL]);
+    expect(runs("out=`npm test --workspaces`")).toEqual(["*: test"]);
+    expect(runs("v=`pnpm gate`")).toEqual(["top: gate"]);
+    expect(runs("echo 'Run `pnpm gate`'")).toEqual(["top: gate"]);
+    expect(runs("v=`pnpm --version`")).toEqual([]);
+    expect(runs("v=`pnpm run \\`cat name\\``")).toEqual(["top: *"]);
   });
 
   it("reads the folder a package script runs in", () => {
@@ -132,6 +139,9 @@ describe("the package scripts a program runs", () => {
     ["execSync('npm ci --silent\\n pnpm lint')", [INSTALL, "top: lint"]],
     ["spawn('npm', ['ci', '&&', 'pnpm', 'lint'], { shell: true })", [INSTALL, "top: lint"]],
     ["spawn('npm', ['i', 'foo && pnpm lint'], { shell: true })", [INSTALL, "top: lint"]],
+    ["execSync('out=`npm ci`')", [INSTALL]],
+    ["execSync('v=`pnpm gate`')", ["top: gate"]],
+    ["console.log(`Run \\`pnpm gate\\``)", ["top: gate"]],
   ])("%s", (line, expected) => expect(runs(line, true)).toEqual(expected));
 
   it.each([

@@ -160,17 +160,33 @@ function isInstallCommand(pm: string, words: string[]): boolean {
   return false;
 }
 
-/** The quote still open at `start` on the same line, if any. */
-function openQuoteAt(text: string, start: number): string {
+/** The quote still open at `start` on the same line, and whether an enclosing backtick is open before `start`. */
+function openQuoteAt(text: string, start: number, program: boolean): { open: string; inBacktick: boolean } {
   const prefix = text.slice(text.lastIndexOf("\n", start - 1) + 1, start);
   let open = "";
+  let openIndex = -1;
   for (let at = 0; at < prefix.length; at++) {
     const char = prefix[at]!;
     if (char === "\\") at++;
-    else if (open) { if (char === open) open = ""; }
-    else if (QUOTE.test(char)) open = char;
+    else if (open) { if (char === open) { open = ""; openIndex = -1; } }
+    else if (QUOTE.test(char)) { open = char; openIndex = at; }
   }
-  return open;
+  const inner = program && open ? prefix.slice(openIndex + 1) : prefix;
+  let inBacktick = false;
+  if (program && open === "`") {
+    for (let at = 0; at < inner.length; at++) {
+      if (inner[at] === "\\") {
+        if (inner[at + 1] === "`") inBacktick = !inBacktick;
+        at++;
+      }
+    }
+  } else {
+    for (let at = 0; at < inner.length; at++) {
+      if (inner[at] === "\\") at++;
+      else if (inner[at] === "`") inBacktick = !inBacktick;
+    }
+  }
+  return { open, inBacktick };
 }
 
 /** How far into `line` (up to `span`) consecutive plain install options and package specifiers run. Stops at
@@ -258,7 +274,7 @@ function invocations(source: string, program: boolean): Invocation[] {
     }
     let line = rest;
     let joined = false;
-    const open = openQuoteAt(text, start);
+    const { open, inBacktick } = openQuoteAt(text, start, program);
     if (program && open) {
       // The string this stands in: its end is the end of the command.
       let close = 0;
@@ -267,11 +283,14 @@ function invocations(source: string, program: boolean): Invocation[] {
       joined = !/^.?[ \t]*(?:[,)\]};]|\r?\n|$)/.test(rest.slice(close));
     }
     const cut = line.search(/[\n\r;&|()<>`]/);
-    const span = cut < 0 ? line.length : cut;
+    const backtickCut = cut >= 0 && line[cut] === "`";
+    const escapedBacktick = backtickCut && cut > 0 && line[cut - 1] === "\\";
+    const closingBacktick = backtickCut && inBacktick && (program && open === "`" ? true : !escapedBacktick);
+    const span = cut < 0 ? line.length : closingBacktick && program && open === "`" && escapedBacktick ? cut - 1 : cut;
     const words = line.slice(0, span).replace(/["'`]/g, "").split(/\s+/).filter(Boolean);
     // A name used as a variable in a program is not a command.
     if (program && !open && words[0] && /^[=+*/%<>!?:,.^]/.test(words[0])) continue;
-    if (cut >= 0 && line[cut] === "`") {
+    if (backtickCut && !closingBacktick) {
       if (words.length && cut > 0 && !/\s/.test(line[cut - 1]!)) words[words.length - 1] += "$";
       else words.push("$");
     }
