@@ -45,6 +45,8 @@ const UNREAD = new Set(["turbo", "nx", "lerna", "wireit", "wsrun", "nps", "rushx
 const RUNNERS = /(?<![\w.-])(npm|pnpm|yarn|bun|run-s|run-p|npm-run-all2?|lint-staged|husky(?:-run)?|turbo|nx|lerna|wireit|wsrun|nps|rushx|node)(?:@[\w.^~-]+)?(?:\.(?:cmd|exe|ps1|[cm]?js))?(?![\w-]|\.(?:lockb?|json|ya?ml|toml|txt|md|log)(?![\w.-]))/gi;
 /** A word that is not a plain name: a variable, a pattern, a list, anything put together when the check runs. */
 const DYNAMIC = /[^\w@.:/+-]/;
+/** A plain option or package specifier passed to an install command (no braces, commas, brackets, `$`, quotes, whitespace or escapes). */
+const PLAIN_INSTALL_ARG = /^(?:--?[\w.-]+(?:=[\w@.:/^~+-]+)?|[\w@./^~+-][\w@.:/^~+-]*[\w@./^~+-]|[\w@./^~+-])$/;
 const MOVES = /(?<![\w-])(?:cd|pushd|chdir|cwd|Set-Location|Push-Location)(?![\w-])/i;
 const QUOTE = /["'`]/;
 const BREAK = /[\n\r;&|()<>]/;
@@ -80,11 +82,13 @@ interface Invocation { runner: string; words: string[]; unreadable?: boolean }
 const ASKED_WHERE = /(?:command\s+-[vV]|which|type|hash|where(?:\.exe)?)\s+["']?$/;
 
 /** The words of a list of plain strings, as a program hands a command its arguments. "$" stands for anything
- *  that is not a plain string. `consumed` is the length read from `rest` when every word was plain. */
-function listWords(rest: string): { words: string[]; consumed: number; closed: boolean } {
+ *  that is not a plain string. `consumed` is the length read from `rest` when every word was plain and no
+ *  stepped-over object field named another runner. */
+function listWords(rest: string): { words: string[]; consumed: number; closed: boolean; canSkip: boolean } {
   const words: string[] = [];
   let left = rest;
   let inArray = false;
+  let canSkip = true;
   for (let guard = 0; guard < 200; guard++) {
     left = left.replace(/^\s+/, "");
     if (!inArray) {
@@ -98,7 +102,8 @@ function listWords(rest: string): { words: string[]; consumed: number; closed: b
         }
         // Another field of the same object: stepped over, while looking for the arguments.
         const other = /^(?:(["'`])(?:\\.|(?!\1)[^\\\n])*\1|[\w.$-]+|\[[^[\]]*\])\s*,/.exec(value);
-        if (!other) return { words: [...words, "$"], consumed: 0, closed: false };
+        if (!other) return { words: [...words, "$"], consumed: 0, closed: false, canSkip: false };
+        if (other[0].search(RUNNERS) >= 0) canSkip = false;
         left = value.slice(other[0].length);
         continue;
       }
@@ -110,11 +115,11 @@ function listWords(rest: string): { words: string[]; consumed: number; closed: b
     }
     if (inArray && left.startsWith("]")) {
       return /^\]\s*[.+]/.test(left)
-        ? { words: [...words, "$"], consumed: 0, closed: false }
-        : { words, consumed: rest.length - left.length + 1, closed: true };
+        ? { words: [...words, "$"], consumed: 0, closed: false, canSkip: false }
+        : { words, consumed: rest.length - left.length + 1, closed: true, canSkip };
     }
     const literal = /^(["'`])((?:\\.|(?!\1)[^\\])*)\1/s.exec(left);
-    if (!literal) return { words: [...words, "$"], consumed: 0, closed: false };
+    if (!literal) return { words: [...words, "$"], consumed: 0, closed: false, canSkip: false };
     words.push(literal[2]!);
     left = left.slice(literal[0].length).replace(/^\s+/, "");
     if (left.startsWith(",")) {
@@ -123,10 +128,10 @@ function listWords(rest: string): { words: string[]; consumed: number; closed: b
     }
     if (inArray && left.startsWith("]")) continue;
     return !left || /^[)\]};]/.test(left)
-      ? { words, consumed: rest.length - left.length, closed: true }
-      : { words: [...words, "$"], consumed: 0, closed: false };
+      ? { words, consumed: rest.length - left.length, closed: true, canSkip }
+      : { words: [...words, "$"], consumed: 0, closed: false, canSkip: false };
   }
-  return { words: [...words, "$"], consumed: 0, closed: false };
+  return { words: [...words, "$"], consumed: 0, closed: false, canSkip: false };
 }
 
 /** Whether a parsed package-manager command is an install/package-management subcommand whose positional
@@ -168,33 +173,32 @@ function openQuoteAt(text: string, start: number): string {
   return open;
 }
 
-/** How far into `line` (up to `span`) non-command arguments can be skipped without crossing a closing quote,
- *  an unclosed quote, or a template-literal interpolation. */
-function safeArgumentSpan(line: string, span: number, open: string, program: boolean): number {
+/** How far into `line` (up to `span`) consecutive plain install options and package specifiers run. Stops at
+ *  the first word that is not a plain option or package name (braces, commas, escaped newlines, variables,
+ *  continuations, or anything past a closing quote), so normal scanning resumes from there. */
+function installArgEnd(line: string, span: number, open: string, program: boolean): number {
   let limit = span;
-  if (program && open === "`") {
-    const interp = line.indexOf("${");
-    if (interp >= 0 && interp < limit) limit = interp;
-  }
-  if (!program) {
-    if (open) {
-      for (let at = 0; at < limit; at++) {
-        if (line[at] === "\\") at++;
-        else if (line[at] === open) return at;
-      }
-    } else {
-      let inner = "";
-      let openedAt = -1;
-      for (let at = 0; at < limit; at++) {
-        const char = line[at]!;
-        if (char === "\\") at++;
-        else if (inner) { if (char === inner) inner = ""; }
-        else if (QUOTE.test(char)) { inner = char; openedAt = at; }
-      }
-      if (inner) return openedAt;
+  if (!program && open) {
+    for (let at = 0; at < limit; at++) {
+      if (line[at] === "\\") at++;
+      else if (line[at] === open) { limit = at; break; }
     }
   }
-  return limit;
+  let pos = 0;
+  let safeEnd = 0;
+  while (pos < limit) {
+    while (pos < limit && /[ \t]/.test(line[pos]!)) pos++;
+    if (pos >= limit) break;
+    const start = pos;
+    while (pos < limit && !/\s/.test(line[pos]!)) pos++;
+    const raw = line.slice(start, pos);
+    const unquoted = !open && raw.length >= 2 && (raw[0] === "'" || raw[0] === '"') && raw.at(-1) === raw[0]
+      ? raw.slice(1, -1)
+      : raw;
+    if (!PLAIN_INSTALL_ARG.test(unquoted)) break;
+    safeEnd = pos;
+  }
+  return safeEnd;
 }
 
 /** Every place the text names a runner, with the words that follow it there. `program` is text in a
@@ -227,7 +231,13 @@ function invocations(source: string, program: boolean): Invocation[] {
       if (list) {
         const parsed = listWords(rest.slice(list[0].length));
         found.push({ runner, words: parsed.words });
-        if (MANAGERS.has(runner) && parsed.closed && isInstallCommand(runner, parsed.words)) {
+        if (
+          MANAGERS.has(runner)
+          && parsed.closed
+          && parsed.canSkip
+          && isInstallCommand(runner, parsed.words)
+          && parsed.words.every((word) => PLAIN_INSTALL_ARG.test(word))
+        ) {
           skipUntil = Math.max(skipUntil, end + list[0].length + parsed.consumed);
         }
         continue;
@@ -261,6 +271,10 @@ function invocations(source: string, program: boolean): Invocation[] {
     const words = line.slice(0, span).replace(/["'`]/g, "").split(/\s+/).filter(Boolean);
     // A name used as a variable in a program is not a command.
     if (program && !open && words[0] && /^[=+*/%<>!?:,.^]/.test(words[0])) continue;
+    if (cut >= 0 && line[cut] === "`") {
+      if (words.length && cut > 0 && !/\s/.test(line[cut - 1]!)) words[words.length - 1] += "$";
+      else words.push("$");
+    }
     if (cut < 0 && joined) words.push("$");
     if (MANAGERS.has(runner) && (!words.length || MANAGERS.has(words[0]!.toLowerCase()))) {
       // A manager named with nothing to run: asked about, or kept in a variable and run from there.
@@ -269,7 +283,7 @@ function invocations(source: string, program: boolean): Invocation[] {
     }
     found.push({ runner, words });
     if (MANAGERS.has(runner) && (!program || open) && isInstallCommand(runner, words)) {
-      skipUntil = Math.max(skipUntil, end + safeArgumentSpan(line, span, open, program));
+      skipUntil = Math.max(skipUntil, end + installArgEnd(line, span, open, program));
     }
   }
   return found;

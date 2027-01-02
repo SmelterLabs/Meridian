@@ -85,7 +85,14 @@ describe("the package scripts a command line runs", () => {
     expect(runs("npm i -g $(pnpm $BAR)")).toEqual([INSTALL, "top: *"]);
     expect(runs("npm i -g `pnpm $BAR`")).toEqual([INSTALL, "top: *"]);
     expect(runs('concurrently "npm i -g foo" "pnpm $BAR"')).toEqual([INSTALL, "top: *"]);
+    expect(runs('concurrently "npm i -g pnpm@11" "pnpm $BAR"')).toEqual([INSTALL, "top: *"]);
+    expect(runs("if ($ci) { npm ci } else { pnpm lint }")).toEqual([INSTALL, "top: lint"]);
+    expect(runs("if ($ci) { npm ci } else { pnpm $X }")).toEqual([INSTALL, "top: *"]);
+    expect(runs("pre-commit: { commands: { deps: { run: npm ci }, lint: { run: pnpm lint } } }")).toEqual([INSTALL, "top: lint"]);
     expect(runs("pnpm exec npm run $BAR")).toEqual(["top: exec", "top: *"]);
+    expect(runs("pnpm run `cat name`")).toEqual(["top: *"]);
+    expect(runs("pnpm run build`echo x`")).toEqual(["top: *"]);
+    expect(runs("pnpm run $(cat name)")).toEqual(["top: *"]);
   });
 
   it("reads the folder a package script runs in", () => {
@@ -122,6 +129,9 @@ describe("the package scripts a program runs", () => {
     ["join(home, 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')", ["top: bin"]],
     ["'RUN npm i -g pnpm@11 \\\\'", [INSTALL]],
     ["spawn('npm', ['i', '-g', 'pnpm@11', '--force'])", [INSTALL]],
+    ["execSync('npm ci --silent\\n pnpm lint')", [INSTALL, "top: lint"]],
+    ["spawn('npm', ['ci', '&&', 'pnpm', 'lint'], { shell: true })", [INSTALL, "top: lint"]],
+    ["spawn('npm', ['i', 'foo && pnpm lint'], { shell: true })", [INSTALL, "top: lint"]],
   ])("%s", (line, expected) => expect(runs(line, true)).toEqual(expected));
 
   it.each([
@@ -138,11 +148,17 @@ describe("the package scripts a program runs", () => {
     ["execSync(`pnpm run ${name}`)"],
     ["execSync('pnpm run ' + name)"],
     ["execSync('pnpm `echo evil`')"],
+    ["execSync('pnpm run `cat name`')"],
+    ["execSync(`pnpm run \\`cat name\\``)"],
+    ["execSync('npm ci --silent\\n pnpm $X')"],
     ["execSync('npm i -g foo && pnpm $BAR')"],
     ["execSync('npm i -g `pnpm $BAR`')"],
     ["execSync(`npm i -g ${pnpm}`)"],
     ["/* npm i -g foo */ const pm = 'pnpm';"],
     ["spawn('npm', ['i', getPkg('pnpm')])"],
+    ["spawn('npm', ['i', 'foo && pnpm $BAR'], { shell: true })"],
+    ["spawn('npm', ['ci', '&&', 'pnpm', '$BAR'], { shell: true })"],
+    ["const step = { command: 'npm', onDone: 'pnpm $BAR', args: ['i'] };"],
     ["spawn('pnpm', ['exec', 'npm', 'run', name])"],
     ['os.system(f"pnpm run {name}")'],
     ['os.system("pnpm run %s" % name)'],
