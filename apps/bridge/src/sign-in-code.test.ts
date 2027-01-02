@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -68,7 +68,58 @@ it("keeps a bounded number of names, and made-up ones neither end a wait nor loc
   expect(code.use(code.current(), "served:new@example.test")).toBe("ok");
 });
 
-it("still works when the file cannot be written", () => {
-  const code = new SignInCode(join(dir, "not", "there"));
-  expect(code.use(code.current())).toBe("ok");
+it("still works when the file cannot be written, and logs the failure without the code", () => {
+  const lines: string[] = [];
+  const code = new SignInCode(join(dir, "not", "there"), Date.now, (line) => lines.push(line));
+  const first = code.current();
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(SIGN_IN_FILE);
+  expect(lines[0]).not.toContain(first);
+  expect(lines[0]).not.toContain(first.replace("-", ""));
+  expect(code.use(first)).toBe("ok");
+  const second = code.current();
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toContain(SIGN_IN_FILE);
+  expect(lines[1]).not.toContain(second);
+  expect(lines[1]).not.toContain(second.replace("-", ""));
+});
+
+it("keeps a claimed code usable on release, refuses concurrent claims, and rotates only on commit", () => {
+  let now = 1_000_000;
+  const code = new SignInCode(dir, () => now);
+  const first = code.current();
+  const held = code.claim(first);
+  expect(held.status).toBe("ok");
+  // While the claim is in flight, a concurrent claim with the same code is refused and the file is unchanged.
+  expect(code.claim(first).status).toBe("wrong");
+  expect(inFile()).toBe(first);
+  // Release keeps the code usable.
+  if (held.status === "ok") held.release();
+  expect(code.current()).toBe(first);
+  expect(inFile()).toBe(first);
+  // A second claim succeeds and commit rotates the code once; further commit/release calls are no-ops.
+  const next = code.claim(first);
+  expect(next.status).toBe("ok");
+  if (next.status === "ok") {
+    next.commit();
+    const after = code.current();
+    next.commit();
+    next.release();
+    expect(code.current()).toBe(after);
+  }
+  expect(code.current()).not.toBe(first);
+  expect(inFile()).toBe(code.current());
+  expect(code.claim(first).status).toBe("wrong");
+  // An unwritable path (e.g. a directory at sign-in-code.txt) still logs cleanly without leaking the code.
+  const blockedDir = mkdtempSync(join(tmpdir(), "meridian-sign-in-blocked-"));
+  try {
+    mkdirSync(join(blockedDir, SIGN_IN_FILE));
+    const lines: string[] = [];
+    const blocked = new SignInCode(blockedDir, () => now, (line) => lines.push(line));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(SIGN_IN_FILE);
+    expect(lines[0]).not.toContain(blocked.current());
+  } finally {
+    rmSync(blockedDir, { recursive: true, force: true });
+  }
 });
