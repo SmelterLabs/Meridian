@@ -10,6 +10,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Fixed
 
+- **Automation resumes when you carry a task on with plan, check-approval or branch-return buttons, and Details says why it was paused.** Pressing **Start plan**, **Resume**, **Retry step**, **Mark done**, **Skip step**, **Allow and commit** or **Return to task branch** now lifts an automation pause on that task (while **Pause after step** keeps it), so a task stopped early in a run no longer stays paused after you advance it. When a task is paused, the card at the top of Details now says the actual reason — such as **You stopped the task, so automation is paused.** — instead of always claiming you clicked **Pause**.
 - **Earlier review rounds are kept when their file cannot be read for a moment.** If another program held a task's review history just as a review ended, the next save could write that one review over the earlier rounds. Meridian now keeps the new review aside, shows it, and adds it to the others as soon as the file can be read again.
 - **A plan started as soon as it is made begins with the right step.** A grouped plan created and started in one go always ran the first step in its list, even when that step was waiting for a later one, and never ran steps that could start together side by side. It now starts with every step that is ready, as a saved plan already did.
 

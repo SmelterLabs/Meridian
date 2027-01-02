@@ -786,7 +786,8 @@ it reads with certainty) and writes a fresh count to the row. `openPr` and `Task
 shows. `returnToTaskBranch` (`POST /project-chat/branch/return`) refuses a busy task, a missing branch,
 any `git status --porcelain --untracked-files=all` entry, and on a detached HEAD any commit in
 `git rev-list HEAD --not --branches --tags --remotes` (not `--all`, which counts HEAD itself); otherwise
-it runs `git checkout <branch>` and adds a notice. Nothing calls it but that route.
+it runs `git checkout <branch>` and adds a notice. The route calls `resumeAutomationForAction` once the
+checkout succeeds. Nothing else calls `returnToTaskBranch`.
 
 ## 8. Task create, draft start, close
 
@@ -1373,11 +1374,17 @@ working on a message first) has its once-per-state record released and is not a 
 again inside the project's merge lock, before the push and the sync and once more before the merge, so
 a turn that began during the wait for the lock is never pushed, synced or merged under. At
 start, `releaseMessagePauses` clears each `automationPaused` whose reason is "You sent the task a
-message." and that has no `by: "automation"`, before the startup pass reads every task. `POST /project-chat/review/start`,
-`POST /project-chat/send` with a `reviewId`, `POST /project-chat/pr`,
-`POST /project-chat/pr/checks/send` and `POST /project-chat/commit/send` call
-`resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`. Each
-adds a line to the transcript. `pauseAutomationForPerson` leaves a task that is already paused alone,
+message." and that has no `by: "automation"`, before the startup pass reads every task. `POST /project-chat/review/start`, `POST /project-chat/send` with a `reviewId`, `POST /project-chat/pr`,
+`POST /project-chat/pr/checks/send`, `POST /project-chat/commit/send`, `POST /project-chat/plan/start`,
+`POST /project-chat/plan/retry`, `POST /project-chat/plan/done`, `POST /project-chat/plan/skip`,
+`POST /project-chat/checks/allow`, and `POST /project-chat/branch/return` call
+`resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`.
+`POST /project-chat/plan/pause` keeps any pause in place. The plan routes await
+`resumeAutomationForAction` before building `answeredSession`, so the returned session reflects
+`automationPaused` cleared. On `POST /project-chat/checks/allow`, `allowChecks()` already clears an
+automation-created `commitRefused` pause via `endCommitStop` and appends the resumed sentence to its
+notice, so `resumeAutomationForAction` is a no-op for that case while lifting any other pause (such as a
+person pause from Stop) once `allowChecks()` succeeds. Each resumed pause adds a line to the transcript. `pauseAutomationForPerson` leaves a task that is already paused alone,
 except that it replaces a stop with a saved cause by the person's pause, with any settings and before
 anything is awaited. Automation's own calls go to the service, not through these routes, so
 they neither pause nor resume anything.

@@ -1653,7 +1653,8 @@ export class ProjectChat {
   async answeredSession(projectKey: string, session: ChatSessionSummary): Promise<ChatSessionSummary> {
     if (session.kind !== "task") return session;
     const settings = await this.projectSettings(projectKey).catch(() => null);
-    return { ...session, ...this.shownAutomation(this.loadStore().get(storeKey(projectKey, session.id)), session, settings) };
+    const { automationPaused: _paused, automationStatus: _status, ...rest } = session;
+    return { ...rest, ...this.shownAutomation(this.loadStore().get(storeKey(projectKey, session.id)), rest, settings) };
   }
 
   /** What automation is doing for each task right now. In memory only: it describes this Bridge's own work.
@@ -1942,8 +1943,8 @@ export class ProjectChat {
     return released.length;
   }
 
-  /** A person pressed one of the task's own action buttons (review, send findings, pull request): that is
-   *  them carrying the task on, so a pause ends. */
+  /** A person pressed one of the task's own action buttons (review, send findings, pull request, plan,
+   *  allow commit checks, or return to branch): that is them carrying the task on, so a pause ends. */
   async resumeAutomationForAction(projectKey: string, session: string): Promise<void> {
     try {
       const key = storeKey(projectKey, session);

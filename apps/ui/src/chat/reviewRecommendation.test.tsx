@@ -2120,8 +2120,9 @@ describe("a task that waits for a review nobody started", () => {
     root = null;
     await show(unreviewed({ automationPaused: { reason: "Paused by you.", at: "2026-12-08T10:06:00Z" } } as never));
     expect(byTestId(container, "task-automation-line").textContent).toBe("Automation paused");
+    expect(cardText("happened")).toMatch(/^You paused automation for this task\./);
     expect(cardText("needed")).toBe("Press Run Review.");
-    expect(cardDetail()).toContain("You paused automation for this task: Paused by you.");
+    expect(cardDetail()).toContain("Automation is paused for this task: Paused by you.");
     // Resuming is offered once, on the strip, beside the words that say it is paused.
     expect(cardChoice("resume_automation")).toBeUndefined();
     expect(byTestId(container, "task-automation-resume").textContent).toBe("Resume automation");
@@ -3002,5 +3003,72 @@ describe("what was really checked, where the merge is decided", () => {
     const task = makeTask({ pr: pr(checks("none")), latestReview: summaryOf({ headSha: HEAD }) });
     await mountRail({ task, status: makeStatus({ headSha: HEAD, pr: pr(checks("none")) }), snapshot: makeSnapshot(makeRun()), onNextStep: (next) => { seen.push(next); } });
     expect(phoneNextStep({ row: task, details: seen.at(-1)! })).toMatchObject({ kind: "action", label: "Merge PR", detail: `Approved ${short} · No checks ran · No screenshots` });
+  });
+});
+
+describe("TaskAnswerCard shows the actual person-pause reason", () => {
+  const at = "2026-12-08T10:06:00Z";
+  const ALL_ON = {
+    values: {
+      autoReview: "on", autoSendFindings: "blockers", autoResolveConflicts: "on", autoMerge: "on",
+      autoStartDrafts: "off", holdUiChanges: "off", holdDeepLane: "off", mergeWithoutChecks: "off",
+    },
+    sources: {
+      autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global",
+      autoStartDrafts: "global", holdUiChanges: "global", holdDeepLane: "global", mergeWithoutChecks: "project",
+    },
+  };
+  const HOLD = {
+    at, step: "checks-changed", reason: "Waiting for your OK", files: 1, output: "pre-push -> scripts/gate.mjs",
+    checks: { files: ["scripts/gate.mjs"], lines: ["pre-push -> scripts/gate.mjs"], stamp: "a".repeat(64) },
+  };
+  const pendingPr: ProjectChatPullRequest = {
+    number: 18, url: "https://example.test/o/r/pull/18", state: "open", base: "main", mergeableHead: HEAD,
+    checks: { state: "pending", headSha: HEAD, failed: [] },
+  };
+
+  it("leads with 'You stopped the task, so automation is paused.' for Allow and commit and when nothing is pressable", async () => {
+    const withHold = makeTask({
+      automation: ALL_ON,
+      automationPaused: { reason: "You stopped the task.", at },
+      commitFailure: HOLD,
+    } as never);
+    await mountRail({ task: withHold, status: makeStatus({ headSha: HEAD, commitFailure: HOLD } as never) });
+    expect(cardText("happened")).toBe(
+      "You stopped the task, so automation is paused. The task changed a script that runs when it commits, so its work has not been committed yet.",
+    );
+    expect(cardPrimary()!.textContent).toBe("Allow and commit");
+    expect(cardDetail()).toContain("Automation is paused for this task: You stopped the task.");
+    expect(cardDetail()).not.toContain("You paused automation for this task: You stopped the task.");
+    expect(byTestId(container, "task-automation-line").textContent).toBe("Automation paused");
+
+    await act(async () => root?.unmount());
+    root = null;
+    const waitingChecks = makeTask({
+      automation: ALL_ON,
+      automationPaused: { reason: "You stopped the task.", at },
+      pr: pendingPr,
+      latestReview: summaryOf({ headSha: HEAD }),
+    } as never);
+    await mountRail({ task: waitingChecks, status: makeStatus({ headSha: HEAD, pr: pendingPr }), snapshot: makeSnapshot(makeRun()) });
+    expect(cardText("needed")).toBe("Nothing needed from you.");
+    expect(cardText("happened")).toBe("You stopped the task, so automation is paused. Waiting for this pull request's checks.");
+    expect(cardDetail()).toContain("Automation is paused for this task: You stopped the task.");
+    expect(cardDetail()).not.toContain("You paused automation for this task: You stopped the task.");
+    expect(chatClient.taskStatusText(chatClient.taskStatus(waitingChecks), waitingChecks.commits)).toBe("Paused: you stopped the task");
+  });
+
+  it("shows a custom person-pause reason directly in the card headline", async () => {
+    const custom = makeTask({
+      automation: ALL_ON,
+      automationPaused: { reason: "Waiting on design feedback.", at },
+    } as never);
+    await mountRail({ task: custom, status: makeStatus({ headSha: HEAD }) });
+    expect(cardText("happened")).toBe(
+      "Automation is paused for this task: Waiting on design feedback. This task has finished work that nobody has reviewed yet.",
+    );
+    expect(cardPrimary()!.textContent).toBe("Run Review");
+    expect(cardDetail()).toContain("Automation is paused for this task: Waiting on design feedback.");
+    expect(chatClient.taskStatusText(chatClient.taskStatus(custom), custom.commits)).toBe("Paused: waiting on design feedback");
   });
 });

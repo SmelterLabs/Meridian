@@ -1235,6 +1235,24 @@ function checksStopHappened(reason, happened) {
   return more ? `${happened} ${more}` : happened;
 }
 
+const GENERIC_PERSON_PAUSE = /^(?:paused(?:\s+by\s+you)?|you\s+paused\s+automation(?:\s+for\s+this\s+task)?)[.!?…]?$/i;
+const STOPPED_TASK_PAUSE = /^you\s+stopped\s+the\s+task[.!?…]?$/i;
+
+/** Plain lead sentence for a pause a person caused (Pause, Stop, or a custom reason). @param {string} reason */
+function personPauseLead(reason) {
+  if (GENERIC_PERSON_PAUSE.test(reason)) return "You paused automation for this task.";
+  if (STOPPED_TASK_PAUSE.test(reason)) return "You stopped the task, so automation is paused.";
+  if (/^automation\s+is\s+paused\b/i.test(reason)) return reason.charAt(0).toUpperCase() + reason.slice(1);
+  return `Automation is paused for this task: ${reason}`;
+}
+
+/** Accurate Technical detail line for a person pause. @param {string} reason */
+function personPauseDetail(reason) {
+  if (/^you\s+paused\s+automation(?:\s+for\s+this\s+task)?[.!?…]?$/i.test(reason)) return "You paused automation for this task.";
+  if (/^automation\s+is\s+paused\b/i.test(reason)) return reason.charAt(0).toUpperCase() + reason.slice(1);
+  return `Automation is paused for this task: ${reason}`;
+}
+
 function pressable(answer) {
   return answer.needsYou && Boolean(answer.label) && answer.where !== "none";
 }
@@ -1282,16 +1300,17 @@ export function answerNextStep(input) {
   const next = answer.needsYou ? "" : ` ${oneSentence(answer.happened)}`;
 
   if (stop.by === "person") {
-    detail.push(`You paused automation for this task: ${stop.reason}`);
+    const lead = personPauseLead(stop.reason);
+    detail.push(personPauseDetail(stop.reason));
     if (pressable(answer) || busy || !carries) {
       // The step is still theirs to press. The card says first why Meridian is not pressing it for them.
-      const told = carries && !busy && pressable(answer) ? { happened: `You paused automation for this task. ${answer.happened}`.trim() } : {};
+      const told = carries && !busy && pressable(answer) ? { happened: `${lead} ${answer.happened}`.trim() } : {};
       return { ...answer, ...told, detail, alternatives: carries && !busy ? [...answer.alternatives, resume] : answer.alternatives };
     }
     // Their pause is their choice, not something owed: the card says where things stand and offers the way on.
     return {
       ...answer, needsYou: false, step: null, label: null, where: "none", detail,
-      happened: `You paused automation for this task.${next}`, needed: NOTHING_NEEDED,
+      happened: `${lead}${next}`, needed: NOTHING_NEEDED,
       after: `Meridian carries on when you press ${RESUME_AUTOMATION_LABEL}.`,
       alternatives: [...answer.alternatives.filter((choice) => choice.step !== "resume_automation"), resume],
     };

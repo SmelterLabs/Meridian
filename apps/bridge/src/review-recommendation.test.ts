@@ -858,3 +858,85 @@ describe("answerNextStep for 0-commit tasks", () => {
     });
   });
 });
+
+describe("answerNextStep for a person pause", () => {
+  const HEAD = "aaaaaaa1111111111111111111111111111111111";
+  const approvedReview = {
+    id: "r", commitSha: HEAD, headSha: HEAD, model: "m", status: "completed" as const,
+    verdict: "approve" as const, findingCount: 0, stale: false, finishedAt: "2026-12-01T12:00:00.000Z",
+  };
+  const pendingPr = { state: "open" as const, number: 7, checks: { state: "pending" as const, headSha: HEAD, failed: [] } };
+  const auto = { anyOn: true, review: false, send: false, merge: false };
+
+  const pressableAllow = (reason: string) => {
+    const state = recommendationStateForTask({ commits: 2 });
+    return answerNextStep({
+      state,
+      recommendation: recommendNextAction(state),
+      block: { kind: "commit_hold", label: "Allow and commit" },
+      pause: { reason, at: "2026-12-01T12:00:00.000Z" },
+      automation: auto,
+    });
+  };
+
+  const restingChecks = (reason: string) => {
+    const state = recommendationStateForTask({ commits: 2, headSha: HEAD, pr: pendingPr, review: approvedReview });
+    return answerNextStep({
+      state,
+      recommendation: recommendNextAction(state),
+      pause: { reason, at: "2026-12-01T12:00:00.000Z" },
+      headSha: HEAD,
+      pr: pendingPr,
+      automation: auto,
+    });
+  };
+
+  it.each(["Paused by you.", "Paused.", "You paused automation for this task."])(
+    "keeps 'You paused automation for this task.' when the reason is %j",
+    (reason) => {
+      const pressable = pressableAllow(reason);
+      expect(pressable.needsYou).toBe(true);
+      expect(pressable.label).toBe("Allow and commit");
+      expect(pressable.happened).toBe(
+        "You paused automation for this task. The task changed a script that runs when it commits, so its work has not been committed yet.",
+      );
+      expect(pressable.alternatives.map((c) => c.step)).toContain("resume_automation");
+
+      const resting = restingChecks(reason);
+      expect(resting.needsYou).toBe(false);
+      expect(resting.needed).toBe(NOTHING_NEEDED);
+      expect(resting.happened).toBe("You paused automation for this task. Waiting for this pull request's checks.");
+      expect(resting.after).toBe(`Meridian carries on when you press ${RESUME_AUTOMATION_LABEL}.`);
+      expect(resting.alternatives.map((c) => c.step)).toContain("resume_automation");
+    },
+  );
+
+  it("says 'You stopped the task, so automation is paused.' instead of claiming the user clicked Pause", () => {
+    const pressable = pressableAllow("You stopped the task.");
+    expect(pressable.happened).toBe(
+      "You stopped the task, so automation is paused. The task changed a script that runs when it commits, so its work has not been committed yet.",
+    );
+    expect(pressable.happened).not.toContain("You paused automation");
+    expect(pressable.detail).toContain("Automation is paused for this task: You stopped the task.");
+    expect(pressable.detail).not.toContain("You paused automation for this task: You stopped the task.");
+
+    const resting = restingChecks("You stopped the task.");
+    expect(resting.needsYou).toBe(false);
+    expect(resting.happened).toBe("You stopped the task, so automation is paused. Waiting for this pull request's checks.");
+    expect(resting.detail).toContain("Automation is paused for this task: You stopped the task.");
+    expect(resting.detail).not.toContain("You paused automation for this task: You stopped the task.");
+  });
+
+  it("surfaces a custom person-pause reason directly in the lead sentence", () => {
+    const pressable = pressableAllow("Waiting on design feedback.");
+    expect(pressable.happened).toBe(
+      "Automation is paused for this task: Waiting on design feedback. The task changed a script that runs when it commits, so its work has not been committed yet.",
+    );
+    expect(pressable.detail).toContain("Automation is paused for this task: Waiting on design feedback.");
+
+    const resting = restingChecks("Waiting on design feedback.");
+    expect(resting.needsYou).toBe(false);
+    expect(resting.happened).toBe("Automation is paused for this task: Waiting on design feedback. Waiting for this pull request's checks.");
+    expect(resting.detail).toContain("Automation is paused for this task: Waiting on design feedback.");
+  });
+});
