@@ -46,6 +46,8 @@ describe("the package scripts a command line runs", () => {
     ["pnpm --version", []],
     ["npm run", []],
     ["cat pnpm-lock.yaml node_modules/pnpm/README $npm_config_x .npmrc", []],
+    ["if [ -f yarn.lock ]; then echo ok; fi", []],
+    ["cat yarn.lock bun.lockb turbo.json nx.json", []],
     ["npx eslint .", []],
     ["vitest --run", []],
   ])("%s", (line, expected) => expect(runs(line)).toEqual(expected));
@@ -76,6 +78,14 @@ describe("the package scripts a command line runs", () => {
     expect(runs('pnpm --dir "$root" install --frozen-lockfile')).toEqual(["*: install", INSTALL]);
     expect(runs("npm ci")).toEqual([INSTALL]);
     expect(runs("yarn")).toEqual(["top: *", INSTALL]);
+    // Package names passed to an install are not separate invocations, while anything after a separator still is.
+    expect(runs("RUN npm i -g pnpm@11 \\")).toEqual([INSTALL]);
+    expect(runs("npm i -g foo && pnpm $BAR")).toEqual([INSTALL, "top: *"]);
+    expect(runs("npm i -g foo; pnpm $BAR")).toEqual([INSTALL, "top: *"]);
+    expect(runs("npm i -g $(pnpm $BAR)")).toEqual([INSTALL, "top: *"]);
+    expect(runs("npm i -g `pnpm $BAR`")).toEqual([INSTALL, "top: *"]);
+    expect(runs('concurrently "npm i -g foo" "pnpm $BAR"')).toEqual([INSTALL, "top: *"]);
+    expect(runs("pnpm exec npm run $BAR")).toEqual(["top: exec", "top: *"]);
   });
 
   it("reads the folder a package script runs in", () => {
@@ -110,11 +120,14 @@ describe("the package scripts a program runs", () => {
     ["execFileSync('where.exe', ['pnpm'], {})", []],
     ["const yarn = 1; const nx = yarn + 2;", []],
     ["join(home, 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')", ["top: bin"]],
+    ["'RUN npm i -g pnpm@11 \\\\'", [INSTALL]],
+    ["spawn('npm', ['i', '-g', 'pnpm@11', '--force'])", [INSTALL]],
   ])("%s", (line, expected) => expect(runs(line, true)).toEqual(expected));
 
   it.each([
     ["spawn('pnpm', args)"],
     ["const pm = 'pnpm';\nspawn(pm, ['run', 'gate']);"],
+    ["cmd = 'pnpm';"],
     ["spawn('pnpm')"],
     ["return { command: 'pnpm' };"],
     ["spawn('pnpm', ['run', name])"],
@@ -124,6 +137,13 @@ describe("the package scripts a program runs", () => {
     ["const step = { command: 'pnpm', options: { a: 1 }, args: ['gate'] };"],
     ["execSync(`pnpm run ${name}`)"],
     ["execSync('pnpm run ' + name)"],
+    ["execSync('pnpm `echo evil`')"],
+    ["execSync('npm i -g foo && pnpm $BAR')"],
+    ["execSync('npm i -g `pnpm $BAR`')"],
+    ["execSync(`npm i -g ${pnpm}`)"],
+    ["/* npm i -g foo */ const pm = 'pnpm';"],
+    ["spawn('npm', ['i', getPkg('pnpm')])"],
+    ["spawn('pnpm', ['exec', 'npm', 'run', name])"],
     ['os.system(f"pnpm run {name}")'],
     ['os.system("pnpm run %s" % name)'],
     ["spawn(win ? 'pnpm.cmd' : 'pnpm', ['gate'])"],

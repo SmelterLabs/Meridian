@@ -295,8 +295,11 @@ export function translateCommandForContainer(argv, repoRoot) {
   let cmd = rawCmd;
   let args = rest;
   if (norm(rawCmd) === norm(process.execPath)) {
-    if (rest[0] && /[\\/]pnpm[\\/]bin[\\/]pnpm\.c?mjs$/i.test(rest[0])) {
-      cmd = 'pnpm';
+    const segments = rest[0] ? rest[0].split(/[\\/]/) : [];
+    const dir = segments.at(-3)?.toLowerCase() ?? '';
+    const file = segments.at(-1)?.toLowerCase() ?? '';
+    if (segments.length >= 4 && dir === 'pnpm' && segments.at(-2)?.toLowerCase() === 'bin' && (file === 'pnpm.mjs' || file === 'pnpm.cjs')) {
+      cmd = dir;
       args = rest.slice(1);
     } else {
       cmd = 'node';
@@ -561,10 +564,10 @@ export function buildRemoteStartScript({
     '      -e UV_CACHE_DIR=/cache/uv \\',
     '      -e UV_LINK_MODE=copy \\',
     '      -e XDG_CACHE_HOME=/cache/xdg \\',
-    '      -e pnpm_config_store_dir=/cache/pnpm \\',
+    '      -e pnpm_config_store_dir=/cache/pnpm/ \\',
     '      -e pnpm_config_package_import_method=copy \\',
-    '      -e npm_config_store_dir=/cache/pnpm \\',
-    '      -e npm_config_cache=/cache/npm \\',
+    '      -e npm_config_store_dir=/cache/pnpm/ \\',
+    '      -e npm_config_cache=/cache/npm/ \\',
     '      -e npm_config_package_import_method=copy \\',
     '      -e PIP_CACHE_DIR=/cache/pip \\',
     '      "$IMAGE" bash -c "$ENTRY_SCRIPT" >/dev/null 2>&1; then',

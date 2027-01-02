@@ -318,7 +318,7 @@ describe("the package scripts a check runs", () => {
 describe("this repository's own checks", () => {
   const top = resolve(import.meta.dirname, "../../../..");
   const own = async () => {
-    const tracked = (await runGit(["ls-files", "-z", "--", ".githooks", "scripts", "package.json", "*/package.json", "pnpm-workspace.yaml"], top)).stdout.split("\0").filter(Boolean);
+    const tracked = (await runGit(["ls-files", "-z", "--", ".githooks", "scripts", "shared", "package.json", "*/package.json", "pnpm-workspace.yaml"], top)).stdout.split("\0").filter(Boolean);
     await project(Object.fromEntries(tracked.map((name) => [name, readFileSync(join(top, name), "utf8")])));
   };
   const edited = (name: string, from: string, to: string) => {
@@ -326,6 +326,12 @@ describe("this repository's own checks", () => {
     expect(now, name).toContain(from);
     return { [name]: now.replace(from, to) };
   };
+
+  it("does not hold a task that changed only scripts/review-ui-fixtures.mjs", async () => {
+    await own();
+    put({ "scripts/review-ui-fixtures.mjs": `${readFileSync(join(folder, "scripts/review-ui-fixtures.mjs"), "utf8")}\n// changed\n` });
+    expect(await checks()).toBeNull();
+  });
 
   it("does not hold a task that changed the screenshot sweep, or a script no check runs", async () => {
     await own();
@@ -338,6 +344,7 @@ describe("this repository's own checks", () => {
     ["the gate", () => ({ "scripts/gate.mjs": "// changed\n" }), "pre-push -> scripts/gate.mjs"],
     ["a hook", () => edited(".githooks/pre-push", "zero=", "zero_=1; zero="), ".githooks/pre-push (in the folder Git runs its checks from)"],
     ["the script the hooks run", () => ({ "scripts/check_private_terms.py": "# changed\n" }), "commit-msg -> scripts/check_private_terms.py"],
+    ["the test-capacity helper the gate imports", () => ({ "shared/test-capacity.mjs": "// changed\n" }), "pre-push -> scripts/gate.mjs -> shared/test-capacity.mjs"],
     ["the compiler script the gate typechecks with", () => ({ "scripts/tsc.mjs": "// changed\n" }), "pre-push -> scripts/gate.mjs -> scripts/tsc.mjs"],
     ["the build comparison the gate runs", () => ({ "scripts/emit-parity.mjs": "// changed\n" }), "pre-push -> scripts/gate.mjs -> scripts/emit-parity.mjs"],
     ["a script of the package the gate picks", () => edited("apps/ui/package.json", '"vitest run"', '"node x.mjs"'), 'pre-push -> scripts/gate.mjs -> pnpm --filter @meridian/ui test [apps/ui] -> apps/ui/package.json (the "test" script was changed)'],

@@ -42,7 +42,7 @@ const MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 const NAME_LISTS = new Set(["run-s", "run-p", "npm-run-all", "npm-run-all2"]);
 /** Runners whose own settings decide what runs: not read, so every script of every package counts. */
 const UNREAD = new Set(["turbo", "nx", "lerna", "wireit", "wsrun", "nps", "rushx"]);
-const RUNNERS = /(?<![\w.-])(npm|pnpm|yarn|bun|run-s|run-p|npm-run-all2?|lint-staged|husky(?:-run)?|turbo|nx|lerna|wireit|wsrun|nps|rushx|node)(?:@[\w.^~-]+)?(?:\.(?:cmd|exe|ps1|[cm]?js))?(?![\w-])/gi;
+const RUNNERS = /(?<![\w.-])(npm|pnpm|yarn|bun|run-s|run-p|npm-run-all2?|lint-staged|husky(?:-run)?|turbo|nx|lerna|wireit|wsrun|nps|rushx|node)(?:@[\w.^~-]+)?(?:\.(?:cmd|exe|ps1|[cm]?js))?(?![\w-]|\.(?:lockb?|json|ya?ml|toml|txt|md|log)(?![\w.-]))/gi;
 /** A word that is not a plain name: a variable, a pattern, a list, anything put together when the check runs. */
 const DYNAMIC = /[^\w@.:/+-]/;
 const MOVES = /(?<![\w-])(?:cd|pushd|chdir|cwd|Set-Location|Push-Location)(?![\w-])/i;
@@ -80,8 +80,8 @@ interface Invocation { runner: string; words: string[]; unreadable?: boolean }
 const ASKED_WHERE = /(?:command\s+-[vV]|which|type|hash|where(?:\.exe)?)\s+["']?$/;
 
 /** The words of a list of plain strings, as a program hands a command its arguments. "$" stands for anything
- *  that is not a plain string. */
-function listWords(rest: string): string[] {
+ *  that is not a plain string. `consumed` is the length read from `rest` when every word was plain. */
+function listWords(rest: string): { words: string[]; consumed: number; closed: boolean } {
   const words: string[] = [];
   let left = rest;
   let inArray = false;
@@ -98,7 +98,7 @@ function listWords(rest: string): string[] {
         }
         // Another field of the same object: stepped over, while looking for the arguments.
         const other = /^(?:(["'`])(?:\\.|(?!\1)[^\\\n])*\1|[\w.$-]+|\[[^[\]]*\])\s*,/.exec(value);
-        if (!other) return [...words, "$"];
+        if (!other) return { words: [...words, "$"], consumed: 0, closed: false };
         left = value.slice(other[0].length);
         continue;
       }
@@ -108,9 +108,13 @@ function listWords(rest: string): string[] {
         continue;
       }
     }
-    if (inArray && left.startsWith("]")) return /^\]\s*[.+]/.test(left) ? [...words, "$"] : words;
+    if (inArray && left.startsWith("]")) {
+      return /^\]\s*[.+]/.test(left)
+        ? { words: [...words, "$"], consumed: 0, closed: false }
+        : { words, consumed: rest.length - left.length + 1, closed: true };
+    }
     const literal = /^(["'`])((?:\\.|(?!\1)[^\\])*)\1/s.exec(left);
-    if (!literal) return [...words, "$"];
+    if (!literal) return { words: [...words, "$"], consumed: 0, closed: false };
     words.push(literal[2]!);
     left = left.slice(literal[0].length).replace(/^\s+/, "");
     if (left.startsWith(",")) {
@@ -118,9 +122,79 @@ function listWords(rest: string): string[] {
       continue;
     }
     if (inArray && left.startsWith("]")) continue;
-    return !left || /^[)\]};]/.test(left) ? words : [...words, "$"];
+    return !left || /^[)\]};]/.test(left)
+      ? { words, consumed: rest.length - left.length, closed: true }
+      : { words: [...words, "$"], consumed: 0, closed: false };
   }
-  return [...words, "$"];
+  return { words: [...words, "$"], consumed: 0, closed: false };
+}
+
+/** Whether a parsed package-manager command is an install/package-management subcommand whose positional
+ *  arguments are package specifiers rather than commands it executes. */
+function isInstallCommand(pm: string, words: string[]): boolean {
+  let at = 0;
+  for (let guard = 0; guard < 8 && at < words.length; guard++) {
+    while (at < words.length) {
+      const word = words[at]!;
+      if (!word.startsWith("-") || word === "-") break;
+      const split = word.indexOf("=");
+      const option = split > 0 ? word.slice(0, split) : word;
+      let took = 0;
+      if (word === "--") took = 1;
+      else if (FOLDER_OPTIONS.has(option) || PICK_OPTIONS.has(option) || (option === "-w" && pm === "npm") || VALUE_OPTIONS.has(option)) took = split > 0 ? 1 : 2;
+      else if (EVERY_OPTIONS.has(option) || (option === "-w" && pm === "pnpm") || PLAIN_OPTIONS.has(option)) took = 1;
+      if (!took) return false;
+      at += took;
+    }
+    const word = words[at++];
+    if (!word || DYNAMIC.test(word)) return false;
+    if (pm === "yarn" && word === "workspace") { at++; continue; }
+    if (pm === "pnpm" && (word === "recursive" || word === "multi" || word === "m")) continue;
+    return INSTALLS.has(word);
+  }
+  return false;
+}
+
+/** The quote still open at `start` on the same line, if any. */
+function openQuoteAt(text: string, start: number): string {
+  const prefix = text.slice(text.lastIndexOf("\n", start - 1) + 1, start);
+  let open = "";
+  for (let at = 0; at < prefix.length; at++) {
+    const char = prefix[at]!;
+    if (char === "\\") at++;
+    else if (open) { if (char === open) open = ""; }
+    else if (QUOTE.test(char)) open = char;
+  }
+  return open;
+}
+
+/** How far into `line` (up to `span`) non-command arguments can be skipped without crossing a closing quote,
+ *  an unclosed quote, or a template-literal interpolation. */
+function safeArgumentSpan(line: string, span: number, open: string, program: boolean): number {
+  let limit = span;
+  if (program && open === "`") {
+    const interp = line.indexOf("${");
+    if (interp >= 0 && interp < limit) limit = interp;
+  }
+  if (!program) {
+    if (open) {
+      for (let at = 0; at < limit; at++) {
+        if (line[at] === "\\") at++;
+        else if (line[at] === open) return at;
+      }
+    } else {
+      let inner = "";
+      let openedAt = -1;
+      for (let at = 0; at < limit; at++) {
+        const char = line[at]!;
+        if (char === "\\") at++;
+        else if (inner) { if (char === inner) inner = ""; }
+        else if (QUOTE.test(char)) { inner = char; openedAt = at; }
+      }
+      if (inner) return openedAt;
+    }
+  }
+  return limit;
 }
 
 /** Every place the text names a runner, with the words that follow it there. `program` is text in a
@@ -128,9 +202,11 @@ function listWords(rest: string): string[] {
 function invocations(source: string, program: boolean): Invocation[] {
   const text = source.replace(/\\\r?\n/g, " ");
   const found: Invocation[] = [];
+  let skipUntil = 0;
   for (const match of text.matchAll(RUNNERS)) {
     const runner = match[1]!.toLowerCase();
     const start = match.index;
+    if (start < skipUntil) continue;
     const end = start + match[0].length;
     const before = text[start - 1] ?? "\n";
     const after = text[end] ?? "\n";
@@ -149,7 +225,11 @@ function invocations(source: string, program: boolean): Invocation[] {
     if (QUOTE.test(after)) {
       const list = /^.[ \t]*,/.exec(rest);
       if (list) {
-        found.push({ runner, words: listWords(rest.slice(list[0].length)) });
+        const parsed = listWords(rest.slice(list[0].length));
+        found.push({ runner, words: parsed.words });
+        if (MANAGERS.has(runner) && parsed.closed && isInstallCommand(runner, parsed.words)) {
+          skipUntil = Math.max(skipUntil, end + list[0].length + parsed.consumed);
+        }
         continue;
       }
       if (program) {
@@ -168,25 +248,17 @@ function invocations(source: string, program: boolean): Invocation[] {
     }
     let line = rest;
     let joined = false;
-    let open = "";
-    if (program) {
-      // The string this stands in, if it stands in one: its end is the end of the command.
-      const prefix = text.slice(text.lastIndexOf("\n", start - 1) + 1, start);
-      for (let at = 0; at < prefix.length; at++) {
-        const char = prefix[at]!;
-        if (char === "\\") at++;
-        else if (open) { if (char === open) open = ""; }
-        else if (QUOTE.test(char)) open = char;
-      }
-      if (open) {
-        let close = 0;
-        while (close < rest.length && rest[close] !== open && !(open !== "`" && rest[close] === "\n")) close += rest[close] === "\\" ? 2 : 1;
-        line = rest.slice(0, close);
-        joined = !/^.?[ \t]*(?:[,)\]};]|\r?\n|$)/.test(rest.slice(close));
-      }
+    const open = openQuoteAt(text, start);
+    if (program && open) {
+      // The string this stands in: its end is the end of the command.
+      let close = 0;
+      while (close < rest.length && rest[close] !== open && !(open !== "`" && rest[close] === "\n")) close += rest[close] === "\\" ? 2 : 1;
+      line = rest.slice(0, close);
+      joined = !/^.?[ \t]*(?:[,)\]};]|\r?\n|$)/.test(rest.slice(close));
     }
-    const cut = line.search(program ? BREAK : /[\n\r;&|()<>`]/);
-    const words = (cut < 0 ? line : line.slice(0, cut)).replace(/["'`]/g, "").split(/\s+/).filter(Boolean);
+    const cut = line.search(/[\n\r;&|()<>`]/);
+    const span = cut < 0 ? line.length : cut;
+    const words = line.slice(0, span).replace(/["'`]/g, "").split(/\s+/).filter(Boolean);
     // A name used as a variable in a program is not a command.
     if (program && !open && words[0] && /^[=+*/%<>!?:,.^]/.test(words[0])) continue;
     if (cut < 0 && joined) words.push("$");
@@ -196,6 +268,9 @@ function invocations(source: string, program: boolean): Invocation[] {
       continue;
     }
     found.push({ runner, words });
+    if (MANAGERS.has(runner) && (!program || open) && isInstallCommand(runner, words)) {
+      skipUntil = Math.max(skipUntil, end + safeArgumentSpan(line, span, open, program));
+    }
   }
   return found;
 }
