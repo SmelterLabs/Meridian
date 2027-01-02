@@ -138,8 +138,9 @@ export function addRequests(kept: KeptRequests, messages: readonly ProjectChatMe
     ...(opening ? { opening } : {}),
     ...(kept.openingLost ? { openingLost: true as const } : {}),
     later: bounded,
-    ...(dropped ? { dropped } : {}),
-    ...(droppedPlanSteps ? { droppedPlanSteps } : {}),
+    // Always record `droppedPlanSteps` alongside `dropped` (including 0) so `planRequests` can tell
+    // new exact records apart from older records saved before `droppedPlanSteps` existed.
+    ...(dropped ? { dropped, droppedPlanSteps } : {}),
   };
 }
 
@@ -155,14 +156,24 @@ export function planRequests(
 ): KeptRequests {
   if (!plan || plan.steps.length === 0) return kept;
   const total = plan.steps.length;
-  const fromKept = [...(kept.opening ? [kept.opening] : []), ...kept.later];
   const seenInKept = new Set<number>();
+  const seenInLater = new Set<number>();
   const followUps: KeptRequest[] = [];
-  for (const request of fromKept) {
-    const tag = planStepTag(request.text);
+  if (kept.opening) {
+    const tag = planStepTag(kept.opening.text);
     if (tag && tag.total === total) seenInKept.add(tag.stepIndex);
-    else followUps.push(request);
+    else followUps.push(kept.opening);
   }
+  for (const request of kept.later) {
+    const tag = planStepTag(request.text);
+    if (tag && tag.total === total) {
+      seenInKept.add(tag.stepIndex);
+      seenInLater.add(tag.stepIndex);
+    } else {
+      followUps.push(request);
+    }
+  }
+  const ranSteps: number[] = [];
   const stepEntries: KeptRequest[] = [];
   for (let i = 0; i < total; i++) {
     const step = plan.steps[i]!;
@@ -170,7 +181,10 @@ export function planRequests(
       || Boolean(step.commitSha) || Boolean(loggedSteps?.has(i)) || seenInKept.has(i);
     if (!ran) continue;
     const text = planStepBrief(plan, i);
-    if (text) stepEntries.push({ id: `plan-step:${i}`, text });
+    if (text) {
+      ranSteps.push(i);
+      stepEntries.push({ id: `plan-step:${i}`, text });
+    }
   }
   if (stepEntries.length === 0) return kept;
   const [opening, ...laterSteps] = stepEntries;
@@ -181,7 +195,17 @@ export function planRequests(
   // Every ran plan step brief is rebuilt from the saved plan above, so only plan step briefs that were
   // actually dropped from `kept.later` are subtracted; any dropped user message stays counted even when
   // no follow-up message survived in `kept.later`, and parallel briefs (never in `kept.later`) are never subtracted.
-  const priorDropped = Math.max(0, (kept.dropped ?? 0) - (kept.droppedPlanSteps ?? 0));
+  // For records saved by an older version (which stored `dropped` without `droppedPlanSteps`), estimate
+  // dropped sequential briefs as ran sequential steps missing from `kept` before the earliest step still in `later`.
+  let droppedPlanSteps = kept.droppedPlanSteps;
+  if (droppedPlanSteps === undefined && (kept.dropped ?? 0) > 0) {
+    const earliestLaterStep = seenInLater.size > 0 ? Math.min(...seenInLater) : total;
+    const missingSequential = ranSteps.filter((i) =>
+      i > 0 && i < earliestLaterStep && !seenInKept.has(i) && plan.steps[i]!.dependsOn === undefined,
+    ).length;
+    droppedPlanSteps = Math.min(kept.dropped!, missingSequential);
+  }
+  const priorDropped = Math.max(0, (kept.dropped ?? 0) - (droppedPlanSteps ?? 0));
   const { kept: bounded, dropped } = boundLaterRequests(combinedLater, priorDropped);
   return {
     opening: opening!,
@@ -205,15 +229,15 @@ export function readRequestsEntry(transcript: unknown): KeptRequests | null {
   };
   const opening = read(entry.opening);
   const dropped = typeof entry.dropped === "number" && Number.isSafeInteger(entry.dropped) && entry.dropped > 0 ? entry.dropped : 0;
-  const droppedPlanSteps = typeof entry.droppedPlanSteps === "number" && Number.isSafeInteger(entry.droppedPlanSteps) && entry.droppedPlanSteps > 0
-    ? Math.min(dropped, entry.droppedPlanSteps)
-    : 0;
+  const hasDroppedPlanSteps = dropped > 0 && typeof entry.droppedPlanSteps === "number"
+    && Number.isSafeInteger(entry.droppedPlanSteps) && entry.droppedPlanSteps >= 0;
+  const droppedPlanSteps = hasDroppedPlanSteps ? Math.min(dropped, entry.droppedPlanSteps as number) : undefined;
   return {
     ...(opening ? { opening } : {}),
     // A record that names no opening request, and does not say why, cannot vouch for the next message.
     ...(opening ? {} : { openingLost: true as const }),
     later: entry.later.flatMap((value) => read(value) ?? []),
     ...(dropped ? { dropped } : {}),
-    ...(droppedPlanSteps ? { droppedPlanSteps } : {}),
+    ...(droppedPlanSteps !== undefined ? { droppedPlanSteps } : {}),
   };
 }

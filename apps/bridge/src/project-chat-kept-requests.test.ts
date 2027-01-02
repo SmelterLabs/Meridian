@@ -361,7 +361,7 @@ describe("the record of a task's requests", () => {
     ]);
     // The 6 later entries exceed 12,000 chars so addRequests drops only the oldest one: the user message.
     expect(transcriptKept.dropped).toBe(1);
-    expect(transcriptKept.droppedPlanSteps).toBeUndefined();
+    expect(transcriptKept.droppedPlanSteps).toBe(0);
 
     // Even though no follow-up survived and the 6 step briefs alone fit within 12,000 chars,
     // planRequests must still report dropped: 1 so the reviewer knows a user message was omitted.
@@ -415,6 +415,15 @@ describe("the record of a task's requests", () => {
     expect(seqKept.droppedPlanSteps).toBe(3);
     const mergedSeq = planRequests(seqKept, seqPlan);
     expect(mergedSeq.dropped).toBe(3);
+
+    // An older saved record (from before `droppedPlanSteps` existed) has `dropped: 3` and no `droppedPlanSteps`.
+    // Rebuilding the 9 sequential briefs must not double-count those 3 dropped briefs as 6.
+    const legacySeqKept: KeptRequests = { ...(seqKept.opening ? { opening: seqKept.opening } : {}), later: seqKept.later, dropped: 3 };
+    expect(planRequests(legacySeqKept, seqPlan).dropped).toBe(3);
+    // And if an older saved record also dropped a user message (dropped: 4 = 3 steps + 1 user message),
+    // the user message stays counted alongside the 3 re-dropped briefs.
+    const legacySeqWithUser: KeptRequests = { ...(seqKept.opening ? { opening: seqKept.opening } : {}), later: seqKept.later, dropped: 4 };
+    expect(planRequests(legacySeqWithUser, seqPlan).dropped).toBe(4);
   });
 });
 
