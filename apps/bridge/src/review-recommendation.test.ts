@@ -836,8 +836,10 @@ describe("answerNextStep for 0-commit tasks", () => {
       alternatives: [],
     });
     expect(answerFor({ replied: true, hasUncommitted: true })).toMatchObject({
-      needsYou: false,
-      happened: "This task has not committed any work yet.",
+      needsYou: true,
+      step: "check_work",
+      label: ASK_TO_FINISH.label,
+      happened: "The task has edits it has not committed, and a review only checks committed work.",
       alternatives: [],
     });
     expect(answerFor({ replied: true, pr: { state: "open", number: 4 } })).toMatchObject({

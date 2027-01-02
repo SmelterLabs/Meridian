@@ -449,6 +449,7 @@ export function createProjectChatFeature(
           break;
         case "/project-chat/plan/start": {
           chat.requireTurnSlot(project);
+          await chat.settleClearedCommitFailure(root.key, session);
           const updated = chat.startPlan(root, session);
           sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;
@@ -468,6 +469,7 @@ export function createProjectChatFeature(
             stepIndex = body.stepIndex;
           }
           if (path === "/project-chat/plan/retry") chat.requireTurnSlot(project);
+          await chat.settleClearedCommitFailure(root.key, session);
           const updated = path === "/project-chat/plan/done"
             ? chat.markPlanStepDone(root, session, stepIndex)
             : chat.retryPlanStep(root, session, stepIndex);
@@ -475,6 +477,7 @@ export function createProjectChatFeature(
           return true;
         }
         case "/project-chat/plan/skip": {
+          await chat.settleClearedCommitFailure(root.key, session);
           const updated = chat.skipPlanStep(root, session);
           sendJson(res, 200, { ok: true, session: await chat.answeredSession(key, updated) });
           return true;

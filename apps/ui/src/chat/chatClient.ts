@@ -1102,7 +1102,7 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
     const under = taskStatus(atRest(row), opts);
     return { ...under, automation: "paused", label: paused.label, detail: `${paused.detail} The task: ${taskStatusText(under, commits)}.` };
   }
-  if (open || commits > 0) {
+  if (open || commits > 0 || row.hasUncommitted) {
     const lane = row.reviewLaneOverride ?? row.suggestedLane;
     const recommendation = recommendForTask({
       commits, pr: open, review: latestReview, lane, workUnknown: Boolean(row.workUnknown),

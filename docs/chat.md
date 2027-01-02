@@ -286,7 +286,9 @@ A step with `commitWaiting: true` is finished and waits only for the person's OK
 status `failed` for older pages, is shown as **Needs your OK**, and offers **Allow and commit** alone (plan
 start, retry, skip and done answer 409 meanwhile). A step with `commitRefused: true` is finished but for a
 commit that was refused: status `failed` too, shown as **Commit blocked** with **Send to task** alone, or as
-**Fixing the commit** while that is under way; the commit that goes through settles it. A failed or blocked step offers retry, mark done and skip. A paused plan offers resume and skip.
+**Fixing the commit** while that is under way; the commit that goes through settles it, and plan start, retry,
+skip and done also answer 409 with the next step while the refused commit's changes are still loose in the copy
+(each route checks the copy first so committing or discarding those changes outside Meridian lets it proceed). A failed or blocked step offers retry, mark done and skip. A paused plan offers resume and skip.
 Resume and Start plan both call `POST /project-chat/plan/start`. The other commands use
 `/project-chat/plan/pause`, `/project-chat/plan/retry`, `/project-chat/plan/done` and `/project-chat/plan/skip`.
 The returned session updates the task row. The phone bar invokes the recommended Pull Request control.
