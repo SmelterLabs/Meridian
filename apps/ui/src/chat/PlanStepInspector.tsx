@@ -163,7 +163,7 @@ export function PlanStepInspector({
   const error = shown === "failed" && !refused ? (step.error ?? log?.error) : undefined;
   const showBrief = briefOpen ?? items.length === 0;
   const canAct = !readOnly && !isDraft && !lacksCommit && (status === "failed" || status === "done")
-    && !(carried && status === "failed" && stepIndex === failedStepIndex(plan));
+    && !(carried && plan.state === "failed" && status === "failed" && stepIndex === failedStepIndex(plan));
   const emptyText = isDraft || status === "pending" && !log?.attempt
     ? "This step has not run yet."
     : status === "skipped" && !log?.attempt

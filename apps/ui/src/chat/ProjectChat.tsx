@@ -2705,7 +2705,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           runningTurn={turnId !== null}
           readOnly={readOnly}
           fixing={fixingCommit}
-          carried={carriedStep === "plan"}
+          carried={carriedStep === "plan" || task.plan.state === "failed"}
           onBack={clearPlanStepSelection}
           onPlanUpdated={onPlanUpdated}
         />

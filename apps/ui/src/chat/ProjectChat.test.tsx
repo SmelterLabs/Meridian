@@ -6213,4 +6213,39 @@ describe("the answer card's button for a step in the conversation", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(cardNode.attributes.get(CHAT_TARGET_MARK)).toBeUndefined();
   });
+
+  it("shows Retry step only once when Details is closed on a desktop and the failed step inspector is open", async () => {
+    const plan = {
+      state: "failed" as const,
+      currentStepIndex: 1,
+      steps: [
+        { id: "s1", title: "First step", prompt: "Do 1", status: "done" as const, commitSha: "abc1234" },
+        { id: "s2", title: "Second step", prompt: "Do 2", status: "failed" as const, error: "Step failed" },
+      ],
+    };
+    const task = looseTask({ id: "task-plan-closed", title: "Grouped plan", hasUncommitted: false, plan });
+    const chat = await mountMainWorkspace({
+      tasks: [task],
+      reviewSnapshot: { latest: null, history: [], suggestedModel: null, authorModel: "codex:gpt", headSha: "abc1234", uiFilesTouched: false, stale: false, lane: "standard", suggestedLane: "standard" },
+      status: {
+        project: { key: "project-a", folder: "C:/Projects/A", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] },
+        task: { id: task.id, title: task.title, branch: task.branch, folder: task.folder, landed: false, pr: null, headSha: "abc1234", behindCount: 0,
+          commits: [{ sha: "abc1234", subject: "Step 1" }], changedFiles: [], uncommitted: [] },
+      },
+    });
+    await chat.click(chat.find((node) => node.attributes.get("class") === "project-chat-session" && node.textContent.includes(task.title))!);
+    // Details stays closed on desktop; open the failed step in the inspector.
+    expect(chat.find(byTestId("task-answer"))).toBeUndefined();
+    const stepsList = chat.find(byTestId("plan-progress-steps"))!;
+    const stepButton = stepsList.find((node) => node.nodeName === "BUTTON" && node.textContent.includes("Second step"))!;
+    await chat.click(stepButton);
+    await act(async () => { await Promise.resolve(); });
+    expect(chat.find(byTestId("plan-step-inspector"))).toBeDefined();
+    const visibleRetry = chat.findAll((node) =>
+      node.nodeName === "BUTTON"
+      && node.textContent.trim() === "Retry step"
+      && !node.attributes.has("hidden"),
+    );
+    expect(visibleRetry.length).toBe(1);
+  });
 });

@@ -6688,9 +6688,9 @@ export class ProjectChat {
           // The saved count is the branch's own. A tip that moved since it was taken (a commit made by
           // hand, a reset) makes it stale, so it is taken again; the same tip is never counted twice.
           const saved = store.get(rowKey);
-          if (!reused && this.isTask(rowKey, saved, projectKey)) {
+          if (!reused && this.isTask(rowKey, saved, projectKey) && this.counted.has(rowKey)) {
             const tip = onBranch ? head : await taskBranchTip(saved, this.deps.git).catch(() => "");
-            if (tip && !this.countTips.has(rowKey) && this.counted.has(rowKey)) {
+            if (tip && !this.countTips.has(rowKey)) {
               // This Bridge has just counted the task itself (above, or when its last turn ended).
               this.countTips.set(rowKey, tip);
             } else if (tip && this.countTips.get(rowKey) !== tip) {

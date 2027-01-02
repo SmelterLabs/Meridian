@@ -112,8 +112,8 @@ export function AutomationSection() {
     <div className="settings-automation" data-testid="settings-automation">
       <p className="settings-note">
         You decide every piece of work and its order. These settings let Meridian finish a task for you, a step at a time, in the order below, and then start the draft that waited for it.
-        Everything is off until you turn it on. It only ever presses the button a task’s <strong>Recommended</strong> line
-        names, says so in the task’s conversation, and stops and asks whenever you would be asked to decide. A project
+        Everything is off until you turn it on. It only ever presses the button on the card at the top of a task’s <strong>Details</strong>,
+        says so in the task’s conversation, and stops and asks whenever you would be asked to decide. A project
         can use different values (Settings → Projects), and so can a single task (its Details).
       </p>
       <AutomationControls values={values} onChange={change} countReady={() => countReadyDrafts()} />
