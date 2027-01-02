@@ -75,6 +75,8 @@ export interface AppUpdaterDeps {
   readonly run?: CommandRunner;
   readonly fetchLatestRelease?: ReleaseFetcher;
   readonly onLanded?: (event: LandedEvent) => void;
+  /** True while a previous update's build is still running; blocks starting a second update over it. */
+  readonly isBuilding?: () => boolean;
   readonly log?: (message: string) => void;
   readonly now?: () => Date;
 }
@@ -192,6 +194,7 @@ export class AppUpdater {
   private readonly run: CommandRunner;
   private readonly fetchLatestRelease: ReleaseFetcher;
   private readonly onLanded: ((event: LandedEvent) => void) | undefined;
+  private readonly isBuilding: (() => boolean) | undefined;
   private readonly log: (message: string) => void;
   private readonly now: () => Date;
   private readonly runningBuildSha: string | null;
@@ -212,6 +215,7 @@ export class AppUpdater {
     this.run = deps.run ?? runCommand;
     this.fetchLatestRelease = deps.fetchLatestRelease ?? defaultReleaseFetcher;
     this.onLanded = deps.onLanded;
+    this.isBuilding = deps.isBuilding;
     this.log = deps.log ?? (() => undefined);
     this.now = deps.now ?? (() => new Date());
 
@@ -254,6 +258,17 @@ export class AppUpdater {
   /** True when `folder` is the checkout this Bridge is served from: the one only an update may move. */
   isServedRepo(folder: string): boolean {
     return sameFolder(this.repoDir, folder);
+  }
+
+  /**
+   * Records that an update to `sha` finished building cleanly. Called by the build coordinator once
+   * every build layer succeeds; until then `appliedSha` stays at the last commit that actually built.
+   */
+  recordApplied(sha: string): void {
+    const trimmed = sha.trim();
+    if (!COMMIT_SHA.test(trimmed) || this.appliedSha === trimmed) return;
+    this.appliedSha = trimmed;
+    saveSettings(this.settingsPath, { channel: this.channel, appliedSha: trimmed });
   }
 
   getStatus(): AppUpdateStatus {
@@ -544,6 +559,13 @@ export class AppUpdater {
     if (this.updating) {
       throw new AppUpdateError("An update is already in progress.", 409, "update_in_progress");
     }
+    if (this.isBuilding?.()) {
+      throw new AppUpdateError(
+        "A build from the previous update is still running. Wait for it to finish before updating again.",
+        409,
+        "build_in_progress",
+      );
+    }
     this.updating = true;
     try {
       // A check already under way finishes before anything moves, so two git commands never
@@ -679,12 +701,18 @@ export class AppUpdater {
         }
       }
 
+      const needsBuild = beforeSha !== afterSha && (
+        diffRes.code !== 0 || layers.includes("ui") || layers.includes("bridge")
+      );
       if (beforeSha !== afterSha && this.onLanded) {
         this.onLanded({ folder: this.repoDir, beforeSha, afterSha });
       }
-      // Everything up to here has been handed to the build queue, so it is no longer owed.
-      this.appliedSha = afterSha;
-      saveSettings(this.settingsPath, { channel: this.channel, appliedSha: afterSha });
+      // Record appliedSha immediately only when no UI/Bridge build is owed (or no build handler is
+      // attached). Otherwise `recordApplied(afterSha)` saves it once the build actually succeeds.
+      if (!needsBuild || !this.onLanded) {
+        this.appliedSha = afterSha;
+        saveSettings(this.settingsPath, { channel: this.channel, appliedSha: afterSha });
+      }
 
       // The move is over by the time this answer is read.
       const status = { ...(await this.performCheck()), updating: false };

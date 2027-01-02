@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { TITLEBAR_CLASS, Titlebar, titlebarMenuActions } from "./Titlebar";
 import { TermhostDegradeBanner } from "./TermhostDegradeBanner";
 import { DeployBanner } from "./DeployBanner";
+import { appUpdateController } from "./appUpdate/controller";
 import { DiskWarningBanner } from "./DiskWarningBanner";
 import { MissionControl } from "./mc/MissionControl";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -47,7 +48,7 @@ export function Shell() {
       <Titlebar terminalsOpen={terminalsOpen} onToggleTerminals={() => showTerminals(!terminalsOpen)} />
       {/* Listens on the terminal socket, so it waits for the terminals too. */}
       {terminalsMounted ? <TermhostDegradeBanner /> : null}
-      <DeployBanner />
+      <DeployBanner onBuildSettled={() => void appUpdateController.check(true)} />
       <DiskWarningBanner />
       {/* A right-click on any surface without a menu of its own; the title bar adds its two controls. */}
       <AppContextMenu

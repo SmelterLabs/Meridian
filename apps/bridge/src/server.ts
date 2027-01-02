@@ -235,7 +235,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     context,
     () => ({ chatTurns: projectChat.activeTurns, reviews: review.activeRuns }),
     deploy.onLanded,
+    () => deploy.deploy.busy,
   );
+  deploy.deploy.onApplied((sha) => {
+    appUpdate.updater.recordApplied(sha);
+    if (!closing) void appUpdate.updater.check().catch(() => undefined);
+  });
   const github = createGitHubFeature(context);
   const projectChat = createProjectChatFeature(
     context,
