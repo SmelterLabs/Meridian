@@ -29,6 +29,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   while (gate && !existsSync(join(${JSON.stringify(gates)}, gate[1]))) await new Promise((go) => setTimeout(go, 20));
   if (word("write")) writeFileSync(join(process.cwd(), word("write")[1]), "made by the task\\n");
   if (word("hook")) writeFileSync(join(process.cwd(), ".githooks", "pre-commit"), "#!/bin/sh\\n# " + word("hook")[1] + "\\nexit 0\\n");
+  if (word("badhook")) writeFileSync(join(process.cwd(), ".githooks", "pre-commit"), "#!/bin/sh\\n# " + (word("badhook")[1] || "v1") + "\\necho 'hook refused commit' >&2\\nexit 1\\n");
   let reply = "Done.";
   if (word("blocked")) reply = "Cannot finish.\\n\\nMERIDIAN-STEP-BLOCKED: " + word("blocked")[1];
   send({ type: "system", subtype: "init", session_id: "sess", cwd: process.cwd() });
@@ -229,6 +230,7 @@ describe("task-advancing routes resume automation", () => {
     const beforePersonNotices = h.notices(made.id).filter((t) => t.includes("Automation resumed for this task.")).length;
     const allowed = await h.post("/project-chat/checks/allow", { session: made.id, stamp: firstStamp });
     expect(allowed.status).toBe(200);
+    expect((await h.row(made.id)).commitFailure).toBeUndefined();
     expect((await h.row(made.id)).automationPaused).toBeUndefined();
     const afterPersonNotices = h.notices(made.id).filter((t) => t.includes("Automation resumed for this task.")).length;
     expect(afterPersonNotices - beforePersonNotices).toBe(1);
@@ -247,10 +249,52 @@ describe("task-advancing routes resume automation", () => {
     const beforeCommitStopNotices = h.notices(made.id).filter((t) => t.includes("Automation resumed for this task.")).length;
     const allowedSecond = await h.post("/project-chat/checks/allow", { session: made.id, stamp: secondStamp });
     expect(allowedSecond.status).toBe(200);
+    expect((await h.row(made.id)).commitFailure).toBeUndefined();
     expect((await h.row(made.id)).automationPaused).toBeUndefined();
     // endCommitStop already appended "Automation resumed for this task." to its notice; no second notice is posted.
     const afterCommitStopNotices = h.notices(made.id).filter((t) => t.includes("Automation resumed for this task.")).length;
     expect(afterCommitStopNotices - beforeCommitStopNotices).toBe(1);
+  }, 90_000);
+
+  it("keeps a pause in place when checks/allow allows the hook but the hook still refuses the commit", async () => {
+    const h = await harness();
+    const made = await h.chat.createSession(h.project, { title: "Refusing hook" });
+    await h.chat.setTaskAutomation("shop", made.id, { autoReview: "on", autoSendFindings: "blockers" });
+    const target = { key: "shop", folder: made.folder!, session: made.id };
+
+    // 1. Person pause stays in place when the allowed hook refuses the commit.
+    h.chat.send(target, "[[badhook]] [[write:refused.txt]]", []);
+    await h.rest(made.id);
+    const firstStamp = (await h.chat.projectStatus(h.project, made.id)).task!.commitFailure!.checks!.stamp;
+    await h.chat.pauseAutomationForPerson("shop", made.id, "You stopped the task.");
+
+    const beforeNotices = h.notices(made.id).filter((t) => t.includes("Automation resumed for this task.")).length;
+    const allowed = await h.post("/project-chat/checks/allow", { session: made.id, stamp: firstStamp });
+    expect(allowed.status).toBe(200);
+    expect((await h.row(made.id)).automationPaused?.reason).toBe("You stopped the task.");
+    expect((await h.row(made.id)).commitFailure?.reason).toContain("hook refused commit");
+    expect(h.notices(made.id).filter((t) => t.includes("Automation resumed for this task.")).length).toBe(beforeNotices);
+
+    // 2. Standing automation commitRefused stop also stays in place when the allowed hook refuses the commit.
+    await h.chat.setTaskAutomationPaused("shop", made.id, null);
+    h.chat.send(target, "[[badhook:v2]] [[write:refused2.txt]]", []);
+    await h.rest(made.id);
+    const secondStamp = (await h.chat.projectStatus(h.project, made.id)).task!.commitFailure!.checks!.stamp;
+    await h.chat.setTaskAutomationPaused("shop", made.id, {
+      reason: "The commit check still refused the changes.",
+      by: "automation",
+      commitRefused: true,
+    });
+
+    const beforeCommitStopNotices = h.notices(made.id).filter((t) => t.includes("Automation resumed for this task.")).length;
+    const allowedSecond = await h.post("/project-chat/checks/allow", { session: made.id, stamp: secondStamp });
+    expect(allowedSecond.status).toBe(200);
+    expect((await h.row(made.id)).automationPaused).toMatchObject({
+      reason: "The commit check still refused the changes.",
+      by: "automation",
+      commitRefused: true,
+    });
+    expect(h.notices(made.id).filter((t) => t.includes("Automation resumed for this task.")).length).toBe(beforeCommitStopNotices);
   }, 90_000);
 
   it("lifts a person pause on branch/return when it succeeds, and keeps it when refused", async () => {

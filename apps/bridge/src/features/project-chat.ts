@@ -520,8 +520,7 @@ export function createProjectChatFeature(
           break;
         case "/project-chat/checks/allow":
           if (typeof body.stamp !== "string" || !/^[0-9a-f]{64}$/.test(body.stamp)) throw new ProjectChatError(400, "stamp is required.");
-          await chat.allowChecks(project, body.stamp);
-          await chat.resumeAutomationForAction(key, session);
+          if (await chat.allowChecks(project, body.stamp)) await chat.resumeAutomationForAction(key, session);
           break;
         case "/project-chat/checks/diff":
           if (typeof body.file !== "string" || !body.file || body.file.length > 1024) throw new ProjectChatError(400, "file is required.");

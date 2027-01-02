@@ -1381,10 +1381,12 @@ message." and that has no `by: "automation"`, before the startup pass reads ever
 `resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`.
 `POST /project-chat/plan/pause` keeps any pause in place. The plan routes await
 `resumeAutomationForAction` before building `answeredSession`, so the returned session reflects
-`automationPaused` cleared. On `POST /project-chat/checks/allow`, `allowChecks()` already clears an
-automation-created `commitRefused` pause via `endCommitStop` and appends the resumed sentence to its
-notice, so `resumeAutomationForAction` is a no-op for that case while lifting any other pause (such as a
-person pause from Stop) once `allowChecks()` succeeds. Each resumed pause adds a line to the transcript. `pauseAutomationForPerson` leaves a task that is already paused alone,
+`automationPaused` cleared. On `POST /project-chat/checks/allow`, `allowChecks()` returns `true` only when the commit succeeds (and
+`false` when the allowed hook still refuses it): the route resumes automation only on `true`. When
+`allowChecks()` already cleared an automation-created `commitRefused` pause via `endCommitStop` and
+appended the resumed sentence to its notice, `resumeAutomationForAction` is a no-op while lifting any
+other pause (such as a person pause from Stop). When the allowed hook still refuses the commit, any
+existing pause stays in place. Each resumed pause adds a line to the transcript. `pauseAutomationForPerson` leaves a task that is already paused alone,
 except that it replaces a stop with a saved cause by the person's pause, with any settings and before
 anything is awaited. Automation's own calls go to the service, not through these routes, so
 they neither pause nor resume anything.
