@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -306,10 +306,22 @@ describe("saved commands and server rows", () => {
     expect((await service.commands.list()).map((entry) => entry.model).sort()).toEqual(["pipit-2b", "pipit-4b"]);
   });
 
-  it("writes the settings file into a data folder that does not exist yet", async () => {
+  it("writes the settings file into a data folder that does not exist yet, and refuses to save over a damaged one", async () => {
     const fresh = join(dir, "not-yet", "made");
-    await new LocalModelSettingsStore(fresh).write({ oneModelPerServer: false });
+    const store = new LocalModelSettingsStore(fresh);
+    await store.write({ oneModelPerServer: false });
     expect(await new LocalModelSettingsStore(fresh).read()).toEqual({ oneModelPerServer: false });
+
+    const file = join(fresh, "local-model-settings.json");
+    await writeFile(file, "{ damaged", "utf8");
+    const damaged = new LocalModelSettingsStore(fresh);
+    expect(await damaged.read()).toEqual({ oneModelPerServer: true });
+    await expect(damaged.write({ oneModelPerServer: false })).rejects.toThrow(/local-model-settings\.json/);
+    expect(await readFile(file, "utf8")).toBe("{ damaged");
+
+    // Once fixed on disk, read() picks it up without a restart.
+    await writeFile(file, JSON.stringify({ version: 1, oneModelPerServer: false }), "utf8");
+    expect(await damaged.read()).toEqual({ oneModelPerServer: false });
   });
 
   it("forgets the commands of a server row that is removed", async () => {

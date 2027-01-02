@@ -17,6 +17,9 @@ import { runGit } from "./sessions/worktree.js";
 
 export type DeployLayer = "ui" | "bridge" | "runtime";
 
+/** What kind of failure `lastError` describes, so the banner's button matches what it can actually do. */
+export type DeployErrorKind = "build" | "runtime" | "bridge-restart" | "notice";
+
 export interface BridgeBuildStamp {
   readonly buildSha: string;
   readonly buildDate: string;
@@ -36,6 +39,8 @@ export interface DeployStatus {
   /** The commit the latest successful UI build was made from, or null. */
   readonly uiSha: string | null;
   readonly lastError: string | null;
+  /** What `lastError` is about: a failed UI/Bridge build, a Runtime build/swap, a Bridge restart, or an informational notice. */
+  readonly lastErrorKind: DeployErrorKind | null;
 }
 
 /**
@@ -342,7 +347,12 @@ export class PostMergeDeploy {
   private readonly pending = { ui: 0, bridge: 0, runtime: 0 };
   private uiSha: string | null = null;
   /** `layer` null: the merge could not be classified, so no later build clears it; the next landing does. */
-  private lastError: { layer: DeployLayer | null; message: string } | null = null;
+  private lastError: { layer: DeployLayer | null; kind: DeployErrorKind; message: string } | null = null;
+  /** A landing whose diff failed before its layers could be built; retried by `retryBuild()`. */
+  private failedDiff: LandedEvent | null = null;
+  /** Layers from a landing whose build failed and have not yet succeeded; retried by `retryBuild()`. */
+  private pendingRetry: { folder: string; sha: string; layers: Set<DeployLayer> } | null = null;
+  private readonly appliedListeners = new Set<(sha: string) => void>();
   private queue: Promise<void> = Promise.resolve();
   private queued = 0;
   private autoRestartLaunched = false;
@@ -374,7 +384,14 @@ export class PostMergeDeploy {
       bridgeRestartPending: this.bridgeRestartPending,
       uiSha: this.uiSha,
       lastError: this.lastError?.message ?? null,
+      lastErrorKind: this.lastError?.kind ?? null,
     };
+  }
+
+  /** Subscribes to landings whose builds have all succeeded (either on the first try or after a retry). */
+  onApplied(listener: (sha: string) => void): () => void {
+    this.appliedListeners.add(listener);
+    return () => { this.appliedListeners.delete(listener); };
   }
 
   /** True while any build is running or waiting to run. */
@@ -412,7 +429,24 @@ export class PostMergeDeploy {
 
   /** Reports a Bridge restart that failed before this Bridge started: shown as the deploy error. */
   restartFailed(message: string): void {
-    this.fail("bridge", message);
+    this.fail("bridge", "notice", message);
+  }
+
+  /** Retries the failed build (or failed landing diff). Keeps `lastError` until the build succeeds. */
+  retryBuild(): void {
+    if (this.busy) throw new DeployBusyError("A build is already running.", "build_running");
+    if (!this.failedDiff && !this.pendingRetry) {
+      throw new DeployBusyError("There is no failed build to retry.", "no_failed_build");
+    }
+    this.enqueue(async () => {
+      if (this.failedDiff) {
+        const event = this.failedDiff;
+        await this.buildLanding(event);
+      } else if (this.pendingRetry) {
+        const { folder, sha, layers } = this.pendingRetry;
+        await this.runLayers(folder, sha, new Set(layers));
+      }
+    });
   }
 
   /** Queues a Bridge restart while work that would not resume is in flight (Project Chat, reviews, pull
@@ -427,7 +461,7 @@ export class PostMergeDeploy {
     const repo = this.requireRepo();
     const script = join(repo, "scripts", "restart-service.ps1");
     if (!existsSync(script)) throw new DeployBusyError("The restart script is not in this repository.", "restart_unavailable");
-    if (this.lastError?.layer === "bridge") this.lastError = null;
+    if (this.lastError?.layer === "bridge" && this.lastError.kind !== "build") this.lastError = null;
     if (this.blockingWork() > 0) {
       this.bridgeRestartPending = true;
       this.manualRestartQueued = true;
@@ -456,7 +490,7 @@ export class PostMergeDeploy {
         this.autoRestartLaunched = false;
         this.bridgeRestartPending = false;
         this.manualRestartQueued = false;
-        this.fail("bridge", `Bridge restart failed: ${detail}`);
+        this.fail("bridge", "bridge-restart", `Bridge restart failed: ${detail}`);
       },
     );
     this.log("deploy: Bridge restart handed to restart-service.ps1");
@@ -481,9 +515,9 @@ export class PostMergeDeploy {
           MERIDIAN_BUILD_DIRTY: dirty.code === 0 && dirty.stdout.trim() ? "true" : "false",
         };
         const built = await this.run("cargo", ["build", "--release", "--target-dir", "target-staging", "--locked"], join(repo, "apps", "runtime"), env);
-        if (built.code !== 0) return this.fail("runtime", `Runtime build failed: ${tail(built.output) || `exit ${built.code}`}`);
+        if (built.code !== 0) return this.fail("runtime", "runtime", `Runtime build failed: ${tail(built.output) || `exit ${built.code}`}`);
         const swapped = await this.run(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", swap], repo);
-        if (swapped.code !== 0) return this.fail("runtime", `Runtime swap failed: ${tail(swapped.output) || `exit ${swapped.code}`}`);
+        if (swapped.code !== 0) return this.fail("runtime", "runtime", `Runtime swap failed: ${tail(swapped.output) || `exit ${swapped.code}`}`);
         this.pending.runtime = 0;
         this.succeed("runtime");
       } finally {
@@ -574,37 +608,90 @@ export class PostMergeDeploy {
     });
   }
 
-  private async buildLanding({ folder, beforeSha, afterSha }: LandedEvent): Promise<void> {
+  private async buildLanding(event: LandedEvent): Promise<void> {
+    const { folder, beforeSha, afterSha } = event;
     const diff = await this.git(["diff", "--name-only", `${beforeSha}..${afterSha}`], folder, 60_000);
-    if (diff.code !== 0) return this.fail(null, `Could not list what the merge changed: ${tail(diff.stderr) || `exit ${diff.code}`}`);
+    if (diff.code !== 0) {
+      this.failedDiff = event;
+      return this.fail(null, "build", `Could not list what the merge changed: ${tail(diff.stderr) || `exit ${diff.code}`}`);
+    }
+    this.failedDiff = null;
     if (this.lastError && this.lastError.layer === null) this.lastError = null;
     const layers = classifyChangedPaths(diff.stdout.split(/\r?\n/));
-    if (layers.has("ui")) await this.build("ui", folder, afterSha);
-    if (layers.has("bridge")) await this.build("bridge", folder, afterSha);
+    await this.runLayers(folder, afterSha, layers);
+  }
+
+  private async runLayers(folder: string, sha: string, layers: Set<DeployLayer>): Promise<void> {
+    if (layers.has("ui")) {
+      const ok = await this.build("ui", folder, sha);
+      if (!ok) {
+        const remaining: DeployLayer[] = ["ui"];
+        if (layers.has("bridge")) remaining.push("bridge");
+        if (layers.has("runtime")) remaining.push("runtime");
+        this.recordPendingRetry(folder, sha, remaining);
+        return;
+      }
+      this.pendingRetry?.layers.delete("ui");
+    }
+    if (layers.has("bridge")) {
+      const ok = await this.build("bridge", folder, sha);
+      if (!ok) {
+        const remaining: DeployLayer[] = ["bridge"];
+        if (layers.has("runtime")) remaining.push("runtime");
+        this.recordPendingRetry(folder, sha, remaining);
+        return;
+      }
+      this.pendingRetry?.layers.delete("bridge");
+    }
     if (layers.has("runtime")) {
       this.pending.runtime++;
       this.save();
+      this.pendingRetry?.layers.delete("runtime");
+    }
+    if (this.pendingRetry && this.pendingRetry.layers.size === 0) {
+      this.pendingRetry = null;
+    }
+    if (!this.failedDiff && !this.pendingRetry) {
+      this.notifyApplied(sha);
+    } else if (this.pendingRetry) {
+      this.pendingRetry = { folder, sha, layers: this.pendingRetry.layers };
     }
   }
 
-  private async build(layer: "ui" | "bridge", folder: string, sha: string): Promise<void> {
+  private recordPendingRetry(folder: string, sha: string, remaining: readonly DeployLayer[]): void {
+    const merged = new Set<DeployLayer>(this.pendingRetry?.layers ?? []);
+    for (const layer of remaining) merged.add(layer);
+    this.pendingRetry = { folder, sha, layers: merged };
+  }
+
+  private notifyApplied(sha: string): void {
+    for (const listener of this.appliedListeners) {
+      try { listener(sha); } catch (error) {
+        this.log(`deploy: applied listener failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  private async build(layer: "ui" | "bridge", folder: string, sha: string): Promise<boolean> {
     this.building[layer] = true;
     try {
       const result = await this.run("pnpm", ["--filter", `@meridian/${layer}`, "build"], folder);
       if (result.code !== 0) {
-        return this.fail(layer, `${layer === "ui" ? "UI" : "Bridge"} build failed at ${sha.slice(0, 12)}: ${buildFailureLine(result.output, folder) || `exit ${result.code}`}`);
+        this.fail(layer, "build", `${layer === "ui" ? "UI" : "Bridge"} build failed at ${sha.slice(0, 12)}: ${buildFailureLine(result.output, folder) || `exit ${result.code}`}`);
+        return false;
       }
       this.pending[layer]++;
       if (layer === "ui") this.uiSha = sha;
       if (layer === "bridge") this.autoRestartLaunched = false;
       this.succeed(layer);
+      return true;
     } finally {
       this.building[layer] = false;
     }
   }
 
-  private fail(layer: DeployLayer | null, message: string): void {
-    this.lastError = { layer, message };
+  private fail(layer: DeployLayer | null, kind: DeployErrorKind, message: string): void {
+    this.lastError = { layer, kind, message };
     this.log(`deploy: ${message}`);
     this.save();
   }

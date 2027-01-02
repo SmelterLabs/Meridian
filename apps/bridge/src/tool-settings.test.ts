@@ -81,11 +81,15 @@ describe("tool settings", () => {
     expect(new ToolSettingsStore(root).get()).toEqual(before);
   });
 
-  it("a damaged or partial file reads as the new-install value for what it lacks", async () => {
+  it("a damaged or partial file reads as the new-install value for what it lacks, and saving refuses to overwrite a damaged file", async () => {
     await writeFile(file(), "{ not json", "utf8");
-    expect(new ToolSettingsStore(root).get()).toEqual(NEW_INSTALL_TOOL_SETTINGS);
+    const store = new ToolSettingsStore(root);
+    expect(store.get()).toEqual(NEW_INSTALL_TOOL_SETTINGS);
+    expect(() => store.set({ approvals: { codex: "auto" } })).toThrow(/tool-settings\.json/);
+    expect(await readFile(file(), "utf8")).toBe("{ not json");
+
     await writeFile(file(), JSON.stringify({ approvals: { codex: "auto", grok: "always" }, passApiKeys: "yes" }), "utf8");
-    expect(new ToolSettingsStore(root).get()).toEqual({
+    expect(store.get()).toEqual({
       ...NEW_INSTALL_TOOL_SETTINGS,
       approvals: { ...NEW_INSTALL_TOOL_SETTINGS.approvals, codex: "auto" },
     });
@@ -337,6 +341,17 @@ describe("GET and PUT /tools/settings, and what a chat does with them", () => {
       expect((await res.json() as { error: string }).error).toBeTruthy();
     }
     expect(store.get()).toMatchObject({ approvals: { grok: "auto" }, passApiKeys: true });
+  });
+
+  it("answers 503 on GET and PUT when tool-settings.json is damaged, and leaves the file intact", async () => {
+    const file = join(root, "tool-settings.json");
+    await writeFile(file, "{ damaged", "utf8");
+    const read = await fetch(base + "/tools/settings", { headers });
+    expect(read.status).toBe(503);
+    expect((await read.json() as { error: string }).error).toContain("tool-settings.json");
+    const saved = await put({ approvals: { grok: "auto" } });
+    expect(saved.status).toBe(503);
+    expect(await readFile(file, "utf8")).toBe("{ damaged");
   });
 
   it("with prompts on, a tool's request is the person's to answer; with automatic approval it is answered for them", async () => {

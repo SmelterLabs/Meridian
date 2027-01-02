@@ -335,7 +335,12 @@ export function recommendNextAction(state) {
     // handed over and nothing came of it, or when what failed is not a verdict on the code.
     if (state.pr?.fixableChecks?.length) {
       if (!state.pr.checksSentHere) {
-        return rec("send_failed_checks", `${said} Send them to the task: it fixes the cause, the checks run again on the new commit, and the fix is reviewed before it merges.`);
+        return rec(
+          "send_failed_checks",
+          state.pr.mergeWaiting
+            ? `${said} Send them to the task: it fixes the cause, the checks run again on the new commit, and Meridian merges it once they pass.`
+            : `${said} Send them to the task: it fixes the cause, the checks run again on the new commit, and the fix is reviewed before it merges.`,
+        );
       }
       return rec("inspect_checks", `${said} They were sent to the task for this commit and it made no new commit. Open the pull request to see why, then tell the task what to do, or run them again on GitHub.`);
     }
@@ -381,7 +386,7 @@ function nextAction(state) {
   if (state.merged || state.pr?.state === "merged") return null;
   if (review?.status === "running") return null;
   if (state.taskRunning || state.merging || state.resolvingConflicts) return null;
-  if (state.commits <= 0 && !prOpen) return null;
+  if (state.commits <= 0 && !prOpen && !state.hasUncommitted && !localConflicted) return null;
   // The copy is on another branch or on none: a review or a pull request turn would act on the wrong place.
   if (state.offBranch) {
     return rec("check_work", "The task's copy is not on its branch. Return it before reviewing or shipping.");
@@ -926,13 +931,17 @@ function recommendedAnswer(input) {
       }
       return answer({
         happened: `This task's changes clash with newer work on ${base}, so it cannot merge yet.`,
-        after: "The task brings in the newer work and settles the clashes. How it settled them is checked before anything merges.",
+        after: state.pr?.mergeWaiting
+          ? "The task brings in the newer work and settles the clashes, and Meridian merges it once the checks pass."
+          : "The task brings in the newer work and settles the clashes. How it settled them is checked before anything merges.",
       });
     case "send_failed_checks": {
       const { what } = failedInWords(state.pr?.fixableChecks ?? state.pr?.failedChecks);
       return answer({
         happened: `${what} failed on this pull request.`,
-        after: "The task fixes the cause, the checks run again, and the fix is reviewed before it merges.",
+        after: state.pr?.mergeWaiting
+          ? "The task fixes the cause, the checks run again, and Meridian merges it once they pass."
+          : "The task fixes the cause, the checks run again, and the fix is reviewed before it merges.",
         alternatives: [alt("view_checks", "View failed checks", "opens them on GitHub"), MERGE_ANYWAY],
       });
     }
@@ -1082,7 +1091,14 @@ function restingAnswer(input) {
     needsYou: false, step: null, label: null, where: "none", happened, needed: NOTHING_NEEDED, after, alternatives, detail: [],
   });
   if (state.merging) return nothing("Meridian is merging this task.", "The task is finished when the merge is through.");
-  if (state.resolvingConflicts) return nothing("The task is resolving the conflicts.", "How it resolved them is checked before anything merges.");
+  if (state.resolvingConflicts) {
+    return nothing(
+      "The task is resolving the conflicts.",
+      state.pr?.mergeWaiting
+        ? "Once the clashes are settled and the checks pass, Meridian merges it."
+        : "How it resolved them is checked before anything merges.",
+    );
+  }
   if (state.taskRunning) {
     return nothing("The task is working.", auto.review ? "When it finishes, Meridian reviews what it did." : "When it finishes, its work is ready to review.");
   }
@@ -1148,9 +1164,10 @@ function afterPlanCommit(plan) {
  * task asked, a permission it waits for, a commit that was held or refused, a merge GitHub refused, a plan
  * that stopped. The cockpit says which one applies, in the order its rows use; the words are here.
  * @param {NonNullable<import("./review-recommendation.js").NextStepInput["block"]>} block
+ * @param {import("./review-recommendation.js").RecommendationState | undefined} state
  * @returns {import("./review-recommendation.js").TaskAnswer}
  */
-function blockAnswer(block) {
+function blockAnswer(block, state) {
   const base = { needsYou: true, alternatives: [], detail: [] };
   const said = oneSentence(block.said);
   switch (block.kind) {
@@ -1179,7 +1196,9 @@ function blockAnswer(block) {
           : `Press ${label}: it sends what the check said to the task, so it can fix the cause.`,
         after: block.plan ? `${block.fault ? "" : "The task fixes the cause. "}${afterPlanCommit(block.plan)}`
           : block.fault ? "The work is committed as it is, and can then be reviewed."
-          : "The task fixes it and commits again; nothing can be reviewed or merged until then." };
+          : (state?.commits ?? 0) > 0
+            ? "The task fixes it and commits again; the uncommitted changes cannot be reviewed or merged until then (earlier commits can still be reviewed)."
+            : "The task fixes it and commits again; nothing can be reviewed or merged until then." };
     }
     case "off_branch":
       return { ...base, step: "check_work", label: block.label || "Return to task branch", where: "button",
@@ -1196,7 +1215,9 @@ function blockAnswer(block) {
       return { ...base, step: "resolve_conflicts", label: block.label || "Resolve conflicts", where: "button",
         happened: "This task's changes clash with newer work, so it cannot merge yet.",
         needed: `Press ${block.label || "Resolve conflicts"}.`,
-        after: "The task brings in the newer work and settles the clashes. How it settled them is checked before anything merges." };
+        after: state?.pr?.mergeWaiting
+          ? "The task brings in the newer work and settles the clashes, and Meridian merges it once the checks pass."
+          : "The task brings in the newer work and settles the clashes. How it settled them is checked before anything merges." };
     case "local_conflicts":
       return { ...base, step: "resolve_conflicts", ...LOCAL_CONFLICTS };
     case "plan":
@@ -1266,7 +1287,7 @@ function pressable(answer) {
 export function answerNextStep(input) {
   const auto = input.automation ?? {};
   const stop = stopStanding(input.pause, { headSha: input.headSha ?? null, pr: input.pr ?? input.state.pr ?? null, workedSince: Boolean(input.workedSince) });
-  const answer = input.block ? blockAnswer(input.block) : recommendedAnswer(input);
+  const answer = input.block ? blockAnswer(input.block, input.state) : recommendedAnswer(input);
   const detail = [...answer.detail];
   if (!input.block && input.recommendation?.reason) detail.push(oneSentence(input.recommendation.reason));
   if (!stop) return { ...answer, detail };

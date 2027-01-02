@@ -4,9 +4,9 @@ import { readBodyBuffer, sendJson } from "../http-util.js";
 import {
   PREVIEW_COMMAND_LOCAL_ONLY, patchProjectSettings, PreviewCommandLocalOnlyError, ProjectSettingsError, readProjectSettings,
 } from "../project-settings.js";
-import { ProjectsFolderError, ProjectsFolderStore } from "../projects-folder.js";
+import { ProjectsFolderError, ProjectsFolderStore, ProjectsFolderUnreadableError } from "../projects-folder.js";
 import { folderKey, RegistryWriter } from "../registry-writer.js";
-import { StarterDocsError, StarterDocsStore } from "../starter-docs.js";
+import { StarterDocsError, StarterDocsStore, StarterDocsUnreadableError } from "../starter-docs.js";
 import {
   PROJECT_REGISTRY_ERROR_CODE,
   ProjectRegistryUnavailableError,
@@ -137,6 +137,7 @@ export function createProjects(
           }
         } catch (error) {
           if (error instanceof StarterDocsError) sendJson(res, 400, { error: error.message });
+          else if (error instanceof StarterDocsUnreadableError) sendJson(res, 503, { error: error.message });
           else {
             log("[projects] starter documents setting unavailable: " + String(error));
             sendJson(res, 503, { error: "The starter documents setting could not be saved." });
@@ -170,6 +171,7 @@ export function createProjects(
           }
         } catch (error) {
           if (error instanceof ProjectsFolderError) sendJson(res, 400, { error: error.message });
+          else if (error instanceof ProjectsFolderUnreadableError) sendJson(res, 503, { error: error.message });
           else {
             log("[projects] projects folder unavailable: " + String(error));
             sendJson(res, 503, { error: "The projects folder setting could not be saved." });

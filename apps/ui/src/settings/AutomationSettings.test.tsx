@@ -1,9 +1,11 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { AUTOMATION_DEFAULTS } from "../../../../shared/automation-settings.js";
 import { findOne, installTestDom } from "../chat/testDom";
 import * as http from "../transport/http";
-import { TestCapacityField } from "./AutomationSettings";
+import * as reviewSettings from "../transport/review";
+import { AutomationSection, TestCapacityField } from "./AutomationSettings";
 
 it("reads the test limit and only shows a change as saved when the Bridge accepts it", async () => {
   const { doc, container } = installTestDom(new Map());
@@ -29,6 +31,29 @@ it("reads the test limit and only shows a change as saved when the Bridge accept
   } finally {
     act(() => root.unmount());
     request.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("describes automation in terms of the card at the top of Details, not the old Recommended line", async () => {
+  const { doc, container } = installTestDom(new Map());
+  const root = createRoot(container as unknown as Element);
+  const read = vi.spyOn(reviewSettings, "getReviewSettings").mockResolvedValue({
+    rankedModels: [],
+    excludeAuthorProvider: true,
+    verifyUiByDefault: false,
+    instructions: "",
+    automation: AUTOMATION_DEFAULTS,
+  });
+  try {
+    await act(async () => { root.render(<AutomationSection />); });
+    await act(async () => { await Promise.resolve(); });
+    const text = doc.body.textContent ?? "";
+    expect(text).toContain("card at the top of a task’s Details");
+    expect(text).not.toContain("Recommended");
+  } finally {
+    act(() => root.unmount());
+    read.mockRestore();
     vi.unstubAllGlobals();
   }
 });

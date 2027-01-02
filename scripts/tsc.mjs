@@ -3,7 +3,8 @@
 // under the name `@typescript/native`), which reports the same errors about twenty times sooner. When that
 // compiler is missing or does not run, it says so and runs the classic compiler (the package's own
 // `typescript`) with the same arguments, so a check is slower but never skipped and never passes unrun.
-// MERIDIAN_TSC=classic runs the classic compiler on purpose.
+// MERIDIAN_TSC=classic runs the classic compiler on purpose; MERIDIAN_TSC=native requires the native compiler
+// and fails instead of falling back to the classic one (used by the build comparison).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import module from 'node:module';
@@ -76,6 +77,10 @@ export async function runTsc(args, { cwd = process.cwd(), out = (chunk) => proce
         : `it could not be started (${result.reason})`;
     } else {
       why = native.reason;
+    }
+    if (env.MERIDIAN_TSC === 'native') {
+      out(`tsc: the native TypeScript compiler did not run: ${why}.\n`);
+      return 1;
     }
     out(`tsc: the native TypeScript compiler did not run: ${why}. Running the classic compiler.\n`);
   }

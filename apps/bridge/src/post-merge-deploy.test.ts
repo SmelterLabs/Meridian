@@ -207,6 +207,95 @@ describe("PostMergeDeploy", () => {
     deploy.onLanded({ folder: repo, beforeSha: "x", afterSha: "y" });
     await deploy.idle();
     expect(deploy.status().lastError).toMatch(/Could not list what the merge changed: fatal: bad revision/);
+    expect(deploy.status().lastErrorKind).toBe("build");
+  });
+
+  it("retryBuild rebuilds a failed build, keeps lastError until it succeeds, and notifies onApplied only on success", async () => {
+    const codes: Record<string, number> = { "@meridian/ui": 1, "@meridian/bridge": 1 };
+    const runner = gatedRunner(codes);
+    const applied: string[] = [];
+    const deploy = new PostMergeDeploy({
+      git: fakeGit({ "a..b": ["apps/ui/1.ts", "apps/bridge/1.ts"] }),
+      run: runner.run,
+      servedRepo: repo,
+      launchDetached: () => {},
+    });
+    deploy.onApplied((sha) => applied.push(sha));
+
+    // Nothing failed yet: retryBuild refuses.
+    expect(() => deploy.retryBuild()).toThrow(/no failed build/i);
+
+    deploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
+    await runner.releaseAll(deploy);
+    // UI failed, so Bridge did not run yet and applied was not fired.
+    expect(runner.runs).toEqual(["@meridian/ui"]);
+    expect(deploy.status()).toMatchObject({ lastErrorKind: "build", pending: { ui: 0, bridge: 0 } });
+    expect(deploy.status().lastError).toMatch(/UI build failed at b/);
+    expect(applied).toEqual([]);
+
+    // Retry while UI succeeds and Bridge fails: error stays visible during UI build, clears UI, then reports Bridge failure.
+    codes["@meridian/ui"] = 0;
+    deploy.retryBuild();
+    await until(() => deploy.status().building.ui);
+    expect(deploy.status().lastError).toMatch(/UI build failed at b/);
+    expect(() => deploy.retryBuild()).toThrow(/already running/i);
+    await runner.releaseAll(deploy);
+    expect(runner.runs).toEqual(["@meridian/ui", "@meridian/ui", "@meridian/bridge"]);
+    expect(deploy.status()).toMatchObject({ pending: { ui: 1, bridge: 0 }, uiSha: "b", lastErrorKind: "build" });
+    expect(deploy.status().lastError).toMatch(/Bridge build failed at b/);
+    expect(applied).toEqual([]);
+
+    // Calling restartBridge does not clear a Bridge build error.
+    deploy.restartBridge();
+    expect(deploy.status().lastError).toMatch(/Bridge build failed at b/);
+
+    // Next retry rebuilds only Bridge (not UI again); once Bridge succeeds, error clears and onApplied fires.
+    codes["@meridian/bridge"] = 0;
+    deploy.retryBuild();
+    await until(() => deploy.status().building.bridge);
+    expect(deploy.status().lastError).toMatch(/Bridge build failed at b/);
+    await runner.releaseAll(deploy);
+    expect(runner.runs).toEqual(["@meridian/ui", "@meridian/ui", "@meridian/bridge", "@meridian/bridge"]);
+    expect(deploy.status()).toMatchObject({ pending: { ui: 1, bridge: 1 }, lastError: null, lastErrorKind: null });
+    expect(applied).toEqual(["b"]);
+    expect(() => deploy.retryBuild()).toThrow(/no failed build/i);
+  });
+
+  it("retryBuild retries a failed landing diff and reports each error kind accurately", async () => {
+    let diffFails = true;
+    const git: GitRunner = async (args) => {
+      if (args[0] === "diff") {
+        return diffFails
+          ? { code: 128, stdout: "", stderr: "fatal: locked" }
+          : { code: 0, stdout: "apps/ui/1.ts", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const applied: string[] = [];
+    const deploy = new PostMergeDeploy({
+      git,
+      run: async () => ({ code: 0, output: "" }),
+      servedRepo: repo,
+      launchDetached: (_cmd, _args, _cwd, onFailure) => onFailure?.("handoff failed"),
+    });
+    deploy.onApplied((sha) => applied.push(sha));
+
+    deploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
+    await deploy.idle();
+    expect(deploy.status().lastErrorKind).toBe("build");
+    expect(applied).toEqual([]);
+
+    diffFails = false;
+    deploy.retryBuild();
+    await deploy.idle();
+    expect(deploy.status()).toMatchObject({ pending: { ui: 1 }, lastError: null, lastErrorKind: null });
+    expect(applied).toEqual(["b"]);
+
+    deploy.restartBridge();
+    expect(deploy.status().lastErrorKind).toBe("bridge-restart");
+
+    deploy.restartFailed("Bridge restart failed once before the new build started.");
+    expect(deploy.status().lastErrorKind).toBe("notice");
   });
 
   it("clears the UI count when the page reports the build it loaded, and only that build", async () => {
@@ -821,7 +910,7 @@ describe("/deploy routes", () => {
     expect(idle.status).toBe(200);
     expect(await idle.json()).toEqual({
       building: { ui: false, bridge: false, runtime: false }, pending: { ui: 0, bridge: 0, runtime: 0 },
-      bridgeStale: false, bridgeRestartPending: false, uiSha: null, lastError: null,
+      bridgeStale: false, bridgeRestartPending: false, uiSha: null, lastError: null, lastErrorKind: null,
       // Every turn in flight, for older pages, and beside it only what the restart waits for.
       chatTurns: 5, restartBlockers: { projectChats: 1, reviews: 1, shipping: 0, tasks: 0 },
     });
@@ -860,6 +949,58 @@ describe("/deploy routes", () => {
     expect(await started.json()).toEqual({ ok: true, started: true });
     const again = await call("/deploy/restart-runtime", { method: "POST" });
     expect(again.status).toBe(409);
+  });
+
+  it("POST /deploy/retry validates auth/method, refuses with no failed build, and retries a failed build", async () => {
+    expect((await call("/deploy/retry", { method: "POST" }, false)).status).toBe(401);
+    expect((await call("/deploy/retry", { method: "GET" })).status).toBe(405);
+    const none = await call("/deploy/retry", { method: "POST" });
+    expect(none.status).toBe(409);
+    expect(await none.json()).toMatchObject({ ok: false, code: "no_failed_build" });
+
+    // Cause a build failure on a fresh deploy instance wired into the same feature pattern.
+    const codes: Record<string, number> = { "@meridian/ui": 1 };
+    const localRunner = gatedRunner(codes);
+    const failDeploy = new PostMergeDeploy({
+      git: fakeGit({ "a..b": ["apps/ui/1.ts"] }),
+      run: localRunner.run,
+      servedRepo: repo,
+    });
+    const ctx = {
+      options: { postMergeDeploy: failDeploy }, config: { appDataDir: other }, log: () => {},
+      requireAuth: (req: IncomingMessage, res: ServerResponse) => {
+        if (req.headers.authorization === "Bearer t") return true;
+        res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ error: "Unauthorized" }));
+        return false;
+      },
+    } as unknown as FeatureContext;
+    const feat = createDeployFeature(ctx, { chatTurns: () => 0 });
+    const srv = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://x");
+      void feat.handle(req, res, { method: req.method ?? "GET", path: url.pathname, url }).then((handled) => {
+        if (!handled) res.writeHead(404).end();
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const urlBase = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    try {
+      failDeploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
+      await localRunner.releaseAll(failDeploy);
+      expect(failDeploy.status().lastErrorKind).toBe("build");
+
+      codes["@meridian/ui"] = 0;
+      const retried = await fetch(`${urlBase}/deploy/retry`, {
+        method: "POST",
+        headers: { authorization: "Bearer t", "content-type": "application/json" },
+      });
+      expect(retried.status).toBe(202);
+      expect(await retried.json()).toEqual({ ok: true, started: true });
+      await localRunner.releaseAll(failDeploy);
+      expect(failDeploy.status()).toMatchObject({ pending: { ui: 1 }, lastError: null, lastErrorKind: null });
+    } finally {
+      await localRunner.releaseAll(failDeploy);
+      await new Promise((r) => srv.close(r));
+    }
   });
 });
 

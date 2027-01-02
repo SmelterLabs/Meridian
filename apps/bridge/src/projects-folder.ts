@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ProjectsFolderSetting } from "../../../shared/contracts/projects-folder.js";
 import { replaceFileAtomicSync } from "./atomic-file.js";
+import { mayExist } from "./earlier-install.js";
 
 export type { ProjectsFolderSetting };
 
@@ -19,6 +20,9 @@ const FILE_NAME = "projects-folder.json";
 const MAX_LENGTH = 1024;
 
 export class ProjectsFolderError extends Error {}
+
+/** The projects folder settings file is there and could not be read or parsed. The message is shown to the user. */
+export class ProjectsFolderUnreadableError extends Error {}
 
 /** `Projects` under the user's home, or null when neither USERPROFILE nor HOME is set. */
 export function defaultProjectsFolder(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -53,12 +57,30 @@ export class ProjectsFolderStore {
     }
   }
 
-  private exists(): boolean {
+  private assertWritable(): void {
+    let text: string;
     try {
-      readFileSync(this.path);
-      return true;
+      text = readFileSync(this.path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw new ProjectsFolderUnreadableError(
+        `Meridian could not read ${FILE_NAME} in its data folder. Try again in a moment.`,
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
     } catch {
-      return false;
+      throw new ProjectsFolderUnreadableError(
+        `${FILE_NAME} in Meridian's data folder is damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new ProjectsFolderUnreadableError(
+        `${FILE_NAME} in Meridian's data folder is damaged, so Meridian will not save over it. ` +
+          "Fix the file, or rename it to keep a copy and start fresh, then try again.",
+      );
     }
   }
 
@@ -73,6 +95,7 @@ export class ProjectsFolderStore {
   /** Save a folder; null goes back to the default. */
   set(value: unknown): ProjectsFolderSetting {
     const body = value === null ? {} : { projectsFolder: checkProjectsFolder(value) };
+    this.assertWritable();
     replaceFileAtomicSync(this.path, JSON.stringify(body, null, 2), { ensureDir: true });
     return this.get();
   }
@@ -84,7 +107,7 @@ export class ProjectsFolderStore {
    * left alone. Returns true when the earlier folder was saved.
    */
   keepEarlierFolder(hadProjects: boolean): boolean {
-    if (!hadProjects || this.exists()) return false;
+    if (!hadProjects || mayExist(this.path)) return false;
     replaceFileAtomicSync(this.path, JSON.stringify({ projectsFolder: LEGACY_PROJECTS_FOLDER }, null, 2), { ensureDir: true });
     return true;
   }

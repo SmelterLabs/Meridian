@@ -257,6 +257,6 @@ export function taskTurn(row, opts = {}) {
   if (waits) {
     return meridians(row, base ? baseWait(row, open?.checksOnBase?.base) : checksWait(row));
   }
-  if (open || (row.commits ?? 0) > 0) return turn("person");
+  if (open || (row.commits ?? 0) > 0 || row.hasUncommitted) return turn("person");
   return resting();
 }

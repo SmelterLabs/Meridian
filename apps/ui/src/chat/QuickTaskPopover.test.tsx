@@ -719,4 +719,12 @@ describe("Quick Task with tasks grouped by project", () => {
     expect(name.getAttribute("aria-expanded")).toBe("false");
     expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
   });
+
+  it("explains in the Save Draft tooltip that titles are suggested at Start, not when saving a draft", () => {
+    click(quickButton("Project B"));
+    const draftBtn = findOne(composer("Project B")!, (node) => node.tagName === "BUTTON" && node.textContent.includes("Save as Draft"));
+    const tip = draftBtn.getAttribute("title") ?? "";
+    expect(tip.toLowerCase()).not.toContain("supported models suggest a title");
+    expect(tip.toLowerCase()).toContain("when you start");
+  });
 });

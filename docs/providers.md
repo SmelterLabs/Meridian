@@ -330,8 +330,10 @@ apiKeyEnv? }] }` and replaces the whole saved list: a row without an `id` is new
 At most 32 rows, no two with the same address; any invalid row refuses the whole request with 400 and the
 saved list is unchanged. The answer is a fresh `GET /models/local`. The list is `local-endpoints.json` in the
 Bridge's data folder, replaced through the shared atomic writer. A saved row that no longer passes the checks
-is skipped on read, and a file that is not a list is ignored (the default ports are still asked) and copied
-to `local-endpoints.json.bak` before the next save replaces it. The list is changed only from a browser on the
+is skipped on read, and a file that is not a list is ignored (the default ports are still asked). Before any
+save replaces the file, the Bridge checks what is on disk: an unreadable file is refused with 503
+`endpoints_unreadable`, and a damaged file or one with skipped invalid, duplicate or excess rows is copied to
+`local-endpoints.json.bak` first so nothing is lost. The list is changed only from a browser on the
 computer the Bridge runs on, by the same test as [start and stop commands](#local-models) (`fromThisComputer` in
 [`auth.ts`](../apps/bridge/src/auth.ts)); another device gets 403 `endpoints_local_only` and Settings puts the
 reason in place of the form and its buttons. Reason: a row says where the Bridge sends requests and which
@@ -405,7 +407,10 @@ changed from Meridian") and `unavailable` for one it does not; nothing is ever s
 
 **One model per server.** `oneModelPerServer` (default on, `local-model-settings.json`) makes picking a
 model unload every other loaded model on that server first. Off, a pick only loads. Reason for the default:
-a second large model rarely fits beside the first, and a server that tries anyway runs both badly.
+a second large model rarely fits beside the first, and a server that tries anyway runs both badly. Running
+swaps treat a missing, damaged or unreadable file as the default without caching a failure; `GET` and `PUT
+/models/local/settings` refuse a damaged or unreadable file with 503 `settings_unreadable` and tell the user
+to fix or rename it rather than overwriting it.
 
 **Start and stop commands.** A plain llama.cpp `llama-server`, vLLM and similar servers serve one model per
 process: changing the model means stopping one process and starting another, which no request to the server
@@ -420,9 +425,12 @@ out a plan, not a second engine: the same routes, plan and token, lock, budgets,
 - *A blank never replaces commands that exist.* The editor reads the saved commands each time it is opened and
   shows its form only once they are here; if they cannot be read it says so, with **Try again** and nothing to
   save. Adding a model whose id already has commands on that server is refused and points to its **Commands**
-  button. When the file exists and cannot be read, `GET` and `PUT` answer 503 `commands_unreadable` in place of
-  an empty list, because saving over it would drop every other model's commands. Running a model stays lenient:
-  an unreadable entry runs nothing.
+  button. A missing file means no saved commands. When the file exists and cannot be read, holds invalid JSON
+  or no `commands` list, or contains an invalid, repeated or excess entry, `GET` and `PUT` answer 503
+  `commands_unreadable` in place of an empty or shortened list — telling the user how to fix or rename
+  `local-model-commands.json` in Meridian's data folder without losing what is in it, then click **Try again**
+  — and endpoint pruning leaves the file untouched as well. Running a model stays lenient: a damaged or
+  unreadable file runs no command, and a valid list skips only its invalid entries.
 - *What a model with commands is.* It is listed under its server even while the server is off (`managed` on
   the model: group, `canStart`, `canStop`, conflict port), reads `loaded` only while the server lists exactly
   it, and its server's provider id is always `local-<row id>`, so the model's id does not change between the

@@ -9,7 +9,7 @@ import type { NotificationMessage, NotificationsState } from "../../../../shared
 import type { ProjectChatSessionSummary } from "../../../../shared/contracts/project-chat.js";
 import { Presence } from "./presence.js";
 import type { PushOutcome, SendPush } from "./push.js";
-import { NotificationError, type NotificationStore } from "./store.js";
+import { NotificationError, type NotificationStore, type PendingNotifications } from "./store.js";
 import { needsPerson, notificationFor, TEST_MESSAGE, type WaitingTask } from "./words.js";
 
 export interface NotificationTiming {
@@ -50,13 +50,30 @@ export interface NotificationDeps {
   readonly presence?: Presence | undefined;
 }
 
+const taskKey = (project: string, id: string): string => `${project}\u0000${id}`;
+const splitTaskKey = (key: string): [string, string] => {
+  const sep = key.indexOf("\u0000");
+  return [key.slice(0, sep), key.slice(sep + 1)];
+};
+
+interface DeliveryItem { readonly key: string; readonly gen: number }
+
 export class NotificationService {
   private readonly timing: NotificationTiming;
   readonly presence: Presence;
   /** Each project's tasks at the last look, and whether each needed the person. */
   private readonly seen = new Map<string, Map<string, boolean>>();
+  /** Latest row of every task currently needing the person, so retries re-word from live state. */
+  private readonly currentRows = new Map<string, WaitingTask>();
   /** Tasks that arrived and have not been told of yet. */
   private arrived = new Map<string, WaitingTask>();
+  /** Per device, tasks whose delivery has begun and not settled yet, tagged with their arrival generation. */
+  private readonly pending = new Map<string, Map<string, number>>();
+  /** Loaded from disk on start and not yet handed to `deliver()` for the project they belong to. */
+  private readonly undispatched = new Map<string, Set<string>>();
+  /** Incremented whenever a task leaves or enters **Needs you**, so an older delivery never clears a newer arrival. */
+  private readonly taskGen = new Map<string, number>();
+  private gen = 0;
   /** What has to be read: some projects, or all of them. */
   private due: Set<string> | "all" = new Set();
   private started = false;
@@ -79,6 +96,22 @@ export class NotificationService {
         throw error;
       }
       for (const [project, tasks] of Object.entries(this.deps.store.tasks())) this.seen.set(project, new Map(Object.entries(tasks)));
+      for (const [deviceId, byProject] of Object.entries(this.deps.store.pending())) {
+        if (!this.deps.store.device(deviceId)) continue;
+        const devicePending = this.pending.get(deviceId) ?? new Map<string, number>();
+        const deviceUndispatched = this.undispatched.get(deviceId) ?? new Set<string>();
+        for (const [project, ids] of Object.entries(byProject)) {
+          for (const id of ids) {
+            const key = taskKey(project, id);
+            const gen = this.taskGen.get(key) ?? ++this.gen;
+            this.taskGen.set(key, gen);
+            devicePending.set(key, gen);
+            deviceUndispatched.add(key);
+          }
+        }
+        if (devicePending.size) this.pending.set(deviceId, devicePending);
+        if (deviceUndispatched.size) this.undispatched.set(deviceId, deviceUndispatched);
+      }
       this.started = true;
       if (this.watching) this.lookSoon("all", 0);
     });
@@ -112,20 +145,31 @@ export class NotificationService {
     if (first) {
       // Nobody was told of anything until now, so what waits already is where it starts from.
       this.seen.clear();
+      this.currentRows.clear();
       this.arrived.clear();
+      this.pending.clear();
+      this.undispatched.clear();
       if (this.started) this.lookSoon("all", 0);
+    } else if (typeof input.replaces === "string" && input.replaces !== id) {
+      this.pending.delete(input.replaces);
+      this.undispatched.delete(input.replaces);
     }
     return id;
   }
 
   async remove(id: string): Promise<void> {
+    this.pending.delete(id);
+    this.undispatched.delete(id);
     await this.deps.store.remove(id);
     if (this.deps.store.devices.length) return;
     // Nobody is left to tell: the list is not read for it, and what was seen is not kept.
     for (const name of ["look", "group", "heartbeat"] as const) this.cancel(name);
     this.seen.clear();
+    this.currentRows.clear();
     this.arrived.clear();
-    await this.deps.store.saveTasks({});
+    this.pending.clear();
+    this.undispatched.clear();
+    await this.deps.store.saveTasks({}, {});
   }
 
   /** Sends a real notification and answers how it went. A device the person is looking at gets it as well. */
@@ -178,12 +222,34 @@ export class NotificationService {
     return this.looking = done;
   }
 
+  private forgetTask(key: string): void {
+    const hadRow = this.currentRows.delete(key);
+    let hadPending = false;
+    for (const [deviceId, entries] of this.pending) {
+      if (entries.delete(key)) hadPending = true;
+      if (!entries.size) this.pending.delete(deviceId);
+    }
+    for (const [deviceId, keys] of this.undispatched) {
+      keys.delete(key);
+      if (!keys.size) this.undispatched.delete(deviceId);
+    }
+    if (hadRow || hadPending) this.taskGen.set(key, ++this.gen);
+  }
+
   private async readDue(): Promise<void> {
     if (!this.watching) return;
     const due = this.due;
     this.due = new Set();
     const projects = await this.deps.listProjects();
-    for (const key of this.seen.keys()) if (!projects.some((project) => project.key === key)) this.seen.delete(key);
+    const projectKeys = new Set(projects.map((project) => project.key));
+    for (const key of this.seen.keys()) if (!projectKeys.has(key)) this.seen.delete(key);
+    for (const key of [...this.currentRows.keys()]) if (!projectKeys.has(splitTaskKey(key)[0])) this.forgetTask(key);
+    for (const entries of this.pending.values()) {
+      for (const key of [...entries.keys()]) if (!projectKeys.has(splitTaskKey(key)[0])) this.forgetTask(key);
+    }
+    for (const [key, task] of this.arrived) if (!projectKeys.has(task.project)) this.arrived.delete(key);
+
+    const readProjects = new Set<string>();
     for (const project of projects) {
       if (due !== "all" && !due.has(project.key)) continue;
       let rows: readonly ProjectChatSessionSummary[];
@@ -191,52 +257,191 @@ export class NotificationService {
       try { rows = await this.deps.listTasks(project.key); } catch { continue; }
       // The last device may have gone while the list was being read.
       if (!this.watching) return;
+      readProjects.add(project.key);
       const tasks = new Map(rows.filter((row) => row.kind === "task").map((row) => [row.id, row]));
       const states = new Map([...tasks].map(([id, row]) => [id, needsPerson(row)]));
       const seen = this.seen.get(project.key) ?? new Map<string, boolean>();
       this.seen.set(project.key, seen);
       const arrivals = needsYouArrivals(seen, states);
+      for (const [id, waiting] of states) {
+        const key = taskKey(project.key, id);
+        if (waiting) this.currentRows.set(key, { project: project.key, projectName: project.name, row: tasks.get(id)! });
+        else this.forgetTask(key);
+      }
+      // Tasks removed from this project's list no longer need the person.
+      for (const key of [...this.currentRows.keys()]) {
+        const [proj, id] = splitTaskKey(key);
+        if (proj === project.key && !tasks.has(id)) this.forgetTask(key);
+      }
+      for (const entries of this.pending.values()) {
+        for (const key of [...entries.keys()]) {
+          const [proj, id] = splitTaskKey(key);
+          if (proj === project.key && !states.get(id)) this.forgetTask(key);
+        }
+      }
       for (const [key, task] of this.arrived) {
         if (task.project !== project.key) continue;
         // Said as it is now, and not at all when it has left again.
         if (states.get(task.row.id)) this.arrived.set(key, { ...task, row: tasks.get(task.row.id)! });
         else this.arrived.delete(key);
       }
-      for (const id of arrivals) this.arrived.set(`${project.key}\u0000${id}`, { project: project.key, projectName: project.name, row: tasks.get(id)! });
+      for (const id of arrivals) {
+        const key = taskKey(project.key, id);
+        this.taskGen.set(key, ++this.gen);
+        this.arrived.set(key, { project: project.key, projectName: project.name, row: tasks.get(id)! });
+      }
     }
+
+    const toResume = new Map<string, DeliveryItem[]>();
+    for (const [deviceId, keys] of [...this.undispatched]) {
+      if (!this.deps.store.device(deviceId)) {
+        this.undispatched.delete(deviceId);
+        this.pending.delete(deviceId);
+        continue;
+      }
+      for (const key of [...keys]) {
+        if (!readProjects.has(splitTaskKey(key)[0])) continue;
+        keys.delete(key);
+        const gen = this.pending.get(deviceId)?.get(key);
+        if (gen !== undefined && this.currentRows.has(key)) {
+          const list = toResume.get(deviceId) ?? [];
+          list.push({ key, gen });
+          toResume.set(deviceId, list);
+        }
+      }
+      if (!keys.size) this.undispatched.delete(deviceId);
+    }
+
     await this.saveSeen();
+    for (const [deviceId, items] of toResume) void this.deliver(deviceId, items).catch(() => undefined);
     if (this.arrived.size) this.after("group", this.timing.groupMs, () => this.tell());
   }
 
-  /** A task nobody was told of yet is saved as not waiting: a stop before the message goes out then ends in a
-   *  late notification, not in none. */
+  /** Serializes per-device pending tasks into the shape `NotificationStore` saves. */
+  private serializePending(): PendingNotifications {
+    const out: PendingNotifications = {};
+    for (const [deviceId, entries] of this.pending) {
+      if (!this.deps.store.device(deviceId)) continue;
+      const byProject: Record<string, string[]> = {};
+      for (const key of entries.keys()) {
+        const [project, id] = splitTaskKey(key);
+        (byProject[project] ??= []).push(id);
+      }
+      if (Object.keys(byProject).length) out[deviceId] = byProject;
+    }
+    return out;
+  }
+
+  /** A task nobody was told of yet is saved as not waiting, and tasks still being delivered are saved per device:
+   *  a restart then retries only the devices that did not get the message yet, without repeating it to others. */
   private saveSeen(): Promise<void> {
-    return this.deps.store.saveTasks(Object.fromEntries([...this.seen].map(([project, tasks]) => [project,
-      Object.fromEntries([...tasks].map(([id, waiting]) => [id, waiting && !this.arrived.has(`${project}\u0000${id}`)]))])));
+    const tasks = Object.fromEntries([...this.seen].map(([project, rows]) => [project,
+      Object.fromEntries([...rows].map(([id, waiting]) => [id, waiting && !this.arrived.has(taskKey(project, id))]))]));
+    return this.deps.store.saveTasks(tasks, this.serializePending());
   }
 
   private async tell(): Promise<void> {
     // Read once more: a task may have been taken up in the meantime.
     for (const { project } of this.arrived.values()) if (this.due !== "all") this.due.add(project);
-    await this.look();
+    try {
+      await this.look();
+    } catch (error) {
+      this.deps.log(`[notifications] could not refresh tasks before sending: ${error instanceof Error ? error.message : String(error)}`);
+    }
     this.cancel("group");
-    const tasks = [...this.arrived.values()];
+    const arrivedEntries = [...this.arrived.entries()];
     this.arrived = new Map();
-    if (!tasks.length || !this.watching) return;
+    if (!arrivedEntries.length || !this.watching) return;
+    const items: DeliveryItem[] = arrivedEntries.map(([key]) => {
+      const gen = this.taskGen.get(key) ?? ++this.gen;
+      this.taskGen.set(key, gen);
+      return { key, gen };
+    });
+    const devices = [...this.deps.store.devices];
+    for (const { id } of devices) {
+      const entries = this.pending.get(id) ?? new Map<string, number>();
+      for (const { key, gen } of items) entries.set(key, gen);
+      this.pending.set(id, entries);
+    }
     await this.saveSeen().catch((error: unknown) => this.deps.log(`[notifications] could not be saved: ${String(error)}`));
-    const message = notificationFor(tasks);
-    for (const { id } of this.deps.store.devices) void this.deliver(id, message, tasks).catch(() => undefined);
+    for (const { id } of devices) void this.deliver(id, items).catch(() => undefined);
   }
 
-  private async deliver(id: string, message: NotificationMessage, tasks: readonly WaitingTask[]): Promise<void> {
-    if (await this.presence.stillLooking(id)) return;
+  private clearPending(deviceId: string, items: readonly DeliveryItem[]): Promise<void> {
+    const entries = this.pending.get(deviceId);
+    if (!entries) return Promise.resolve();
+    let changed = false;
+    for (const { key, gen } of items) {
+      if (entries.get(key) === gen) {
+        entries.delete(key);
+        changed = true;
+      }
+    }
+    if (!entries.size) this.pending.delete(deviceId);
+    if (!changed) return Promise.resolve();
+    return this.saveSeen().catch((error: unknown) => this.deps.log(`[notifications] could not be saved: ${String(error)}`));
+  }
+
+  private stillWaitingFor(deviceId: string, items: readonly DeliveryItem[]): WaitingTask[] {
+    const entries = this.pending.get(deviceId);
+    if (!entries) return [];
+    const active: WaitingTask[] = [];
+    for (const { key, gen } of items) {
+      if (entries.get(key) !== gen) continue;
+      const row = this.currentRows.get(key);
+      if (row) active.push(row);
+    }
+    return active;
+  }
+
+  private async deliver(id: string, items: readonly DeliveryItem[]): Promise<void> {
     for (const wait of [0, ...this.timing.retryMs]) {
       if (wait) await this.pause(wait);
-      // Turned off, or every task of it was dealt with while it waited.
-      if (this.stopped || !tasks.some(({ project, row }) => this.seen.get(project)?.get(row.id))) return;
-      const outcome = await this.attempt(id, message);
-      if (outcome?.result !== "later") return;
+      if (this.stopped || !this.deps.store.device(id)) return;
+      let active = this.stillWaitingFor(id, items);
+      if (!active.length) return;
+      if (wait) {
+        // Refresh the projects of these tasks before retrying so tasks dealt with in the meantime are dropped.
+        for (const { project } of active) if (this.due !== "all") this.due.add(project);
+        try {
+          await this.look();
+        } catch (error) {
+          this.deps.log(`[notifications] could not refresh tasks before retry: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (this.stopped || !this.deps.store.device(id)) return;
+        active = this.stillWaitingFor(id, items);
+        if (!active.length) return;
+      }
+      if (await this.isLooking(id)) {
+        if (this.stopped || !this.deps.store.device(id)) return;
+        await this.clearPending(id, items);
+        return;
+      }
+      if (this.stopped || !this.deps.store.device(id)) return;
+      active = this.stillWaitingFor(id, items);
+      if (!active.length) return;
+      const outcome = await this.attempt(id, notificationFor(active));
+      if (outcome?.result !== "later") {
+        await this.clearPending(id, items);
+        return;
+      }
     }
+  }
+
+  /** Checks whether `id` is showing Meridian, waking early if the service stops so shutdown does not wait. */
+  private isLooking(id: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (looking: boolean) => {
+        if (settled) return;
+        settled = true;
+        this.retries.delete(stop);
+        resolve(looking);
+      };
+      const stop = () => finish(false);
+      this.retries.add(stop);
+      void this.presence.stillLooking(id).then(finish);
+    });
   }
 
   /** One try at one device, with what came of it noted. Undefined: the device is not in the list any more. */

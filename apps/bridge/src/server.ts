@@ -235,7 +235,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     context,
     () => ({ chatTurns: projectChat.activeTurns, reviews: review.activeRuns }),
     deploy.onLanded,
+    () => deploy.deploy.busy,
   );
+  deploy.deploy.onApplied((sha) => {
+    appUpdate.updater.recordApplied(sha);
+    if (!closing) void appUpdate.updater.check().catch(() => undefined);
+  });
   const github = createGitHubFeature(context);
   const projectChat = createProjectChatFeature(
     context,
@@ -295,7 +300,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     };
   }
 
-  const signIn = new SignInCode(config.appDataDir);
+  const signIn = new SignInCode(config.appDataDir, Date.now, log);
 
   /**
    * Every route that is not open to all: a browser session or the daemon token first (401), then the same
@@ -411,13 +416,23 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       if (!Buffer.isBuffer(body)) { sendJson(res, body.status, { error: body.message }); return; }
       let code = "";
       try { code = String((JSON.parse(body.toString("utf8")) as { code?: unknown } | null)?.code ?? ""); } catch { /* wrong, below */ }
-      const answer = signIn.use(code, bucket);
-      if (answer === "ok") {
+      const answer = signIn.claim(code, bucket);
+      if (answer.status === "ok") {
         const label = sessionLabel(req.headers["user-agent"], fromThisComputer(req));
-        const { session, cookieValue } = await browserSessions.create(label, browserSessions.find(req.headers.cookie));
-        res.setHeader("Set-Cookie", sessionCookie(cookieValue, isHttps(req)));
-        sendJson(res, 200, { ok: true, session: { id: session.id, label: session.label, createdAt: session.createdAt } });
-      } else if (answer === "wait") sendJson(res, 429, { error: "Too many wrong codes. Wait a minute and try again." });
+        try {
+          const { session, cookieValue } = await browserSessions.create(label, browserSessions.find(req.headers.cookie));
+          answer.commit();
+          res.setHeader("Set-Cookie", sessionCookie(cookieValue, isHttps(req)));
+          sendJson(res, 200, { ok: true, session: { id: session.id, label: session.label, createdAt: session.createdAt } });
+        } catch (error) {
+          answer.release();
+          const detail = error && typeof error === "object" && "code" in error && typeof error.code === "string"
+            ? error.code
+            : "save failed";
+          log(`[bridge] sign-in session could not be saved (${detail}); keeping the current sign-in code.`);
+          sendJson(res, 503, { error: "Could not save the sign-in session. Try again in a moment." });
+        }
+      } else if (answer.status === "wait") sendJson(res, 429, { error: "Too many wrong codes. Wait a minute and try again." });
       else sendJson(res, 403, { error: "That code is not right. Each code works once, so look it up again." });
       return;
     }

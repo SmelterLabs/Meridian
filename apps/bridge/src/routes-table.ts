@@ -42,6 +42,7 @@ const PROJECT_CHAT_GET_PATHS: readonly string[] = ["/project-chat/stream", "/pro
 
 export const DEPLOY_PATHS = [
   "/deploy/status", "/deploy/restart-bridge", "/deploy/restart-runtime", "/deploy/ui-loaded", "/deploy/clear",
+  "/deploy/retry",
 ] as const;
 
 export const APP_UPDATE_PATHS = [

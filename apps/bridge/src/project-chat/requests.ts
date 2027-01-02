@@ -1,9 +1,9 @@
 import { isCommitFailureMessage } from "../../../../shared/commit-failure.js";
-import type { ProjectChatMessage } from "../../../../shared/contracts/project-chat.js";
+import type { ProjectChatMessage, TaskPlanRun } from "../../../../shared/contracts/project-chat.js";
 import { RESUME_INTERRUPTED_PROMPT, REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../../shared/review-recommendation.js";
 import { fields, limitedString } from "./acp.js";
 import { FAILED_CHECKS_SEND_PREFIX } from "./failed-checks.js";
-import { planStepRequest } from "./plan-run.js";
+import { planStepBrief, planStepRequest } from "./plan-run.js";
 
 /**
  * What a person asked a task to do, kept apart from its conversation.
@@ -24,6 +24,8 @@ export interface KeptRequests {
   later: KeptRequest[];
   /** How many later ones were let go, oldest first, to stay within `MAX_LATER_REQUESTS_CHARS`. */
   dropped?: number;
+  /** How many of `dropped` were `[Plan Step k/N: ...]` briefs that `planRequests` recovers from the saved plan. */
+  droppedPlanSteps?: number;
 }
 
 /** How much of the opening request a prompt shows. The whole of it is kept. */
@@ -63,6 +65,42 @@ function requestText(message: ProjectChatMessage): string | null {
   return names.length ? `(No text, only attachments: ${names.join(", ")})` : "(No text, only attachments)";
 }
 
+const PLAN_STEP_TAG = /^\[Plan Step (\d+)\/(\d+): [^\n]*\]/;
+
+/** Identifies a plan step brief (`[Plan Step k/N: ...]`) so retries are never recorded twice and saved plan
+ *  steps merge cleanly with follow-up messages. */
+function planStepTag(text: string): { stepIndex: number; total: number; key: string } | null {
+  const match = PLAN_STEP_TAG.exec(text.trim());
+  if (!match) return null;
+  const stepNum = Number(match[1]);
+  const total = Number(match[2]);
+  if (!Number.isInteger(stepNum) || !Number.isInteger(total) || stepNum < 1 || stepNum > total) return null;
+  return { stepIndex: stepNum - 1, total, key: `${stepNum}/${total}` };
+}
+
+/** Keeps the newest `later` requests that fit within `MAX_LATER_REQUESTS_CHARS`, counting any dropped
+ *  (and separately how many of those were plan step briefs so `planRequests` never hides dropped user messages). */
+function boundLaterRequests(
+  later: readonly KeptRequest[],
+  priorDropped = 0,
+  priorDroppedPlanSteps = 0,
+): { kept: KeptRequest[]; dropped: number; droppedPlanSteps: number } {
+  let from = later.length;
+  for (let chars = 0; from > 0; from--) {
+    chars += later[from - 1]!.text.length + ENTRY_CHARS;
+    if (chars > MAX_LATER_REQUESTS_CHARS) break;
+  }
+  let droppedPlan = 0;
+  for (let i = 0; i < from; i++) {
+    if (planStepTag(later[i]!.text)) droppedPlan++;
+  }
+  return {
+    kept: later.slice(from),
+    dropped: priorDropped + from,
+    droppedPlanSteps: priorDroppedPlanSteps + droppedPlan,
+  };
+}
+
 /** The record with a conversation's requests added. `messages` may be any newest part of the conversation. */
 export function addRequests(kept: KeptRequests, messages: readonly ProjectChatMessage[]): KeptRequests {
   const asked = messages.flatMap((message) => {
@@ -79,22 +117,99 @@ export function addRequests(kept: KeptRequests, messages: readonly ProjectChatMe
   const later = kept.later.map((request) => current(request, MAX_LATER_REQUEST_CHARS));
   // Only what came after the newest one held is new: an older one that is not held was let go before.
   const known = new Set([...(opening ? [opening.id] : []), ...later.map(({ id }) => id)]);
+  const seenPlanTags = new Set<string>();
+  for (const existing of [...(opening ? [opening] : []), ...later]) {
+    const tag = planStepTag(existing.text);
+    if (tag) seenPlanTags.add(tag.key);
+  }
   let fresh = asked.length;
   while (fresh > 0 && !known.has(asked[fresh - 1]!.id)) fresh--;
   for (const request of asked.slice(fresh)) {
+    const tag = planStepTag(request.text);
+    if (tag) {
+      if (seenPlanTags.has(tag.key)) continue;
+      seenPlanTags.add(tag.key);
+    }
     if (!opening && !kept.openingLost) opening = request;
     else later.push({ id: request.id, text: clipRequest(request.text, MAX_LATER_REQUEST_CHARS) });
   }
-  let from = later.length;
-  for (let chars = 0; from > 0; from--) {
-    chars += later[from - 1]!.text.length + ENTRY_CHARS;
-    if (chars > MAX_LATER_REQUESTS_CHARS) break;
-  }
-  const dropped = (kept.dropped ?? 0) + from;
+  const { kept: bounded, dropped, droppedPlanSteps } = boundLaterRequests(later, kept.dropped ?? 0, kept.droppedPlanSteps ?? 0);
   return {
     ...(opening ? { opening } : {}),
     ...(kept.openingLost ? { openingLost: true as const } : {}),
-    later: later.slice(from),
+    later: bounded,
+    // Always record `droppedPlanSteps` alongside `dropped` (including 0) so `planRequests` can tell
+    // new exact records apart from older records saved before `droppedPlanSteps` existed.
+    ...(dropped ? { dropped, droppedPlanSteps } : {}),
+  };
+}
+
+/**
+ * Combines a task's kept conversation requests with its saved Grouped Plan Run so that every step that ran
+ * — sequentially or in parallel, including on plans saved before this change — appears once, in step order,
+ * ahead of any follow-up user messages, within the existing size limits.
+ */
+export function planRequests(
+  kept: KeptRequests,
+  plan: TaskPlanRun | undefined,
+  loggedSteps?: ReadonlySet<number>,
+): KeptRequests {
+  if (!plan || plan.steps.length === 0) return kept;
+  const total = plan.steps.length;
+  const seenInKept = new Set<number>();
+  const seenInLater = new Set<number>();
+  const followUps: KeptRequest[] = [];
+  if (kept.opening) {
+    const tag = planStepTag(kept.opening.text);
+    if (tag && tag.total === total) seenInKept.add(tag.stepIndex);
+    else followUps.push(kept.opening);
+  }
+  for (const request of kept.later) {
+    const tag = planStepTag(request.text);
+    if (tag && tag.total === total) {
+      seenInKept.add(tag.stepIndex);
+      seenInLater.add(tag.stepIndex);
+    } else {
+      followUps.push(request);
+    }
+  }
+  const ranSteps: number[] = [];
+  const stepEntries: KeptRequest[] = [];
+  for (let i = 0; i < total; i++) {
+    const step = plan.steps[i]!;
+    const ran = step.status === "done" || step.status === "running" || step.status === "failed"
+      || Boolean(step.commitSha) || Boolean(loggedSteps?.has(i)) || seenInKept.has(i);
+    if (!ran) continue;
+    const text = planStepBrief(plan, i);
+    if (text) {
+      ranSteps.push(i);
+      stepEntries.push({ id: `plan-step:${i}`, text });
+    }
+  }
+  if (stepEntries.length === 0) return kept;
+  const [opening, ...laterSteps] = stepEntries;
+  const combinedLater = [
+    ...laterSteps.map((req) => ({ id: req.id, text: clipRequest(req.text, MAX_LATER_REQUEST_CHARS) })),
+    ...followUps.map((req) => ({ id: req.id, text: clipRequest(req.text, MAX_LATER_REQUEST_CHARS) })),
+  ];
+  // Every ran plan step brief is rebuilt from the saved plan above, so only plan step briefs that were
+  // actually dropped from `kept.later` are subtracted; any dropped user message stays counted even when
+  // no follow-up message survived in `kept.later`, and parallel briefs (never in `kept.later`) are never subtracted.
+  // For records saved by an older version (which stored `dropped` without `droppedPlanSteps`), estimate
+  // dropped sequential briefs as ran sequential steps missing from `kept` before the earliest step still in `later`.
+  let droppedPlanSteps = kept.droppedPlanSteps;
+  if (droppedPlanSteps === undefined && (kept.dropped ?? 0) > 0) {
+    const earliestLaterStep = seenInLater.size > 0 ? Math.min(...seenInLater) : total;
+    const missingSequential = ranSteps.filter((i) =>
+      i > 0 && i < earliestLaterStep && !seenInKept.has(i) && plan.steps[i]!.dependsOn === undefined,
+    ).length;
+    droppedPlanSteps = Math.min(kept.dropped!, missingSequential);
+  }
+  const priorDropped = Math.max(0, (kept.dropped ?? 0) - (droppedPlanSteps ?? 0));
+  const { kept: bounded, dropped } = boundLaterRequests(combinedLater, priorDropped);
+  return {
+    opening: opening!,
+    later: bounded,
     ...(dropped ? { dropped } : {}),
   };
 }
@@ -113,11 +228,16 @@ export function readRequestsEntry(transcript: unknown): KeptRequests | null {
     return request && limitedString(request.id, 256) && typeof request.text === "string" ? { id: request.id, text: request.text } : null;
   };
   const opening = read(entry.opening);
+  const dropped = typeof entry.dropped === "number" && Number.isSafeInteger(entry.dropped) && entry.dropped > 0 ? entry.dropped : 0;
+  const hasDroppedPlanSteps = dropped > 0 && typeof entry.droppedPlanSteps === "number"
+    && Number.isSafeInteger(entry.droppedPlanSteps) && entry.droppedPlanSteps >= 0;
+  const droppedPlanSteps = hasDroppedPlanSteps ? Math.min(dropped, entry.droppedPlanSteps as number) : undefined;
   return {
     ...(opening ? { opening } : {}),
     // A record that names no opening request, and does not say why, cannot vouch for the next message.
     ...(opening ? {} : { openingLost: true as const }),
     later: entry.later.flatMap((value) => read(value) ?? []),
-    ...(typeof entry.dropped === "number" && Number.isSafeInteger(entry.dropped) && entry.dropped > 0 ? { dropped: entry.dropped } : {}),
+    ...(dropped ? { dropped } : {}),
+    ...(droppedPlanSteps !== undefined ? { droppedPlanSteps } : {}),
   };
 }

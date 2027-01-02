@@ -3716,7 +3716,7 @@ export class TaskReviewRunner {
 
   /** The saved settings with each ranked model shown as the one a review would use today. */
   async currentSettings(): Promise<ReviewSettings> {
-    const settings = this.settingsStore.load();
+    const settings = this.settingsStore.readSaved();
     const models = await this.deps.getAvailableModels().catch(() => []);
     return { ...settings, rankedModels: [...new Set(settings.rankedModels.map((id) => offeredModel(models, id) ?? id))] };
   }

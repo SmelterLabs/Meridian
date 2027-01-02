@@ -1029,6 +1029,7 @@ describe("a task's pull request", () => {
       ["PR #101 · not merged · try again", { pr: { ...pr, mergeError: "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)" } }, "attention", null],
       ["Merge conflict", { hasLocalConflicts: true }, "failed", null],
       ["Uncommitted edits · ask to finish", { hasUncommitted: true }, "attention", null],
+      ["Uncommitted edits · ask to finish", { commits: 0, hasUncommitted: true }, "attention", null],
       ["Uncommitted edits · ask to finish", { commits: 0, hasUncommitted: true, pr }, "attention", null],
       ["Check task changes", { hasUncommitted: true, workUnknown: true }, "attention", null],
       ["Check task changes", { workUnknown: true }, "attention", null],

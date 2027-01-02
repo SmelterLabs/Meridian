@@ -44,6 +44,10 @@ export async function compareBridgeEmit({ compile = runTsc, inspect, env = proce
       return { code: failed[0].code, text, files: [] };
     }
     const [native, classic] = builds;
+    if (/the native TypeScript compiler did not run/i.test(native.text)) {
+      text += 'build comparison: the native compiler did not produce the native build\n';
+      return { code: 1, text, files: [] };
+    }
     const files = filesUnder(classic.dir).sort();
     const nativeFiles = new Set(filesUnder(native.dir));
     const differing = [];

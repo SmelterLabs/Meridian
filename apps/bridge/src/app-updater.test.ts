@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatRunningVersion } from "../../../shared/app-version.js";
 import { AppUpdateError, AppUpdater, compareSemver, parseGitHubOwnerRepo, type AppUpdateStatus } from "./app-updater.js";
+import { PostMergeDeploy } from "./post-merge-deploy.js";
 import { runGit, type GitRunner } from "./sessions/worktree.js";
 
 // Every position is checked against real repositories: an "origin" that plays the published
@@ -340,7 +341,11 @@ describe("AppUpdater against the running build", { timeout: 60_000 }, () => {
     expect(onLanded).toHaveBeenCalledWith({ folder: app, beforeSha: built, afterSha: mainTip });
     // The dependencies the hand-made pull brought in were never installed.
     expect(run).toHaveBeenCalledWith("pnpm", ["install", "--frozen-lockfile"], app);
-    expect(applied.status).toMatchObject({ updateAvailable: false, commitsBehindMain: 0, commitsAwaitingRebuild: 0, currentSha: mainTip.slice(0, 8) });
+    // Until the build succeeds, Meridian still reports the running build rather than the unbuilt tip.
+    expect(applied.status).toMatchObject({ updateAvailable: true, commitsBehindMain: 3, commitsAwaitingRebuild: 3, currentSha: built.slice(0, 8) });
+    // Once the build succeeds, the new commit is recorded and the update is no longer offered.
+    updater.recordApplied(mainTip);
+    expect(await updater.check()).toMatchObject({ updateAvailable: false, commitsBehindMain: 0, commitsAwaitingRebuild: 0, currentSha: mainTip.slice(0, 8) });
     await expect(updater.apply()).rejects.toMatchObject({ code: "up_to_date" });
   });
 
@@ -377,7 +382,8 @@ describe("AppUpdater against the running build", { timeout: 60_000 }, () => {
     const applied = await updater.apply();
     expect(applied).toMatchObject({ beforeSha: built, afterSha: released, layers: ["bridge"] });
     expect(onLanded).toHaveBeenCalledWith({ folder: app, beforeSha: built, afterSha: released });
-    expect(applied.status).toMatchObject({ updateAvailable: false, currentTag: "v0.2.1", commitsAwaitingRebuild: 0 });
+    updater.recordApplied(released);
+    expect(await updater.check()).toMatchObject({ updateAvailable: false, currentTag: "v0.2.1", commitsAwaitingRebuild: 0 });
   });
 
   it("an unknown build, or one this checkout does not hold, is compared as HEAD alone", async () => {
@@ -422,8 +428,10 @@ describe("AppUpdater against the running build", { timeout: 60_000 }, () => {
     await updater.setChannel("main");
     const applied = await updater.apply();
     expect(applied).toMatchObject({ beforeSha: built, afterSha: mainTip, layers: ["ui"] });
-    // The Bridge was not rebuilt, so its stamp still names the old commit.
-    expect(applied.status).toMatchObject({ updateAvailable: false, commitsAwaitingRebuild: 0, currentSha: mainTip.slice(0, 8) });
+    // Once the UI build succeeds, the Bridge was not rebuilt so its stamp still names the old commit,
+    // yet the recorded appliedSha keeps the update from being offered again.
+    updater.recordApplied(mainTip);
+    expect(await updater.check()).toMatchObject({ updateAvailable: false, commitsAwaitingRebuild: 0, currentSha: mainTip.slice(0, 8) });
 
     const restarted = updaterFor(root, app, { runningBuildSha: built, onLanded });
     expect(restarted.getStatus().channel).toBe("main");
@@ -436,6 +444,159 @@ describe("AppUpdater against the running build", { timeout: 60_000 }, () => {
     git(app, "pull", "-q", "--ff-only");
     expect(await restarted.check()).toMatchObject({ updateAvailable: true, commitsBehindMain: 1, commitsAwaitingRebuild: 1 });
     expect(await restarted.apply()).toMatchObject({ beforeSha: mainTip, afterSha: later });
+  });
+
+  it("after a failed build, still reports the running version and offers the same update again, also after a restart, until a build succeeds", async () => {
+    const { root, origin } = makeOrigin();
+    for (const pkg of ["ui", "bridge"]) {
+      mkdirSync(join(origin, "apps", pkg), { recursive: true });
+      writeFileSync(join(origin, "apps", pkg, "package.json"), "{}");
+    }
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "packages");
+    const app = install(root, origin);
+    const built = git(app, "rev-parse", "HEAD");
+    const mainTip = commit(origin, "apps/ui/src/a.ts");
+
+    let buildCode = 1;
+    const deploy = new PostMergeDeploy({
+      servedRepo: app,
+      run: async () => ({ code: buildCode, output: buildCode ? "src/a.ts(1,1): error TS2322: broken\n" : "" }),
+    });
+    const updater = updaterFor(root, app, {
+      runningBuildSha: built,
+      onLanded: deploy.onLanded,
+      isBuilding: () => deploy.busy,
+    });
+    deploy.onApplied((sha) => updater.recordApplied(sha));
+    await updater.setChannel("main");
+    await updater.apply();
+    await deploy.idle();
+
+    expect(deploy.status().lastError).toMatch(/UI build failed/);
+    expect(deploy.status().lastErrorKind).toBe("build");
+    expect(await updater.check()).toMatchObject({
+      currentSha: built.slice(0, 8),
+      commitsAwaitingRebuild: 1,
+      commitsBehindMain: 1,
+      updateAvailable: true,
+      targetSha: mainTip.slice(0, 8),
+    });
+
+    // Also after a restart: still reports the really running build and offers the update again.
+    const restarted = updaterFor(root, app, { runningBuildSha: built, onLanded: deploy.onLanded });
+    expect(await restarted.check()).toMatchObject({
+      currentSha: built.slice(0, 8),
+      commitsAwaitingRebuild: 1,
+      commitsBehindMain: 1,
+      updateAvailable: true,
+      targetSha: mainTip.slice(0, 8),
+    });
+
+    // Retrying while the build still fails keeps the error and keeps offering the update.
+    deploy.retryBuild();
+    await deploy.idle();
+    expect(deploy.status().lastError).toMatch(/UI build failed/);
+    expect(await updater.check()).toMatchObject({ currentSha: built.slice(0, 8), updateAvailable: true });
+
+    // Once the retried build succeeds, the error clears, appliedSha is saved, and the update is no longer offered.
+    buildCode = 0;
+    deploy.retryBuild();
+    await deploy.idle();
+    expect(deploy.status().lastError).toBeNull();
+    expect(deploy.status().pending.ui).toBe(1);
+    expect(await updater.check()).toMatchObject({
+      currentSha: mainTip.slice(0, 8),
+      commitsAwaitingRebuild: 0,
+      commitsBehindMain: 0,
+      updateAvailable: false,
+    });
+    const afterSuccess = updaterFor(root, app, { runningBuildSha: built, onLanded: deploy.onLanded });
+    expect(await afterSuccess.check()).toMatchObject({
+      currentSha: mainTip.slice(0, 8),
+      commitsAwaitingRebuild: 0,
+      updateAvailable: false,
+    });
+  });
+
+  it("after a failed Bridge or UI+Bridge build, does not record appliedSha and does not restart Bridge", async () => {
+    const { root, origin } = makeOrigin();
+    for (const pkg of ["ui", "bridge"]) {
+      mkdirSync(join(origin, "apps", pkg), { recursive: true });
+      writeFileSync(join(origin, "apps", pkg, "package.json"), "{}");
+    }
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "packages");
+    const app = install(root, origin);
+    const built = git(app, "rev-parse", "HEAD");
+    commit(origin, "apps/ui/src/a.ts");
+    const mainTip = commit(origin, "apps/bridge/src/b.ts");
+
+    const builtLayers: string[] = [];
+    let restarts = 0;
+    const deploy = new PostMergeDeploy({
+      servedRepo: app,
+      restartBlocking: () => 0,
+      launcherRestart: () => { restarts++; return true; },
+      run: async (_cmd, args) => {
+        builtLayers.push(String(args[1]));
+        return { code: 1, output: "error TS2322: broken\n" };
+      },
+    });
+    const updater = updaterFor(root, app, { runningBuildSha: built, onLanded: deploy.onLanded });
+    deploy.onApplied((sha) => updater.recordApplied(sha));
+    await updater.setChannel("main");
+    await updater.apply();
+    await deploy.idle();
+
+    // Stopped after UI failed so Bridge was neither built nor restarted over a broken UI.
+    expect(builtLayers).toEqual(["@meridian/ui"]);
+    expect(restarts).toBe(0);
+    expect(await updater.check()).toMatchObject({
+      currentSha: built.slice(0, 8),
+      commitsAwaitingRebuild: 2,
+      updateAvailable: true,
+      targetSha: mainTip.slice(0, 8),
+    });
+  });
+
+  it("records an update that needs no build immediately, also after a restart", async () => {
+    const { root, origin } = makeOrigin();
+    const app = install(root, origin);
+    const built = git(app, "rev-parse", "HEAD");
+    const mainTip = commit(origin, "README.md");
+    const onLanded = vi.fn();
+    const updater = updaterFor(root, app, { runningBuildSha: built, onLanded });
+    await updater.setChannel("main");
+    const applied = await updater.apply();
+    expect(applied.layers).toEqual([]);
+    expect(applied.status).toMatchObject({
+      currentSha: mainTip.slice(0, 8),
+      commitsAwaitingRebuild: 0,
+      updateAvailable: false,
+    });
+    const restarted = updaterFor(root, app, { runningBuildSha: built, onLanded });
+    expect(await restarted.check()).toMatchObject({
+      currentSha: mainTip.slice(0, 8),
+      commitsAwaitingRebuild: 0,
+      updateAvailable: false,
+    });
+  });
+
+  it("refuses a second update while a previous build is still running", async () => {
+    const { root, origin } = makeOrigin();
+    const app = install(root, origin);
+    const built = git(app, "rev-parse", "HEAD");
+    commit(origin, "apps/ui/src/a.ts");
+    let busy = false;
+    const updater = updaterFor(root, app, {
+      runningBuildSha: built,
+      onLanded: () => { busy = true; },
+      isBuilding: () => busy,
+    });
+    await updater.setChannel("main");
+    await updater.apply();
+    await expect(updater.apply()).rejects.toMatchObject({ code: "build_in_progress", statusCode: 409 });
   });
 
   it("knows its own checkout however the folder is written", () => {

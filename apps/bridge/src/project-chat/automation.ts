@@ -233,6 +233,8 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
     }
     case "resolve_conflicts": {
       if (settings.autoResolveConflicts !== "on" || !(state.pr?.state === "open" && state.pr.conflicted)) return null;
+      // A turn that was stopped, failed or ended with a question is the person's, as it is for a review or failed checks.
+      if (lastTurn && (lastTurn.outcome !== "finished" || lastTurn.waiting)) return null;
       if (input.resolves >= MAX_AUTOMATIC_RESOLVES) {
         return { kind: "stop", conflict: true, reason: `The pull request still conflicts after ${MAX_AUTOMATIC_RESOLVES} automatic attempts to resolve it.` };
       }
@@ -269,8 +271,13 @@ export function automationNext({ row, settings, lastTurn, resolves, refusedCommi
   const pr = row.pr?.state === "open" ? row.pr : null;
   if (pr?.mergeError && !pr.conflicted) return null;
   const checksFailed = pr?.checks?.state === "failed";
-  // A merge the person asked for is carried on whatever the settings are.
-  if (row.mergeWhenChecksPass && !pr?.conflicted) return checksFailed ? "checks" : "merge";
+  // A merge the person asked for is carried on whatever the settings are, unless a reply after it ended
+  // badly or asked a question.
+  if (row.mergeWhenChecksPass) {
+    const turnIssue = shipTurnIssue(row.mergeWhenChecksPass, lastTurn);
+    if (turnIssue) return turnIssue.kind === "waiting" ? null : "stop";
+    if (!pr?.conflicted) return checksFailed ? "checks" : "merge";
+  }
   if (!anyAutomationOn(settings)) return null;
   if (row.plan?.steps.some((step) => step.status !== "done" && step.status !== "skipped")) return null;
   const review = row.latestReview ?? null;
@@ -379,11 +386,17 @@ export type ChecksVerdict =
       noChecks?: true;
     };
 
+/** Whether a readable check result had no check succeed (none reported, or every check skipped/neutral). */
+function checksHadNone(checks: Exclude<PullRequestChecks, { state: "unreadable" }>): boolean {
+  return checks.state === "none" || (checks.state === "passed" && Array.isArray(checks.succeeded) && checks.succeeded.length === 0);
+}
+
 /**
  * Whether a pull request's checks allow a merge of `head`. Fails closed: only checks that have all
- * finished and succeeded, on exactly this commit, are a yes. No checks at all are a yes only with
- * `allowNone`, the project's own `mergeWithoutChecks`: a project without tests and one whose checks failed
- * to start look the same from here. `waitedMs` is how long this commit has been waited for.
+ * finished and succeeded, on exactly this commit, are a yes. No checks at all (including when every check
+ * was skipped or neutral) are a yes only with `allowNone`, the project's own `mergeWithoutChecks`: a project
+ * without tests and one whose checks failed to start or were all skipped look the same from here. `waitedMs`
+ * is how long this commit has been waited for.
  */
 export function judgeChecks(
   checks: PullRequestChecks, head: string, waitedMs: number, pr: number, settleMs = CHECKS_SETTLE_MS, allowNone = false,
@@ -408,7 +421,7 @@ export function judgeChecks(
       ? { go: false, wait: false, reason: `The checks of pull request #${pr} had not finished after ${Math.round(CHECKS_TIMEOUT_MS / 60000)} minutes.`, timedOut: true }
       : { go: false, wait: true, why: "its checks are still running" };
   }
-  if (checks.state === "none") {
+  if (checksHadNone(checks)) {
     if (waitedMs < noChecksWaitMs(settleMs, allowNone)) return { go: false, wait: true, why: "its checks have not been reported yet" };
     if (!allowNone) return { go: false, wait: false, reason: `No checks ran on pull request #${pr}, so Meridian did not merge it.`, noChecks: true };
     return { go: true, none: true };
@@ -438,8 +451,8 @@ export function automaticStopIsOver(cause: TaskAutomationPauseCause, seen: PullR
   if (!seen || seen.state !== "open" || seen.number !== cause.pr || !head || seen.headSha !== head) return false;
   if (cause.kind === "conflict") return seen.mergeable === "MERGEABLE";
   const checks = seen.checks;
-  if (cause.kind === "no_checks") return Boolean(checks && checks.state !== "unreadable" && checks.state !== "none" && checks.headSha === head);
-  if (!checks || checks.state !== "passed" || checks.headSha !== head || checks.failed.length > 0) return false;
+  if (cause.kind === "no_checks") return Boolean(checks && checks.state !== "unreadable" && !checksHadNone(checks) && checks.headSha === head);
+  if (!checks || checks.state !== "passed" || checksHadNone(checks) || checks.headSha !== head || checks.failed.length > 0) return false;
   if (cause.kind === "checks_timeout") return true;
   const succeeded = new Set(checks.succeeded ?? []);
   return cause.failed.length > 0 && cause.failed.every((name) => succeeded.has(name));
@@ -479,6 +492,38 @@ export function automaticStopIsSuperseded(
  *  again: once per commit. */
 function baseSyncKey(head: string): string {
   return `base-sync:${head}`;
+}
+
+export type ShipTurnIssue =
+  | { kind: "waiting"; reason: string }
+  | { kind: "usage_limit"; reason: string }
+  | { kind: "stopped" }
+  | { kind: "failed"; failure?: string };
+
+/**
+ * Whether `lastTurn` happened after the person asked for `ship` and did not end cleanly: failed, was
+ * stopped, ran out of accounts, or asked the person something. A turn that was already finished before
+ * `ship.since` was what the person saw when they pressed Merge PR (or resumed after looking), and does
+ * not hold the merge back.
+ */
+export function shipTurnIssue(
+  ship: { since: string; head?: string } | undefined,
+  lastTurn: TaskLastTurn | undefined,
+): ShipTurnIssue | null {
+  if (!ship || !lastTurn) return null;
+  const since = Date.parse(ship.since);
+  const ended = Date.parse(lastTurn.at);
+  if (!Number.isFinite(since) || !Number.isFinite(ended) || ended < since) return null;
+  if (lastTurn.usageLimit) return { kind: "usage_limit", reason: lastTurn.usageLimit };
+  if (lastTurn.waiting) return { kind: "waiting", reason: lastTurn.waiting };
+  if (lastTurn.outcome === "stopped") return { kind: "stopped" };
+  if (lastTurn.outcome === "failed") return { kind: "failed", ...(lastTurn.failure ? { failure: lastTurn.failure } : {}) };
+  return null;
+}
+
+/** Whether a pause reason was written by `ship()` for a reply that failed or was stopped. */
+export function isShipTurnStop(reason: string): boolean {
+  return /^The task's last reply (?:failed|was stopped) before it finished\b/.test(reason.trim());
 }
 
 /** The record that a stop was made for a commit and a reason, so it is said once per state. */
@@ -1017,6 +1062,31 @@ export class TaskAutomation {
     }
     const end = (why: string) => { this.chat.cancelMergeWhenChecksPass(projectKey, session, why, "failed"); return "handled" as const; };
     if (detail.pr?.state !== "open") return end("this task has no open pull request.");
+    // A refused or held commit waits for the person before anything merges.
+    if (task.refusedCommit) {
+      this.chat.setAutomationActivity(projectKey, session, null);
+      return "handled";
+    }
+    // A reply after the merge was asked for that failed, was stopped, ran out of accounts or asked a
+    // question leaves the task to the person through the card that already exists for that outcome.
+    const turnIssue = shipTurnIssue(task.ship, task.lastTurn);
+    if (turnIssue) {
+      if (turnIssue.kind === "waiting") {
+        this.chat.setAutomationActivity(projectKey, session, null);
+        return "handled";
+      }
+      if (turnIssue.kind === "usage_limit") {
+        await this.stopOnce(projectKey, session, head, turnIssue.reason);
+        return "handled";
+      }
+      const reason = turnIssue.kind === "stopped"
+        ? "The task's last reply was stopped before it finished, so nothing merged by itself."
+        : turnIssue.failure
+          ? `The task's last reply failed before it finished: ${oneLine(turnIssue.failure)}`
+          : "The task's last reply failed before it finished, so nothing merged by itself.";
+      await this.stopOnce(projectKey, session, head, reason);
+      return "handled";
+    }
     if (task.ship.head && task.ship.head !== head) {
       return end(`the task is now on ${head.slice(0, 7)}, not the commit you asked to merge (${task.ship.head.slice(0, 7)}). Press Merge PR when you want it merged.`);
     }
@@ -1173,9 +1243,11 @@ export class TaskAutomation {
           // The sync brought the base in: what would merge now is a new commit, whose checks have not run.
           if (headMoved) throw new MergeHold("synced");
           if (ship) {
-            // Still asked for, for this very commit, and not stopped or cancelled while the lock was waited for.
+            // Still asked for, for this very commit, and not stopped, cancelled or left with a bad reply while the lock was waited for.
             const now = this.chat.automationTask(projectKey, session);
-            if (!now?.ship || now.ship.head !== head || now.paused) throw new MergeHold("changed");
+            if (!now?.ship || now.ship.head !== head || now.paused || now.refusedCommit || shipTurnIssue(now.ship, now.lastTurn)) {
+              throw new MergeHold("changed");
+            }
           } else {
             const fresh = await this.read(projectKey, session, true);
             if (typeof fresh === "string" || fresh.choice?.kind !== "merge" || fresh.choice.key !== key) throw new MergeHold("changed");
