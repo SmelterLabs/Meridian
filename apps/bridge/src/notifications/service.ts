@@ -343,7 +343,11 @@ export class NotificationService {
   private async tell(): Promise<void> {
     // Read once more: a task may have been taken up in the meantime.
     for (const { project } of this.arrived.values()) if (this.due !== "all") this.due.add(project);
-    await this.look();
+    try {
+      await this.look();
+    } catch (error) {
+      this.deps.log(`[notifications] could not refresh tasks before sending: ${error instanceof Error ? error.message : String(error)}`);
+    }
     this.cancel("group");
     const arrivedEntries = [...this.arrived.entries()];
     this.arrived = new Map();
@@ -399,7 +403,11 @@ export class NotificationService {
       if (wait) {
         // Refresh the projects of these tasks before retrying so tasks dealt with in the meantime are dropped.
         for (const { project } of active) if (this.due !== "all") this.due.add(project);
-        await this.look();
+        try {
+          await this.look();
+        } catch (error) {
+          this.deps.log(`[notifications] could not refresh tasks before retry: ${error instanceof Error ? error.message : String(error)}`);
+        }
         if (this.stopped || !this.deps.store.device(id)) return;
         active = this.stillWaitingFor(id, items);
         if (!active.length) return;

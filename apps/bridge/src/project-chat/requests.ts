@@ -24,6 +24,8 @@ export interface KeptRequests {
   later: KeptRequest[];
   /** How many later ones were let go, oldest first, to stay within `MAX_LATER_REQUESTS_CHARS`. */
   dropped?: number;
+  /** How many of `dropped` were `[Plan Step k/N: ...]` briefs that `planRequests` recovers from the saved plan. */
+  droppedPlanSteps?: number;
 }
 
 /** How much of the opening request a prompt shows. The whole of it is kept. */
@@ -76,14 +78,27 @@ function planStepTag(text: string): { stepIndex: number; total: number; key: str
   return { stepIndex: stepNum - 1, total, key: `${stepNum}/${total}` };
 }
 
-/** Keeps the newest `later` requests that fit within `MAX_LATER_REQUESTS_CHARS`, counting any dropped. */
-function boundLaterRequests(later: readonly KeptRequest[], priorDropped = 0): { kept: KeptRequest[]; dropped: number } {
+/** Keeps the newest `later` requests that fit within `MAX_LATER_REQUESTS_CHARS`, counting any dropped
+ *  (and separately how many of those were plan step briefs so `planRequests` never hides dropped user messages). */
+function boundLaterRequests(
+  later: readonly KeptRequest[],
+  priorDropped = 0,
+  priorDroppedPlanSteps = 0,
+): { kept: KeptRequest[]; dropped: number; droppedPlanSteps: number } {
   let from = later.length;
   for (let chars = 0; from > 0; from--) {
     chars += later[from - 1]!.text.length + ENTRY_CHARS;
     if (chars > MAX_LATER_REQUESTS_CHARS) break;
   }
-  return { kept: later.slice(from), dropped: priorDropped + from };
+  let droppedPlan = 0;
+  for (let i = 0; i < from; i++) {
+    if (planStepTag(later[i]!.text)) droppedPlan++;
+  }
+  return {
+    kept: later.slice(from),
+    dropped: priorDropped + from,
+    droppedPlanSteps: priorDroppedPlanSteps + droppedPlan,
+  };
 }
 
 /** The record with a conversation's requests added. `messages` may be any newest part of the conversation. */
@@ -118,12 +133,13 @@ export function addRequests(kept: KeptRequests, messages: readonly ProjectChatMe
     if (!opening && !kept.openingLost) opening = request;
     else later.push({ id: request.id, text: clipRequest(request.text, MAX_LATER_REQUEST_CHARS) });
   }
-  const { kept: bounded, dropped } = boundLaterRequests(later, kept.dropped ?? 0);
+  const { kept: bounded, dropped, droppedPlanSteps } = boundLaterRequests(later, kept.dropped ?? 0, kept.droppedPlanSteps ?? 0);
   return {
     ...(opening ? { opening } : {}),
     ...(kept.openingLost ? { openingLost: true as const } : {}),
     later: bounded,
     ...(dropped ? { dropped } : {}),
+    ...(droppedPlanSteps ? { droppedPlanSteps } : {}),
   };
 }
 
@@ -162,8 +178,10 @@ export function planRequests(
     ...laterSteps.map((req) => ({ id: req.id, text: clipRequest(req.text, MAX_LATER_REQUEST_CHARS) })),
     ...followUps.map((req) => ({ id: req.id, text: clipRequest(req.text, MAX_LATER_REQUEST_CHARS) })),
   ];
-  const missingFromKept = Math.max(0, stepEntries.length - seenInKept.size);
-  const priorDropped = followUps.length > 0 ? Math.max(0, (kept.dropped ?? 0) - missingFromKept) : 0;
+  // Every ran plan step brief is rebuilt from the saved plan above, so only plan step briefs that were
+  // actually dropped from `kept.later` are subtracted; any dropped user message stays counted even when
+  // no follow-up message survived in `kept.later`, and parallel briefs (never in `kept.later`) are never subtracted.
+  const priorDropped = Math.max(0, (kept.dropped ?? 0) - (kept.droppedPlanSteps ?? 0));
   const { kept: bounded, dropped } = boundLaterRequests(combinedLater, priorDropped);
   return {
     opening: opening!,
@@ -186,11 +204,16 @@ export function readRequestsEntry(transcript: unknown): KeptRequests | null {
     return request && limitedString(request.id, 256) && typeof request.text === "string" ? { id: request.id, text: request.text } : null;
   };
   const opening = read(entry.opening);
+  const dropped = typeof entry.dropped === "number" && Number.isSafeInteger(entry.dropped) && entry.dropped > 0 ? entry.dropped : 0;
+  const droppedPlanSteps = typeof entry.droppedPlanSteps === "number" && Number.isSafeInteger(entry.droppedPlanSteps) && entry.droppedPlanSteps > 0
+    ? Math.min(dropped, entry.droppedPlanSteps)
+    : 0;
   return {
     ...(opening ? { opening } : {}),
     // A record that names no opening request, and does not say why, cannot vouch for the next message.
     ...(opening ? {} : { openingLost: true as const }),
     later: entry.later.flatMap((value) => read(value) ?? []),
-    ...(typeof entry.dropped === "number" && Number.isSafeInteger(entry.dropped) && entry.dropped > 0 ? { dropped: entry.dropped } : {}),
+    ...(dropped ? { dropped } : {}),
+    ...(droppedPlanSteps ? { droppedPlanSteps } : {}),
   };
 }

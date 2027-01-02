@@ -72,6 +72,7 @@ export function createStatusReadScene(seeds: TaskSeed[], tempDirs: string[]) {
   const mode = {
     longWay: false, calls: [] as string[][], fail: null as ((args: string[]) => boolean) | null,
     afterIds: null as (() => void) | null,
+    afterStatus: null as ((cwd: string) => void | Promise<void>) | null,
   };
   const countedGit: GitRunner = async (args, cwd, timeoutMs) => {
     mode.calls.push(args);
@@ -79,6 +80,7 @@ export function createStatusReadScene(seeds: TaskSeed[], tempDirs: string[]) {
     if (mode.fail?.(args)) return { code: 1, stdout: "", stderr: "git did not answer in time." };
     const result = await runGit(args, cwd, timeoutMs);
     if (args[0] === "rev-parse" && args[1] === "HEAD^{commit}") mode.afterIds?.();
+    if (args.includes("status") && mode.afterStatus) await mode.afterStatus(cwd);
     return result;
   };
 

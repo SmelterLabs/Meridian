@@ -1512,8 +1512,8 @@ class CountedKeys extends Set<string> {
   }
 }
 
-const MAX_IDLE_WATCHES = 128;
-const IDLE_UNWATCHED_TTL_MS = 60_000;
+const MAX_IDLE_WATCHES = 64;
+const IDLE_COPY_TTL_MS = 60_000;
 const MAX_IDLE_RECHECKS_PER_PASS = 4;
 
 interface CleanIdleCopy {
@@ -1526,6 +1526,28 @@ interface CleanIdleCopy {
   drop(): void;
 }
 
+interface IdleCopyProbe {
+  readonly stamp: string;
+  readonly watched: boolean;
+  readonly dirty: boolean;
+  attach(onDrop: () => void): void;
+  close(): void;
+}
+
+/** Resolves a task worktree's own git admin directory (`.git/worktrees/<name>`), or undefined if non-standard. */
+function worktreeGitDir(folder: string): string | undefined {
+  try {
+    const dot = join(folder, ".git");
+    const dotStat = lstatSync(dot);
+    if (!dotStat.isFile() || dotStat.size <= 0 || dotStat.size > 4096) return undefined;
+    const line = readFileSync(dot, "utf8").split(/\r?\n/, 1)[0] ?? "";
+    if (!line.startsWith("gitdir: ")) return undefined;
+    return resolve(folder, line.slice("gitdir: ".length).trim());
+  } catch {
+    return undefined;
+  }
+}
+
 /** Fast, process-free metadata stamp of a task copy and its worktree git admin files (HEAD/index).
  *  Empty string when the folder cannot be statted, forcing a fresh Git read. */
 function idleWorkStamp(folder: string): string {
@@ -1533,18 +1555,11 @@ function idleWorkStamp(folder: string): string {
     const dir = lstatSync(folder);
     if (!dir.isDirectory()) return "";
     let gitMeta = "";
-    const dot = join(folder, ".git");
-    try {
-      const dotStat = lstatSync(dot);
-      if (dotStat.isFile() && dotStat.size > 0 && dotStat.size <= 4096) {
-        const line = readFileSync(dot, "utf8").split(/\r?\n/, 1)[0] ?? "";
-        if (line.startsWith("gitdir: ")) {
-          const gitdir = resolve(folder, line.slice("gitdir: ".length).trim());
-          const statMtime = (p: string) => { try { return String(lstatSync(p).mtimeMs); } catch { return "-"; } };
-          gitMeta = `|${statMtime(join(gitdir, "HEAD"))}|${statMtime(join(gitdir, "index"))}`;
-        }
-      }
-    } catch { /* Non-standard .git layout: rely on folder stamp and watcher. */ }
+    const gitdir = worktreeGitDir(folder);
+    if (gitdir) {
+      const statMtime = (p: string) => { try { return String(lstatSync(p).mtimeMs); } catch { return "-"; } };
+      gitMeta = `|${statMtime(join(gitdir, "HEAD"))}|${statMtime(join(gitdir, "index"))}`;
+    }
     return `${dir.mtimeMs}:${dir.ctimeMs}${gitMeta}`;
   } catch {
     return "";
@@ -2074,7 +2089,13 @@ export class ProjectChat {
     const row = this.loadStore().get(key);
     if (!row || this.disposed) return false;
     const before = row.mergeWhenChecksPass;
-    row.mergeWhenChecksPass = { since: before?.since ?? isoAfter(row.lastTurn?.at), ...(head ? { head } : {}) };
+    const freshSince = isoAfter(row.lastTurn?.at);
+    const prevMs = before?.since ? Date.parse(before.since) : Number.NaN;
+    const turnMs = row.lastTurn?.at ? Date.parse(row.lastTurn.at) : Number.NaN;
+    // Keep an earlier press's start time only when no reply ended at or after it; otherwise a fresh
+    // Merge PR press supersedes that reply so shipTurnIssue does not hold the newly requested merge.
+    const keepSince = Number.isFinite(prevMs) && (!Number.isFinite(turnMs) || turnMs < prevMs);
+    row.mergeWhenChecksPass = { since: keepSince ? before!.since : freshSince, ...(head ? { head } : {}) };
     if (this.trySave()) return true;
     if (before) row.mergeWhenChecksPass = before; else delete row.mergeWhenChecksPass;
     return false;
@@ -6487,7 +6508,6 @@ export class ProjectChat {
   readonly pollGit = new PollGit();
   private readonly cleanIdleCopies = new Map<string, CleanIdleCopy>();
   private readonly dirtyIdleCopies = new Set<string>();
-  private readonly idleProjectWatchers = new Map<string, { watcher: FSWatcher; copies: Set<CleanIdleCopy> }>();
   private readonly listReads = new Map<string, { epoch: number; poll: PollGit | undefined; rows: Promise<ChatSessionSummary[]> }>();
 
   private dropCleanIdleCopy(key: string): void {
@@ -6500,63 +6520,86 @@ export class ProjectChat {
     this.dropCleanIdleCopy(key);
   }
 
-  private rememberCleanIdleCopy(key: string, folder: string, branch: string | null, root: string | undefined, turnAt: string | null): void {
-    this.dropCleanIdleCopy(key);
-    if (this.disposed) return;
+  /** Starts watching a resting copy's own folder and worktree gitdir (never the project's shared `.git`)
+   *  and takes its stamp BEFORE running `git status`, so any edit during the read invalidates the result
+   *  and commits in other tasks never evict this copy's cache. */
+  private beginIdleCopyProbe(folder: string): IdleCopyProbe {
     const stamp = idleWorkStamp(folder);
-    if (!stamp) return;
+    let dirty = false;
     let local: FSWatcher | undefined;
-    let projectGroup: { watcher: FSWatcher; copies: Set<CleanIdleCopy> } | undefined;
-    const common = root ? resolve(root, ".git") : undefined;
+    let gitdirWatcher: FSWatcher | undefined;
     let watched = false;
+    let onDrop: (() => void) | undefined;
+    const close = () => {
+      local?.close();
+      local = undefined;
+      gitdirWatcher?.close();
+      gitdirWatcher = undefined;
+    };
+    const tripped = () => {
+      dirty = true;
+      close();
+      const cb = onDrop;
+      onDrop = undefined;
+      cb?.();
+    };
+    if (!this.disposed && stamp && this.cleanIdleCopies.size < MAX_IDLE_WATCHES) {
+      try {
+        local = watch(folder, { recursive: true, persistent: false });
+        local.on("change", tripped).on("error", tripped);
+        const gitdir = worktreeGitDir(folder);
+        if (gitdir) {
+          gitdirWatcher = watch(gitdir, { persistent: false });
+          gitdirWatcher.on("change", tripped).on("error", tripped);
+        }
+        watched = true;
+      } catch {
+        close();
+        watched = false;
+      }
+    }
+    return {
+      stamp,
+      get watched() { return watched; },
+      get dirty() { return dirty; },
+      attach(cb: () => void) {
+        if (dirty) { cb(); return; }
+        onDrop = cb;
+      },
+      close,
+    };
+  }
+
+  private commitCleanIdleCopy(
+    key: string,
+    folder: string,
+    branch: string | null,
+    turnAt: string | null,
+    probe: IdleCopyProbe,
+  ): void {
+    this.dropCleanIdleCopy(key);
+    if (this.disposed || !probe.stamp || probe.dirty || idleWorkStamp(folder) !== probe.stamp) {
+      probe.close();
+      return;
+    }
     const entry: CleanIdleCopy = {
       folder,
       branch,
       turnAt,
-      stamp,
+      stamp: probe.stamp,
       checkedAt: Date.now(),
-      get watched() { return watched; },
+      watched: probe.watched,
       drop: () => {
-        local?.close();
-        local = undefined;
+        probe.close();
         if (this.cleanIdleCopies.get(key) === entry) this.cleanIdleCopies.delete(key);
-        if (projectGroup?.copies.delete(entry) && !projectGroup.copies.size && common) {
-          projectGroup.watcher.close();
-          if (this.idleProjectWatchers.get(common) === projectGroup) this.idleProjectWatchers.delete(common);
-        }
-        projectGroup = undefined;
       },
     };
-    if (this.cleanIdleCopies.size < MAX_IDLE_WATCHES) {
-      try {
-        local = watch(folder, { recursive: true, persistent: false });
-        local.on("change", entry.drop).on("error", entry.drop);
-        if (common && lstatSync(common).isDirectory()) {
-          projectGroup = this.idleProjectWatchers.get(common);
-          if (!projectGroup) {
-            const copies = new Set<CleanIdleCopy>();
-            const watcher = watch(common, { recursive: true, persistent: false });
-            const dropAll = () => { for (const c of [...copies]) c.drop(); };
-            watcher.on("change", dropAll).on("error", dropAll);
-            projectGroup = { watcher, copies };
-            this.idleProjectWatchers.set(common, projectGroup);
-          }
-          projectGroup.copies.add(entry);
-        }
-        watched = true;
-      } catch {
-        local?.close();
-        local = undefined;
-        watched = false;
-      }
-    }
     this.cleanIdleCopies.set(key, entry);
+    probe.attach(entry.drop);
   }
 
   private disposeIdleCopies(): void {
     for (const entry of [...this.cleanIdleCopies.values()]) entry.drop();
-    for (const group of [...this.idleProjectWatchers.values()]) group.watcher.close();
-    this.idleProjectWatchers.clear();
     this.dirtyIdleCopies.clear();
   }
 
@@ -6651,7 +6694,7 @@ export class ProjectChat {
         const cached = this.cleanIdleCopies.get(rowKey);
         const stamp = idleWorkStamp(row.folder!);
         if (cached && cached.folder === row.folder && cached.branch === (row.branch ?? null) && cached.turnAt === turnAt && stamp && cached.stamp === stamp) {
-          if (cached.watched || now - cached.checkedAt < IDLE_UNWATCHED_TTL_MS) continue;
+          if (now - cached.checkedAt < IDLE_COPY_TTL_MS) continue;
           expiredIdle.push({ row, checkedAt: cached.checkedAt });
           continue;
         }
@@ -6674,63 +6717,73 @@ export class ProjectChat {
           // Non-actionable 0-commit copies are already cached by `cleanIdleCopies` (with a fast stat stamp
           // and watcher), so when one misses it always runs a fresh git read rather than a cached poll answer.
           let reused = false;
-          const read = poll && root && actionable(row) && !row.commitFailure ? poll.runner(root, git, () => { reused = true; }) : git;
-          const status = await read(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], row.folder!);
-          const { head, ref, entries } = readStatus(status.stdout);
-          if (status.code !== 0 || !head) {
-            if (reviewable(row)) row.workUnknown = true;
-            continue;
-          }
-          // The copy is on another branch, or on none: said by name, and nothing below is read from a HEAD
-          // that is not the task's (its review would be judged against someone else's commit).
-          const onBranch = ref === `refs/heads/${row.branch}`;
-          if (!onBranch) row.offBranch = { on: ref ? ref.slice("refs/heads/".length) : null };
-          // The saved count is the branch's own. A tip that moved since it was taken (a commit made by
-          // hand, a reset) makes it stale, so it is taken again; the same tip is never counted twice.
-          const saved = store.get(rowKey);
-          if (!reused && this.isTask(rowKey, saved, projectKey) && this.counted.has(rowKey)) {
-            const tip = onBranch ? head : await taskBranchTip(saved, this.deps.git).catch(() => "");
-            if (tip && !this.countTips.has(rowKey)) {
-              // This Bridge has just counted the task itself (above, or when its last turn ended).
-              this.countTips.set(rowKey, tip);
-            } else if (tip && this.countTips.get(rowKey) !== tip) {
-              const count = await this.taskCommitCount(saved);
-              if (count !== undefined) {
+          const isIdleProbe = !actionable(row) && !row.commitFailure;
+          const probe = isIdleProbe ? this.beginIdleCopyProbe(row.folder!) : undefined;
+          let probeCommitted = false;
+          try {
+            const read = poll && root && actionable(row) && !row.commitFailure ? poll.runner(root, git, () => { reused = true; }) : git;
+            const status = await read(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], row.folder!);
+            const { head, ref, entries } = readStatus(status.stdout);
+            if (status.code !== 0 || !head) {
+              if (reviewable(row)) row.workUnknown = true;
+              continue;
+            }
+            // The copy is on another branch, or on none: said by name, and nothing below is read from a HEAD
+            // that is not the task's (its review would be judged against someone else's commit).
+            const onBranch = ref === `refs/heads/${row.branch}`;
+            if (!onBranch) row.offBranch = { on: ref ? ref.slice("refs/heads/".length) : null };
+            // The saved count is the branch's own. A tip that moved since it was taken (a commit made by
+            // hand, a reset) makes it stale, so it is taken again; the same tip is never counted twice.
+            const saved = store.get(rowKey);
+            if (!reused && this.isTask(rowKey, saved, projectKey) && this.counted.has(rowKey)) {
+              const tip = onBranch ? head : await taskBranchTip(saved, this.deps.git).catch(() => "");
+              if (tip && !this.countTips.has(rowKey)) {
+                // This Bridge has just counted the task itself (above, or when its last turn ended).
                 this.countTips.set(rowKey, tip);
-                if (store.get(rowKey) === saved && saved.commits !== count && !this.projects.get(rowKey)?.turn) {
-                  saved.commits = count;
-                  recounted = true;
+              } else if (tip && this.countTips.get(rowKey) !== tip) {
+                const count = await this.taskCommitCount(saved);
+                if (count !== undefined) {
+                  this.countTips.set(rowKey, tip);
+                  if (store.get(rowKey) === saved && saved.commits !== count && !this.projects.get(rowKey)?.turn) {
+                    saved.commits = count;
+                    recounted = true;
+                  }
+                  row.commits = saved.commits ?? count;
                 }
-                row.commits = saved.commits ?? count;
               }
             }
-          }
-          // A copy with nothing left to commit is not waiting behind a refused commit any more, however it
-          // got there (the changes were committed by hand, or thrown away).
-          if (!entries.length && row.commitFailure && await this.clearCommitFailure(rowKey, row.commitFailure.at, head)) {
-            delete row.commitFailure;
-            const plan = store.get(rowKey)?.plan;
-            if (plan) row.plan = clonePlanRun(plan);
-          }
-          if (entries.length) row.hasUncommitted = true;
-          if (entries.some((entry) => entry.startsWith("u "))) row.hasLocalConflicts = true;
-          if (!actionable(row) && !row.commitFailure) {
-            if (entries.length || !onBranch) {
-              this.dirtyIdleCopies.add(rowKey);
-              this.dropCleanIdleCopy(rowKey);
-            } else {
-              this.dirtyIdleCopies.delete(rowKey);
-              this.rememberCleanIdleCopy(rowKey, row.folder!, row.branch ?? null, root, saved?.lastTurn?.at ?? saved?.updatedAt ?? null);
+            // A copy with nothing left to commit is not waiting behind a refused commit any more, however it
+            // got there (the changes were committed by hand, or thrown away).
+            if (!entries.length && row.commitFailure && await this.clearCommitFailure(rowKey, row.commitFailure.at, head)) {
+              delete row.commitFailure;
+              const plan = store.get(rowKey)?.plan;
+              if (plan) row.plan = clonePlanRun(plan);
             }
-          } else {
-            this.invalidateIdleCopy(rowKey);
+            if (entries.length) row.hasUncommitted = true;
+            if (entries.some((entry) => entry.startsWith("u "))) row.hasLocalConflicts = true;
+            if (!actionable(row) && !row.commitFailure) {
+              if (entries.length || !onBranch) {
+                this.dirtyIdleCopies.add(rowKey);
+                this.dropCleanIdleCopy(rowKey);
+              } else {
+                this.dirtyIdleCopies.delete(rowKey);
+                if (probe) {
+                  this.commitCleanIdleCopy(rowKey, row.folder!, row.branch ?? null, saved?.lastTurn?.at ?? saved?.updatedAt ?? null, probe);
+                  probeCommitted = true;
+                }
+              }
+            } else {
+              this.invalidateIdleCopy(rowKey);
+            }
+            if (!prepare || !reviewable(row)) continue;
+            if (!onBranch) continue;
+            const lane = await prepare(projectKey, row.id, head);
+            if (lane) row.suggestedLane = lane;
+            if (lane === null) row.workUnknown = true;
+            row.latestReview = this.latestReviewProvider?.(projectKey, row.id, head) ?? null;
+          } finally {
+            if (probe && !probeCommitted) probe.close();
           }
-          if (!prepare || !reviewable(row)) continue;
-          if (!onBranch) continue;
-          const lane = await prepare(projectKey, row.id, head);
-          if (lane) row.suggestedLane = lane;
-          if (lane === null) row.workUnknown = true;
-          row.latestReview = this.latestReviewProvider?.(projectKey, row.id, head) ?? null;
         }
       };
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, readNext));

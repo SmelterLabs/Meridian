@@ -53,7 +53,12 @@ const running: NotificationService[] = [];
 afterEach(() => { for (const service of running.splice(0)) service.stop(); });
 
 /** A service over a task list the test writes, with waits of milliseconds. */
-function setup(over: { timing?: Partial<NotificationTiming>; answer?: (sent: Sent, count: number) => PushOutcome | Promise<PushOutcome>; presence?: Presence } = {}) {
+function setup(over: {
+  timing?: Partial<NotificationTiming>;
+  answer?: (sent: Sent, count: number) => PushOutcome | Promise<PushOutcome>;
+  presence?: Presence;
+  listProjects?: () => Promise<{ key: string; name: string }[]>;
+} = {}) {
   const lists = new Map<string, Row[]>([["shop", []], ["site", []]]);
   const sent: Sent[] = [];
   const logs: string[] = [];
@@ -66,7 +71,7 @@ function setup(over: { timing?: Partial<NotificationTiming>; answer?: (sent: Sen
   const store = new NotificationStore(root, fakeKeys);
   const service = new NotificationService({
     store, send, listTasks, log: (line) => logs.push(line), presence: over.presence,
-    listProjects: async () => [{ key: "shop", name: "Web shop" }, { key: "site", name: "Site" }],
+    listProjects: over.listProjects ?? (async () => [{ key: "shop", name: "Web shop" }, { key: "site", name: "Site" }]),
     timing: { startMs: 0, lookMs: 0, groupMs: 40, heartbeatMs: 600_000, retryMs: [20, 20], newDeviceMs: 0, ...over.timing },
   });
   running.push(service);
@@ -429,6 +434,32 @@ describe("a device that is gone, slow or turned off", () => {
     await after.begin();
     await after.quiet();
     expect(after.sent).toEqual([]);
+  });
+
+  it("keeps retrying when refreshing the project list fails during a retry", async () => {
+    let failProjects = false;
+    const t = setup({
+      timing: { retryMs: [50, 50] },
+      answer: (_sent, count) => count < 3 ? pushOutcome(503) : { result: "sent" },
+      listProjects: async () => {
+        if (failProjects) throw new Error("projects.json locked");
+        return [{ key: "shop", name: "Web shop" }, { key: "site", name: "Site" }];
+      },
+    });
+    await t.service.add({ name: "Phone", subscription: browser("phone").subscription });
+    t.lists.set("shop", [working("a")]);
+    await t.begin();
+    await t.shows("shop", [task("a")]);
+    await t.one(1);
+
+    // Lock the project list before the 1st retry fires; the 1st retry logs the refresh error,
+    // still attempts delivery with the last known row, and the 2nd retry succeeds.
+    failProjects = true;
+    await t.one(2);
+    expect(t.logs.some((line) => line.includes("could not refresh tasks before retry") && line.includes("projects.json locked"))).toBe(true);
+    failProjects = false;
+    await t.one(3);
+    expect(t.sent).toHaveLength(3);
   });
 
   it("is never waited for: the next look and the other devices go on while one hangs", async () => {

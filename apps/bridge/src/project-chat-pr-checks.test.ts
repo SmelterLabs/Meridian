@@ -1628,6 +1628,41 @@ describe("a requested merge holds when a repair or conflict resolution did not e
       await chat.dispose();
     }
   }, 60_000);
+
+  it("advances mergeWhenChecksPass.since when Merge PR is pressed again after a bad reply so checks passing merges it", async () => {
+    const { chat, github, target, row, head, id, setCliMode } = await setUp({
+      automation: { autoSendFindings: "blockers" },
+    });
+    const automation = attach(chat);
+    try {
+      github.rollup = [run("semgrep", null)];
+      await chat.openPr(target, { merge: true });
+      const original = head();
+
+      // Repair turn ends with a question and no new commit.
+      setCliMode({ text: "Need your input.\nMERIDIAN-TASK-WAITING: Which threshold should this check use?", once: true });
+      github.rollup = [run("semgrep", "FAILURE")];
+      automation.notify("proj", id);
+      await until("the waiting question from the repair", async () => Boolean((await row())?.waitingFor));
+
+      // Checks are now running again, and the person explicitly presses Merge PR again.
+      github.rollup = [run("semgrep", null)];
+      const beforeSince = (await row())?.mergeWhenChecksPass?.since;
+      const again = await chat.openPr(target, { merge: true });
+      expect(again.waitingForChecks).toBe(true);
+      const afterSince = (await row())?.mergeWhenChecksPass?.since;
+      expect(afterSince).toBeTruthy();
+      expect(Date.parse(afterSince!)).toBeGreaterThan(Date.parse(beforeSince!));
+
+      // Once checks pass, the new Merge PR press carries through and merges.
+      github.rollup = [run("semgrep", "SUCCESS")];
+      await until("the merge after pressing Merge PR again", () => github.merges === 1);
+      await until("the task to land", async () => (await row())?.pr?.state === "merged");
+    } finally {
+      await automation.stop();
+      await chat.dispose();
+    }
+  }, 60_000);
 });
 
 describe("merge gate: skipped/neutral checks and head-pinned manual merges", () => {

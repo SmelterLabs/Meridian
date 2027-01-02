@@ -593,6 +593,50 @@ describe("uncommitted edits in resting tasks with no commits", () => {
       s.mode.calls = [];
       await s.chat.listSessions("shop", s.chat.pollGit);
       expect(s.mode.calls).toEqual([]);
+
+      // Committing in one task must NOT evict the cached clean idle copies of the other tasks.
+      writeFileSync(join(a.folder, "commit-a.txt"), "committed work\n");
+      git(["add", "commit-a.txt"], a.folder);
+      git(["commit", "-q", "-m", "Commit in task a"], a.folder);
+      s.mode.calls = [];
+      const afterCommit = await s.chat.listSessions("shop", s.chat.pollGit);
+      expect(afterCommit.find((r) => r.id === "a")!.commits).toBe(1);
+      // Only task a was read by git status; idle tasks b, c and d stayed cached.
+      expect(s.mode.calls.filter((args) => args.includes("status"))).toHaveLength(1);
+    } finally {
+      await s.chat.dispose();
+    }
+  }, 120_000);
+
+  it("does not cache a clean result if a tracked file in a subfolder is edited during git status", async () => {
+    const s = scene([{ session: "a" }]);
+    try {
+      const a = s.tasks[0]!;
+      mkdirSync(join(a.folder, "nested"), { recursive: true });
+      writeFileSync(join(a.folder, "nested", "tracked.txt"), "v1\n");
+      git(["add", "nested/tracked.txt"], a.folder);
+      git(["commit", "-q", "-m", "Add nested file"], a.folder);
+      git(["push", "-q", "origin", `HEAD:refs/heads/main`], a.folder);
+      git(["fetch", "-q", "origin"], a.folder);
+      git(["reset", "-q", "--hard", "refs/remotes/origin/main"], a.folder);
+
+      // Intercept the first git status for task a: modify nested/tracked.txt AFTER git status runs
+      // but BEFORE listSessions finishes, simulating an edit during the status scan.
+      let injected = false;
+      s.mode.afterStatus = async (cwd) => {
+        if (!injected && cwd === a.folder) {
+          injected = true;
+          writeFileSync(join(a.folder, "nested", "tracked.txt"), "v2 edited mid-scan\n");
+          // Give the OS watcher a moment to observe the event before returning the stale clean status.
+          await new Promise((r) => setTimeout(r, 80));
+        }
+      };
+
+      await s.chat.listSessions("shop", s.chat.pollGit);
+      expect(injected).toBe(true);
+      // Because the watcher started before git status, the next poll must NOT serve the stale clean cache.
+      const next = await s.chat.listSessions("shop", s.chat.pollGit);
+      expect(next.find((r) => r.id === "a")!.hasUncommitted).toBe(true);
     } finally {
       await s.chat.dispose();
     }

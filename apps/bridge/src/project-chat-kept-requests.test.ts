@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { commitFailureMessage } from "../../../shared/commit-failure.js";
-import type { ProjectChatMessage } from "../../../shared/contracts/project-chat.js";
+import type { ProjectChatMessage, TaskPlanRun } from "../../../shared/contracts/project-chat.js";
 import { RESUME_INTERRUPTED_PROMPT } from "../../../shared/review-recommendation.js";
 import { ProjectChat } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
@@ -336,6 +336,85 @@ describe("the record of a task's requests", () => {
       "Keep the helper pure.",
     ]);
     expect(merged.dropped).toBeUndefined();
+  });
+
+  it("reports a dropped mid-plan user message even when no follow-up survives and all step briefs fit", () => {
+    const body = "x".repeat(2_000);
+    const plan: TaskPlanRun = {
+      state: "completed",
+      currentStepIndex: 5,
+      steps: Array.from({ length: 6 }, (_, i) => ({
+        id: `s${i + 1}`,
+        title: `Step ${i + 1}`,
+        prompt: `${body} #${i + 1}`,
+        status: "done" as const,
+      })),
+    };
+    const transcriptKept = addRequests({ later: [] }, [
+      user("s1", `[Plan Step 1/6: Step 1]\n${body} #1`),
+      user("u-mid", "Please also preserve backwards compatibility. " + "y".repeat(1_900)),
+      user("s2", `[Plan Step 2/6: Step 2]\n${body} #2`),
+      user("s3", `[Plan Step 3/6: Step 3]\n${body} #3`),
+      user("s4", `[Plan Step 4/6: Step 4]\n${body} #4`),
+      user("s5", `[Plan Step 5/6: Step 5]\n${body} #5`),
+      user("s6", `[Plan Step 6/6: Step 6]\n${body} #6`),
+    ]);
+    // The 6 later entries exceed 12,000 chars so addRequests drops only the oldest one: the user message.
+    expect(transcriptKept.dropped).toBe(1);
+    expect(transcriptKept.droppedPlanSteps).toBeUndefined();
+
+    // Even though no follow-up survived and the 6 step briefs alone fit within 12,000 chars,
+    // planRequests must still report dropped: 1 so the reviewer knows a user message was omitted.
+    const merged = planRequests(transcriptKept, plan);
+    expect(merged.opening?.text).toContain("[Plan Step 1/6: Step 1]");
+    expect(merged.later).toHaveLength(5);
+    expect(merged.dropped).toBe(1);
+  });
+
+  it("never subtracts parallel step briefs (which were never in kept.later) from dropped user messages, and does not double-count dropped sequential briefs", () => {
+    const body = "z".repeat(2_000);
+    // Parallel steps 2..4 were never recorded in kept.later, while 1 user message WAS dropped from kept.later.
+    const parallelPlan: TaskPlanRun = {
+      state: "completed",
+      currentStepIndex: 4,
+      steps: [
+        { id: "s1", title: "One", prompt: "Step 1", status: "done" },
+        { id: "s2", title: "Two", prompt: "Step 2", status: "done", dependsOn: [] },
+        { id: "s3", title: "Three", prompt: "Step 3", status: "done", dependsOn: [] },
+        { id: "s4", title: "Four", prompt: "Step 4", status: "done", dependsOn: [] },
+        { id: "s5", title: "Five", prompt: "Step 5", status: "done", dependsOn: ["s2", "s3", "s4"] },
+      ],
+    };
+    const withDroppedUser = addRequests({ later: [] }, [
+      user("s1", "[Plan Step 1/5: One]\nStep 1"),
+      ...Array.from({ length: 7 }, (_, i) => user(`u${i}`, `User note ${i} ${body}`)),
+    ]);
+    expect(withDroppedUser.dropped).toBe(2);
+    const mergedParallel = planRequests(withDroppedUser, parallelPlan);
+    // 4 later steps (short) + 5 surviving long user notes (~10,050 chars) -> total fits, and the 2 dropped
+    // user messages remain counted (parallel steps 2..4 must not reduce dropped).
+    expect(mergedParallel.dropped).toBe(2);
+
+    // 9 sequential steps of 2,000 chars each, no user messages: addRequests drops 3 sequential briefs
+    // (recorded in droppedPlanSteps), and planRequests drops those same 3 when re-bounding — count is 3, not 6.
+    const seqPlan: TaskPlanRun = {
+      state: "completed",
+      currentStepIndex: 8,
+      steps: Array.from({ length: 9 }, (_, i) => ({
+        id: `q${i + 1}`,
+        title: `Seq ${i + 1}`,
+        prompt: `${body} #${i + 1}`,
+        status: "done" as const,
+      })),
+    };
+    const seqKept = addRequests(
+      { later: [] },
+      Array.from({ length: 9 }, (_, i) => user(`q${i + 1}`, `[Plan Step ${i + 1}/9: Seq ${i + 1}]\n${body} #${i + 1}`)),
+    );
+    expect(seqKept.dropped).toBe(3);
+    expect(seqKept.droppedPlanSteps).toBe(3);
+    const mergedSeq = planRequests(seqKept, seqPlan);
+    expect(mergedSeq.dropped).toBe(3);
   });
 });
 
